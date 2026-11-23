@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Oja settings</title>
+<script src="./_runtime/react.js"></script>
+<script src="./_runtime/react-dom.js"></script>
+<script src="./_runtime/support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=Space+Grotesk:wght@500;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;font-family:'Inter',system-ui,sans-serif;color:#0E1B16;background:#F4F7F5}
+h1,h2,h3{font-family:'Space Grotesk','Inter',system-ui,sans-serif;margin:0;letter-spacing:-0.01em}
+p{margin:0}
+a{color:#0B7A5A;text-decoration:none}
+a:hover{color:#08392C}
+button,input,select,textarea{font-family:inherit}
+.side{flex:0 0 248px;box-sizing:border-box;background:#08392C;padding:22px 16px;display:flex;flex-direction:column;gap:6px}
+@media (max-width:860px){.side{flex:1 1 100%}}
+.nav{display:flex;align-items:center;gap:12px;padding:0 14px;min-height:44px;border-radius:10px;color:#D3E4DC;font-weight:500;font-size:15px}
+.nav:hover{background:rgba(255,255,255,0.09);color:#fff}
+.nav-on{background:rgba(255,255,255,0.16);color:#fff}
+.btn{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:48px;padding:0 22px;border-radius:10px;font-weight:600;font-size:15px;cursor:pointer;border:0;text-decoration:none}
+.btn-primary{background:#0B7A5A;color:#fff}
+.btn-primary:hover{background:#08614A;color:#fff}
+.btn-ghost{background:#fff;color:#0E1B16;border:1.5px solid #B7C6BE}
+.btn-ghost:hover{background:#EEF5F1;color:#0E1B16}
+.btn-danger{background:#B42318;color:#fff}
+.btn-danger:hover{background:#912018;color:#fff}
+.btn-sm{min-height:40px;padding:0 16px;font-size:14px;border-radius:9px}
+.card{background:#fff;border:1px solid #DCE6E0;border-radius:14px}
+.field{width:100%;box-sizing:border-box;min-height:46px;border:1.5px solid #7C8F86;border-radius:10px;padding:0 14px;font-size:16px;color:#0E1B16;background:#fff}
+.field:focus{border-color:#0B7A5A;outline:3px solid rgba(11,122,90,0.28);outline-offset:0}
+.field-bad{border-color:#B42318}
+.tag{display:inline-block;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;white-space:nowrap}
+:focus-visible{outline:3px solid #0B7A5A;outline-offset:3px}
+.dark :focus-visible{outline-color:#F4B63F}
+</style>
+</helmet>
+<div style="position:relative;display:flex;flex-wrap:wrap;min-height:1400px;background:#F4F7F5">
+
+<aside class="side dark">
+<a href="Main.dc.html" aria-label="Oja home" style="display:flex;align-items:center;gap:10px;color:#fff;padding:4px 14px 18px">
+<svg width="32" height="32" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="9" fill="#0B7A5A"></rect><circle cx="17" cy="17" r="7" fill="none" stroke="#fff" stroke-width="3"></circle><circle cx="25" cy="9" r="3" fill="#F4B63F"></circle></svg>
+<span style="font-family:'Space Grotesk',system-ui,sans-serif;font-weight:700;font-size:22px">Oja</span>
+</a>
+<nav aria-label="App" style="display:flex;flex-direction:column;gap:4px">
+<a class="nav" href="Dashboard.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="8" rx="1.5"></rect><rect x="13.5" y="3.5" width="7" height="5" rx="1.5"></rect><rect x="13.5" y="11.5" width="7" height="9" rx="1.5"></rect><rect x="3.5" y="14.5" width="7" height="6" rx="1.5"></rect></svg><span>Dashboard</span></a>
+<a class="nav" href="Inbox.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"></path></svg><span style="flex:1">Inbox</span><span style="background:#F4B63F;color:#412402;border-radius:999px;font-size:12px;font-weight:700;padding:2px 8px">3</span></a>
+<a class="nav" href="Orders.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8l8-4 8 4v8l-8 4-8-4z"></path><path d="M4 8l8 4 8-4M12 12v8"></path></svg><span>Orders</span></a>
+<a class="nav" href="Customers.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8.5" r="3.2"></circle><path d="M3.5 19c.5-3.2 2.7-5 5.5-5s5 1.8 5.5 5"></path><circle cx="17" cy="9.5" r="2.5"></circle><path d="M16.5 14.2c2.4.1 3.8 1.6 4.3 4.3"></path></svg><span>Customers</span></a>
+<a class="nav" href="Website.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"></path></svg><span>Website</span></a>
+<a class="nav" href="FollowUps.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 3L10 14"></path><path d="M21 3l-7 18-4-7-7-4z"></path></svg><span>Follow-ups</span></a>
+<a class="nav" href="Insights.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 20V11M12 20V5M19 20v-7"></path></svg><span>Insights</span></a>
+<a class="nav nav-on" aria-current="page" href="Settings.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"></path></svg><span>Settings</span></a>
+</nav>
+<div style="margin-top:28px;border-top:1px solid rgba(255,255,255,0.16);padding:18px 14px 0">
+<p style="color:#fff;font-weight:600;font-size:15px">Ngozi Bags</p>
+<p style="margin-top:2px;color:#B4C8BF;font-size:13px">Early access · sample data</p>
+<a href="SignIn.dc.html" style="display:inline-block;margin-top:14px;color:#F4B63F;font-weight:600;font-size:14px;text-decoration:underline">Sign out</a>
+</div>
+</aside>
+
+<main style="flex:999 1 560px;min-width:0;box-sizing:border-box;padding:32px 36px 64px">
+<header style="margin-bottom:22px">
+<h1 style="font-size:32px;line-height:1.15;font-weight:700">Settings</h1>
+<p style="margin-top:6px;font-size:16px;color:#4B5B54">What it is for: control how Oja works for your business.</p>
+</header>
+
+<sc-if value="{{ toast }}" hint-placeholder-val="{{ false }}">
+<p role="status" style="margin-bottom:18px;background:#0E1B16;color:#fff;border-radius:10px;padding:12px 16px;font-size:15px">{{ toast }}</p>
+</sc-if>
+
+<div style="display:flex;flex-direction:column;gap:20px;max-width:900px">
+
+<section class="card" style="padding:26px">
+<h2 style="font-size:21px;font-weight:700">Business profile</h2>
+<p style="margin-top:4px;font-size:14px;line-height:1.5;color:#4B5B54">What it is for: Oja uses this on your website and in messages.</p>
+<div style="margin-top:18px;display:flex;flex-wrap:wrap;gap:18px">
+<div style="flex:1 1 260px;display:flex;flex-direction:column;gap:8px"><label for="s-biz" style="font-weight:600;font-size:15px">Business name</label><input id="s-biz" class="{{ bizCls }}" type="text" value="{{ biz }}" onChange="{{ onBiz }}"><sc-if value="{{ bizErr }}" hint-placeholder-val="{{ false }}"><p role="alert" style="font-size:14px;color:#B42318">Enter your business name.</p></sc-if></div>
+<div style="flex:1 1 260px;display:flex;flex-direction:column;gap:8px"><label for="s-phone" style="font-weight:600;font-size:15px">WhatsApp number</label><input id="s-phone" class="field" type="text" inputmode="tel" value="{{ phone }}" onChange="{{ onPhone }}"></div>
+<div style="flex:1 1 260px;display:flex;flex-direction:column;gap:8px"><label for="s-city" style="font-weight:600;font-size:15px">City</label><input id="s-city" class="field" type="text" value="{{ city }}" onChange="{{ onCity }}"></div>
+</div>
+<button type="button" class="btn btn-primary btn-sm" style="margin-top:18px" onClick="{{ saveProfile }}">Save profile</button>
+</section>
+
+<section class="card" style="padding:26px">
+<h2 style="font-size:21px;font-weight:700">Connected channels</h2>
+<p style="margin-top:4px;font-size:14px;line-height:1.5;color:#4B5B54">What it is for: where Oja reads and answers customer messages.</p>
+<div style="margin-top:14px;display:flex;flex-direction:column">
+<sc-for list="{{ channels }}" as="c" hint-placeholder-count="4">
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;padding:16px 0;border-top:1px solid #E5ECE8">
+<div style="flex:1 1 220px;min-width:0"><p style="font-weight:600;font-size:16px">{{ c.name }}</p><p style="margin-top:2px;font-size:14px;color:#4B5B54">{{ c.note }}</p></div>
+<span class="tag" style="background:{{ c.bg }};color:{{ c.fg }}">{{ c.status }}</span>
+<button type="button" class="btn btn-ghost btn-sm" onClick="{{ c.act }}">{{ c.btn }}</button>
+</div>
+</sc-for>
+</div>
+</section>
+
+<section class="card" style="padding:26px">
+<h2 style="font-size:21px;font-weight:700">Approvals</h2>
+<p style="margin-top:4px;font-size:14px;line-height:1.5;color:#4B5B54">What it is for: choose what Oja does alone and what waits for your tap. Start cautious and hand over more as you build trust.</p>
+<div style="margin-top:14px;display:flex;flex-direction:column">
+<sc-for list="{{ approvals }}" as="a" hint-placeholder-count="5">
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;padding:14px 0;border-top:1px solid #E5ECE8">
+<div style="flex:1 1 240px;min-width:0"><label for="{{ a.id }}" style="font-weight:600;font-size:15px">{{ a.label }}</label></div>
+<select id="{{ a.id }}" class="field" style="flex:0 1 220px" value="{{ a.value }}" onChange="{{ a.on }}">
+<option value="ask">Ask me first</option>
+<option value="auto">Do it automatically</option>
+</select>
+</div>
+</sc-for>
+</div>
+</section>
+
+<section class="card" style="padding:26px">
+<h2 style="font-size:21px;font-weight:700">Plan and billing</h2>
+<p style="margin-top:4px;font-size:14px;line-height:1.5;color:#4B5B54">What it is for: see your plan and change it.</p>
+<div style="margin-top:16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px">
+<div><p style="font-weight:600;font-size:17px">Early access</p><p style="margin-top:2px;font-size:14px;color:#4B5B54">Pricing for small businesses is not announced yet.</p></div>
+<button type="button" class="btn btn-ghost btn-sm" onClick="{{ openPlan }}">Change plan</button>
+</div>
+</section>
+
+<section class="card" style="padding:26px">
+<h2 style="font-size:21px;font-weight:700">Team</h2>
+<p style="margin-top:4px;font-size:14px;line-height:1.5;color:#4B5B54">What it is for: let someone help you run the business.</p>
+<div style="margin-top:16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px">
+<p style="font-size:15px;color:#33423B">You are the only person on this account.</p>
+<button type="button" class="btn btn-ghost btn-sm" onClick="{{ inviteSoon }}">Invite a teammate</button>
+</div>
+</section>
+
+<section class="card" style="padding:26px">
+<h2 style="font-size:21px;font-weight:700">Privacy and data</h2>
+<p style="margin-top:4px;font-size:14px;line-height:1.5;color:#4B5B54">What it is for: your data stays yours. Export it or delete it any time.</p>
+<div style="margin-top:16px;display:flex;flex-wrap:wrap;gap:12px">
+<button type="button" class="btn btn-ghost btn-sm" onClick="{{ exportData }}">Export my data</button>
+<button type="button" class="btn btn-ghost btn-sm" style="color:#B42318;border-color:#E0A29B" onClick="{{ openDelete }}">Delete my account and data</button>
+</div>
+</section>
+</div>
+
+<sc-if value="{{ modal }}" hint-placeholder-val="{{ false }}">
+<div style="position:absolute;left:0;top:0;right:0;bottom:0;z-index:50;background:rgba(14,27,22,0.45);display:flex;justify-content:center;align-items:flex-start;padding:0 16px;box-sizing:border-box" onClick="{{ closeModal }}">
+<div role="dialog" aria-modal="true" aria-label="{{ modalTitle }}" onClick="{{ stop }}" style="position:sticky;top:60px;margin-top:60px;width:520px;max-width:100%;box-sizing:border-box;background:#fff;border-radius:16px;padding:28px;display:flex;flex-direction:column;gap:18px">
+<div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+<h2 style="font-size:24px;line-height:1.2;font-weight:700">{{ modalTitle }}</h2>
+<button type="button" class="btn btn-ghost btn-sm" onClick="{{ closeModal }}">Close</button>
+</div>
+
+<sc-if value="{{ mWiz1 }}" hint-placeholder-val="{{ false }}">
+<p style="font-size:16px;line-height:1.6;color:#33423B">Step 1 of 3. Oja connects through {{ wizProvider }}'s official business tools. It never asks for your password.</p>
+<div style="border:1px solid #E5ECE8;border-radius:12px;padding:16px;font-size:15px;line-height:1.6;color:#33423B"><p style="font-weight:600;color:#0E1B16">Oja will be able to:</p><p>Read messages customers send to your business</p><p>Reply on your behalf, following your approval settings</p></div>
+<button type="button" class="btn btn-primary" onClick="{{ wizNext }}">Continue</button>
+</sc-if>
+<sc-if value="{{ mWiz2 }}" hint-placeholder-val="{{ false }}">
+<p style="font-size:16px;line-height:1.6;color:#33423B">Step 2 of 3. You would now sign in to {{ wizProvider }} and approve access. This preview skips that and does not contact any account.</p>
+<button type="button" class="btn btn-primary" onClick="{{ wizNext }}">Approve access (preview)</button>
+</sc-if>
+<sc-if value="{{ mWiz3 }}" hint-placeholder-val="{{ false }}">
+<p style="font-size:16px;line-height:1.6;color:#33423B">Step 3 of 3. {{ wizName }} is connected. New messages will appear in your Inbox.</p>
+<button type="button" class="btn btn-primary" onClick="{{ wizDone }}">Done</button>
+</sc-if>
+
+<sc-if value="{{ mDisc }}" hint-placeholder-val="{{ false }}">
+<p style="font-size:16px;line-height:1.6;color:#33423B">Oja will stop reading and replying to messages on {{ discName }}. Past conversations stay in your Inbox.</p>
+<div style="display:flex;flex-wrap:wrap;gap:12px"><button type="button" class="btn btn-danger" onClick="{{ confirmDisc }}">Disconnect</button><button type="button" class="btn btn-ghost" onClick="{{ closeModal }}">Cancel</button></div>
+</sc-if>
+
+<sc-if value="{{ mPlan }}" hint-placeholder-val="{{ false }}">
+<div style="border:1.5px solid #0B7A5A;border-radius:12px;padding:16px"><p style="font-weight:700;font-size:17px">Early access</p><p style="margin-top:4px;font-size:15px;color:#33423B">Your current plan.</p></div>
+<div style="border:1px solid #DCE6E0;border-radius:12px;padding:16px"><p style="font-weight:700;font-size:17px">[PLAN NAME]</p><p style="margin-top:4px;font-size:15px;color:#33423B">[YOUR PRICE] per month. Plans are not available yet.</p></div>
+<button type="button" class="btn btn-ghost" onClick="{{ closeModal }}">Close</button>
+</sc-if>
+
+<sc-if value="{{ mDel }}" hint-placeholder-val="{{ false }}">
+<p style="font-size:16px;line-height:1.6;color:#33423B">This would permanently delete your account, website, customers and orders. In this preview, nothing is deleted.</p>
+<div style="display:flex;flex-wrap:wrap;gap:12px"><button type="button" class="btn btn-danger" onClick="{{ confirmDelete }}">Delete everything (preview)</button><button type="button" class="btn btn-ghost" onClick="{{ closeModal }}">Keep my account</button></div>
+</sc-if>
+</div>
+</div>
+</sc-if>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1400}}'>
+class Component extends DCLogic {
+  say(msg) {
+    this.setState({ toast: msg });
+    setTimeout(() => this.setState({ toast: '' }), 2600);
+  }
+  renderVals() {
+    const s = this.state || {};
+    const biz = s.biz === undefined ? 'Ngozi Bags' : s.biz;
+    const chs = s.chs || { whatsapp: false, instagram: false, facebook: false, chat: true };
+    const defs = [
+      { k: 'whatsapp', name: 'WhatsApp Business', prov: 'WhatsApp', note: 'Orders and questions from customers' },
+      { k: 'instagram', name: 'Instagram', prov: 'Instagram', note: 'Messages from your professional account' },
+      { k: 'facebook', name: 'Facebook page', prov: 'Facebook', note: 'Messages sent to your page' },
+      { k: 'chat', name: 'Website chat', prov: 'your website', note: 'The chat box on your Oja site' }
+    ];
+    const channels = defs.map((d) => {
+      const on = chs[d.k];
+      return {
+        name: d.name, note: d.note,
+        status: on ? 'Connected' : 'Not connected',
+        bg: on ? '#E5F2EC' : '#EEF2F0', fg: on ? '#0B6048' : '#33423B',
+        btn: on ? 'Disconnect' : 'Connect',
+        act: () => on ? this.setState({ modal: 'disc', ch: d.k }) : this.setState({ modal: 'wiz', ch: d.k, step: 1 })
+      };
+    });
+    const ap = s.ap || { receipts: 'auto', reminders: 'ask', replies: 'auto', discounts: 'ask', broadcasts: 'ask' };
+    const apDefs = [['receipts', 'Send receipts when a payment is matched'], ['replies', 'Answer common customer questions'], ['reminders', 'Remind customers about unpaid orders'], ['discounts', 'Offer discounts to customers'], ['broadcasts', 'Send messages to groups of customers']];
+    const approvals = apDefs.map((d) => ({
+      id: 'ap-' + d[0], label: d[1], value: ap[d[0]],
+      on: (e) => { this.setState({ ap: { ...ap, [d[0]]: e.target.value } }); this.say('Approval setting saved'); }
+    }));
+    const chDef = defs.filter((d) => d.k === s.ch)[0];
+    const modal = s.modal || '';
+    const step = s.step || 1;
+    const titles = { wiz: chDef ? 'Connect ' + chDef.name : '', disc: chDef ? 'Disconnect ' + chDef.name + '?' : '', plan: 'Change plan', del: 'Delete your account?' };
+    const bizBad = !!s.pTried && !biz.trim();
+    return {
+      toast: s.toast || '',
+      biz, phone: s.phone === undefined ? '0803 000 0000' : s.phone, city: s.city === undefined ? 'Lagos' : s.city,
+      bizErr: bizBad, bizCls: bizBad ? 'field field-bad' : 'field',
+      onBiz: (e) => this.setState({ biz: e.target.value }),
+      onPhone: (e) => this.setState({ phone: e.target.value }),
+      onCity: (e) => this.setState({ city: e.target.value }),
+      saveProfile: () => { if (!biz.trim()) { this.setState({ pTried: true }); return; } this.setState({ pTried: false }); this.say('Profile saved'); },
+      channels, approvals,
+      openPlan: () => this.setState({ modal: 'plan' }),
+      inviteSoon: () => this.say('Teammate accounts come after early access'),
+      exportData: () => this.say('Export prepared (preview only, nothing was downloaded)'),
+      openDelete: () => this.setState({ modal: 'del' }),
+      modal: !!modal, modalTitle: titles[modal] || '',
+      mWiz1: modal === 'wiz' && step === 1, mWiz2: modal === 'wiz' && step === 2, mWiz3: modal === 'wiz' && step === 3,
+      mDisc: modal === 'disc', mPlan: modal === 'plan', mDel: modal === 'del',
+      wizProvider: chDef ? chDef.prov : '', wizName: chDef ? chDef.name : '', discName: chDef ? chDef.name : '',
+      wizNext: () => this.setState({ step: step + 1 }),
+      wizDone: () => { this.setState({ chs: { ...chs, [s.ch]: true }, modal: '' }); this.say(chDef.name + ' connected (preview)'); },
+      confirmDisc: () => { this.setState({ chs: { ...chs, [s.ch]: false }, modal: '' }); this.say(chDef.name + ' disconnected'); },
+      confirmDelete: () => { this.setState({ modal: '' }); this.say('Preview only. Nothing was deleted.'); },
+      closeModal: () => this.setState({ modal: '' }),
+      stop: (e) => e.stopPropagation()
+    };
+  }
+}
+</script>
+</body>
+</html>

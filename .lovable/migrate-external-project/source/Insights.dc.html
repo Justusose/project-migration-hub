@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Oja insights</title>
+<script src="./_runtime/react.js"></script>
+<script src="./_runtime/react-dom.js"></script>
+<script src="./_runtime/support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=Space+Grotesk:wght@500;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;font-family:'Inter',system-ui,sans-serif;color:#0E1B16;background:#F4F7F5}
+h1,h2,h3{font-family:'Space Grotesk','Inter',system-ui,sans-serif;margin:0;letter-spacing:-0.01em}
+p{margin:0}
+a{color:#0B7A5A;text-decoration:none}
+a:hover{color:#08392C}
+button,input,select,textarea{font-family:inherit}
+.side{flex:0 0 248px;box-sizing:border-box;background:#08392C;padding:22px 16px;display:flex;flex-direction:column;gap:6px}
+@media (max-width:860px){.side{flex:1 1 100%}}
+.nav{display:flex;align-items:center;gap:12px;padding:0 14px;min-height:44px;border-radius:10px;color:#D3E4DC;font-weight:500;font-size:15px}
+.nav:hover{background:rgba(255,255,255,0.09);color:#fff}
+.nav-on{background:rgba(255,255,255,0.16);color:#fff}
+.btn{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:48px;padding:0 22px;border-radius:10px;font-weight:600;font-size:15px;cursor:pointer;border:0;text-decoration:none}
+.btn-primary{background:#0B7A5A;color:#fff}
+.btn-primary:hover{background:#08614A;color:#fff}
+.btn-ghost{background:#fff;color:#0E1B16;border:1.5px solid #B7C6BE}
+.btn-ghost:hover{background:#EEF5F1;color:#0E1B16}
+.btn-sm{min-height:40px;padding:0 16px;font-size:14px;border-radius:9px}
+.card{background:#fff;border:1px solid #DCE6E0;border-radius:14px}
+.field{min-height:44px;border:1.5px solid #7C8F86;border-radius:10px;padding:0 12px;font-size:15px;color:#0E1B16;background:#fff}
+.field:focus{border-color:#0B7A5A;outline:3px solid rgba(11,122,90,0.28);outline-offset:0}
+:focus-visible{outline:3px solid #0B7A5A;outline-offset:3px}
+.dark :focus-visible{outline-color:#F4B63F}
+</style>
+</helmet>
+<div style="position:relative;display:flex;flex-wrap:wrap;min-height:1400px;background:#F4F7F5">
+
+<aside class="side dark">
+<a href="Main.dc.html" aria-label="Oja home" style="display:flex;align-items:center;gap:10px;color:#fff;padding:4px 14px 18px">
+<svg width="32" height="32" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="9" fill="#0B7A5A"></rect><circle cx="17" cy="17" r="7" fill="none" stroke="#fff" stroke-width="3"></circle><circle cx="25" cy="9" r="3" fill="#F4B63F"></circle></svg>
+<span style="font-family:'Space Grotesk',system-ui,sans-serif;font-weight:700;font-size:22px">Oja</span>
+</a>
+<nav aria-label="App" style="display:flex;flex-direction:column;gap:4px">
+<a class="nav" href="Dashboard.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="8" rx="1.5"></rect><rect x="13.5" y="3.5" width="7" height="5" rx="1.5"></rect><rect x="13.5" y="11.5" width="7" height="9" rx="1.5"></rect><rect x="3.5" y="14.5" width="7" height="6" rx="1.5"></rect></svg><span>Dashboard</span></a>
+<a class="nav" href="Inbox.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"></path></svg><span style="flex:1">Inbox</span><span style="background:#F4B63F;color:#412402;border-radius:999px;font-size:12px;font-weight:700;padding:2px 8px">3</span></a>
+<a class="nav" href="Orders.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8l8-4 8 4v8l-8 4-8-4z"></path><path d="M4 8l8 4 8-4M12 12v8"></path></svg><span>Orders</span></a>
+<a class="nav" href="Customers.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8.5" r="3.2"></circle><path d="M3.5 19c.5-3.2 2.7-5 5.5-5s5 1.8 5.5 5"></path><circle cx="17" cy="9.5" r="2.5"></circle><path d="M16.5 14.2c2.4.1 3.8 1.6 4.3 4.3"></path></svg><span>Customers</span></a>
+<a class="nav" href="Website.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"></path></svg><span>Website</span></a>
+<a class="nav" href="FollowUps.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 3L10 14"></path><path d="M21 3l-7 18-4-7-7-4z"></path></svg><span>Follow-ups</span></a>
+<a class="nav nav-on" aria-current="page" href="Insights.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 20V11M12 20V5M19 20v-7"></path></svg><span>Insights</span></a>
+<a class="nav" href="Settings.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"></path></svg><span>Settings</span></a>
+</nav>
+<div style="margin-top:28px;border-top:1px solid rgba(255,255,255,0.16);padding:18px 14px 0">
+<p style="color:#fff;font-weight:600;font-size:15px">Ngozi Bags</p>
+<p style="margin-top:2px;color:#B4C8BF;font-size:13px">Early access · sample data</p>
+<a href="SignIn.dc.html" style="display:inline-block;margin-top:14px;color:#F4B63F;font-weight:600;font-size:14px;text-decoration:underline">Sign out</a>
+</div>
+</aside>
+
+<main style="flex:999 1 560px;min-width:0;box-sizing:border-box;padding:32px 36px 64px">
+<header style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px;margin-bottom:22px">
+<div>
+<h1 style="font-size:32px;line-height:1.15;font-weight:700">Insights</h1>
+<p style="margin-top:6px;font-size:16px;color:#4B5B54">What it is for: understand your business and know what to do next.</p>
+</div>
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px">
+<label for="in-range" style="position:absolute;left:-9999px">Date range</label>
+<select id="in-range" class="field" value="{{ range }}" onChange="{{ onRange }}">
+<option value="7">Last 7 days</option>
+<option value="30">Last 30 days</option>
+</select>
+<button type="button" class="btn btn-ghost btn-sm" onClick="{{ doExport }}">Export</button>
+</div>
+</header>
+
+<sc-if value="{{ toast }}" hint-placeholder-val="{{ false }}">
+<p role="status" style="margin-bottom:18px;background:#0E1B16;color:#fff;border-radius:10px;padding:12px 16px;font-size:15px">{{ toast }}</p>
+</sc-if>
+
+<section class="card" style="padding:26px;background:#0B7A5A;border-color:#0B7A5A;color:#fff">
+<p style="font-size:14px;font-weight:600;color:#DDF0E8;letter-spacing:0.04em;text-transform:uppercase">Your weekly brief</p>
+<p style="margin-top:10px;font-family:'Space Grotesk',system-ui,sans-serif;font-size:26px;line-height:1.3;font-weight:700;max-width:760px">You made ₦212,000 this week, up 24% from last week. The green tote sold most.</p>
+<p style="margin-top:12px;font-size:16px;line-height:1.6;color:#E3F3EC;max-width:760px">Four customers have not paid yet (₦96,500). One customer has not ordered in over 60 days. What it is for: a short summary with the next step already suggested.</p>
+<div style="margin-top:18px;display:flex;flex-wrap:wrap;gap:12px">
+<button type="button" class="btn" style="background:#fff;color:#08392C" onClick="{{ openBrief }}">See the details</button>
+<a class="btn" href="FollowUps.dc.html" style="background:transparent;color:#fff;border:1.5px solid #fff">Follow up now</a>
+</div>
+</section>
+
+<section aria-label="Key numbers" style="margin-top:20px;display:flex;flex-wrap:wrap;gap:20px">
+<sc-for list="{{ stats }}" as="t" hint-placeholder-count="4">
+<div class="card" style="flex:1 1 220px;min-width:0;padding:22px">
+<p style="font-size:14px;font-weight:600;color:#4B5B54">{{ t.label }}</p>
+<p style="margin-top:6px;font-family:'Space Grotesk',system-ui,sans-serif;font-size:30px;font-weight:700;letter-spacing:-0.02em">{{ t.value }}</p>
+<p style="margin-top:6px;font-size:14px;line-height:1.5;color:#4B5B54">{{ t.hint }}</p>
+</div>
+</sc-for>
+</section>
+
+<section style="margin-top:20px;display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start">
+<div class="card" style="flex:2 1 520px;min-width:0;padding:26px">
+<h2 style="font-size:21px;font-weight:700">{{ chartTitle }}</h2>
+<p style="margin-top:4px;font-size:14px;line-height:1.5;color:#4B5B54">What it is for: spot your best {{ chartUnit }} at a glance.</p>
+<svg width="100%" viewBox="0 0 560 230" role="img" aria-label="{{ chartLabel }}" style="margin-top:18px">
+<sc-for list="{{ bars }}" as="b" hint-placeholder-count="7">
+<g>
+<rect x="{{ b.x }}" y="{{ b.y }}" width="{{ b.w }}" height="{{ b.h }}" rx="6" fill="{{ b.fill }}"></rect>
+<text x="{{ b.tx }}" y="{{ b.vy }}" text-anchor="middle" font-size="12" fill="#33423B" font-family="Inter, system-ui, sans-serif">{{ b.val }}</text>
+<text x="{{ b.tx }}" y="222" text-anchor="middle" font-size="13" fill="#4B5B54" font-family="Inter, system-ui, sans-serif">{{ b.day }}</text>
+</g>
+</sc-for>
+</svg>
+</div>
+<div class="card" style="flex:1 1 320px;min-width:0;padding:26px">
+<h2 style="font-size:21px;font-weight:700">Best sellers</h2>
+<p style="margin-top:4px;font-size:14px;line-height:1.5;color:#4B5B54">What it is for: know what to restock and promote.</p>
+<div style="margin-top:18px;display:flex;flex-direction:column;gap:18px">
+<sc-for list="{{ products }}" as="p" hint-placeholder-count="3">
+<div>
+<div style="display:flex;justify-content:space-between;gap:12px;font-size:15px"><span style="font-weight:600">{{ p.name }}</span><span style="color:#4B5B54">{{ p.sold }} sold</span></div>
+<svg width="100%" height="10" aria-hidden="true" style="margin-top:8px"><rect width="100%" height="10" rx="5" fill="#E5F2EC"></rect><rect width="{{ p.pct }}%" height="10" rx="5" fill="#0B7A5A"></rect></svg>
+</div>
+</sc-for>
+</div>
+</div>
+</section>
+
+<section style="margin-top:20px;display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start">
+<div class="card" style="flex:1 1 340px;min-width:0;padding:26px">
+<h2 style="font-size:21px;font-weight:700">Unpaid orders</h2>
+<p style="margin-top:4px;font-size:14px;line-height:1.5;color:#4B5B54">What it is for: money you are owed.</p>
+<p style="margin-top:14px;font-family:'Space Grotesk',system-ui,sans-serif;font-size:28px;font-weight:700">₦96,500</p>
+<p style="margin-top:4px;font-size:15px;color:#33423B">4 orders, oldest is 2 days</p>
+<div style="margin-top:16px;display:flex;flex-wrap:wrap;gap:10px"><a class="btn btn-primary btn-sm" href="FollowUps.dc.html">Send reminders</a><a class="btn btn-ghost btn-sm" href="Orders.dc.html">View orders</a></div>
+</div>
+<div class="card" style="flex:1 1 340px;min-width:0;padding:26px">
+<h2 style="font-size:21px;font-weight:700">Customers to win back</h2>
+<p style="margin-top:4px;font-size:14px;line-height:1.5;color:#4B5B54">What it is for: people who have gone quiet.</p>
+<p style="margin-top:14px;font-family:'Space Grotesk',system-ui,sans-serif;font-size:28px;font-weight:700">1</p>
+<p style="margin-top:4px;font-size:15px;color:#33423B">Sade Johnson, last order 74 days ago</p>
+<div style="margin-top:16px;display:flex;flex-wrap:wrap;gap:10px"><a class="btn btn-primary btn-sm" href="FollowUps.dc.html">Message Sade</a><a class="btn btn-ghost btn-sm" href="Customers.dc.html">View customers</a></div>
+</div>
+</section>
+
+<sc-if value="{{ briefOpen }}" hint-placeholder-val="{{ false }}">
+<div style="position:absolute;left:0;top:0;right:0;bottom:0;z-index:50;background:rgba(14,27,22,0.45);display:flex;justify-content:flex-end" onClick="{{ closeBrief }}">
+<div role="dialog" aria-modal="true" aria-label="Brief details" onClick="{{ stop }}" style="position:sticky;top:0;align-self:flex-start;width:480px;max-width:100%;min-height:900px;box-sizing:border-box;background:#fff;padding:28px;display:flex;flex-direction:column;gap:18px">
+<div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+<h2 style="font-size:24px;font-weight:700">Brief details</h2>
+<button type="button" class="btn btn-ghost btn-sm" onClick="{{ closeBrief }}">Close</button>
+</div>
+<div style="border:1px solid #E5ECE8;border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px;font-size:15px">
+<div style="display:flex;justify-content:space-between;gap:10px"><span style="color:#4B5B54">Sales this week</span><span style="font-weight:600">₦212,000</span></div>
+<div style="display:flex;justify-content:space-between;gap:10px"><span style="color:#4B5B54">Sales last week</span><span style="font-weight:600">₦171,000</span></div>
+<div style="display:flex;justify-content:space-between;gap:10px"><span style="color:#4B5B54">Best day</span><span style="font-weight:600">Saturday, ₦52,500</span></div>
+<div style="display:flex;justify-content:space-between;gap:10px"><span style="color:#4B5B54">Best seller</span><span style="font-weight:600">Green tote, 18 sold</span></div>
+<div style="display:flex;justify-content:space-between;gap:10px"><span style="color:#4B5B54">Unpaid</span><span style="font-weight:600">₦96,500 across 4 orders</span></div>
+</div>
+<h3 style="font-size:17px;font-weight:700">What Oja suggests</h3>
+<ol style="margin:0;padding-left:22px;display:flex;flex-direction:column;gap:10px;font-size:15px;line-height:1.5;color:#33423B">
+<li>Send reminders to the four customers who have not paid.</li>
+<li>Restock the green tote, which sold fastest.</li>
+<li>Message Sade about the new green clutch.</li>
+</ol>
+<a class="btn btn-primary" href="FollowUps.dc.html">Act on these in Follow-ups</a>
+</div>
+</div>
+</sc-if>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1400}}'>
+class Component extends DCLogic {
+  say(msg) {
+    this.setState({ toast: msg });
+    setTimeout(() => this.setState({ toast: '' }), 2600);
+  }
+  renderVals() {
+    const s = this.state || {};
+    const range = s.range || '7';
+    const week = range === '7';
+    const vals = week ? [24000, 31000, 18500, 42000, 29000, 52500, 15000] : [148000, 171000, 189000, 212000];
+    const names = week ? ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] : ['Week 1', 'Week 2', 'Week 3', 'Week 4'];
+    const max = Math.max.apply(null, vals);
+    const n = vals.length;
+    const slot = 560 / n;
+    const bw = week ? 44 : 90;
+    const bars = vals.map((v, i) => {
+      const h = Math.round((v / max) * 150);
+      const cx = slot * i + slot / 2;
+      return { x: Math.round(cx - bw / 2), tx: Math.round(cx), w: bw, y: 190 - h, h, vy: 184 - h, val: '₦' + Math.round(v / 1000) + 'k', day: names[i], fill: v === max ? '#0B7A5A' : '#9FD0BD' };
+    });
+    const best = names[vals.indexOf(max)];
+    const stats = week
+      ? [{ label: 'Sales', value: '₦212,000', hint: 'Up 24% from the week before' }, { label: 'Orders', value: '12', hint: '3 more than the week before' }, { label: 'Average order', value: '₦17,667', hint: 'What a typical customer spends' }, { label: 'Repeat customers', value: '42%', hint: 'Customers who bought before' }]
+      : [{ label: 'Sales', value: '₦720,000', hint: 'Over the last 30 days' }, { label: 'Orders', value: '41', hint: 'About 10 a week' }, { label: 'Average order', value: '₦17,561', hint: 'What a typical customer spends' }, { label: 'Repeat customers', value: '38%', hint: 'Customers who bought before' }];
+    const products = week
+      ? [{ name: 'Green tote', sold: 18, pct: 100 }, { name: 'Ankara clutch', sold: 11, pct: 61 }, { name: 'Mini tote', sold: 9, pct: 50 }]
+      : [{ name: 'Green tote', sold: 52, pct: 100 }, { name: 'Ankara clutch', sold: 38, pct: 73 }, { name: 'Mini tote', sold: 27, pct: 52 }];
+    return {
+      toast: s.toast || '',
+      range,
+      onRange: (e) => this.setState({ range: e.target.value }),
+      doExport: () => this.say('Report prepared (preview only, nothing was downloaded)'),
+      stats, bars, products,
+      chartTitle: week ? 'Sales, last 7 days' : 'Sales, last 30 days',
+      chartUnit: week ? 'days' : 'weeks',
+      chartLabel: 'Bar chart of sales. ' + best + ' was highest at ' + max.toLocaleString('en-US') + ' naira.',
+      briefOpen: !!s.briefOpen,
+      openBrief: () => this.setState({ briefOpen: true }),
+      closeBrief: () => this.setState({ briefOpen: false }),
+      stop: (e) => e.stopPropagation()
+    };
+  }
+}
+</script>
+</body>
+</html>

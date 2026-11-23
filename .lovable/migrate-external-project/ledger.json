@@ -1,0 +1,6 @@
+[
+ {"capability":"code: 11 prototype pages","source":"*.dc.html","outcome":"migrate","status":"in_progress","next_action":"convert to TanStack routes"},
+ {"capability":"schema/records","source":"none","outcome":"absent","status":"verified","next_action":"none - static prototype with sample data"},
+ {"capability":"auth","source":"SignIn/SignUp simulated client-side","outcome":"migrate as prototype","status":"in_progress","next_action":"keep simulated forms; real accounts optional later"},
+ {"capability":"external providers/secrets/webhooks","source":"none","outcome":"absent","status":"verified","next_action":"none"}
+]

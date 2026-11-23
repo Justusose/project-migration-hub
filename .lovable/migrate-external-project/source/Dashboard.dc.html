@@ -1,0 +1,454 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Oja dashboard</title>
+<script src="./_runtime/react.js"></script>
+<script src="./_runtime/react-dom.js"></script>
+<script src="./_runtime/support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=Space+Grotesk:wght@500;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;font-family:'Inter',system-ui,sans-serif;color:#0E1B16;background:#F4F7F5}
+h1,h2,h3{font-family:'Space Grotesk','Inter',system-ui,sans-serif;margin:0;letter-spacing:-0.01em}
+p{margin:0}
+a{color:#0B7A5A;text-decoration:none}
+a:hover{color:#08392C}
+button,input,select,textarea{font-family:inherit}
+.side{flex:0 0 248px;box-sizing:border-box;background:#08392C;padding:22px 16px;display:flex;flex-direction:column;gap:6px}
+@media (max-width:860px){.side{flex:1 1 100%}}
+.nav{display:flex;align-items:center;gap:12px;padding:0 14px;min-height:44px;border-radius:10px;color:#D3E4DC;font-weight:500;font-size:15px}
+.nav:hover{background:rgba(255,255,255,0.09);color:#fff}
+.nav-on{background:rgba(255,255,255,0.16);color:#fff}
+.btn{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:48px;padding:0 22px;border-radius:10px;font-weight:600;font-size:15px;cursor:pointer;border:0;text-decoration:none}
+.btn-primary{background:#0B7A5A;color:#fff}
+.btn-primary:hover{background:#08614A;color:#fff}
+.btn-ghost{background:#fff;color:#0E1B16;border:1.5px solid #B7C6BE}
+.btn-ghost:hover{background:#EEF5F1;color:#0E1B16}
+.btn-sm{min-height:40px;padding:0 16px;font-size:14px;border-radius:9px}
+.card{background:#fff;border:1px solid #DCE6E0;border-radius:14px}
+.field{width:100%;box-sizing:border-box;min-height:46px;border:1.5px solid #7C8F86;border-radius:10px;padding:0 14px;font-size:16px;color:#0E1B16;background:#fff}
+textarea.field{padding:12px 14px;min-height:110px;line-height:1.5;resize:vertical}
+.field:focus{border-color:#0B7A5A;outline:3px solid rgba(11,122,90,0.28);outline-offset:0}
+.field-bad{border-color:#B42318}
+.iconbtn{width:44px;height:44px;border-radius:10px;border:1.5px solid #B7C6BE;background:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer;position:relative}
+.iconbtn:hover{background:#EEF5F1}
+.pop{position:relative}
+.popmenu{position:absolute;right:0;top:52px;z-index:40;width:300px;box-sizing:border-box;background:#fff;border:1px solid #DCE6E0;border-radius:14px;padding:8px;box-shadow:0 8px 24px rgba(14,27,22,0.14)}
+.rowlink{display:block;padding:12px;border-radius:10px;color:#0E1B16;font-size:15px;line-height:1.4}
+.rowlink:hover{background:#F1F7F4;color:#0E1B16}
+.tag{display:inline-block;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;background:#E5F2EC;color:#0B6048}
+:focus-visible{outline:3px solid #0B7A5A;outline-offset:3px}
+.dark :focus-visible{outline-color:#F4B63F}
+</style>
+</helmet>
+<div style="position:relative;display:flex;flex-wrap:wrap;min-height:1000px;background:#F4F7F5">
+
+<aside class="side dark">
+<a href="Main.dc.html" aria-label="Oja home" style="display:flex;align-items:center;gap:10px;color:#fff;padding:4px 14px 18px">
+<svg width="32" height="32" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="9" fill="#0B7A5A"></rect><circle cx="17" cy="17" r="7" fill="none" stroke="#fff" stroke-width="3"></circle><circle cx="25" cy="9" r="3" fill="#F4B63F"></circle></svg>
+<span style="font-family:'Space Grotesk',system-ui,sans-serif;font-weight:700;font-size:22px">Oja</span>
+</a>
+<nav aria-label="App" style="display:flex;flex-direction:column;gap:4px">
+<a class="nav nav-on" aria-current="page" href="Dashboard.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="8" rx="1.5"></rect><rect x="13.5" y="3.5" width="7" height="5" rx="1.5"></rect><rect x="13.5" y="11.5" width="7" height="9" rx="1.5"></rect><rect x="3.5" y="14.5" width="7" height="6" rx="1.5"></rect></svg><span>Dashboard</span></a>
+<a class="nav" href="Inbox.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"></path></svg><span style="flex:1">Inbox</span><span style="background:#F4B63F;color:#412402;border-radius:999px;font-size:12px;font-weight:700;padding:2px 8px">3</span></a>
+<a class="nav" href="Orders.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8l8-4 8 4v8l-8 4-8-4z"></path><path d="M4 8l8 4 8-4M12 12v8"></path></svg><span>Orders</span></a>
+<a class="nav" href="Customers.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8.5" r="3.2"></circle><path d="M3.5 19c.5-3.2 2.7-5 5.5-5s5 1.8 5.5 5"></path><circle cx="17" cy="9.5" r="2.5"></circle><path d="M16.5 14.2c2.4.1 3.8 1.6 4.3 4.3"></path></svg><span>Customers</span></a>
+<a class="nav" href="Website.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"></path></svg><span>Website</span></a>
+<a class="nav" href="FollowUps.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 3L10 14"></path><path d="M21 3l-7 18-4-7-7-4z"></path></svg><span>Follow-ups</span></a>
+<a class="nav" href="Insights.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 20V11M12 20V5M19 20v-7"></path></svg><span>Insights</span></a>
+<a class="nav" href="Settings.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"></path></svg><span>Settings</span></a>
+</nav>
+<div style="margin-top:28px;border-top:1px solid rgba(255,255,255,0.16);padding:18px 14px 0">
+<p style="color:#fff;font-weight:600;font-size:15px">Ngozi Bags</p>
+<p style="margin-top:2px;color:#B4C8BF;font-size:13px">Early access · sample data</p>
+<a href="SignIn.dc.html" style="display:inline-block;margin-top:14px;color:#F4B63F;font-weight:600;font-size:14px;text-decoration:underline">Sign out</a>
+</div>
+</aside>
+
+<main style="flex:999 1 560px;min-width:0;box-sizing:border-box;padding:32px 36px 64px">
+
+<header style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px;margin-bottom:28px">
+<div>
+<h1 style="font-size:32px;line-height:1.15;font-weight:700">Dashboard</h1>
+<p style="margin-top:6px;font-size:16px;color:#4B5B54">Welcome back, Ngozi. Here is how Ngozi Bags is doing.</p>
+</div>
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px">
+<button type="button" class="btn btn-ghost btn-sm" onClick="{{ openAsk }}">Ask Oja</button>
+<div class="pop">
+<button type="button" class="iconbtn" aria-label="Notifications" onClick="{{ openNotif }}">
+<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0E1B16" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15z"></path><path d="M10 21h4"></path></svg>
+<span style="position:absolute;top:9px;right:10px;width:9px;height:9px;border-radius:50%;background:#D92D20"></span>
+</button>
+<sc-if value="{{ showNotif }}" hint-placeholder-val="{{ false }}">
+<div class="popmenu">
+<a class="rowlink" href="Orders.dc.html">Payment received from Tolu Adeyemi</a>
+<a class="rowlink" href="Inbox.dc.html">Chidi Eze replied on WhatsApp</a>
+<a class="rowlink" href="FollowUps.dc.html">3 follow-ups are ready to review</a>
+</div>
+</sc-if>
+</div>
+<div class="pop">
+<button type="button" class="btn btn-primary btn-sm" onClick="{{ openNew }}">+ New</button>
+<sc-if value="{{ showNew }}" hint-placeholder-val="{{ false }}">
+<div class="popmenu" style="width:220px">
+<a class="rowlink" href="Orders.dc.html">New order</a>
+<a class="rowlink" href="Customers.dc.html">Add customer</a>
+<a class="rowlink" href="Website.dc.html">Add product</a>
+<a class="rowlink" href="FollowUps.dc.html">Write a message</a>
+</div>
+</sc-if>
+</div>
+<div aria-hidden="true" style="width:44px;height:44px;border-radius:50%;background:#0B7A5A;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:15px">NO</div>
+</div>
+</header>
+
+<sc-if value="{{ toast }}" hint-placeholder-val="{{ false }}">
+<p role="status" style="margin-bottom:20px;background:#0E1B16;color:#fff;border-radius:10px;padding:12px 16px;font-size:15px">{{ toast }}</p>
+</sc-if>
+
+<section aria-label="Key numbers" style="display:flex;flex-wrap:wrap;gap:20px">
+<div class="card" style="flex:1 1 240px;min-width:0;padding:22px;display:flex;flex-direction:column;gap:6px">
+<p style="font-size:14px;font-weight:600;color:#4B5B54">Sales this week</p>
+<p style="font-family:'Space Grotesk',system-ui,sans-serif;font-size:34px;font-weight:700;letter-spacing:-0.02em">₦212,000</p>
+<p style="font-size:14px;font-weight:600;color:#0B6048">Up 24% from last week</p>
+<p style="margin-top:6px;font-size:14px;line-height:1.5;color:#4B5B54">What it is for: see what you have earned from paid orders.</p>
+<a class="btn btn-ghost btn-sm" href="Insights.dc.html" style="margin-top:10px;align-self:flex-start">Open insights</a>
+</div>
+<div class="card" style="flex:1 1 240px;min-width:0;padding:22px;display:flex;flex-direction:column;gap:6px">
+<p style="font-size:14px;font-weight:600;color:#4B5B54">Awaiting payment</p>
+<p style="font-family:'Space Grotesk',system-ui,sans-serif;font-size:34px;font-weight:700;letter-spacing:-0.02em">₦96,500</p>
+<p style="font-size:14px;font-weight:600;color:#9A5B00">4 orders still unpaid</p>
+<p style="margin-top:6px;font-size:14px;line-height:1.5;color:#4B5B54">What it is for: find who still owes you, then send a reminder.</p>
+<a class="btn btn-ghost btn-sm" href="Orders.dc.html" style="margin-top:10px;align-self:flex-start">Review orders</a>
+</div>
+<div class="card" style="flex:1 1 240px;min-width:0;padding:22px;display:flex;flex-direction:column;gap:6px">
+<p style="font-size:14px;font-weight:600;color:#4B5B54">New customers</p>
+<p style="font-family:'Space Grotesk',system-ui,sans-serif;font-size:34px;font-weight:700;letter-spacing:-0.02em">6</p>
+<p style="font-size:14px;font-weight:600;color:#0B6048">2 more than last week</p>
+<p style="margin-top:6px;font-size:14px;line-height:1.5;color:#4B5B54">What it is for: see who is buying from you for the first time.</p>
+<a class="btn btn-ghost btn-sm" href="Customers.dc.html" style="margin-top:10px;align-self:flex-start">Open customers</a>
+</div>
+<div class="card" style="flex:1 1 240px;min-width:0;padding:22px;display:flex;flex-direction:column;gap:6px">
+<p style="font-size:14px;font-weight:600;color:#4B5B54">Messages waiting</p>
+<p style="font-family:'Space Grotesk',system-ui,sans-serif;font-size:34px;font-weight:700;letter-spacing:-0.02em">3</p>
+<p style="font-size:14px;font-weight:600;color:#0B6048">Oja replied to 11 others</p>
+<p style="margin-top:6px;font-size:14px;line-height:1.5;color:#4B5B54">What it is for: catch customers who need a reply from you.</p>
+<a class="btn btn-ghost btn-sm" href="Inbox.dc.html" style="margin-top:10px;align-self:flex-start">Open inbox</a>
+</div>
+</section>
+
+<section style="margin-top:24px;display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start">
+
+<div class="card" style="flex:2 1 520px;min-width:0;padding:26px">
+<div style="display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:12px">
+<div>
+<h2 style="font-size:21px;font-weight:700">Needs your approval</h2>
+<p style="margin-top:4px;font-size:14px;line-height:1.5;color:#4B5B54">What it is for: Oja prepared these. Approve each with one tap.</p>
+</div>
+<button type="button" class="btn btn-ghost btn-sm" onClick="{{ approveAll }}">Approve all</button>
+</div>
+<div style="margin-top:18px;display:flex;flex-direction:column">
+<sc-for list="{{ approvals }}" as="a" hint-placeholder-count="4">
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px 16px;padding:16px 0;border-top:1px solid #E5ECE8">
+<span class="tag">{{ a.tag }}</span>
+<p style="flex:1 1 260px;min-width:0;font-size:15px;line-height:1.45">{{ a.title }}</p>
+<button type="button" class="btn btn-ghost btn-sm" onClick="{{ a.review }}">Review</button>
+</div>
+</sc-for>
+<sc-if value="{{ noApprovals }}" hint-placeholder-val="{{ false }}">
+<p style="padding:24px 0 8px;border-top:1px solid #E5ECE8;font-size:15px;color:#4B5B54">You are all caught up. Nothing needs approval right now.</p>
+</sc-if>
+</div>
+</div>
+
+<div class="card" style="flex:1 1 320px;min-width:0;padding:26px">
+<h2 style="font-size:21px;font-weight:700">Get set up</h2>
+<p style="margin-top:4px;font-size:14px;line-height:1.5;color:#4B5B54">What it is for: finish these steps so Oja can run more for you.</p>
+<p style="margin-top:16px;font-size:14px;font-weight:600;color:#0B6048">{{ doneCount }} of 6 done</p>
+<svg width="100%" height="10" aria-hidden="true" style="margin-top:8px"><rect width="100%" height="10" rx="5" fill="#E5F2EC"></rect><rect width="{{ pct }}%" height="10" rx="5" fill="#0B7A5A"></rect></svg>
+<div style="margin-top:14px;display:flex;flex-direction:column">
+<sc-for list="{{ steps }}" as="c" hint-placeholder-count="6">
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:12px 0;border-top:1px solid #E5ECE8">
+<sc-if value="{{ c.done }}" hint-placeholder-val="{{ false }}"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#0B7A5A" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-label="Done" role="img"><circle cx="12" cy="12" r="9"></circle><path d="M8 12.5l2.7 2.7L16 9.5"></path></svg></sc-if>
+<sc-if value="{{ c.todo }}" hint-placeholder-val="{{ false }}"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#7C8F86" stroke-width="2" aria-label="Not done" role="img"><circle cx="12" cy="12" r="9"></circle></svg></sc-if>
+<p style="flex:1 1 120px;min-width:0;font-size:15px;line-height:1.4">{{ c.label }}</p>
+<sc-if value="{{ c.hasLink }}" hint-placeholder-val="{{ false }}"><a class="btn btn-ghost btn-sm" href="{{ c.href }}">{{ c.btn }}</a></sc-if>
+<sc-if value="{{ c.hasModal }}" hint-placeholder-val="{{ false }}"><button type="button" class="btn btn-ghost btn-sm" onClick="{{ c.open }}">{{ c.btn }}</button></sc-if>
+</div>
+</sc-for>
+</div>
+</div>
+</section>
+
+<section style="margin-top:24px;display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start">
+
+<div class="card" style="flex:2 1 520px;min-width:0;padding:26px">
+<div style="display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:12px">
+<div>
+<h2 style="font-size:21px;font-weight:700">Sales, last 7 days</h2>
+<p style="margin-top:4px;font-size:14px;line-height:1.5;color:#4B5B54">What it is for: spot your best days at a glance.</p>
+</div>
+<a class="btn btn-ghost btn-sm" href="Insights.dc.html">Open insights</a>
+</div>
+<svg width="100%" viewBox="0 0 560 230" role="img" aria-label="Bar chart of sales by day. Saturday was highest at 52,500 naira." style="margin-top:18px">
+<sc-for list="{{ bars }}" as="b" hint-placeholder-count="7">
+<g>
+<rect x="{{ b.x }}" y="{{ b.y }}" width="44" height="{{ b.h }}" rx="6" fill="{{ b.fill }}"></rect>
+<text x="{{ b.tx }}" y="{{ b.vy }}" text-anchor="middle" font-size="12" fill="#33423B" font-family="Inter, system-ui, sans-serif">{{ b.val }}</text>
+<text x="{{ b.tx }}" y="222" text-anchor="middle" font-size="13" fill="#4B5B54" font-family="Inter, system-ui, sans-serif">{{ b.day }}</text>
+</g>
+</sc-for>
+</svg>
+</div>
+
+<div class="card" style="flex:1 1 320px;min-width:0;padding:26px">
+<h2 style="font-size:21px;font-weight:700">Quick actions</h2>
+<p style="margin-top:4px;font-size:14px;line-height:1.5;color:#4B5B54">What it is for: jump straight to the jobs you do most.</p>
+<div style="margin-top:18px;display:flex;flex-direction:column;gap:10px">
+<button type="button" class="btn btn-primary" onClick="{{ openProduct }}">Add a product</button>
+<a class="btn btn-ghost" href="Orders.dc.html">Create an order</a>
+<a class="btn btn-ghost" href="FollowUps.dc.html">Write a follow-up</a>
+<a class="btn btn-ghost" href="Website.dc.html">Edit website with Oja</a>
+</div>
+</div>
+</section>
+
+<section style="margin-top:24px;display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start">
+
+<div class="card" style="flex:1 1 360px;min-width:0;padding:26px">
+<h2 style="font-size:21px;font-weight:700">Top products this month</h2>
+<p style="margin-top:4px;font-size:14px;line-height:1.5;color:#4B5B54">What it is for: know what to restock and promote.</p>
+<div style="margin-top:18px;display:flex;flex-direction:column;gap:18px">
+<sc-for list="{{ products }}" as="p" hint-placeholder-count="3">
+<div>
+<div style="display:flex;justify-content:space-between;gap:12px;font-size:15px"><span style="font-weight:600">{{ p.name }}</span><span style="color:#4B5B54">{{ p.sold }} sold</span></div>
+<svg width="100%" height="10" aria-hidden="true" style="margin-top:8px"><rect width="100%" height="10" rx="5" fill="#E5F2EC"></rect><rect width="{{ p.pct }}%" height="10" rx="5" fill="#0B7A5A"></rect></svg>
+</div>
+</sc-for>
+</div>
+</div>
+
+<div class="card" style="flex:1 1 360px;min-width:0;padding:26px">
+<h2 style="font-size:21px;font-weight:700">Recent activity</h2>
+<p style="margin-top:4px;font-size:14px;line-height:1.5;color:#4B5B54">What it is for: see what Oja and your customers did today.</p>
+<div style="margin-top:14px;display:flex;flex-direction:column">
+<sc-for list="{{ activity }}" as="x" hint-placeholder-count="5">
+<div style="display:flex;justify-content:space-between;gap:16px;padding:12px 0;border-top:1px solid #E5ECE8;font-size:15px;line-height:1.4"><span>{{ x.text }}</span><span style="flex:0 0 auto;color:#4B5B54;font-size:13px">{{ x.when }}</span></div>
+</sc-for>
+</div>
+</div>
+</section>
+
+</main>
+
+<sc-if value="{{ showAsk }}" hint-placeholder-val="{{ false }}">
+<div style="position:absolute;left:0;top:0;right:0;bottom:0;z-index:50;background:rgba(14,27,22,0.45);display:flex;justify-content:flex-end" onClick="{{ closePanel }}">
+<div role="dialog" aria-modal="true" aria-label="Ask Oja" onClick="{{ stop }}" style="position:sticky;top:0;align-self:flex-start;width:460px;max-width:100%;min-height:760px;box-sizing:border-box;background:#fff;padding:26px;display:flex;flex-direction:column;gap:16px">
+<div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+<h2 style="font-size:22px;font-weight:700">Ask Oja</h2>
+<button type="button" class="btn btn-ghost btn-sm" onClick="{{ closePanel }}">Close</button>
+</div>
+<div style="display:flex;flex-direction:column;gap:10px;min-height:300px">
+<sc-for list="{{ askMsgs }}" as="m" hint-placeholder-count="2">
+<div style="max-width:88%;border-radius:14px;padding:10px 14px;font-size:15px;line-height:1.5;background:{{ m.bg }};color:{{ m.fg }};align-self:{{ m.align }}">{{ m.text }}</div>
+</sc-for>
+</div>
+<div style="display:flex;flex-wrap:wrap;gap:8px">
+<button type="button" class="btn btn-ghost btn-sm" onClick="{{ chipPaid }}">Who hasn't paid?</button>
+<button type="button" class="btn btn-ghost btn-sm" onClick="{{ chipSales }}">This week's sales</button>
+<button type="button" class="btn btn-ghost btn-sm" onClick="{{ chipDraft }}">Draft a sale message</button>
+</div>
+<form onSubmit="{{ sendAsk }}" style="display:flex;gap:10px">
+<label for="ask-in" style="position:absolute;left:-9999px">Message to Oja</label>
+<input id="ask-in" class="field" type="text" placeholder="Ask or tell Oja what to do" value="{{ askDraft }}" onChange="{{ onAskDraft }}">
+<button type="submit" class="btn btn-primary btn-sm" style="min-height:46px">Send</button>
+</form>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{ drawerOpen }}" hint-placeholder-val="{{ false }}">
+<div style="position:absolute;left:0;top:0;right:0;bottom:0;z-index:50;background:rgba(14,27,22,0.45);display:flex;justify-content:flex-end" onClick="{{ closeDrawer }}">
+<div role="dialog" aria-modal="true" aria-label="Review approval" onClick="{{ stop }}" style="position:sticky;top:0;align-self:flex-start;width:480px;max-width:100%;min-height:760px;box-sizing:border-box;background:#fff;padding:28px;display:flex;flex-direction:column;gap:18px">
+<div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+<span class="tag">{{ selTag }}</span>
+<button type="button" class="btn btn-ghost btn-sm" onClick="{{ closeDrawer }}">Close</button>
+</div>
+<h2 style="font-size:24px;line-height:1.25;font-weight:700">{{ selTitle }}</h2>
+<p style="font-size:16px;line-height:1.6;color:#33423B">{{ selDetail }}</p>
+<sc-if value="{{ hasMsg }}" hint-placeholder-val="{{ false }}">
+<div style="display:flex;flex-direction:column;gap:8px">
+<label for="ap-msg" style="font-weight:600;font-size:15px">Message Oja will send (you can edit it)</label>
+<textarea id="ap-msg" class="field" value="{{ draft }}" onChange="{{ onDraft }}"></textarea>
+</div>
+</sc-if>
+<div style="display:flex;flex-wrap:wrap;gap:12px;margin-top:8px">
+<button type="button" class="btn btn-primary" onClick="{{ approve }}">{{ selAction }}</button>
+<button type="button" class="btn btn-ghost" onClick="{{ skip }}">Skip</button>
+</div>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{ productOpen }}" hint-placeholder-val="{{ false }}">
+<div style="position:absolute;left:0;top:0;right:0;bottom:0;z-index:50;background:rgba(14,27,22,0.45);display:flex;justify-content:center;align-items:flex-start;padding:0 16px;box-sizing:border-box" onClick="{{ closeProduct }}">
+<div role="dialog" aria-modal="true" aria-label="Add a product" onClick="{{ stop }}" style="position:sticky;top:60px;margin-top:60px;width:520px;max-width:100%;box-sizing:border-box;background:#fff;border-radius:16px;padding:28px;display:flex;flex-direction:column;gap:18px">
+<div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+<h2 style="font-size:24px;font-weight:700">Add a product</h2>
+<button type="button" class="btn btn-ghost btn-sm" onClick="{{ closeProduct }}">Close</button>
+</div>
+<div style="display:flex;flex-direction:column;gap:8px">
+<label for="pr-name" style="font-weight:600;font-size:15px">Product name</label>
+<input id="pr-name" class="{{ pNameCls }}" type="text" placeholder="e.g. Ankara weekender bag" value="{{ pName }}" onChange="{{ onPName }}">
+<sc-if value="{{ pNameErr }}" hint-placeholder-val="{{ false }}"><p role="alert" style="font-size:14px;color:#B42318">Enter a product name.</p></sc-if>
+</div>
+<div style="display:flex;flex-direction:column;gap:8px">
+<label for="pr-price" style="font-weight:600;font-size:15px">Price (₦)</label>
+<input id="pr-price" class="field" type="text" inputmode="numeric" placeholder="18500" value="{{ pPrice }}" onChange="{{ onPPrice }}">
+</div>
+<div style="display:flex;flex-direction:column;gap:8px">
+<label for="pr-desc" style="font-weight:600;font-size:15px">Describe it and Oja writes the listing</label>
+<textarea id="pr-desc" class="field" placeholder="Handmade ankara tote, fits a laptop, comes in green and blue" value="{{ pDesc }}" onChange="{{ onPDesc }}"></textarea>
+</div>
+<button type="button" class="btn btn-primary" onClick="{{ saveProduct }}">Add product</button>
+</div>
+</div>
+</sc-if>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1700}}'>
+class Component extends DCLogic {
+  top() { try { window.scrollTo(0, 0); } catch (e) {} }
+  say(msg) {
+    this.setState({ toast: msg });
+    setTimeout(() => this.setState({ toast: '' }), 2600);
+  }
+  shell(s) {
+    const panel = s.panel || '';
+    const msgs = s.askMsgs || [{ who: 'oja', text: 'Hi Ngozi! Ask me anything, or tell me what to do.' }];
+    const send = (text) => {
+      const t = (text || '').trim();
+      if (!t) return;
+      const l = t.toLowerCase();
+      let r = 'I can do that. In the live product, I would prepare it and ask you to approve.';
+      if (l.indexOf('paid') > -1) r = '4 orders are waiting for payment, ₦96,500 in total. Want me to send reminders?';
+      else if (l.indexOf('sales') > -1) r = 'You made ₦212,000 this week, up from ₦171,000 last week. The green tote sold most.';
+      else if (l.indexOf('sale') > -1 || l.indexOf('december') > -1) r = 'Draft: "Our December sale is on! 15% off all bags until 31 Dec." Want me to send it to repeat customers?';
+      this.setState({ askMsgs: msgs.concat([{ who: 'you', text: t }, { who: 'oja', text: r }]), askDraft: '' });
+    };
+    return {
+      showAsk: panel === 'ask',
+      showNotif: panel === 'notif',
+      showNew: panel === 'new',
+      openAsk: () => { this.top(); this.setState({ panel: 'ask' }); },
+      openNotif: () => this.setState({ panel: panel === 'notif' ? '' : 'notif' }),
+      openNew: () => this.setState({ panel: panel === 'new' ? '' : 'new' }),
+      closePanel: () => this.setState({ panel: '' }),
+      askMsgs: msgs.map((m) => ({ text: m.text, bg: m.who === 'you' ? '#0B7A5A' : '#EEF2F0', fg: m.who === 'you' ? '#fff' : '#0E1B16', align: m.who === 'you' ? 'flex-end' : 'flex-start' })),
+      askDraft: s.askDraft || '',
+      onAskDraft: (e) => this.setState({ askDraft: e.target.value }),
+      sendAsk: (e) => { e.preventDefault(); send(s.askDraft); },
+      chipPaid: () => send('Who hasn’t paid?'),
+      chipSales: () => send('Show this week’s sales'),
+      chipDraft: () => send('Draft a December sale message'),
+      stop: (e) => e.stopPropagation()
+    };
+  }
+  renderVals() {
+    const s = this.state || {};
+    const all = [
+      { id: 'a1', tag: 'Payment', title: 'Tolu Adeyemi paid ₦18,500 for order #1042', detail: 'Oja matched this transfer to order #1042 (Green tote). Approving sends Tolu a receipt on Instagram.', action: 'Approve and send receipt', msg: '' },
+      { id: 'a2', tag: 'Delivery', title: 'Book delivery for order #1042 to Ibadan', detail: 'Oja chose the delivery option you used last time for Ibadan. Approving books the pickup for tomorrow morning.', action: 'Approve booking', msg: '' },
+      { id: 'a3', tag: 'Follow-up', title: 'Remind Chidi Eze about unpaid order #1041', detail: 'Order #1041 (Ankara clutch x2, ₦24,000) has been unpaid for 2 days.', action: 'Approve and send', msg: 'Hi Chidi, a quick reminder that your order #1041 is waiting for you. Here is the payment link whenever you are ready. Thank you!' },
+      { id: 'a4', tag: 'Follow-up', title: 'Message Sade Johnson about a reorder', detail: 'Sade last ordered 74 days ago and liked the green tote. The new green clutch just arrived.', action: 'Approve and send', msg: 'Hi Sade, our new green clutch just arrived and I thought of you. Want me to send photos?' }
+    ];
+    const gone = s.gone || [];
+    const left = all.filter((a) => gone.indexOf(a.id) < 0);
+    const sel = all.filter((a) => a.id === s.sel)[0];
+    const approvals = left.map((a) => ({ tag: a.tag, title: a.title, review: () => { this.top(); this.setState({ sel: a.id, draft: a.msg }); } }));
+    const added = !!s.productAdded;
+    const steps = [
+      { label: 'Create your account', done: true },
+      { label: 'Describe your business', done: true },
+      { label: 'Connect WhatsApp', done: false, href: 'Settings.dc.html', btn: 'Connect' },
+      { label: 'Connect Instagram', done: false, href: 'Settings.dc.html', btn: 'Connect' },
+      { label: 'Add your first products', done: added, modal: true, btn: 'Add' },
+      { label: 'Review and publish your site', done: false, href: 'Website.dc.html', btn: 'Review' }
+    ];
+    const doneCount = steps.filter((c) => c.done).length;
+    const stepRows = steps.map((c) => ({
+      label: c.label, done: c.done, todo: !c.done,
+      hasLink: !c.done && !!c.href, hasModal: !c.done && !!c.modal,
+      href: c.href || '', btn: c.btn || '',
+      open: () => { this.top(); this.setState({ modal: 'product' }); }
+    }));
+    const vals = [24000, 31000, 18500, 42000, 29000, 52500, 15000];
+    const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const max = 52500;
+    const bars = vals.map((v, i) => {
+      const h = Math.round((v / max) * 150);
+      return { x: 24 + i * 76, tx: 46 + i * 76, y: 190 - h, h, vy: 184 - h, val: '₦' + Math.round(v / 1000) + 'k', day: days[i], fill: v === max ? '#0B7A5A' : '#9FD0BD' };
+    });
+    const products = [
+      { name: 'Green tote', sold: 18, pct: 100 },
+      { name: 'Ankara clutch', sold: 11, pct: 61 },
+      { name: 'Mini tote', sold: 9, pct: 50 }
+    ];
+    const activity = [
+      { text: 'Tolu Adeyemi paid ₦18,500', when: '12 min ago' },
+      { text: 'New order #1043 from Halima Sani', when: '40 min ago' },
+      { text: 'Chidi Eze replied on WhatsApp', when: '1 hr ago' },
+      { text: 'Receipt sent to Funke Bello', when: '3 hrs ago' },
+      { text: 'Website updated: December banner', when: 'Yesterday' }
+    ];
+    const pName = s.pName || '';
+    return {
+      ...this.shell(s),
+      toast: s.toast || '',
+      approvals,
+      noApprovals: left.length === 0,
+      approveAll: () => { this.setState({ gone: all.map((a) => a.id) }); this.say('All approvals sent'); },
+      drawerOpen: !!sel,
+      selTag: sel ? sel.tag : '',
+      selTitle: sel ? sel.title : '',
+      selDetail: sel ? sel.detail : '',
+      selAction: sel ? sel.action : '',
+      hasMsg: !!(sel && sel.msg),
+      draft: s.draft || '',
+      onDraft: (e) => this.setState({ draft: e.target.value }),
+      closeDrawer: () => this.setState({ sel: '' }),
+      approve: () => { this.setState({ gone: gone.concat([s.sel]), sel: '' }); this.say('Approved. Oja is on it.'); },
+      skip: () => { this.setState({ gone: gone.concat([s.sel]), sel: '' }); this.say('Skipped'); },
+      steps: stepRows,
+      doneCount,
+      pct: Math.round((doneCount / 6) * 100),
+      bars,
+      products,
+      activity,
+      productOpen: s.modal === 'product',
+      openProduct: () => { this.top(); this.setState({ modal: 'product' }); },
+      closeProduct: () => this.setState({ modal: '' }),
+      pName,
+      pPrice: s.pPrice || '',
+      pDesc: s.pDesc || '',
+      pNameErr: !!s.pTried && !pName.trim(),
+      pNameCls: (!!s.pTried && !pName.trim()) ? 'field field-bad' : 'field',
+      onPName: (e) => this.setState({ pName: e.target.value }),
+      onPPrice: (e) => this.setState({ pPrice: e.target.value }),
+      onPDesc: (e) => this.setState({ pDesc: e.target.value }),
+      saveProduct: () => {
+        if (!pName.trim()) { this.setState({ pTried: true }); return; }
+        this.setState({ modal: '', productAdded: true, pName: '', pPrice: '', pDesc: '', pTried: false });
+        this.say('Product added. Oja is writing the listing.');
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

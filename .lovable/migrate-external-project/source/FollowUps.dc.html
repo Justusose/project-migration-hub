@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Oja follow-ups</title>
+<script src="./_runtime/react.js"></script>
+<script src="./_runtime/react-dom.js"></script>
+<script src="./_runtime/support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=Space+Grotesk:wght@500;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;font-family:'Inter',system-ui,sans-serif;color:#0E1B16;background:#F4F7F5}
+h1,h2,h3{font-family:'Space Grotesk','Inter',system-ui,sans-serif;margin:0;letter-spacing:-0.01em}
+p{margin:0}
+a{color:#0B7A5A;text-decoration:none}
+a:hover{color:#08392C}
+button,input,select,textarea{font-family:inherit}
+.side{flex:0 0 248px;box-sizing:border-box;background:#08392C;padding:22px 16px;display:flex;flex-direction:column;gap:6px}
+@media (max-width:860px){.side{flex:1 1 100%}}
+.nav{display:flex;align-items:center;gap:12px;padding:0 14px;min-height:44px;border-radius:10px;color:#D3E4DC;font-weight:500;font-size:15px}
+.nav:hover{background:rgba(255,255,255,0.09);color:#fff}
+.nav-on{background:rgba(255,255,255,0.16);color:#fff}
+.btn{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:48px;padding:0 22px;border-radius:10px;font-weight:600;font-size:15px;cursor:pointer;border:0;text-decoration:none}
+.btn-primary{background:#0B7A5A;color:#fff}
+.btn-primary:hover{background:#08614A;color:#fff}
+.btn-ghost{background:#fff;color:#0E1B16;border:1.5px solid #B7C6BE}
+.btn-ghost:hover{background:#EEF5F1;color:#0E1B16}
+.btn-sm{min-height:40px;padding:0 16px;font-size:14px;border-radius:9px}
+.card{background:#fff;border:1px solid #DCE6E0;border-radius:14px}
+.field{width:100%;box-sizing:border-box;min-height:46px;border:1.5px solid #7C8F86;border-radius:10px;padding:0 14px;font-size:16px;color:#0E1B16;background:#fff}
+textarea.field{padding:12px 14px;min-height:120px;line-height:1.5;resize:vertical}
+.field:focus{border-color:#0B7A5A;outline:3px solid rgba(11,122,90,0.28);outline-offset:0}
+.field-bad{border-color:#B42318}
+.tag{display:inline-block;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;white-space:nowrap}
+.tabbtn{min-height:44px;padding:0 16px;border:1.5px solid #B7C6BE;background:#fff;border-radius:10px;font-weight:600;font-size:14px;cursor:pointer;color:#0E1B16}
+:focus-visible{outline:3px solid #0B7A5A;outline-offset:3px}
+.dark :focus-visible{outline-color:#F4B63F}
+</style>
+</helmet>
+<div style="position:relative;display:flex;flex-wrap:wrap;min-height:1200px;background:#F4F7F5">
+
+<aside class="side dark">
+<a href="Main.dc.html" aria-label="Oja home" style="display:flex;align-items:center;gap:10px;color:#fff;padding:4px 14px 18px">
+<svg width="32" height="32" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="9" fill="#0B7A5A"></rect><circle cx="17" cy="17" r="7" fill="none" stroke="#fff" stroke-width="3"></circle><circle cx="25" cy="9" r="3" fill="#F4B63F"></circle></svg>
+<span style="font-family:'Space Grotesk',system-ui,sans-serif;font-weight:700;font-size:22px">Oja</span>
+</a>
+<nav aria-label="App" style="display:flex;flex-direction:column;gap:4px">
+<a class="nav" href="Dashboard.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="8" rx="1.5"></rect><rect x="13.5" y="3.5" width="7" height="5" rx="1.5"></rect><rect x="13.5" y="11.5" width="7" height="9" rx="1.5"></rect><rect x="3.5" y="14.5" width="7" height="6" rx="1.5"></rect></svg><span>Dashboard</span></a>
+<a class="nav" href="Inbox.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"></path></svg><span style="flex:1">Inbox</span><span style="background:#F4B63F;color:#412402;border-radius:999px;font-size:12px;font-weight:700;padding:2px 8px">3</span></a>
+<a class="nav" href="Orders.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8l8-4 8 4v8l-8 4-8-4z"></path><path d="M4 8l8 4 8-4M12 12v8"></path></svg><span>Orders</span></a>
+<a class="nav" href="Customers.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8.5" r="3.2"></circle><path d="M3.5 19c.5-3.2 2.7-5 5.5-5s5 1.8 5.5 5"></path><circle cx="17" cy="9.5" r="2.5"></circle><path d="M16.5 14.2c2.4.1 3.8 1.6 4.3 4.3"></path></svg><span>Customers</span></a>
+<a class="nav" href="Website.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"></path></svg><span>Website</span></a>
+<a class="nav nav-on" aria-current="page" href="FollowUps.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 3L10 14"></path><path d="M21 3l-7 18-4-7-7-4z"></path></svg><span>Follow-ups</span></a>
+<a class="nav" href="Insights.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 20V11M12 20V5M19 20v-7"></path></svg><span>Insights</span></a>
+<a class="nav" href="Settings.dc.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"></path></svg><span>Settings</span></a>
+</nav>
+<div style="margin-top:28px;border-top:1px solid rgba(255,255,255,0.16);padding:18px 14px 0">
+<p style="color:#fff;font-weight:600;font-size:15px">Ngozi Bags</p>
+<p style="margin-top:2px;color:#B4C8BF;font-size:13px">Early access · sample data</p>
+<a href="SignIn.dc.html" style="display:inline-block;margin-top:14px;color:#F4B63F;font-weight:600;font-size:14px;text-decoration:underline">Sign out</a>
+</div>
+</aside>
+
+<main style="flex:999 1 560px;min-width:0;box-sizing:border-box;padding:32px 36px 64px">
+<header style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px;margin-bottom:22px">
+<div>
+<h1 style="font-size:32px;line-height:1.15;font-weight:700">Follow-ups</h1>
+<p style="margin-top:6px;font-size:16px;color:#4B5B54">What it is for: bring customers back with messages Oja writes and you approve.</p>
+</div>
+<button type="button" class="btn btn-primary btn-sm" onClick="{{ openBroadcast }}">+ New broadcast</button>
+</header>
+
+<sc-if value="{{ toast }}" hint-placeholder-val="{{ false }}">
+<p role="status" style="margin-bottom:18px;background:#0E1B16;color:#fff;border-radius:10px;padding:12px 16px;font-size:15px">{{ toast }}</p>
+</sc-if>
+
+<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px">
+<sc-for list="{{ tabs }}" as="t" hint-placeholder-count="3">
+<button type="button" class="tabbtn" aria-pressed="{{ t.pressed }}" onClick="{{ t.pick }}" style="{{ t.style }}">{{ t.label }} ({{ t.count }})</button>
+</sc-for>
+</div>
+
+<div style="display:flex;flex-direction:column;gap:14px">
+<sc-for list="{{ rows }}" as="r" hint-placeholder-count="4">
+<div class="card" style="padding:20px 22px;display:flex;flex-wrap:wrap;align-items:center;gap:14px 20px">
+<div style="flex:1 1 360px;min-width:0">
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px"><p style="font-weight:700;font-size:16px">{{ r.to }}</p><span class="tag" style="background:{{ r.bg }};color:{{ r.fg }}">{{ r.label }}</span></div>
+<p style="margin-top:6px;font-size:15px;line-height:1.5;color:#33423B">{{ r.text }}</p>
+<p style="margin-top:6px;font-size:13px;color:#4B5B54">{{ r.when }}</p>
+</div>
+<sc-if value="{{ r.canEdit }}" hint-placeholder-val="{{ true }}">
+<div style="display:flex;flex-wrap:wrap;gap:10px"><button type="button" class="btn btn-ghost btn-sm" onClick="{{ r.edit }}">Edit</button><button type="button" class="btn btn-primary btn-sm" onClick="{{ r.send }}">{{ r.sendLabel }}</button></div>
+</sc-if>
+</div>
+</sc-for>
+<sc-if value="{{ empty }}" hint-placeholder-val="{{ false }}"><p class="card" style="padding:24px;font-size:15px;color:#4B5B54">Nothing here yet.</p></sc-if>
+</div>
+
+<sc-if value="{{ editOpen }}" hint-placeholder-val="{{ false }}">
+<div style="position:absolute;left:0;top:0;right:0;bottom:0;z-index:50;background:rgba(14,27,22,0.45);display:flex;justify-content:flex-end" onClick="{{ closeEdit }}">
+<div role="dialog" aria-modal="true" aria-label="Edit message" onClick="{{ stop }}" style="position:sticky;top:0;align-self:flex-start;width:480px;max-width:100%;min-height:800px;box-sizing:border-box;background:#fff;padding:28px;display:flex;flex-direction:column;gap:18px">
+<div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+<h2 style="font-size:24px;font-weight:700">Message to {{ selTo }}</h2>
+<button type="button" class="btn btn-ghost btn-sm" onClick="{{ closeEdit }}">Close</button>
+</div>
+<div style="display:flex;flex-direction:column;gap:8px">
+<label for="f-text" style="font-weight:600;font-size:15px">Message</label>
+<textarea id="f-text" class="field" value="{{ draft }}" onChange="{{ onDraft }}"></textarea>
+</div>
+<div style="display:flex;flex-direction:column;gap:8px">
+<label for="f-when" style="font-weight:600;font-size:15px">Send time</label>
+<select id="f-when" class="field" value="{{ when }}" onChange="{{ onWhen }}">
+<option value="now">Send now</option>
+<option value="Tomorrow, 9:00 am">Tomorrow, 9:00 am</option>
+<option value="Friday, 9:00 am">Friday, 9:00 am</option>
+<option value="Saturday, 10:00 am">Saturday, 10:00 am</option>
+</select>
+</div>
+<div style="display:flex;flex-wrap:wrap;gap:12px"><button type="button" class="btn btn-primary" onClick="{{ confirmEdit }}">{{ confirmLabel }}</button><button type="button" class="btn btn-ghost" onClick="{{ saveDraft }}">Save draft</button></div>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{ bOpen }}" hint-placeholder-val="{{ false }}">
+<div style="position:absolute;left:0;top:0;right:0;bottom:0;z-index:50;background:rgba(14,27,22,0.45);display:flex;justify-content:center;align-items:flex-start;padding:0 16px;box-sizing:border-box" onClick="{{ closeBroadcast }}">
+<div role="dialog" aria-modal="true" aria-label="New broadcast" onClick="{{ stop }}" style="position:sticky;top:60px;margin-top:60px;width:540px;max-width:100%;box-sizing:border-box;background:#fff;border-radius:16px;padding:28px;display:flex;flex-direction:column;gap:18px">
+<div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+<h2 style="font-size:24px;font-weight:700">New broadcast</h2>
+<button type="button" class="btn btn-ghost btn-sm" onClick="{{ closeBroadcast }}">Close</button>
+</div>
+<div style="display:flex;flex-direction:column;gap:8px">
+<label for="b-aud" style="font-weight:600;font-size:15px">Who should get it?</label>
+<select id="b-aud" class="field" value="{{ bAud }}" onChange="{{ onBAud }}">
+<option value="Repeat customers (5)">Repeat customers (5)</option>
+<option value="Lapsed 60+ days (1)">Lapsed 60+ days (1)</option>
+<option value="Unpaid orders (4)">Unpaid orders (4)</option>
+<option value="All customers (7)">All customers (7)</option>
+</select>
+</div>
+<div style="display:flex;flex-direction:column;gap:8px">
+<label for="b-tpl" style="font-weight:600;font-size:15px">Start from a template</label>
+<select id="b-tpl" class="field" value="{{ bTpl }}" onChange="{{ onBTpl }}">
+<option value="">Write my own</option>
+<option value="sale">December sale announcement</option>
+<option value="arrival">New arrival</option>
+<option value="thanks">Thank you</option>
+</select>
+</div>
+<div style="display:flex;flex-direction:column;gap:8px">
+<label for="b-text" style="font-weight:600;font-size:15px">Message</label>
+<textarea id="b-text" class="{{ bCls }}" value="{{ bText }}" onChange="{{ onBText }}"></textarea>
+<sc-if value="{{ bErr }}" hint-placeholder-val="{{ false }}"><p role="alert" style="font-size:14px;color:#B42318">Write a message or pick a template.</p></sc-if>
+</div>
+<button type="button" class="btn btn-primary" onClick="{{ saveBroadcast }}">Save as draft for approval</button>
+</div>
+</div>
+</sc-if>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1200}}'>
+class Component extends DCLogic {
+  say(msg) {
+    this.setState({ toast: msg });
+    setTimeout(() => this.setState({ toast: '' }), 2600);
+  }
+  renderVals() {
+    const s = this.state || {};
+    const base = [
+      { id: 'f1', to: 'Chidi Eze', text: 'Hi Chidi, a quick reminder that your order #1041 is waiting for you. Here is the payment link whenever you are ready. Thank you!', status: 'draft', when: 'Drafted by Oja this morning' },
+      { id: 'f2', to: 'Sade Johnson', text: 'Hi Sade, our new green clutch just arrived and I thought of you. Want me to send photos?', status: 'draft', when: 'Drafted by Oja this morning' },
+      { id: 'f3', to: 'Bola Adeyinka', text: 'Hi Bola, your order #1039 is still reserved. Here is the payment link whenever you are ready.', status: 'draft', when: 'Drafted by Oja yesterday' },
+      { id: 'f4', to: 'Repeat customers (5)', text: 'Our December sale is on! Enjoy 15% off all bags until 31 December.', status: 'scheduled', when: 'Friday, 9:00 am' },
+      { id: 'f5', to: 'Tolu Adeyemi', text: 'Payment received. Your receipt is on its way. Thank you, Tolu!', status: 'sent', when: 'Sent 12 minutes ago' },
+      { id: 'f6', to: 'Funke Bello', text: 'Thank you for your order, Funke! Tell me what you think of the clutch.', status: 'sent', when: 'Sent yesterday' }
+    ];
+    const added = s.added || [];
+    const over = s.over || {};
+    const all = added.concat(base).map((x) => ({ ...x, ...(over[x.id] || {}) }));
+    const tab = s.tab || 'draft';
+    const defs = [['draft', 'Drafted'], ['scheduled', 'Scheduled'], ['sent', 'Sent']];
+    const tabs = defs.map((d) => ({
+      label: d[1], count: all.filter((x) => x.status === d[0]).length,
+      pressed: tab === d[0] ? 'true' : 'false',
+      style: tab === d[0] ? 'background:#0B7A5A;color:#fff;border-color:#0B7A5A' : '',
+      pick: () => this.setState({ tab: d[0] })
+    }));
+    const look = { draft: ['Needs approval', '#FFF1D6', '#7A4A00'], scheduled: ['Scheduled', '#E3EEFB', '#164A8A'], sent: ['Sent', '#E5F2EC', '#0B6048'] };
+    const shown = all.filter((x) => x.status === tab);
+    const patch = (id, p) => this.setState({ over: { ...over, [id]: { ...(over[id] || {}), ...p } } });
+    const rows = shown.map((x) => ({
+      to: x.to, text: x.text, when: x.when,
+      label: look[x.status][0], bg: look[x.status][1], fg: look[x.status][2],
+      canEdit: x.status !== 'sent',
+      sendLabel: x.status === 'draft' ? 'Approve and send' : 'Send now',
+      edit: () => this.setState({ sel: x.id, draft: x.text, when: 'now' }),
+      send: () => { patch(x.id, { status: 'sent', when: 'Sent just now' }); this.say('Sent to ' + x.to); }
+    }));
+    const sel = all.filter((x) => x.id === s.sel)[0];
+    const when = s.when || 'now';
+    const tpls = {
+      sale: 'Our December sale is on! Enjoy 15% off all bags until 31 December. Reply to order.',
+      arrival: 'New arrival! Our green clutch just landed. Want to see photos?',
+      thanks: 'Thank you for shopping with Ngozi Bags! We appreciate you.'
+    };
+    const bText = s.bText || '';
+    const bBad = !!s.bTried && !bText.trim();
+    return {
+      toast: s.toast || '',
+      tabs, rows, empty: shown.length === 0,
+      editOpen: !!sel,
+      selTo: sel ? sel.to : '',
+      draft: s.draft || '',
+      onDraft: (e) => this.setState({ draft: e.target.value }),
+      when,
+      onWhen: (e) => this.setState({ when: e.target.value }),
+      confirmLabel: when === 'now' ? 'Send now' : 'Schedule',
+      confirmEdit: () => {
+        if (!sel) return;
+        if (when === 'now') { patch(sel.id, { text: s.draft, status: 'sent', when: 'Sent just now' }); this.say('Sent to ' + sel.to); }
+        else { patch(sel.id, { text: s.draft, status: 'scheduled', when }); this.say('Scheduled for ' + when); }
+        this.setState({ sel: '' });
+      },
+      saveDraft: () => { if (sel) { patch(sel.id, { text: s.draft, status: 'draft' }); } this.setState({ sel: '' }); this.say('Draft saved'); },
+      closeEdit: () => this.setState({ sel: '' }),
+      stop: (e) => e.stopPropagation(),
+      bOpen: !!s.bOpen,
+      openBroadcast: () => this.setState({ bOpen: true, bTried: false }),
+      closeBroadcast: () => this.setState({ bOpen: false }),
+      bAud: s.bAud || 'Repeat customers (5)', bTpl: s.bTpl || '', bText,
+      bErr: bBad, bCls: bBad ? 'field field-bad' : 'field',
+      onBAud: (e) => this.setState({ bAud: e.target.value }),
+      onBTpl: (e) => this.setState({ bTpl: e.target.value, bText: tpls[e.target.value] || s.bText || '' }),
+      onBText: (e) => this.setState({ bText: e.target.value }),
+      saveBroadcast: () => {
+        if (!bText.trim()) { this.setState({ bTried: true }); return; }
+        const item = { id: 'n' + (added.length + 1), to: s.bAud || 'Repeat customers (5)', text: bText.trim(), status: 'draft', when: 'Drafted just now' };
+        this.setState({ added: [item].concat(added), bOpen: false, bText: '', bTpl: '', tab: 'draft' });
+        this.say('Broadcast saved. It waits for your approval.');
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>
