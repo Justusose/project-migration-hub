@@ -1,5 +1,7 @@
 // @ts-nocheck -- Prototype state contains heterogeneous, page-local records.
 import { Fragment, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { supabase } from '@/integrations/supabase/client'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import type { CSSProperties } from 'react'
 
@@ -12,7 +14,7 @@ function toStyle(value: string): CSSProperties {
   })) as CSSProperties
 }
 
-export const Route = createFileRoute('/orders')({
+export const Route = createFileRoute('/_authenticated/orders')({
   head: () => ({ meta: [
     { title: "Oja orders" },
     { name: 'description', content: "Track orders, payments, receipts and deliveries for Ngozi Bags." },
@@ -25,6 +27,15 @@ export const Route = createFileRoute('/orders')({
 function Orders() {
   const [state, updateState] = useState({})
   const setState = (patch) => updateState(previous => ({ ...previous, ...patch }))
+  const qc = useQueryClient()
+  const { data: dbOrders } = useQuery({
+    queryKey: ['orders'],
+    queryFn: async () => {
+      const { data, error } = await supabase.from('orders').select('*').order('order_number', { ascending: false })
+      if (error) throw error
+      return data
+    },
+  })
 
   function say(msg) {
     setState({ toast: msg });
@@ -32,18 +43,8 @@ function Orders() {
   }
   function renderVals() {
     const s = state || {};
-    const base = [
-      { id: '#1043', customer: 'Halima Sani', items: 'Mini tote x1', total: 9500, status: 'awaiting', ch: 'Website' },
-      { id: '#1042', customer: 'Tolu Adeyemi', items: 'Green tote x1', total: 18500, status: 'paid', ch: 'Instagram' },
-      { id: '#1041', customer: 'Chidi Eze', items: 'Ankara clutch x2', total: 24000, status: 'awaiting', ch: 'WhatsApp' },
-      { id: '#1039', customer: 'Bola Adeyinka', items: 'Mini tote x3', total: 28500, status: 'awaiting', ch: 'WhatsApp' },
-      { id: '#1037', customer: 'Emeka Obi', items: 'Green tote x1, Ankara clutch x1, delivery', total: 34500, status: 'awaiting', ch: 'Instagram' },
-      { id: '#1038', customer: 'Funke Bello', items: 'Ankara clutch x1', total: 12000, status: 'delivery', ch: 'Instagram' },
-      { id: '#1036', customer: 'Sade Johnson', items: 'Green tote x2', total: 37000, status: 'delivered', ch: 'WhatsApp' }
-    ];
-    const over = s.over || {};
-    const added = s.added || [];
-    const all = added.concat(base).map((o) => ({ ...o, status: over[o.id] || o.status }));
+    const base = (dbOrders || []).map((o) => ({ dbId: o.id, num: o.order_number, id: '#' + o.order_number, customer: o.customer_name, items: o.items, total: o.total, status: o.status, ch: o.channel }));
+    const all = base;
     const labels = { awaiting: ['Awaiting payment', '#FFF1D6', '#7A4A00'], paid: ['Paid', '#E5F2EC', '#0B6048'], delivery: ['In delivery', '#E3EEFB', '#164A8A'], delivered: ['Delivered', '#EEF2F0', '#33423B'] };
     const tab = s.tab || 'all';
     const tabDefs = [['all', 'All'], ['awaiting', 'Awaiting payment'], ['paid', 'Paid'], ['delivery', 'In delivery'], ['delivered', 'Delivered']];
@@ -72,7 +73,12 @@ function Orders() {
       if (rank >= 2) tl.push({ text: 'Delivery booked' });
       if (rank >= 3) tl.push({ text: 'Delivered to customer' });
     }
-    const set = (status, msg) => { setState({ over: { ...over, [s.sel]: status }, receipt: false }); say(msg); };
+    const set = async (status, msg) => {
+      const { error } = await supabase.from('orders').update({ status }).eq('id', sel.dbId);
+      if (error) { say('Could not update order: ' + error.message); return; }
+      await qc.invalidateQueries({ queryKey: ['orders'] });
+      setState({ receipt: false }); say(msg);
+    };
     const prices = { 'Green tote': 18500, 'Ankara clutch': 12000, 'Mini tote': 9500 };
     const nItem = s.nItem || 'Green tote';
     const nQty = parseInt(s.nQty || '1', 10) || 1;
@@ -107,10 +113,13 @@ function Orders() {
       onNQty: (e) => setState({ nQty: e.target.value }),
       createOrder: () => {
         if (!nCust.trim()) { setState({ nTried: true }); return; }
-        const id = '#' + (1044 + added.length);
-        const o = { id, customer: nCust.trim(), items: nItem + ' x' + nQty, total: prices[nItem] * nQty, status: 'awaiting', ch: 'Manual' };
-        setState({ added: [o].concat(added), newOpen: false, nCust: '', nQty: '1', nTried: false, tab: 'all' });
-        say('Order ' + id + ' created and payment link sent');
+        const num = all.reduce((m, o) => Math.max(m, o.num), 1000) + 1;
+        supabase.from('orders').insert({ order_number: num, customer_name: nCust.trim(), items: nItem + ' x' + nQty, total: prices[nItem] * nQty, status: 'awaiting', channel: 'Manual' }).then(async ({ error }) => {
+          if (error) { say('Could not create order: ' + error.message); return; }
+          await qc.invalidateQueries({ queryKey: ['orders'] });
+          setState({ newOpen: false, nCust: '', nQty: '1', nTried: false, tab: 'all' });
+          say('Order #' + num + ' created');
+        });
       }
     };
   }

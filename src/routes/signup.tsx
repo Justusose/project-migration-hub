@@ -1,9 +1,10 @@
 import { createFileRoute, Link } from '@tanstack/react-router';
+import { supabase } from '@/integrations/supabase/client';
 import { useState, type ChangeEvent, type FormEvent } from 'react';
 
 const css = "\nbody{margin:0;font-family:'Inter',system-ui,sans-serif;color:#0E1B16;background:#fff}\nh1,h2,h3{font-family:'Space Grotesk','Inter',system-ui,sans-serif;margin:0;letter-spacing:-0.02em}\np{margin:0}\na{color:#0B7A5A;text-decoration:none}\na:hover{color:#08392C;text-decoration:underline}\n.btn{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:52px;padding:0 26px;border-radius:10px;font-family:inherit;font-weight:600;font-size:16px;cursor:pointer;border:0;text-decoration:none}\n.btn-primary{background:#0B7A5A;color:#fff}\n.btn-primary:hover{background:#08614A;color:#fff;text-decoration:none}\n.field{width:100%;box-sizing:border-box;min-height:48px;border:1.5px solid #7C8F86;border-radius:10px;padding:0 14px;font-family:inherit;font-size:16px;color:#0E1B16;background:#fff}\n.field:focus{border-color:#0B7A5A;outline:3px solid rgba(11,122,90,0.28);outline-offset:0}\n.field-bad{border-color:#B42318}\n.linkbtn{background:transparent;border:0;padding:0 14px;cursor:pointer;font-family:inherit;font-weight:600;font-size:14px;color:#0B6048;min-height:44px}\n:focus-visible{outline:3px solid #0B7A5A;outline-offset:3px}\n.dark :focus-visible{outline-color:#F4B63F}\n";
 
-type PageState = { open?: number; name?: string; biz?: string; type?: string; phone?: string; email?: string; pw?: string; agree?: boolean; tried?: boolean; showPw?: boolean; done?: boolean; forgot?: boolean; remember?: boolean };
+type PageState = { open?: number; name?: string; biz?: string; type?: string; phone?: string; email?: string; pw?: string; agree?: boolean; tried?: boolean; showPw?: boolean; done?: boolean; forgot?: boolean; remember?: boolean; err?: string; busy?: boolean; confirm?: boolean };
 function validate(v: any, agree: boolean) {
     const errs: any = {};
     if (!v.name.trim()) errs.name = 'Enter your full name.';
@@ -70,7 +71,13 @@ function Page() {
       submit: (e: FormEvent<HTMLFormElement>) => {
         e.preventDefault();
         const ok = Object.keys(errs).length === 0;
-        updateState({ tried: true, done: ok });
+        updateState({ tried: true, err: '' });
+        if (!ok) return;
+        updateState({ busy: true });
+        supabase.auth.signUp({ email: v.email.trim(), password: v.pw, options: { emailRedirectTo: window.location.origin + '/dashboard', data: { full_name: v.name.trim(), business_name: v.biz.trim(), business_type: v.type, phone: v.phone.trim() } } }).then(({ data, error }) => {
+          if (error) { updateState({ busy: false, err: error.message }); return; }
+          updateState({ busy: false, done: true, confirm: !data.session });
+        });
       }
     };
   
@@ -173,7 +180,8 @@ function Page() {
 {agreeErr && <><p id="su-agree-err" role="alert" style={{"fontSize": "14px", "color": "#B42318"}}>Please accept the terms to continue.</p></> }
 </div>
 
-<button type="submit" className="btn btn-primary" style={{"width": "100%", "marginTop": "6px"}}>Create account</button>
+{state.err && <p role="alert" style={{"fontSize": "14px", "color": "#B42318"}}>{state.err}</p>}
+<button type="submit" disabled={!!state.busy} className="btn btn-primary" style={{"width": "100%", "marginTop": "6px"}}>{state.busy ? 'Creating account…' : 'Create account'}</button>
 </form>
 </div>
 </> }
@@ -190,7 +198,7 @@ function Page() {
 <li>Connect WhatsApp and Instagram</li>
 <li>Review your website draft and go live</li>
 </ol>
-<p style={{"marginTop": "26px", "border": "1.5px solid #E2C27A", "background": "#FFF8E6", "borderRadius": "10px", "padding": "12px 14px", "fontSize": "14px", "lineHeight": "1.5", "color": "#5E4710"}}>Preview only. Nothing you entered was saved or sent.</p>
+<p style={{"marginTop": "26px", "border": "1.5px solid #E2C27A", "background": "#FFF8E6", "borderRadius": "10px", "padding": "12px 14px", "fontSize": "14px", "lineHeight": "1.5", "color": "#5E4710"}}>{state.confirm ? 'We sent a confirmation link to ' + fEmail.value + '. Open it to activate your account, then sign in.' : 'Your account is active.'}</p>
 <Link to="/dashboard" className="btn btn-primary" style={{"marginTop": "26px", "width": "100%", "boxSizing": "border-box"}}>Go to dashboard</Link>
 <Link to="/" style={{"display": "inline-block", "marginTop": "16px", "fontWeight": "600", "fontSize": "15px"}}>Back to home</Link>
 </div>

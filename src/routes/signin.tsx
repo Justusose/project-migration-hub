@@ -1,9 +1,10 @@
-import { createFileRoute, Link } from '@tanstack/react-router';
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
+import { supabase } from '@/integrations/supabase/client';
 import { useState, type ChangeEvent, type FormEvent } from 'react';
 
 const css = "\nbody{margin:0;font-family:'Inter',system-ui,sans-serif;color:#0E1B16;background:#fff}\nh1,h2,h3{font-family:'Space Grotesk','Inter',system-ui,sans-serif;margin:0;letter-spacing:-0.02em}\np{margin:0}\na{color:#0B7A5A;text-decoration:none}\na:hover{color:#08392C;text-decoration:underline}\n.btn{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:52px;padding:0 26px;border-radius:10px;font-family:inherit;font-weight:600;font-size:16px;cursor:pointer;border:0;text-decoration:none}\n.btn-primary{background:#0B7A5A;color:#fff}\n.btn-primary:hover{background:#08614A;color:#fff;text-decoration:none}\n.field{width:100%;box-sizing:border-box;min-height:48px;border:1.5px solid #7C8F86;border-radius:10px;padding:0 14px;font-family:inherit;font-size:16px;color:#0E1B16;background:#fff}\n.field:focus{border-color:#0B7A5A;outline:3px solid rgba(11,122,90,0.28);outline-offset:0}\n.field-bad{border-color:#B42318}\n.linkbtn{background:transparent;border:0;padding:0 14px;cursor:pointer;font-family:inherit;font-weight:600;font-size:14px;color:#0B6048;min-height:44px}\n.textbtn{background:transparent;border:0;padding:0;cursor:pointer;font-family:inherit;font-weight:600;font-size:15px;color:#0B7A5A;min-height:44px;text-decoration:underline}\n:focus-visible{outline:3px solid #0B7A5A;outline-offset:3px}\n.dark :focus-visible{outline-color:#F4B63F}\n";
 
-type PageState = { open?: number; name?: string; biz?: string; type?: string; phone?: string; email?: string; pw?: string; agree?: boolean; tried?: boolean; showPw?: boolean; done?: boolean; forgot?: boolean; remember?: boolean };
+type PageState = { open?: number; name?: string; biz?: string; type?: string; phone?: string; email?: string; pw?: string; agree?: boolean; tried?: boolean; showPw?: boolean; done?: boolean; forgot?: boolean; remember?: boolean; err?: string; busy?: boolean; resetMsg?: string };
 
 export const Route = createFileRoute("/signin")({
   head: () => ({ meta: [{ title: "Sign in to Oja" }, { name: "description", content: "Sign in to Oja to manage your business, customers, and orders from one place." }, { property: "og:title", content: "Sign in to Oja" }, { property: "og:description", content: "Sign in to Oja to manage your business, customers, and orders from one place." }] }),
@@ -12,6 +13,7 @@ export const Route = createFileRoute("/signin")({
 
 function Page() {
   const [state, setState] = useState<PageState>({});
+  const navigate = useNavigate();
   const updateState = (patch: Partial<PageState>) => setState(previous => ({ ...previous, ...patch }));
   const { done, fEmail, fPw, forgot, notDone, onRemember, pwLabel, pwType, pwWord, remember, submit, toggleForgot, togglePw } = (() => {
     const s = state;
@@ -41,14 +43,24 @@ function Page() {
       pwLabel: showPw ? 'Hide password' : 'Show password',
       togglePw: () => updateState({ showPw: !showPw }),
       forgot: !!s.forgot,
-      toggleForgot: () => updateState({ forgot: !s.forgot }),
+      toggleForgot: async () => {
+        if (errs.email) { updateState({ forgot: true, resetMsg: 'Enter your email above first, then tap "Forgot password?" again.' }); return; }
+        const { error } = await supabase.auth.resetPasswordForEmail(v.email.trim(), { redirectTo: window.location.origin + '/reset-password' });
+        updateState({ forgot: true, resetMsg: error ? error.message : 'If an account exists for ' + v.email.trim() + ', we sent a link to reset your password.' });
+      },
       remember,
       onRemember: (e: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => updateState({ remember: (e.target as HTMLInputElement).checked }),
       done: !!s.done,
       notDone: !s.done,
       submit: (e: FormEvent<HTMLFormElement>) => {
         e.preventDefault();
-        updateState({ tried: true, done: Object.keys(errs).length === 0 });
+        updateState({ tried: true, err: '' });
+        if (Object.keys(errs).length > 0) return;
+        updateState({ busy: true });
+        supabase.auth.signInWithPassword({ email: v.email.trim(), password: v.pw }).then(({ error }) => {
+          if (error) { updateState({ busy: false, err: error.message === 'Invalid login credentials' ? 'That email and password do not match. Try again.' : error.message }); return; }
+          navigate({ to: '/dashboard' });
+        });
       }
     };
   
@@ -95,7 +107,7 @@ function Page() {
 <button type="button" className="linkbtn" onClick={togglePw} aria-label={pwLabel} style={{"position": "absolute", "right": "0", "top": "2px"}}>{pwWord}</button>
 </div>
 {fPw.hasErr && <><p id="si-pw-err" role="alert" style={{"fontSize": "14px", "color": "#B42318"}}>{fPw.err}</p></> }
-{forgot && <><p style={{"border": "1.5px solid #CFE0D8", "background": "#F1F7F4", "borderRadius": "10px", "padding": "12px 14px", "fontSize": "14px", "lineHeight": "1.5", "color": "#33423B"}}>In the live product, we would email you a link to reset your password. Password reset is not connected in this preview.</p></> }
+{forgot && <><p style={{"border": "1.5px solid #CFE0D8", "background": "#F1F7F4", "borderRadius": "10px", "padding": "12px 14px", "fontSize": "14px", "lineHeight": "1.5", "color": "#33423B"}}>{state.resetMsg}</p></> }
 </div>
 
 <label htmlFor="si-remember" style={{"display": "flex", "alignItems": "center", "gap": "12px", "fontSize": "15px", "color": "#33423B", "cursor": "pointer"}}>
@@ -103,7 +115,8 @@ function Page() {
 <span>Keep me signed in on this device</span>
 </label>
 
-<button type="submit" className="btn btn-primary" style={{"width": "100%", "marginTop": "6px"}}>Sign in</button>
+{state.err && <p role="alert" style={{"fontSize": "14px", "color": "#B42318"}}>{state.err}</p>}
+<button type="submit" disabled={!!state.busy} className="btn btn-primary" style={{"width": "100%", "marginTop": "6px"}}>{state.busy ? 'Signing in…' : 'Sign in'}</button>
 </form>
 </div>
 </> }

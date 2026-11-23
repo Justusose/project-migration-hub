@@ -12,7 +12,7 @@ function toStyle(value: string): CSSProperties {
   })) as CSSProperties
 }
 
-export const Route = createFileRoute('/inbox')({
+export const Route = createFileRoute('/_authenticated/inbox')({
   head: () => ({ meta: [
     { title: "Oja inbox" },
     { name: 'description', content: "Manage customer conversations across WhatsApp, Instagram and your website." },

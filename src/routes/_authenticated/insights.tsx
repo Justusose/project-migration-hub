@@ -7,7 +7,7 @@ const css = "\nbody{margin:0;font-family:'Inter',system-ui,sans-serif;color:#0E1
 type PageState = { toast: string; range: string; briefOpen: boolean };
 const initialState: PageState = { toast: "", range: "7", briefOpen: false };
 
-export const Route = createFileRoute('/insights')({
+export const Route = createFileRoute('/_authenticated/insights')({
   head: () => ({ meta: [
     { title: 'Oja insights' },
     { name: 'description', content: "Understand sales, best sellers, and the next steps for your business." },

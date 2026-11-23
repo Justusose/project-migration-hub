@@ -12,7 +12,7 @@ function toStyle(value: string): CSSProperties {
   })) as CSSProperties
 }
 
-export const Route = createFileRoute('/dashboard')({
+export const Route = createFileRoute('/_authenticated/dashboard')({
   head: () => ({ meta: [
     { title: "Oja dashboard" },
     { name: 'description', content: "Review sales, approvals, setup progress and recent activity for Ngozi Bags." },

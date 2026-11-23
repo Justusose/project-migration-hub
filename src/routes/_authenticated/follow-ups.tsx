@@ -22,7 +22,7 @@ function parseStyle(value: string): CSSProperties {
   ) as CSSProperties;
 }
 
-export const Route = createFileRoute("/follow-ups")({
+export const Route = createFileRoute('/_authenticated/follow-ups')({
   head: () => ({
     meta: [
       { title: "Follow-ups | Oja" },

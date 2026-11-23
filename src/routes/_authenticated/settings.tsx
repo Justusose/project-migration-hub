@@ -7,7 +7,7 @@ const css = "\nbody{margin:0;font-family:'Inter',system-ui,sans-serif;color:#0E1
 type PageState = { toast: string; biz: string; phone: string; city: string; chs: Record<string, boolean>; ap: Record<string, string>; ch: string; modal: string; step: number; pTried: boolean };
 const initialState: PageState = { toast: '', biz: 'Ngozi Bags', phone: '0803 000 0000', city: 'Lagos', chs: { whatsapp: false, instagram: false, facebook: false, chat: true }, ap: { receipts: 'auto', reminders: 'ask', replies: 'auto', discounts: 'ask', broadcasts: 'ask' }, ch: '', modal: '', step: 1, pTried: false };
 
-export const Route = createFileRoute('/settings')({
+export const Route = createFileRoute('/_authenticated/settings')({
   head: () => ({ meta: [
     { title: 'Oja settings' },
     { name: 'description', content: "Manage your business profile, connected channels, approvals, and account." },
