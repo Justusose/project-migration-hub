@@ -1,5 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Fragment, useState, type CSSProperties } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { supabase } from "@/integrations/supabase/client";
 
 const css =
   "\nbody{margin:0;font-family:'Inter',system-ui,sans-serif;color:#0E1B16;background:#F4F7F5}\nh1,h2,h3{font-family:'Space Grotesk','Inter',system-ui,sans-serif;margin:0;letter-spacing:-0.01em}\np{margin:0}\na{color:#0B7A5A;text-decoration:none}\na:hover{color:#08392C}\nbutton,input,select,textarea{font-family:inherit}\n.side{flex:0 0 248px;box-sizing:border-box;background:#08392C;padding:22px 16px;display:flex;flex-direction:column;gap:6px}\n@media (max-width:860px){.side{flex:1 1 100%}}\n.nav{display:flex;align-items:center;gap:12px;padding:0 14px;min-height:44px;border-radius:10px;color:#D3E4DC;font-weight:500;font-size:15px}\n.nav:hover{background:rgba(255,255,255,0.09);color:#fff}\n.nav-on{background:rgba(255,255,255,0.16);color:#fff}\n.btn{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:48px;padding:0 22px;border-radius:10px;font-weight:600;font-size:15px;cursor:pointer;border:0;text-decoration:none}\n.btn-primary{background:#0B7A5A;color:#fff}\n.btn-primary:hover{background:#08614A;color:#fff}\n.btn-ghost{background:#fff;color:#0E1B16;border:1.5px solid #B7C6BE}\n.btn-ghost:hover{background:#EEF5F1;color:#0E1B16}\n.btn-sm{min-height:40px;padding:0 16px;font-size:14px;border-radius:9px}\n.card{background:#fff;border:1px solid #DCE6E0;border-radius:14px}\n.field{width:100%;box-sizing:border-box;min-height:46px;border:1.5px solid #7C8F86;border-radius:10px;padding:0 14px;font-size:16px;color:#0E1B16;background:#fff}\ntextarea.field{padding:12px 14px;min-height:110px;line-height:1.5;resize:vertical}\n.field:focus{border-color:#0B7A5A;outline:3px solid rgba(11,122,90,0.28);outline-offset:0}\n.field-bad{border-color:#B42318}\n.tag{display:inline-block;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;white-space:nowrap;background:#E5F2EC;color:#0B6048}\n.tabbtn{min-height:44px;padding:0 16px;border:1.5px solid #B7C6BE;background:#fff;border-radius:10px;font-weight:600;font-size:14px;cursor:pointer;color:#0E1B16}\ntable{border-collapse:collapse;width:100%;min-width:640px}\nth{text-align:left;font-size:13px;font-weight:600;color:#4B5B54;padding:12px 16px;border-bottom:1px solid #E5ECE8;background:#FAFCFB}\ntd{padding:14px 16px;border-bottom:1px solid #EEF3F0;font-size:15px;vertical-align:middle}\n:focus-visible{outline:3px solid #0B7A5A;outline-offset:3px}\n.dark :focus-visible{outline-color:#F4B63F}\n";
@@ -50,92 +52,33 @@ function Page() {
     setState({ toast: msg });
     setTimeout(() => setState({ toast: "" }), 2600);
   };
+  const qc = useQueryClient();
+  const { data: db } = useQuery({
+    queryKey: ["customers"],
+    queryFn: async () => {
+      const [c, o] = await Promise.all([
+        supabase.from("customers").select("*").order("created_at", { ascending: false }),
+        supabase.from("orders").select("customer_name,total,status,created_at"),
+      ]);
+      if (c.error) throw c.error;
+      if (o.error) throw o.error;
+      return { customers: c.data, orders: o.data };
+    },
+  });
   const v = (() => {
     const s = state;
-    const base = [
-      {
-        name: "Funke Bello",
-        phone: "0803 555 0188",
-        ch: "Instagram",
-        orders: 4,
-        spent: 92000,
-        days: 5,
-        owes: 0,
-        note: "Prefers clutches",
-        tags: ["Repeat", "VIP"],
-      },
-      {
-        name: "Chidi Eze",
-        phone: "0812 555 0120",
-        ch: "WhatsApp",
-        orders: 3,
-        spent: 71500,
-        days: 2,
-        owes: 24000,
-        note: "Asks for discounts",
-        tags: ["Repeat"],
-      },
-      {
-        name: "Tolu Adeyemi",
-        phone: "0803 555 0142",
-        ch: "Instagram",
-        orders: 1,
-        spent: 18500,
-        days: 0,
-        owes: 0,
-        note: "Loves the green pattern",
-        tags: ["New"],
-      },
-      {
-        name: "Halima Sani",
-        phone: "0907 555 0173",
-        ch: "Website",
-        orders: 1,
-        spent: 0,
-        days: 0,
-        owes: 9500,
-        note: "Delivery to Kano",
-        tags: ["New"],
-      },
-      {
-        name: "Sade Johnson",
-        phone: "0701 555 0159",
-        ch: "WhatsApp",
-        orders: 2,
-        spent: 37000,
-        days: 74,
-        owes: 0,
-        note: "Liked the green tote",
-        tags: ["Repeat"],
-      },
-      {
-        name: "Emeka Obi",
-        phone: "0816 555 0134",
-        ch: "Instagram",
-        orders: 2,
-        spent: 41000,
-        days: 9,
-        owes: 34500,
-        note: "",
-        tags: [],
-      },
-      {
-        name: "Bola Adeyinka",
-        phone: "0802 555 0166",
-        ch: "WhatsApp",
-        orders: 1,
-        spent: 0,
-        days: 3,
-        owes: 28500,
-        note: "Pays on Fridays",
-        tags: [],
-      },
-    ];
-    const added = s.added || [];
-    const tagMap = s.tagMap || {};
-    const all = added
-      .concat(base)
-      .map((c: any) => ({ ...c, tags: tagMap[c.name] || c.tags }));
+    const base = (db?.customers || []).map((c: any) => {
+      const mine = (db?.orders || []).filter((o: any) => o.customer_name.trim().toLowerCase() === c.name.trim().toLowerCase());
+      const last = mine.reduce((m: number, o: any) => Math.max(m, new Date(o.created_at).getTime()), new Date(c.created_at).getTime());
+      return {
+        dbId: c.id, name: c.name, phone: c.phone, ch: c.channel, note: c.notes, tags: c.tags || [],
+        orders: mine.length,
+        spent: mine.filter((o: any) => o.status !== "awaiting").reduce((t: number, o: any) => t + o.total, 0),
+        owes: mine.filter((o: any) => o.status === "awaiting").reduce((t: number, o: any) => t + o.total, 0),
+        days: Math.floor((Date.now() - last) / 86400000),
+      };
+    });
+    const all = base;
     const inSeg: Record<string, any> = {
       all: () => true,
       repeat: (c: any) => c.orders >= 2,
@@ -218,9 +161,10 @@ function Page() {
       addTag: () => {
         const t = (s.tagDraft || "").trim();
         if (!t || !sel) return;
-        setState({
-          tagMap: { ...tagMap, [sel.name]: sel.tags.concat([t]) },
-          tagDraft: "",
+        supabase.from("customers").update({ tags: sel.tags.concat([t]) }).eq("id", sel.dbId).then(async ({ error }) => {
+          if (error) { say("Could not save tag: " + error.message); return; }
+          await qc.invalidateQueries({ queryKey: ["customers"] });
+          setState({ tagDraft: "" });
         });
       },
       msgOpen: !!s.msgOpen,
@@ -252,26 +196,13 @@ function Page() {
           setState({ aTried: true });
           return;
         }
-        const c = {
-          name: aName.trim(),
-          phone: aPhone.trim(),
-          ch: "Added by you",
-          orders: 0,
-          spent: 0,
-          days: 0,
-          owes: 0,
-          note: "",
-          tags: ["New"],
-        };
-        setState({
-          added: [c].concat(added),
-          addOpen: false,
-          aName: "",
-          aPhone: "",
-          aTried: false,
-          tab: "all",
+        const name = aName.trim();
+        supabase.from("customers").insert({ name, phone: aPhone.trim(), channel: "Added by you", tags: ["New"] }).then(async ({ error }) => {
+          if (error) { say("Could not add customer: " + error.message); return; }
+          await qc.invalidateQueries({ queryKey: ["customers"] });
+          setState({ addOpen: false, aName: "", aPhone: "", aTried: false, tab: "all" });
+          say(name + " added");
         });
-        say(c.name + " added");
       },
     };
   })();

@@ -1,5 +1,7 @@
-import { createFileRoute, Link } from '@tanstack/react-router';
-import { Fragment, useState } from 'react';
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
+import { Fragment, useEffect, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { supabase } from '@/integrations/supabase/client';
 import type { ChangeEvent, MouseEvent } from 'react';
 
 const css = "\nbody{margin:0;font-family:'Inter',system-ui,sans-serif;color:#0E1B16;background:#F4F7F5}\nh1,h2,h3{font-family:'Space Grotesk','Inter',system-ui,sans-serif;margin:0;letter-spacing:-0.01em}\np{margin:0}\na{color:#0B7A5A;text-decoration:none}\na:hover{color:#08392C}\nbutton,input,select,textarea{font-family:inherit}\n.side{flex:0 0 248px;box-sizing:border-box;background:#08392C;padding:22px 16px;display:flex;flex-direction:column;gap:6px}\n@media (max-width:860px){.side{flex:1 1 100%}}\n.nav{display:flex;align-items:center;gap:12px;padding:0 14px;min-height:44px;border-radius:10px;color:#D3E4DC;font-weight:500;font-size:15px}\n.nav:hover{background:rgba(255,255,255,0.09);color:#fff}\n.nav-on{background:rgba(255,255,255,0.16);color:#fff}\n.btn{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:48px;padding:0 22px;border-radius:10px;font-weight:600;font-size:15px;cursor:pointer;border:0;text-decoration:none}\n.btn-primary{background:#0B7A5A;color:#fff}\n.btn-primary:hover{background:#08614A;color:#fff}\n.btn-ghost{background:#fff;color:#0E1B16;border:1.5px solid #B7C6BE}\n.btn-ghost:hover{background:#EEF5F1;color:#0E1B16}\n.btn-danger{background:#B42318;color:#fff}\n.btn-danger:hover{background:#912018;color:#fff}\n.btn-sm{min-height:40px;padding:0 16px;font-size:14px;border-radius:9px}\n.card{background:#fff;border:1px solid #DCE6E0;border-radius:14px}\n.field{width:100%;box-sizing:border-box;min-height:46px;border:1.5px solid #7C8F86;border-radius:10px;padding:0 14px;font-size:16px;color:#0E1B16;background:#fff}\n.field:focus{border-color:#0B7A5A;outline:3px solid rgba(11,122,90,0.28);outline-offset:0}\n.field-bad{border-color:#B42318}\n.tag{display:inline-block;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;white-space:nowrap}\n:focus-visible{outline:3px solid #0B7A5A;outline-offset:3px}\n.dark :focus-visible{outline-color:#F4B63F}\n";
@@ -24,6 +26,14 @@ function usePageValues() {
     setState({ toast: msg });
     setTimeout(() => setState({ toast: '' }), 2600);
   };
+  useEffect(() => {
+    supabase.auth.getUser().then(({ data }) => {
+      if (!data.user) return;
+      supabase.from('profiles').select('business_name, phone').eq('id', data.user.id).maybeSingle().then(({ data: p }) => {
+        if (p) setState({ biz: p.business_name, phone: p.phone });
+      });
+    });
+  }, []);
   const s = state;
     const biz = s.biz === undefined ? 'Ngozi Bags' : s.biz;
     const chs = s.chs || { whatsapp: false, instagram: false, facebook: false, chat: true };
@@ -61,7 +71,11 @@ function usePageValues() {
       onBiz: (e: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setState({ biz: e.target.value }),
       onPhone: (e: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setState({ phone: e.target.value }),
       onCity: (e: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setState({ city: e.target.value }),
-      saveProfile: () => { if (!biz.trim()) { setState({ pTried: true }); return; } setState({ pTried: false }); say('Profile saved'); },
+      saveProfile: () => { if (!biz.trim()) { setState({ pTried: true }); return; } setState({ pTried: false });
+        supabase.auth.getUser().then(({ data }) => {
+          if (!data.user) return;
+          supabase.from('profiles').update({ business_name: biz.trim(), phone: (s.phone || '').trim() }).eq('id', data.user.id).then(({ error }) => say(error ? 'Could not save: ' + error.message : 'Profile saved'));
+        }); },
       channels, approvals,
       openPlan: () => setState({ modal: 'plan' }),
       inviteSoon: () => say('Teammate accounts come after early access'),
@@ -78,6 +92,16 @@ function usePageValues() {
       closeModal: () => setState({ modal: '' }),
       stop: (e: MouseEvent) => e.stopPropagation()
     };
+}
+
+function SignOutButton() {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  return <button type="button" className="btn btn-ghost btn-sm" onClick={async () => {
+    await qc.cancelQueries(); qc.clear();
+    await supabase.auth.signOut();
+    navigate({ to: '/signin', replace: true });
+  }}>Sign out</button>;
 }
 
 function SettingsPage() {
@@ -109,7 +133,7 @@ function SettingsPage() {
 
 <main style={{flex: "999 1 560px", minWidth: "0", boxSizing: "border-box", padding: "32px 36px 64px"}}>
 <header style={{marginBottom: "22px"}}>
-<h1 style={{fontSize: "32px", lineHeight: "1.15", fontWeight: "700"}}>Settings</h1>
+<div style={{display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px"}}><h1 style={{fontSize: "32px", lineHeight: "1.15", fontWeight: "700"}}>Settings</h1><SignOutButton /></div>
 <p style={{marginTop: "6px", fontSize: "16px", color: "#4B5B54"}}>What it is for: control how Oja works for your business.</p>
 </header>
 
