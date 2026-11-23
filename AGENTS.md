@@ -28,3 +28,6 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+- Signed-in business pages live under `src/routes/_authenticated/` (client-only gate redirecting to `/signin`); public marketing/auth pages stay top-level. Why: session lives in browser storage.
+- Business data (profiles, customers, orders) is read/written from the browser Supabase client with per-owner RLS (`user_id = auth.uid()`); profiles auto-created by an auth trigger. Why: simple CRUD needs no server functions.
