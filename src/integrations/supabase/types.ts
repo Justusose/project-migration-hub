@@ -14,6 +14,36 @@ export type Database = {
   }
   public: {
     Tables: {
+      conversations: {
+        Row: {
+          channel: string
+          created_at: string
+          customer_name: string
+          id: string
+          mode: string
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          channel?: string
+          created_at?: string
+          customer_name: string
+          id?: string
+          mode?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Update: {
+          channel?: string
+          created_at?: string
+          customer_name?: string
+          id?: string
+          mode?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       customers: {
         Row: {
           channel: string
@@ -49,6 +79,77 @@ export type Database = {
           user_id?: string
         }
         Relationships: []
+      }
+      follow_ups: {
+        Row: {
+          created_at: string
+          customer_name: string
+          id: string
+          kind: string
+          message: string
+          scheduled_for: string | null
+          status: string
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          created_at?: string
+          customer_name: string
+          id?: string
+          kind?: string
+          message: string
+          scheduled_for?: string | null
+          status?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Update: {
+          created_at?: string
+          customer_name?: string
+          id?: string
+          kind?: string
+          message?: string
+          scheduled_for?: string | null
+          status?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      messages: {
+        Row: {
+          body: string
+          conversation_id: string
+          created_at: string
+          id: string
+          sender: string
+          user_id: string
+        }
+        Insert: {
+          body: string
+          conversation_id: string
+          created_at?: string
+          id?: string
+          sender?: string
+          user_id?: string
+        }
+        Update: {
+          body?: string
+          conversation_id?: string
+          created_at?: string
+          id?: string
+          sender?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "messages_conversation_id_fkey"
+            columns: ["conversation_id"]
+            isOneToOne: false
+            referencedRelation: "conversations"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       orders: {
         Row: {
@@ -89,6 +190,39 @@ export type Database = {
         }
         Relationships: []
       }
+      products: {
+        Row: {
+          created_at: string
+          description: string
+          id: string
+          name: string
+          price: number
+          updated_at: string
+          user_id: string
+          visible: boolean
+        }
+        Insert: {
+          created_at?: string
+          description?: string
+          id?: string
+          name: string
+          price?: number
+          updated_at?: string
+          user_id?: string
+          visible?: boolean
+        }
+        Update: {
+          created_at?: string
+          description?: string
+          id?: string
+          name?: string
+          price?: number
+          updated_at?: string
+          user_id?: string
+          visible?: boolean
+        }
+        Relationships: []
+      }
       profiles: {
         Row: {
           business_name: string
@@ -97,6 +231,10 @@ export type Database = {
           full_name: string
           id: string
           phone: string
+          site_about: string
+          site_domain: string
+          site_headline: string
+          site_published: boolean
           updated_at: string
         }
         Insert: {
@@ -106,6 +244,10 @@ export type Database = {
           full_name?: string
           id: string
           phone?: string
+          site_about?: string
+          site_domain?: string
+          site_headline?: string
+          site_published?: boolean
           updated_at?: string
         }
         Update: {
@@ -115,6 +257,10 @@ export type Database = {
           full_name?: string
           id?: string
           phone?: string
+          site_about?: string
+          site_domain?: string
+          site_headline?: string
+          site_published?: boolean
           updated_at?: string
         }
         Relationships: []
