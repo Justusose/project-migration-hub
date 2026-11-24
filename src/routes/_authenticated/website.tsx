@@ -26,7 +26,7 @@ function Website() {
   const { data: products = [], isLoading } = useQuery({ queryKey: ['products'], queryFn: async () => {
     const { data, error } = await supabase.from('products').select('*').order('created_at'); if (error) throw error; return data } })
 
-  async function saveSite(patch: Record<string, unknown>, msg: string) {
+  async function saveSite(patch: { site_headline?: string; site_about?: string; site_domain?: string; site_published?: boolean }, msg: string) {
     if (!profile) return
     const { error } = await supabase.from('profiles').update(patch).eq('id', profile.id)
     if (error) { say(error.message); return }

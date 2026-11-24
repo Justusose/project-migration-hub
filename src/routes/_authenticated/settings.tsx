@@ -1,13 +1,14 @@
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
 import { Fragment, useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { BusinessName } from '@/components/app-shell'
 import { supabase } from '@/integrations/supabase/client';
 import type { ChangeEvent, MouseEvent } from 'react';
 
 const css = "\nbody{margin:0;font-family:'Inter',system-ui,sans-serif;color:#0E1B16;background:#F4F7F5}\nh1,h2,h3{font-family:'Space Grotesk','Inter',system-ui,sans-serif;margin:0;letter-spacing:-0.01em}\np{margin:0}\na{color:#0B7A5A;text-decoration:none}\na:hover{color:#08392C}\nbutton,input,select,textarea{font-family:inherit}\n.side{flex:0 0 248px;box-sizing:border-box;background:#08392C;padding:22px 16px;display:flex;flex-direction:column;gap:6px}\n@media (max-width:860px){.side{flex:1 1 100%}}\n.nav{display:flex;align-items:center;gap:12px;padding:0 14px;min-height:44px;border-radius:10px;color:#D3E4DC;font-weight:500;font-size:15px}\n.nav:hover{background:rgba(255,255,255,0.09);color:#fff}\n.nav-on{background:rgba(255,255,255,0.16);color:#fff}\n.btn{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:48px;padding:0 22px;border-radius:10px;font-weight:600;font-size:15px;cursor:pointer;border:0;text-decoration:none}\n.btn-primary{background:#0B7A5A;color:#fff}\n.btn-primary:hover{background:#08614A;color:#fff}\n.btn-ghost{background:#fff;color:#0E1B16;border:1.5px solid #B7C6BE}\n.btn-ghost:hover{background:#EEF5F1;color:#0E1B16}\n.btn-danger{background:#B42318;color:#fff}\n.btn-danger:hover{background:#912018;color:#fff}\n.btn-sm{min-height:40px;padding:0 16px;font-size:14px;border-radius:9px}\n.card{background:#fff;border:1px solid #DCE6E0;border-radius:14px}\n.field{width:100%;box-sizing:border-box;min-height:46px;border:1.5px solid #7C8F86;border-radius:10px;padding:0 14px;font-size:16px;color:#0E1B16;background:#fff}\n.field:focus{border-color:#0B7A5A;outline:3px solid rgba(11,122,90,0.28);outline-offset:0}\n.field-bad{border-color:#B42318}\n.tag{display:inline-block;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;white-space:nowrap}\n:focus-visible{outline:3px solid #0B7A5A;outline-offset:3px}\n.dark :focus-visible{outline-color:#F4B63F}\n";
 
 type PageState = { toast: string; biz: string; phone: string; city: string; chs: Record<string, boolean>; ap: Record<string, string>; ch: string; modal: string; step: number; pTried: boolean };
-const initialState: PageState = { toast: '', biz: 'Ngozi Bags', phone: '0803 000 0000', city: 'Lagos', chs: { whatsapp: false, instagram: false, facebook: false, chat: true }, ap: { receipts: 'auto', reminders: 'ask', replies: 'auto', discounts: 'ask', broadcasts: 'ask' }, ch: '', modal: '', step: 1, pTried: false };
+const initialState: PageState = { toast: '', biz: '', phone: '', city: '', chs: { whatsapp: false, instagram: false, facebook: false, chat: true }, ap: { receipts: 'auto', reminders: 'ask', replies: 'auto', discounts: 'ask', broadcasts: 'ask' }, ch: '', modal: '', step: 1, pTried: false };
 
 export const Route = createFileRoute('/_authenticated/settings')({
   head: () => ({ meta: [
@@ -35,7 +36,7 @@ function usePageValues() {
     });
   }, []);
   const s = state;
-    const biz = s.biz === undefined ? 'Ngozi Bags' : s.biz;
+    const biz = s.biz || '';
     const chs = s.chs || { whatsapp: false, instagram: false, facebook: false, chat: true };
     const defs = [
       { k: 'whatsapp', name: 'WhatsApp Business', prov: 'WhatsApp', note: 'Orders and questions from customers' },
@@ -125,8 +126,7 @@ function SettingsPage() {
 <Link className="nav nav-on" aria-current="page" to="/settings"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"></path></svg><span>Settings</span></Link>
 </nav>
 <div style={{marginTop: "28px", borderTop: "1px solid rgba(255,255,255,0.16)", padding: "18px 14px 0"}}>
-<p style={{color: "#fff", fontWeight: "600", fontSize: "15px"}}>Ngozi Bags</p>
-<p style={{marginTop: "2px", color: "#B4C8BF", fontSize: "13px"}}>Early access · sample data</p>
+<BusinessName />
 <Link to="/signin" style={{display: "inline-block", marginTop: "14px", color: "#F4B63F", fontWeight: "600", fontSize: "14px", textDecoration: "underline"}}>Sign out</Link>
 </div>
 </aside>

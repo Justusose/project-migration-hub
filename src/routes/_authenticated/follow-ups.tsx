@@ -39,7 +39,7 @@ function FollowUps() {
     if (error) { say(error.message); return }
     setOpen(false); setTo(''); setText(''); setWhen(''); setTab(status); refresh(); say('Follow-up saved')
   }
-  async function update(id: string, patch: Record<string, unknown>, msg: string) {
+  async function update(id: string, patch: { status?: string; scheduled_for?: string | null }, msg: string) {
     const { error } = await supabase.from('follow_ups').update(patch).eq('id', id)
     if (error) { say(error.message); return }
     refresh(); say(msg)

@@ -2,6 +2,8 @@
 import { Fragment, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '@/integrations/supabase/client'
+import { BusinessName, useProfile } from '@/components/app-shell'
+function BusinessLabel() { const { data } = useProfile(); return <>{data?.business_name || ''}</> }
 import { createFileRoute, Link } from '@tanstack/react-router'
 import type { CSSProperties } from 'react'
 
@@ -17,9 +19,9 @@ function toStyle(value: string): CSSProperties {
 export const Route = createFileRoute('/_authenticated/orders')({
   head: () => ({ meta: [
     { title: "Oja orders" },
-    { name: 'description', content: "Track orders, payments, receipts and deliveries for Ngozi Bags." },
+    { name: 'description', content: "Track orders, payments, receipts and deliveries." },
     { property: 'og:title', content: "Oja orders" },
-    { property: 'og:description', content: "Track orders, payments, receipts and deliveries for Ngozi Bags." },
+    { property: 'og:description', content: "Track orders, payments, receipts and deliveries." },
   ] }),
   component: Orders,
 })
@@ -32,6 +34,15 @@ function Orders() {
     queryKey: ['orders'],
     queryFn: async () => {
       const { data, error } = await supabase.from('orders').select('*').order('order_number', { ascending: false })
+      if (error) throw error
+      return data
+    },
+  })
+
+  const { data: dbProducts } = useQuery({
+    queryKey: ['products'],
+    queryFn: async () => {
+      const { data, error } = await supabase.from('products').select('*').order('created_at')
       if (error) throw error
       return data
     },
@@ -79,8 +90,8 @@ function Orders() {
       await qc.invalidateQueries({ queryKey: ['orders'] });
       setState({ receipt: false }); say(msg);
     };
-    const prices = { 'Green tote': 18500, 'Ankara clutch': 12000, 'Mini tote': 9500 };
-    const nItem = s.nItem || 'Green tote';
+    const prices = Object.fromEntries((dbProducts || []).map((p) => [p.name, p.price]));
+    const nItem = s.nItem || ((dbProducts || [])[0]?.name ?? '');
     const nQty = parseInt(s.nQty || '1', 10) || 1;
     const nCust = s.nCust || '';
     const nBad = !!s.nTried && !nCust.trim();
@@ -95,7 +106,7 @@ function Orders() {
       timeline: tl,
       showReceipt: !!s.receipt,
       isAwaiting: st === 'awaiting', isPaid: st === 'paid', isDelivery: st === 'delivery', isDelivered: st === 'delivered',
-      remind: () => say('Reminder sent to ' + sel.customer),
+      remind: () => { supabase.from('follow_ups').insert({ customer_name: sel.customer, kind: 'Payment reminder', message: 'Hi ' + sel.customer + ', a gentle reminder that order ' + sel.id + ' is waiting for payment of ' + fmt(sel.total) + '.' }).then(({ error }) => say(error ? error.message : 'Reminder draft added to Follow-ups')); },
       markPaid: () => set('paid', 'Payment matched. Receipt sent.'),
       bookDelivery: () => set('delivery', 'Delivery booked'),
       markDelivered: () => set('delivered', 'Marked as delivered'),
@@ -107,14 +118,15 @@ function Orders() {
       closeNew: () => setState({ newOpen: false, nTried: false }),
       nCust, nQty: s.nQty || '1', nItem,
       nCustErr: nBad, nCustCls: nBad ? 'field field-bad' : 'field',
-      nTotal: fmt(prices[nItem] * nQty),
+      nTotal: fmt((prices[nItem] || 0) * nQty),
       onNCust: (e) => setState({ nCust: e.target.value }),
       onNItem: (e) => setState({ nItem: e.target.value }),
       onNQty: (e) => setState({ nQty: e.target.value }),
       createOrder: () => {
         if (!nCust.trim()) { setState({ nTried: true }); return; }
+        if (!nItem) { say('Add a product on the Website page first'); return; }
         const num = all.reduce((m, o) => Math.max(m, o.num), 1000) + 1;
-        supabase.from('orders').insert({ order_number: num, customer_name: nCust.trim(), items: nItem + ' x' + nQty, total: prices[nItem] * nQty, status: 'awaiting', channel: 'Manual' }).then(async ({ error }) => {
+        supabase.from('orders').insert({ order_number: num, customer_name: nCust.trim(), items: nItem + ' x' + nQty, total: (prices[nItem] || 0) * nQty, status: 'awaiting', channel: 'Manual' }).then(async ({ error }) => {
           if (error) { say('Could not create order: ' + error.message); return; }
           await qc.invalidateQueries({ queryKey: ['orders'] });
           setState({ newOpen: false, nCust: '', nQty: '1', nTried: false, tab: 'all' });
@@ -143,8 +155,7 @@ function Orders() {
 <Link className="nav" to="/settings"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"></path></svg><span>Settings</span></Link>
 </nav>
 <div style={{"marginTop": "28px", "borderTop": "1px solid rgba(255,255,255,0.16)", "padding": "18px 14px 0"}}>
-<p style={{"color": "#fff", "fontWeight": "600", "fontSize": "15px"}}>Ngozi Bags</p>
-<p style={{"marginTop": "2px", "color": "#B4C8BF", "fontSize": "13px"}}>Early access · sample data</p>
+<BusinessName />
 <Link to="/signin" style={{"display": "inline-block", "marginTop": "14px", "color": "#F4B63F", "fontWeight": "600", "fontSize": "14px", "textDecoration": "underline"}}>Sign out</Link>
 </div>
 </aside>
@@ -212,7 +223,7 @@ function Orders() {
 {Boolean(v.showReceipt) && <>
 <div style={{"border": "1.5px dashed #9FD0BD", "background": "#F6FBF8", "borderRadius": "12px", "padding": "16px", "fontSize": "15px", "lineHeight": "1.6"}}>
 <p style={{"fontWeight": "700"}}>Receipt (preview)</p>
-<p>Ngozi Bags · Order {v.selId}</p>
+<p><BusinessLabel /> · Order {v.selId}</p>
 <p>{v.selItems}</p>
 <p style={{"fontWeight": "600"}}>Paid {v.selTotal}. Thank you, {v.selFirst}!</p>
 </div>
@@ -252,9 +263,7 @@ function Orders() {
 <div style={{"display": "flex", "flexDirection": "column", "gap": "8px"}}>
 <label htmlFor="n-item" style={{"fontWeight": "600", "fontSize": "15px"}}>Product</label>
 <select id="n-item" className="field" value={v.nItem} onChange={v.onNItem}>
-<option value="Green tote">Green tote (₦18,500)</option>
-<option value="Ankara clutch">Ankara clutch (₦12,000)</option>
-<option value="Mini tote">Mini tote (₦9,500)</option>
+{(dbProducts || []).map((p) => <option key={p.id} value={p.name}>{p.name} ({fmt(p.price)})</option>)}
 </select>
 </div>
 <div style={{"display": "flex", "flexDirection": "column", "gap": "8px"}}>

@@ -1,6 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Fragment, useState, type CSSProperties } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { BusinessName } from '@/components/app-shell'
 import { supabase } from "@/integrations/supabase/client";
 
 const css =
@@ -415,12 +416,7 @@ function Page() {
               padding: "18px 14px 0",
             }}
           >
-            <p style={{ color: "#fff", fontWeight: 600, fontSize: "15px" }}>
-              Ngozi Bags
-            </p>
-            <p style={{ marginTop: "2px", color: "#B4C8BF", fontSize: "13px" }}>
-              Early access · sample data
-            </p>
+            <BusinessName />
             <Link
               style={{
                 display: "inline-block",
