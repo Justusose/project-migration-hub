@@ -18,7 +18,7 @@ export default defineConfig({
   nitro: {
     // Vercel sets VERCEL=1 during its builds; emit the Vercel Build Output API
     // bundle (.vercel/output) there, keep the node-server preset everywhere else.
-    preset: process.env.VERCEL ? "vercel" : "node-server",
+    preset: process.env["VERCEL"] ? "vercel" : "node-server",
   },
   vite: {
     server: {
