@@ -1,5 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import { createClient } from "@supabase/supabase-js";
 import type {
   PendingStorefrontInquiry,
   PendingStorefrontOrder,
@@ -12,37 +14,120 @@ interface StoreDataFile {
   inquiries: PendingStorefrontInquiry[];
 }
 
-const DATA_DIR = path.resolve(process.cwd(), ".oja-data");
+const DEFAULT_SUPABASE_URL = "https://vjmftozvmglitnkeikiz.supabase.co";
+const STORAGE_BUCKET = "oja-storefronts";
+const STORAGE_OBJECT = "storefronts.json";
+
+const IS_VERCEL = Boolean(process.env["VERCEL"]);
+const DATA_DIR = IS_VERCEL
+  ? path.resolve(os.tmpdir(), "oja-data")
+  : path.resolve(process.cwd(), ".oja-data");
 const DATA_FILE = path.resolve(DATA_DIR, "storefronts.json");
 
 function assertConfinedDataPath(target: string): void {
   if (!target.startsWith(DATA_DIR + path.sep)) {
-    throw new Error("Invalid data path outside .oja-data");
+    throw new Error("Invalid data path outside oja-data");
   }
+}
+
+export function getSupabaseAdminConfig(): { url: string; serviceKey: string } | null {
+  const serviceKey = process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
+  if (!serviceKey) return null;
+  const url =
+    process.env["SUPABASE_URL"]?.trim() ||
+    process.env["VITE_SUPABASE_URL"]?.trim() ||
+    DEFAULT_SUPABASE_URL;
+  return { url, serviceKey };
+}
+
+function getSupabaseAdminClient() {
+  const cfg = getSupabaseAdminConfig();
+  if (!cfg) return null;
+  return createClient(cfg.url, cfg.serviceKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: {
+      fetch: (input, init) => fetch(input, { ...init, cache: "no-store" }),
+    },
+  });
+}
+
+let bucketReady = false;
+
+async function ensureStorageBucket(
+  client: NonNullable<ReturnType<typeof getSupabaseAdminClient>>,
+): Promise<void> {
+  if (bucketReady) return;
+  const { error: getErr } = await client.storage.getBucket(STORAGE_BUCKET);
+  if (!getErr) {
+    bucketReady = true;
+    return;
+  }
+  const { error: createErr } = await client.storage.createBucket(STORAGE_BUCKET, {
+    public: false,
+  });
+  if (!createErr || /already exists/i.test(createErr.message)) {
+    bucketReady = true;
+    return;
+  }
+  throw new Error(`Supabase Storage bucket error: ${createErr.message}`);
+}
+
+function normalizeStoreData(parsed: Partial<StoreDataFile>): StoreDataFile {
+  return {
+    storefronts:
+      parsed.storefronts && typeof parsed.storefronts === "object" ? parsed.storefronts : {},
+    orders: Array.isArray(parsed.orders) ? parsed.orders : [],
+    inquiries: Array.isArray(parsed.inquiries) ? parsed.inquiries : [],
+  };
 }
 
 let writeChain: Promise<void> = Promise.resolve();
 
 async function readStoreFile(): Promise<StoreDataFile> {
+  const admin = getSupabaseAdminClient();
+  if (admin) {
+    const { data, error } = await admin.storage.from(STORAGE_BUCKET).download(STORAGE_OBJECT);
+    if (!error && data) {
+      const text = await data.text();
+      const parsed = JSON.parse(text) as Partial<StoreDataFile>;
+      return normalizeStoreData(parsed);
+    }
+    // If bucket or file hasn't been created yet, return empty store rather than stale /tmp
+    if (error) {
+      return { storefronts: {}, orders: [], inquiries: [] };
+    }
+  }
+
   assertConfinedDataPath(DATA_FILE);
   try {
     const raw = await readFile(DATA_FILE, "utf8");
     const parsed = JSON.parse(raw) as Partial<StoreDataFile>;
-    return {
-      storefronts:
-        parsed.storefronts && typeof parsed.storefronts === "object" ? parsed.storefronts : {},
-      orders: Array.isArray(parsed.orders) ? parsed.orders : [],
-      inquiries: Array.isArray(parsed.inquiries) ? parsed.inquiries : [],
-    };
+    return normalizeStoreData(parsed);
   } catch {
     return { storefronts: {}, orders: [], inquiries: [] };
   }
 }
 
 async function writeStoreFile(data: StoreDataFile): Promise<void> {
+  const payload = JSON.stringify(data, null, 2);
+  const admin = getSupabaseAdminClient();
+  if (admin) {
+    await ensureStorageBucket(admin);
+    const { error } = await admin.storage
+      .from(STORAGE_BUCKET)
+      .upload(STORAGE_OBJECT, Buffer.from(payload, "utf8"), {
+        contentType: "application/json",
+        upsert: true,
+      });
+    if (error) {
+      throw new Error(`Could not save storefront to Supabase Storage: ${error.message}`);
+    }
+    return;
+  }
+
   assertConfinedDataPath(DATA_FILE);
   await mkdir(DATA_DIR, { recursive: true });
-  await writeFile(DATA_FILE, JSON.stringify(data, null, 2), "utf8");
+  await writeFile(DATA_FILE, payload, "utf8");
 }
 
 function serialized<T>(fn: () => Promise<T>): Promise<T> {
@@ -52,6 +137,10 @@ function serialized<T>(fn: () => Promise<T>): Promise<T> {
     () => undefined,
   );
   return next;
+}
+
+export function isPersistentStorageConfigured(): boolean {
+  return !IS_VERCEL || Boolean(getSupabaseAdminConfig());
 }
 
 export async function getStorefrontBySlug(slug: string): Promise<StorefrontSnapshot | null> {
@@ -85,9 +174,11 @@ export function upsertStorefront(
     const data = await readStoreFile();
     const existingSlugOwner = data.storefronts[snapshot.slug];
     if (existingSlugOwner && existingSlugOwner.userId !== snapshot.userId) {
-      return { ok: false, conflict: `The shop link "${snapshot.slug}" is already taken.` };
+      return {
+        ok: false,
+        conflict: `The shop link "${snapshot.slug}" is already taken.`,
+      };
     }
-    // Remove previous slug if user renamed their shop slug
     for (const [key, val] of Object.entries(data.storefronts)) {
       if (val.userId === snapshot.userId && key !== snapshot.slug) {
         delete data.storefronts[key];

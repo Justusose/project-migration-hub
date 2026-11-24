@@ -15,6 +15,7 @@ export interface MineStorefrontResponse {
     geminiConfigured: boolean;
     paystackConfigured: boolean;
     whatsappConfigured: boolean;
+    storagePersistent?: boolean;
   };
 }
 

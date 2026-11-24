@@ -1,11 +1,13 @@
 import crypto from "node:crypto";
 import { GoogleGenAI, Type } from "@google/genai";
 import { z } from "zod";
+import { createClient } from "@supabase/supabase-js";
 import {
   formatNaira,
   isSafeHttpOrLocalUrl,
   normalizeNigerianWhatsApp,
   SLUG_REGEX,
+  slugifyShopName,
   StorefrontSnapshotSchema,
   StoreSectionSchema,
   type PendingStorefrontInquiry,
@@ -23,6 +25,8 @@ import {
   getStorefrontByPhoneDigits,
   getStorefrontBySlug,
   getStorefrontByUserId,
+  getSupabaseAdminConfig,
+  isPersistentStorageConfigured,
   markOrderPaidByReference,
   upsertStorefront,
 } from "./storefront-store.server";
@@ -379,6 +383,7 @@ async function handleGetMine(request: Request): Promise<Response> {
       geminiConfigured: Boolean(process.env["GEMINI_API_KEY"]),
       paystackConfigured: Boolean(process.env["PAYSTACK_SECRET_KEY"]),
       whatsappConfigured: Boolean(process.env["WHATSAPP_VERIFY_TOKEN"]),
+      storagePersistent: isPersistentStorageConfigured(),
     },
   });
 }
@@ -386,6 +391,16 @@ async function handleGetMine(request: Request): Promise<Response> {
 async function handleSyncStorefront(request: Request): Promise<Response> {
   const user = await verifySupabaseUser(request);
   if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  if (!isPersistentStorageConfigured()) {
+    return jsonResponse(
+      {
+        error:
+          "SUPABASE_SERVICE_ROLE_KEY is missing in Vercel Environment Variables. Add it and redeploy so your published storefront persists.",
+      },
+      503,
+    );
+  }
 
   let body: unknown;
   try {
@@ -416,12 +431,25 @@ async function handleSyncStorefront(request: Request): Promise<Response> {
     })),
   };
 
-  const result = await upsertStorefront(sanitizedSnapshot);
-  if (!result.ok) {
-    return jsonResponse({ error: result.conflict }, 409);
-  }
+  try {
+    const result = await upsertStorefront(sanitizedSnapshot);
+    if (!result.ok) {
+      return jsonResponse({ error: result.conflict }, 409);
+    }
 
-  return jsonResponse({ storefront: result.snapshot });
+    return jsonResponse({ storefront: result.snapshot });
+  } catch (err) {
+    console.error("[storefront/sync]", err);
+    return jsonResponse(
+      {
+        error:
+          err instanceof Error
+            ? err.message
+            : "Could not persist storefront data. Check server logs.",
+      },
+      500,
+    );
+  }
 }
 
 async function handleAckPending(request: Request): Promise<Response> {
@@ -444,14 +472,81 @@ async function handleAckPending(request: Request): Promise<Response> {
   return jsonResponse({ ok: true });
 }
 
+async function lookupStorefrontFromSupabasePostgres(cleanSlug: string) {
+  const cfg = getSupabaseAdminConfig();
+  if (!cfg) return null;
+
+  try {
+    const admin = createClient(cfg.url, cfg.serviceKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const { data: profiles } = await admin
+      .from("profiles")
+      .select(
+        "id,business_name,business_type,phone,site_headline,site_about,site_domain,site_published",
+      )
+      .eq("site_published", true);
+
+    const matched = (profiles ?? []).find((p) => {
+      const bizSlug = slugifyShopName(p.business_name || "");
+      const domSlug = slugifyShopName(p.site_domain || "");
+      return (
+        bizSlug === cleanSlug ||
+        (p.site_domain &&
+          (p.site_domain.toLowerCase().trim() === cleanSlug || domSlug === cleanSlug))
+      );
+    });
+
+    if (!matched) return null;
+
+    const { data: products } = await admin
+      .from("products")
+      .select("id,name,price,description,visible")
+      .eq("user_id", matched.id)
+      .eq("visible", true)
+      .order("created_at");
+
+    return {
+      slug: cleanSlug,
+      userId: matched.id,
+      businessName: matched.business_name || "Oja Shop",
+      businessType: matched.business_type || "General retail",
+      headline: matched.site_headline || matched.business_name || "Oja Shop",
+      about: matched.site_about || "",
+      whatsappPhone: matched.phone || "",
+      deliveryNote: "",
+      published: true,
+      products: (products ?? []).map((p) => ({
+        id: p.id,
+        name: p.name,
+        price: p.price,
+        description: p.description || "",
+        visible: p.visible,
+      })),
+      sections: [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function resolvePublishedStorefront(cleanSlug: string) {
+  let snapshot = await getStorefrontBySlug(cleanSlug);
+  if (!snapshot) {
+    snapshot = await lookupStorefrontFromSupabasePostgres(cleanSlug);
+  }
+  if (!snapshot || !snapshot.published) return null;
+  return snapshot;
+}
+
 async function handlePublicGetStorefront(slug: string): Promise<Response> {
   const cleanSlug = slug.toLowerCase().trim();
   if (!SLUG_REGEX.test(cleanSlug)) {
     return jsonResponse({ error: "Shop not found." }, 404);
   }
 
-  const snapshot = await getStorefrontBySlug(cleanSlug);
-  if (!snapshot || !snapshot.published) {
+  const snapshot = await resolvePublishedStorefront(cleanSlug);
+  if (!snapshot) {
     return jsonResponse({ error: "This shop is not live yet." }, 404);
   }
 
@@ -477,8 +572,8 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
     return jsonResponse({ error: "Shop not found." }, 404);
   }
 
-  const snapshot = await getStorefrontBySlug(cleanSlug);
-  if (!snapshot || !snapshot.published) {
+  const snapshot = await resolvePublishedStorefront(cleanSlug);
+  if (!snapshot) {
     return jsonResponse({ error: "This shop is not live right now." }, 404);
   }
 
@@ -767,8 +862,8 @@ async function handlePublicInquiry(request: Request, slug: string): Promise<Resp
     return jsonResponse({ error: "Shop not found." }, 404);
   }
 
-  const snapshot = await getStorefrontBySlug(cleanSlug);
-  if (!snapshot || !snapshot.published) {
+  const snapshot = await resolvePublishedStorefront(cleanSlug);
+  if (!snapshot) {
     return jsonResponse({ error: "This shop is not live right now." }, 404);
   }
 

@@ -452,6 +452,25 @@ function Website() {
         </p>
       )}
 
+      {mineData?.envStatus?.storagePersistent === false && (
+        <p
+          role="alert"
+          style={{
+            marginBottom: 18,
+            background: "#FFF1D6",
+            color: "#7A4A00",
+            border: "1px solid #F4B63F",
+            borderRadius: 10,
+            padding: "12px 16px",
+            fontSize: 14,
+            fontWeight: 500,
+          }}
+        >
+          Add <code>SUPABASE_SERVICE_ROLE_KEY</code> in your Vercel Environment Variables and
+          redeploy so your published storefront and products persist publicly.
+        </p>
+      )}
+
       {/* Storefront Live Bar */}
       <section
         className="card"
