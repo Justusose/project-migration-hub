@@ -1,141 +1,318 @@
-import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
-import { supabase } from '@/integrations/supabase/client';
-import { useState, type ChangeEvent, type FormEvent } from 'react';
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { useEffect, useState, type FormEvent } from "react";
+import { Eye, EyeOff, Lock, ShieldCheck } from "lucide-react";
+import { supabase } from "@/integrations/supabase/client";
 
-const css = "\nbody{margin:0;font-family:'Inter',system-ui,sans-serif;color:#0E1B16;background:#fff}\nh1,h2,h3{font-family:'Space Grotesk','Inter',system-ui,sans-serif;margin:0;letter-spacing:-0.02em}\np{margin:0}\na{color:#0B7A5A;text-decoration:none}\na:hover{color:#08392C;text-decoration:underline}\n.btn{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:52px;padding:0 26px;border-radius:10px;font-family:inherit;font-weight:600;font-size:16px;cursor:pointer;border:0;text-decoration:none}\n.btn-primary{background:#0B7A5A;color:#fff}\n.btn-primary:hover{background:#08614A;color:#fff;text-decoration:none}\n.field{width:100%;box-sizing:border-box;min-height:48px;border:1.5px solid #7C8F86;border-radius:10px;padding:0 14px;font-family:inherit;font-size:16px;color:#0E1B16;background:#fff}\n.field:focus{border-color:#0B7A5A;outline:3px solid rgba(11,122,90,0.28);outline-offset:0}\n.field-bad{border-color:#B42318}\n.linkbtn{background:transparent;border:0;padding:0 14px;cursor:pointer;font-family:inherit;font-weight:600;font-size:14px;color:#0B6048;min-height:44px}\n.textbtn{background:transparent;border:0;padding:0;cursor:pointer;font-family:inherit;font-weight:600;font-size:15px;color:#0B7A5A;min-height:44px;text-decoration:underline}\n:focus-visible{outline:3px solid #0B7A5A;outline-offset:3px}\n.dark :focus-visible{outline-color:#F4B63F}\n";
-
-type PageState = { open?: number; name?: string; biz?: string; type?: string; phone?: string; email?: string; pw?: string; agree?: boolean; tried?: boolean; showPw?: boolean; done?: boolean; forgot?: boolean; remember?: boolean; err?: string; busy?: boolean; resetMsg?: string };
+function validateSafeRedirect(raw?: unknown): string {
+  if (typeof raw !== "string") return "/dashboard";
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.includes("\\")) {
+    return "/dashboard";
+  }
+  return trimmed;
+}
 
 export const Route = createFileRoute("/signin")({
-  head: () => ({ meta: [{ title: "Sign in to Oja" }, { name: "description", content: "Sign in to Oja to manage your business, customers, and orders from one place." }, { property: "og:title", content: "Sign in to Oja" }, { property: "og:description", content: "Sign in to Oja to manage your business, customers, and orders from one place." }] }),
-  component: Page,
+  validateSearch: (search: Record<string, unknown>): { redirect?: string } =>
+    typeof search["redirect"] === "string" && search["redirect"].trim()
+      ? { redirect: search["redirect"] }
+      : {},
+  head: () => ({
+    meta: [
+      { title: "Sign in to Oja" },
+      {
+        name: "description",
+        content:
+          "Sign in to Oja to manage your business, inbox, customers, and orders from one place.",
+      },
+      { property: "og:title", content: "Sign in to Oja" },
+      {
+        property: "og:description",
+        content:
+          "Sign in to Oja to manage your business, inbox, customers, and orders from one place.",
+      },
+    ],
+  }),
+  component: SignInPage,
 });
 
-function Page() {
-  const [state, setState] = useState<PageState>({});
+function SignInPage() {
   const navigate = useNavigate();
-  const updateState = (patch: Partial<PageState>) => setState(previous => ({ ...previous, ...patch }));
-  const { done, fEmail, fPw, forgot, notDone, onRemember, pwLabel, pwType, pwWord, remember, submit, toggleForgot, togglePw } = (() => {
-    const s = state;
-    const v = { email: s.email || '', pw: s.pw || '' };
-    const tried = !!s.tried;
-    const errs: any = {};
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.email.trim())) errs.email = 'Enter a valid email address.';
-    if (!v.pw) errs.pw = 'Enter your password.';
-    const field = (key: keyof typeof v) => {
-      const err = tried ? (errs[key] || '') : '';
-      return {
-        value: v[key],
-        err,
-        hasErr: err !== '',
-        cls: err !== '' ? 'field field-bad' : 'field',
-        invalid: err !== '' ? 'true' as const : 'false' as const,
-        on: (e: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => updateState({ [key]: e.target.value })
-      };
-    };
-    const showPw = !!s.showPw;
-    const remember = s.remember === undefined ? true : !!s.remember;
-    return {
-      fEmail: field('email'),
-      fPw: field('pw'),
-      pwType: showPw ? 'text' : 'password',
-      pwWord: showPw ? 'Hide' : 'Show',
-      pwLabel: showPw ? 'Hide password' : 'Show password',
-      togglePw: () => updateState({ showPw: !showPw }),
-      forgot: !!s.forgot,
-      toggleForgot: async () => {
-        if (errs.email) { updateState({ forgot: true, resetMsg: 'Enter your email above first, then tap "Forgot password?" again.' }); return; }
-        const { error } = await supabase.auth.resetPasswordForEmail(v.email.trim(), { redirectTo: window.location.origin + '/reset-password' });
-        updateState({ forgot: true, resetMsg: error ? error.message : 'If an account exists for ' + v.email.trim() + ', we sent a link to reset your password.' });
-      },
-      remember,
-      onRemember: (e: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => updateState({ remember: (e.target as HTMLInputElement).checked }),
-      done: !!s.done,
-      notDone: !s.done,
-      submit: (e: FormEvent<HTMLFormElement>) => {
-        e.preventDefault();
-        updateState({ tried: true, err: '' });
-        if (Object.keys(errs).length > 0) return;
-        updateState({ busy: true });
-        supabase.auth.signInWithPassword({ email: v.email.trim(), password: v.pw }).then(({ error }) => {
-          if (error) { updateState({ busy: false, err: error.message === 'Invalid login credentials' ? 'That email and password do not match. Try again.' : error.message }); return; }
-          navigate({ to: '/dashboard' });
-        });
+  const { redirect: rawRedirect } = Route.useSearch();
+  const targetRoute = validateSafeRedirect(rawRedirect);
+
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [tried, setTried] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
+  const [resetMsg, setResetMsg] = useState("");
+  const [resetBusy, setResetBusy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    supabase.auth.getUser().then(({ data }) => {
+      if (active && data.user) {
+        void navigate({ to: targetRoute, replace: true });
       }
+    });
+    return () => {
+      active = false;
     };
-  
-  })();
-  return <><style>{css}</style>
-<div style={{"display": "flex", "flexWrap": "wrap", "minHeight": "820px", "background": "#fff"}}>
+  }, [navigate, targetRoute]);
 
-<aside className="dark" style={{"flex": "1 1 420px", "boxSizing": "border-box", "background": "#08392C", "color": "#fff", "padding": "44px 56px", "display": "flex", "flexDirection": "column", "justifyContent": "space-between", "gap": "48px"}}>
-<Link to="/" aria-label="Oja home" style={{"display": "flex", "alignItems": "center", "gap": "10px", "color": "#fff"}}>
-<svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="9" fill="#0B7A5A"></rect><circle cx="17" cy="17" r="7" fill="none" stroke="#fff" strokeWidth="3"></circle><circle cx="25" cy="9" r="3" fill="#F4B63F"></circle></svg>
-<span style={{"fontFamily": "'Space Grotesk',system-ui,sans-serif", "fontWeight": "700", "fontSize": "24px", "letterSpacing": "-0.02em"}}>Oja</span>
-</Link>
-<div>
-<h1 style={{"fontSize": "clamp(34px,3.6vw,48px)", "lineHeight": "1.1", "fontWeight": "700", "color": "#fff", "maxWidth": "440px"}}>Welcome back.</h1>
-<p style={{"marginTop": "18px", "fontSize": "18px", "lineHeight": "1.6", "color": "#D3E4DC", "maxWidth": "440px"}}>Pick up where your business left off. Orders, customers and follow-ups are all in one place.</p>
-</div>
-<p style={{"fontSize": "14px", "color": "#B4C8BF"}}>Early access. Built for Nigerian small businesses.</p>
-</aside>
+  const emailTrimmed = email.trim();
+  const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrimmed);
+  const emailError = tried && !emailValid ? "Enter a valid email address." : "";
+  const passwordError = tried && !password ? "Enter your password." : "";
 
-<main style={{"flex": "1 1 520px", "boxSizing": "border-box", "padding": "36px 24px 64px", "display": "flex", "flexDirection": "column", "alignItems": "center"}}>
-<div style={{"width": "100%", "maxWidth": "460px"}}>
-<p style={{"textAlign": "right", "fontSize": "15px", "color": "#4B5B54"}}>New to Oja? <Link to="/signup" style={{"fontWeight": "600"}}>Create an account</Link></p>
+  async function handleSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setTried(true);
+    setErrorMsg("");
+    setResetMsg("");
 
-{notDone && <>
-<div style={{"marginTop": "56px"}}>
-<h2 style={{"fontSize": "34px", "lineHeight": "1.15", "fontWeight": "700"}}>Sign in to your account</h2>
-<p style={{"marginTop": "10px", "fontSize": "17px", "lineHeight": "1.5", "color": "#4B5B54"}}>Enter your details to continue.</p>
+    if (!emailValid || !password) return;
 
-<form onSubmit={submit} style={{"marginTop": "28px", "display": "flex", "flexDirection": "column", "gap": "20px"}}>
+    setBusy(true);
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: emailTrimmed,
+        password,
+      });
 
-<div style={{"display": "flex", "flexDirection": "column", "gap": "8px"}}>
-<label htmlFor="si-email" style={{"fontWeight": "600", "fontSize": "15px"}}>Email</label>
-<input id="si-email" className={fEmail.cls} type="text" inputMode="email" autoComplete="email" placeholder="you@example.com" value={fEmail.value} onChange={fEmail.on} aria-invalid={fEmail.invalid} aria-describedby="si-email-err" />
-{fEmail.hasErr && <><p id="si-email-err" role="alert" style={{"fontSize": "14px", "color": "#B42318"}}>{fEmail.err}</p></> }
-</div>
+      if (error || !data.session) {
+        if (error?.message?.toLowerCase().includes("email not confirmed")) {
+          setErrorMsg("Check your inbox and confirm your email address before signing in.");
+        } else if (error?.message?.toLowerCase().includes("rate")) {
+          setErrorMsg("Too many sign-in attempts. Please wait a minute and try again.");
+        } else {
+          setErrorMsg("That email and password do not match. Check your details and try again.");
+        }
+        return;
+      }
 
-<div style={{"display": "flex", "flexDirection": "column", "gap": "8px"}}>
-<div style={{"display": "flex", "alignItems": "baseline", "justifyContent": "space-between", "gap": "12px"}}>
-<label htmlFor="si-pw" style={{"fontWeight": "600", "fontSize": "15px"}}>Password</label>
-<button type="button" className="textbtn" onClick={toggleForgot} style={{"fontSize": "14px"}}>Forgot password?</button>
-</div>
-<div style={{"display": "flex", "alignItems": "center", "position": "relative"}}>
-<input id="si-pw" className={fPw.cls} type={pwType} autoComplete="current-password" placeholder="Your password" value={fPw.value} onChange={fPw.on} aria-invalid={fPw.invalid} aria-describedby="si-pw-err" style={{"paddingRight": "84px"}} />
-<button type="button" className="linkbtn" onClick={togglePw} aria-label={pwLabel} style={{"position": "absolute", "right": "0", "top": "2px"}}>{pwWord}</button>
-</div>
-{fPw.hasErr && <><p id="si-pw-err" role="alert" style={{"fontSize": "14px", "color": "#B42318"}}>{fPw.err}</p></> }
-{forgot && <><p style={{"border": "1.5px solid #CFE0D8", "background": "#F1F7F4", "borderRadius": "10px", "padding": "12px 14px", "fontSize": "14px", "lineHeight": "1.5", "color": "#33423B"}}>{state.resetMsg}</p></> }
-</div>
+      void navigate({ to: targetRoute, replace: true });
+    } catch {
+      setErrorMsg("Unable to sign in right now. Check your connection and try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
-<label htmlFor="si-remember" style={{"display": "flex", "alignItems": "center", "gap": "12px", "fontSize": "15px", "color": "#33423B", "cursor": "pointer"}}>
-<input id="si-remember" type="checkbox" checked={remember} onChange={onRemember} style={{"flex": "0 0 auto", "width": "22px", "height": "22px", "margin": "0", "accentColor": "#0B7A5A"}} />
-<span>Keep me signed in on this device</span>
-</label>
+  async function handleForgotPassword() {
+    setErrorMsg("");
+    if (!emailValid) {
+      setTried(true);
+      setResetMsg("Enter your account email above first, then tap Forgot password again.");
+      return;
+    }
 
-{state.err && <p role="alert" style={{"fontSize": "14px", "color": "#B42318"}}>{state.err}</p>}
-<button type="submit" disabled={!!state.busy} className="btn btn-primary" style={{"width": "100%", "marginTop": "6px"}}>{state.busy ? 'Signing in…' : 'Sign in'}</button>
-</form>
-</div>
-</> }
+    setResetBusy(true);
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(emailTrimmed, {
+        redirectTo: `${window.location.origin}/reset-password`,
+      });
+      if (error) {
+        setResetMsg(error.message);
+      } else {
+        setResetMsg(
+          `If an Oja account exists for ${emailTrimmed}, a password reset link is on its way.`,
+        );
+      }
+    } finally {
+      setResetBusy(false);
+    }
+  }
 
-{done && <>
-<div style={{"marginTop": "56px"}}>
-<div style={{"width": "56px", "height": "56px", "borderRadius": "50%", "background": "#E5F2EC", "display": "flex", "alignItems": "center", "justifyContent": "center"}}>
-<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#0B7A5A" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>
-</div>
-<h2 style={{"marginTop": "22px", "fontSize": "34px", "lineHeight": "1.15", "fontWeight": "700"}}>You're signed in</h2>
-<p style={{"marginTop": "12px", "fontSize": "17px", "lineHeight": "1.6", "color": "#3A4B43"}}>Your business dashboard is ready.</p>
-<p style={{"marginTop": "26px", "border": "1.5px solid #E2C27A", "background": "#FFF8E6", "borderRadius": "10px", "padding": "12px 14px", "fontSize": "14px", "lineHeight": "1.5", "color": "#5E4710"}}>Preview only. No account system is connected, and nothing you entered was saved or sent.</p>
-<Link to="/dashboard" className="btn btn-primary" style={{"marginTop": "26px", "width": "100%", "boxSizing": "border-box"}}>Go to dashboard</Link>
-<Link to="/" style={{"display": "inline-block", "marginTop": "16px", "fontWeight": "600", "fontSize": "15px"}}>Back to home</Link>
-</div>
-</> }
+  return (
+    <div
+      className="min-h-screen bg-[#F7FAF8] text-[#0E1B16] lg:grid lg:grid-cols-12"
+      style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
+    >
+      {/* Brand panel — compact banner on mobile/tablet, full-height rail on desktop */}
+      <aside className="bg-[#08392C] text-white px-6 py-7 sm:px-10 lg:col-span-5 lg:flex lg:flex-col lg:justify-between lg:px-14 lg:py-12">
+        <div className="flex items-center justify-between gap-4">
+          <Link
+            to="/"
+            aria-label="Oja home"
+            className="inline-flex items-center gap-2.5 text-white no-underline"
+          >
+            <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true">
+              <rect width="34" height="34" rx="9" fill="#0B7A5A" />
+              <circle cx="17" cy="17" r="7" fill="none" stroke="#fff" strokeWidth="3" />
+              <circle cx="25" cy="9" r="3" fill="#F4B63F" />
+            </svg>
+            <span className="text-2xl font-bold tracking-tight">Oja</span>
+          </Link>
+          <Link
+            to="/signup"
+            className="text-sm font-semibold text-[#F4B63F] hover:underline lg:hidden whitespace-nowrap"
+          >
+            Create account
+          </Link>
+        </div>
 
-</div>
-</main>
-</div>
-</>;
+        <div className="mt-6 lg:mt-0 max-w-md">
+          <h1 className="text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight leading-tight text-white [text-wrap:balance]">
+            Every WhatsApp and Instagram customer in one workspace.
+          </h1>
+          <p className="mt-3 text-sm sm:text-base leading-relaxed text-[#D3E4DC]">
+            Reply under your own business name and number, verify Paystack orders alongside each
+            chat, and keep your team aligned.
+          </p>
+        </div>
+
+        <div className="hidden lg:flex items-center gap-2.5 text-xs text-[#B4C8BF]">
+          <ShieldCheck size={16} className="shrink-0 text-[#F4B63F]" aria-hidden="true" />
+          <span>Multi-tenant workspace isolation · Encrypted session</span>
+        </div>
+      </aside>
+
+      {/* Form column */}
+      <main className="flex flex-col justify-center px-5 py-10 sm:px-10 lg:col-span-7 lg:px-16 lg:py-12">
+        <div className="mx-auto w-full max-w-[440px]">
+          <div className="hidden lg:flex justify-end text-sm text-[#4B5B54]">
+            <span>
+              New to Oja?{" "}
+              <Link to="/signup" className="font-semibold text-[#0B7A5A] hover:underline">
+                Create an account
+              </Link>
+            </span>
+          </div>
+
+          <div className="mt-2 lg:mt-10 rounded-2xl border border-[#DCE6E0] bg-white p-6 sm:p-8 shadow-xs">
+            <div className="flex items-center gap-2 text-xs font-medium text-[#4B5B54]">
+              <Lock size={14} className="text-[#0B7A5A]" aria-hidden="true" />
+              <span>Seller workspace sign in</span>
+            </div>
+
+            <h2 className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-[#0E1B16]">
+              Welcome back
+            </h2>
+            <p className="mt-1.5 text-sm text-[#4B5B54]">
+              Enter your email and password to open your Inbox and orders.
+            </p>
+
+            <form onSubmit={handleSubmit} className="mt-6 space-y-5" noValidate>
+              <div>
+                <label htmlFor="si-email" className="block text-sm font-semibold text-[#0E1B16]">
+                  Email address
+                </label>
+                <input
+                  id="si-email"
+                  type="email"
+                  inputMode="email"
+                  autoComplete="email"
+                  placeholder="you@yourshop.ng"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  aria-invalid={Boolean(emailError)}
+                  aria-describedby={emailError ? "si-email-err" : undefined}
+                  className={`mt-1.5 w-full min-h-[46px] rounded-lg border px-3.5 text-base text-[#0E1B16] bg-white focus:outline-none focus:ring-2 focus:ring-[#0B7A5A]/30 ${
+                    emailError ? "border-[#B42318]" : "border-[#9DB0A6] focus:border-[#0B7A5A]"
+                  }`}
+                />
+                {emailError && (
+                  <p
+                    id="si-email-err"
+                    role="alert"
+                    className="mt-1.5 text-xs font-medium text-[#B42318]"
+                  >
+                    {emailError}
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-3">
+                  <label htmlFor="si-pw" className="block text-sm font-semibold text-[#0E1B16]">
+                    Password
+                  </label>
+                  <button
+                    type="button"
+                    disabled={resetBusy}
+                    onClick={() => {
+                      void handleForgotPassword();
+                    }}
+                    className="text-xs font-semibold text-[#0B7A5A] hover:text-[#08392C] hover:underline py-1"
+                  >
+                    {resetBusy ? "Sending…" : "Forgot password?"}
+                  </button>
+                </div>
+
+                <div className="relative mt-1.5">
+                  <input
+                    id="si-pw"
+                    type={showPassword ? "text" : "password"}
+                    autoComplete="current-password"
+                    placeholder="Your password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    aria-invalid={Boolean(passwordError)}
+                    aria-describedby={passwordError ? "si-pw-err" : undefined}
+                    className={`w-full min-h-[46px] rounded-lg border pl-3.5 pr-12 text-base text-[#0E1B16] bg-white focus:outline-none focus:ring-2 focus:ring-[#0B7A5A]/30 ${
+                      passwordError ? "border-[#B42318]" : "border-[#9DB0A6] focus:border-[#0B7A5A]"
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? "Hide password" : "Show password"}
+                    className="absolute inset-y-0 right-0 flex items-center px-3 text-[#4B5B54] hover:text-[#0E1B16]"
+                  >
+                    {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                  </button>
+                </div>
+
+                {passwordError && (
+                  <p
+                    id="si-pw-err"
+                    role="alert"
+                    className="mt-1.5 text-xs font-medium text-[#B42318]"
+                  >
+                    {passwordError}
+                  </p>
+                )}
+              </div>
+
+              {resetMsg && (
+                <p
+                  role="status"
+                  className="rounded-lg border border-[#CFE0D8] bg-[#F1F7F4] px-3.5 py-2.5 text-xs leading-relaxed text-[#253B32]"
+                >
+                  {resetMsg}
+                </p>
+              )}
+
+              {errorMsg && (
+                <p
+                  role="alert"
+                  className="rounded-lg border border-[#F3C6C2] bg-[#FEF3F2] px-3.5 py-2.5 text-xs font-medium text-[#B42318]"
+                >
+                  {errorMsg}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={busy}
+                className="w-full min-h-[48px] rounded-lg bg-[#0B7A5A] px-5 text-sm font-semibold text-white transition-colors hover:bg-[#08614A] disabled:opacity-60"
+              >
+                {busy ? "Signing in…" : "Sign in"}
+              </button>
+            </form>
+
+            <p className="mt-5 text-center text-xs text-[#4B5B54] lg:hidden">
+              New to Oja?{" "}
+              <Link to="/signup" className="font-semibold text-[#0B7A5A] hover:underline">
+                Create a business account
+              </Link>
+            </p>
+          </div>
+        </div>
+      </main>
+    </div>
+  );
 }

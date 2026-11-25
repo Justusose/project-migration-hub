@@ -7,6 +7,7 @@ import {
   formatNaira,
   isSafeHttpOrLocalUrl,
   normalizeNigerianWhatsApp,
+  serializeMediaToken,
   SLUG_REGEX,
   slugifyShopName,
   StorefrontSnapshotSchema,
@@ -32,10 +33,17 @@ import {
   getSupabaseAdminConfig,
   getTenantChannels,
   getTenantExternalContact,
+  getTenantInboxWorkspace,
   isPersistentStorageConfigured,
   markOrderPaidByReference,
+  readTenantInboxMedia,
   saveTenantExternalContact,
+  saveTenantInboxMedia,
+  saveTenantQuickReplies,
+  saveTenantStaff,
+  saveTenantSuggestedReply,
   updateStorefrontPhoneForUser,
+  updateTenantThreadMeta,
   upsertStorefront,
   upsertTenantChannels,
   type TenantSocialChannels,
@@ -43,6 +51,40 @@ import {
 
 const DEFAULT_SUPABASE_URL = "https://vjmftozvmglitnkeikiz.supabase.co";
 const DEFAULT_SUPABASE_KEY = "sb_publishable_m0T17Vd-N3l67Yb3LUwGWQ_6xbkOZcl";
+
+const ALLOWED_IMAGE_MIMES = new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+]);
+const ALLOWED_AUDIO_MIMES = new Set([
+  "audio/ogg",
+  "audio/mpeg",
+  "audio/mp3",
+  "audio/mp4",
+  "audio/webm",
+  "audio/wav",
+  "audio/aac",
+  "audio/amr",
+]);
+const MAX_MEDIA_BYTES = 6 * 1024 * 1024;
+
+const rateBuckets = new Map<string, number[]>();
+
+function checkRateLimit(bucketKey: string, maxRequests: number, windowMs: number): boolean {
+  const now = Date.now();
+  const cutoff = now - windowMs;
+  const recent = (rateBuckets.get(bucketKey) ?? []).filter((ts) => ts > cutoff);
+  if (recent.length >= maxRequests) {
+    rateBuckets.set(bucketKey, recent);
+    return false;
+  }
+  recent.push(now);
+  rateBuckets.set(bucketKey, recent);
+  return true;
+}
 
 function getSupabasePublicConfig() {
   return {
@@ -60,6 +102,8 @@ function jsonResponse(data: unknown, status = 200): Response {
     headers: {
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "same-origin",
     },
   });
 }
@@ -426,6 +470,66 @@ const ChannelReplySchema = z.object({
   channel: z.enum(["Instagram", "Facebook"]),
   customerName: z.string().trim().min(1).max(120),
   message: z.string().trim().min(1).max(1600),
+});
+
+const ThreadMetaSchema = z.object({
+  conversationId: z.string().trim().min(1).max(120),
+  internalNote: z.string().max(1500).optional(),
+  assignedToId: z.string().max(80).optional(),
+  statusLabel: z.enum(["needs_action", "waiting_customer", "handled"]).optional(),
+});
+
+const QuickRepliesSaveSchema = z.object({
+  quickReplies: z
+    .array(
+      z.object({
+        id: z.string().trim().min(1).max(80),
+        title: z.string().trim().min(1).max(80),
+        body: z.string().trim().min(1).max(1000),
+        channel: z.enum(["all", "WhatsApp", "Instagram", "Facebook"]).optional(),
+      }),
+    )
+    .max(40),
+});
+
+const StaffSaveSchema = z.object({
+  staff: z
+    .array(
+      z.object({
+        id: z.string().trim().min(1).max(80),
+        name: z.string().trim().min(1).max(80),
+        role: z.string().trim().min(1).max(60),
+      }),
+    )
+    .max(25),
+});
+
+const SuggestReplySchema = z.object({
+  conversationId: z.string().trim().min(1).max(120),
+  customerName: z.string().trim().min(1).max(120),
+  channel: z.string().trim().min(1).max(40),
+  orderSummary: z.string().max(600).default(""),
+  recentMessages: z
+    .array(
+      z.object({
+        sender: z.string().max(30),
+        body: z.string().max(1200),
+      }),
+    )
+    .max(12)
+    .default([]),
+});
+
+const ResolveSuggestReplySchema = z.object({
+  conversationId: z.string().trim().min(1).max(120),
+  action: z.enum(["approve", "dismiss"]),
+});
+
+const UploadMediaSchema = z.object({
+  kind: z.enum(["image", "audio"]),
+  mimeType: z.string().trim().min(3).max(80),
+  base64Data: z.string().min(4).max(9_000_000),
+  label: z.string().trim().max(120).optional(),
 });
 
 async function handleGenerateSection(request: Request): Promise<Response> {
@@ -1305,7 +1409,8 @@ interface WhatsAppWebhookMessage {
     button_reply?: { title?: string };
     list_reply?: { title?: string };
   };
-  image?: { caption?: string };
+  image?: { id?: string; mime_type?: string; caption?: string };
+  audio?: { id?: string; mime_type?: string; voice?: boolean };
   video?: { caption?: string };
   document?: { caption?: string; filename?: string };
   order?: {
@@ -1314,7 +1419,68 @@ interface WhatsAppWebhookMessage {
   };
 }
 
-function extractWhatsAppMessageBody(msg: WhatsAppWebhookMessage): string {
+function normalizeMime(raw?: string): string {
+  return (raw || "").split(";")[0]?.trim().toLowerCase() || "";
+}
+
+async function ingestWhatsAppMediaToTenantStore(params: {
+  userId: string;
+  mediaId: string;
+  kind: "image" | "audio";
+  fallbackMime: string;
+  label: string;
+  accessToken: string;
+}): Promise<string | null> {
+  if (!params.accessToken || !params.mediaId) return null;
+  try {
+    const metaRes = await fetch(
+      `https://graph.facebook.com/v21.0/${encodeURIComponent(params.mediaId)}`,
+      {
+        headers: { Authorization: `Bearer ${params.accessToken}` },
+      },
+    );
+    if (!metaRes.ok) return null;
+    const metaJson = (await metaRes.json()) as { url?: string; mime_type?: string };
+    if (!metaJson.url) return null;
+
+    const dlRes = await fetch(metaJson.url, {
+      headers: { Authorization: `Bearer ${params.accessToken}` },
+    });
+    if (!dlRes.ok) return null;
+
+    const mimeType =
+      normalizeMime(metaJson.mime_type) ||
+      normalizeMime(dlRes.headers.get("content-type") ?? undefined) ||
+      params.fallbackMime;
+
+    const allowed = params.kind === "image" ? ALLOWED_IMAGE_MIMES : ALLOWED_AUDIO_MIMES;
+    if (!allowed.has(mimeType)) return null;
+
+    const ab = await dlRes.arrayBuffer();
+    if (ab.byteLength <= 0 || ab.byteLength > MAX_MEDIA_BYTES) return null;
+
+    const storedId = `wa_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+    await saveTenantInboxMedia({
+      userId: params.userId,
+      mediaId: storedId,
+      mimeType,
+      bytes: Buffer.from(ab),
+    });
+    return serializeMediaToken({
+      kind: params.kind,
+      url: `/api/inbox/media/${storedId}`,
+      mimeType,
+      label: params.label,
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function extractWhatsAppMessageBody(
+  msg: WhatsAppWebhookMessage,
+  mediaCtx?: { userId: string; accessToken: string },
+): Promise<string> {
   const directText = msg.text?.body?.trim();
   if (directText) return directText;
 
@@ -1324,6 +1490,34 @@ function extractWhatsAppMessageBody(msg: WhatsAppWebhookMessage): string {
   const interactiveReply =
     msg.interactive?.button_reply?.title?.trim() || msg.interactive?.list_reply?.title?.trim();
   if (interactiveReply) return interactiveReply;
+
+  if (msg.image?.id && mediaCtx) {
+    const token = await ingestWhatsAppMediaToTenantStore({
+      userId: mediaCtx.userId,
+      mediaId: msg.image.id,
+      kind: "image",
+      fallbackMime: normalizeMime(msg.image.mime_type) || "image/jpeg",
+      label: "WhatsApp photo",
+      accessToken: mediaCtx.accessToken,
+    });
+    const caption = msg.image.caption?.trim() || "";
+    if (token) {
+      return caption ? `${token}\n${caption}` : token;
+    }
+  }
+
+  if (msg.audio?.id && mediaCtx) {
+    const label = msg.audio.voice ? "WhatsApp voice note" : "WhatsApp audio";
+    const token = await ingestWhatsAppMediaToTenantStore({
+      userId: mediaCtx.userId,
+      mediaId: msg.audio.id,
+      kind: "audio",
+      fallbackMime: normalizeMime(msg.audio.mime_type) || "audio/ogg",
+      label,
+      accessToken: mediaCtx.accessToken,
+    });
+    if (token) return token;
+  }
 
   const mediaCaption =
     msg.image?.caption?.trim() || msg.video?.caption?.trim() || msg.document?.caption?.trim();
@@ -1340,6 +1534,14 @@ function extractWhatsAppMessageBody(msg: WhatsAppWebhookMessage): string {
 
   if (msg.document?.filename) {
     return `[Document: ${msg.document.filename}]`;
+  }
+
+  if (msg.audio) {
+    return msg.audio.voice ? "[Voice note sent on WhatsApp]" : "[Audio message sent on WhatsApp]";
+  }
+
+  if (msg.image) {
+    return "[Photo sent on WhatsApp]";
   }
 
   if (msg.type) {
@@ -1404,12 +1606,22 @@ async function handleWhatsAppWebhookPost(request: Request, tenantSlug?: string):
         // Strict SaaS isolation: never fall back to another business's inbox
         if (!matched) continue;
 
+        const tenantChannels =
+          "channels" in matched ? matched.channels : await getTenantChannels(matched.userId);
+        const mediaAccessToken =
+          tenantChannels?.whatsapp?.accessToken?.trim() ||
+          process.env["WHATSAPP_ACCESS_TOKEN"]?.trim() ||
+          "";
+
         const contactMap = new Map(
           (val?.contacts ?? []).map((c) => [c.wa_id ?? "", c.profile?.name ?? "WhatsApp Customer"]),
         );
 
         for (const msg of val?.messages ?? []) {
-          const textBody = extractWhatsAppMessageBody(msg);
+          const textBody = await extractWhatsAppMessageBody(msg, {
+            userId: matched.userId,
+            accessToken: mediaAccessToken,
+          });
           if (!textBody) continue;
           const senderPhone = msg.from ? normalizeNigerianWhatsApp(msg.from) : "";
           const senderName = contactMap.get(msg.from ?? "") || msg.from || "WhatsApp Customer";
@@ -1505,7 +1717,11 @@ async function handleMetaWebhookPost(request: Request, tenantSlug?: string): Pro
         messaging?: Array<{
           sender?: { id?: string; username?: string; name?: string };
           recipient?: { id?: string };
-          message?: { text?: string; is_echo?: boolean; attachments?: Array<{ type?: string }> };
+          message?: {
+            text?: string;
+            is_echo?: boolean;
+            attachments?: Array<{ type?: string; payload?: { url?: string } }>;
+          };
         }>;
       }>;
     };
@@ -1527,11 +1743,38 @@ async function handleMetaWebhookPost(request: Request, tenantSlug?: string): Pro
         const senderId = ev.sender?.id ?? "";
         if (!senderId || senderId === targetId) continue;
 
-        const textBody =
-          ev.message?.text?.trim() ||
-          (ev.message?.attachments?.length
+        const mediaTokens: string[] = [];
+        for (const att of ev.message?.attachments ?? []) {
+          const attUrl = att.payload?.url?.trim() ?? "";
+          if (attUrl && isSafeHttpOrLocalUrl(attUrl)) {
+            if (att.type === "image") {
+              mediaTokens.push(
+                serializeMediaToken({
+                  kind: "image",
+                  url: attUrl,
+                  mimeType: "image/jpeg",
+                  label: `${channelKind} image`,
+                }),
+              );
+            } else if (att.type === "audio") {
+              mediaTokens.push(
+                serializeMediaToken({
+                  kind: "audio",
+                  url: attUrl,
+                  mimeType: "audio/mp4",
+                  label: `${channelKind} voice note`,
+                }),
+              );
+            }
+          }
+        }
+
+        const rawText = ev.message?.text?.trim() || "";
+        const fallbackAtt =
+          !rawText && mediaTokens.length === 0 && ev.message?.attachments?.length
             ? `[${ev.message.attachments[0]?.type || "media"} sent on ${channelKind}]`
-            : "");
+            : "";
+        const textBody = [...mediaTokens, rawText || fallbackAtt].filter(Boolean).join("\n");
         if (!textBody) continue;
 
         const customerName =
@@ -1958,6 +2201,274 @@ async function handleSendWhatsApp(request: Request): Promise<Response> {
   });
 }
 
+async function handleGetInboxWorkspace(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const [workspace, channels] = await Promise.all([
+    getTenantInboxWorkspace(user.id),
+    buildPublicChannelsStatus(user.id),
+  ]);
+  return jsonResponse({ workspace, channels });
+}
+
+async function handleSaveThreadMeta(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const parsed = ThreadMetaSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse({ error: parsed.error.issues[0]?.message || "Invalid thread data." }, 400);
+  }
+
+  const d = parsed.data;
+  const updated = await updateTenantThreadMeta(user.id, d.conversationId, {
+    ...(d.internalNote !== undefined ? { internalNote: d.internalNote } : {}),
+    ...(d.assignedToId !== undefined ? { assignedToId: d.assignedToId || undefined } : {}),
+    ...(d.statusLabel !== undefined ? { statusLabel: d.statusLabel } : {}),
+  });
+  return jsonResponse({ threadMeta: updated });
+}
+
+async function handleSaveQuickReplies(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const parsed = QuickRepliesSaveSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse({ error: "Invalid quick replies." }, 400);
+  }
+
+  const saved = await saveTenantQuickReplies(user.id, parsed.data.quickReplies);
+  return jsonResponse({ quickReplies: saved });
+}
+
+async function handleSaveStaffTeam(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const parsed = StaffSaveSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse({ error: "Invalid team list." }, 400);
+  }
+
+  const saved = await saveTenantStaff(user.id, parsed.data.staff);
+  return jsonResponse({ staff: saved });
+}
+
+async function handleSuggestReply(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  if (!checkRateLimit(`suggest:${user.id}`, 15, 60_000)) {
+    return jsonResponse({ error: "Too many AI draft requests. Wait a moment and try again." }, 429);
+  }
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const parsed = SuggestReplySchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse({ error: "Invalid suggestion request." }, 400);
+  }
+
+  const apiKey = process.env["GEMINI_API_KEY"];
+  if (!apiKey) {
+    return jsonResponse(
+      {
+        error:
+          "GEMINI_API_KEY is not configured. Add GEMINI_API_KEY in Settings > Secrets to generate reply drafts with AI, or use your Saved Quick Replies below.",
+      },
+      503,
+    );
+  }
+
+  const [storefront, profile] = await Promise.all([
+    getStorefrontByUserId(user.id),
+    lookupProfileByUserIdFromSupabasePostgres(user.id),
+  ]);
+
+  const bizName = storefront?.businessName || profile?.businessName || "Oja Shop";
+  const catalogList = (storefront?.products ?? [])
+    .filter((p) => p.visible)
+    .slice(0, 12)
+    .map((p) => `${p.name} (${formatNaira(p.price)})`)
+    .join(", ");
+
+  const convoText = parsed.data.recentMessages
+    .slice(-8)
+    .map((m) => `${m.sender === "customer" ? parsed.data.customerName : bizName}: ${m.body}`)
+    .join("\n");
+
+  try {
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+    });
+
+    const response = await ai.models.generateContent({
+      model: "gemini-4-hydrogen",
+      contents: `Business: ${bizName}
+Channel: ${parsed.data.channel}
+Customer: ${parsed.data.customerName}
+Active Order Context: ${parsed.data.orderSummary || "None yet"}
+Catalog Items: ${catalogList || "General retail products"}
+Recent conversation:
+${convoText || "(New customer conversation)"}
+
+Write ONE warm, concise reply from ${bizName} that answers the customer clearly and moves the order forward. Wait for seller approval — do not invent tracking numbers or bank accounts not listed.`,
+      config: {
+        systemInstruction:
+          "You draft concise, polite customer replies for Nigerian SME sellers on WhatsApp and Instagram. Use natural Nigerian English, Naira (₦) formatting for any amounts, and keep replies under 65 words.",
+      },
+    });
+
+    const draftText = response.text?.trim();
+    if (!draftText) {
+      return jsonResponse({ error: "AI returned an empty draft. Please try again." }, 502);
+    }
+
+    const suggestion = {
+      id: `sug_${crypto.randomUUID().slice(0, 10)}`,
+      conversationId: parsed.data.conversationId,
+      draft: draftText,
+      createdAt: new Date().toISOString(),
+      source: "ai" as const,
+      status: "pending" as const,
+    };
+
+    await saveTenantSuggestedReply(user.id, parsed.data.conversationId, suggestion);
+    return jsonResponse({ suggestion });
+  } catch (err) {
+    console.error("[inbox/suggest-reply]", err);
+    return jsonResponse(
+      {
+        error:
+          err instanceof Error
+            ? `Could not draft reply: ${err.message}`
+            : "Could not draft reply right now.",
+      },
+      502,
+    );
+  }
+}
+
+async function handleResolveSuggestedReply(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const parsed = ResolveSuggestReplySchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse({ error: "Invalid suggestion action." }, 400);
+  }
+
+  await saveTenantSuggestedReply(user.id, parsed.data.conversationId, null);
+  return jsonResponse({ ok: true });
+}
+
+async function handleUploadInboxMedia(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  if (!checkRateLimit(`upload:${user.id}`, 20, 60_000)) {
+    return jsonResponse({ error: "Upload limit reached. Please wait a moment." }, 429);
+  }
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const parsed = UploadMediaSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse({ error: "Invalid media payload." }, 400);
+  }
+
+  const mime = normalizeMime(parsed.data.mimeType);
+  const allowed = parsed.data.kind === "image" ? ALLOWED_IMAGE_MIMES : ALLOWED_AUDIO_MIMES;
+  if (!allowed.has(mime)) {
+    return jsonResponse({ error: `Unsupported ${parsed.data.kind} format (${mime}).` }, 400);
+  }
+
+  const base64Clean = parsed.data.base64Data.replace(/^data:[^;]+;base64,/, "");
+  const bytes = Buffer.from(base64Clean, "base64");
+  if (bytes.byteLength <= 0 || bytes.byteLength > MAX_MEDIA_BYTES) {
+    return jsonResponse({ error: "Media file must be between 1 byte and 6 MB." }, 400);
+  }
+
+  const mediaId = `med_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  await saveTenantInboxMedia({
+    userId: user.id,
+    mediaId,
+    mimeType: mime,
+    bytes,
+  });
+
+  const url = `/api/inbox/media/${mediaId}`;
+  const token = serializeMediaToken({
+    kind: parsed.data.kind,
+    url,
+    mimeType: mime,
+    label: parsed.data.label || (parsed.data.kind === "image" ? "Photo" : "Voice note"),
+  });
+
+  return jsonResponse({ url, token, mimeType: mime });
+}
+
+async function handleGetInboxMedia(request: Request, mediaId: string): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const found = await readTenantInboxMedia(user.id, mediaId);
+  if (!found) {
+    return jsonResponse({ error: "Media not found." }, 404);
+  }
+
+  return new Response(new Uint8Array(found.bytes), {
+    status: 200,
+    headers: {
+      "content-type": found.meta.mimeType,
+      "content-length": String(found.bytes.byteLength),
+      "cache-control": "private, max-age=3600",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
 export async function handleApiRequest(request: Request): Promise<Response | null> {
   const url = new URL(request.url);
   const { pathname } = url;
@@ -1971,6 +2482,39 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
 
   if (pathname === "/api/ai/generate-section" && method === "POST") {
     return handleGenerateSection(request);
+  }
+
+  if (pathname === "/api/inbox/workspace" && method === "GET") {
+    return handleGetInboxWorkspace(request);
+  }
+
+  if (pathname === "/api/inbox/thread-meta" && method === "POST") {
+    return handleSaveThreadMeta(request);
+  }
+
+  if (pathname === "/api/inbox/quick-replies" && method === "POST") {
+    return handleSaveQuickReplies(request);
+  }
+
+  if (pathname === "/api/inbox/team" && method === "POST") {
+    return handleSaveStaffTeam(request);
+  }
+
+  if (pathname === "/api/inbox/suggest-reply" && method === "POST") {
+    return handleSuggestReply(request);
+  }
+
+  if (pathname === "/api/inbox/suggest-reply/resolve" && method === "POST") {
+    return handleResolveSuggestedReply(request);
+  }
+
+  if (pathname === "/api/inbox/media" && method === "POST") {
+    return handleUploadInboxMedia(request);
+  }
+
+  const inboxMediaMatch = /^\/api\/inbox\/media\/([^/]+)$/.exec(pathname);
+  if (inboxMediaMatch?.[1] && method === "GET") {
+    return handleGetInboxMedia(request, decodeURIComponent(inboxMediaMatch[1]));
   }
 
   if (pathname === "/api/whatsapp/send" && method === "POST") {

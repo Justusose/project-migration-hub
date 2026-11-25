@@ -3,9 +3,19 @@ import { supabase } from "@/integrations/supabase/client";
 
 export const Route = createFileRoute("/_authenticated")({
   ssr: false,
-  beforeLoad: async () => {
-    const { data } = await supabase.auth.getUser();
-    if (!data.user) throw redirect({ to: "/signin" });
+  beforeLoad: async ({ location }) => {
+    const { data, error } = await supabase.auth.getUser();
+    if (error || !data.user) {
+      const target = location.pathname;
+      const safeRedirect =
+        target.startsWith("/") && !target.startsWith("//") && target !== "/signin"
+          ? target
+          : undefined;
+      throw redirect({
+        to: "/signin",
+        ...(safeRedirect ? { search: { redirect: safeRedirect } } : {}),
+      });
+    }
   },
   component: () => <Outlet />,
 });

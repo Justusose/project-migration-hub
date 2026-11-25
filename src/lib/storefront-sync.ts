@@ -2,10 +2,16 @@ import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import type {
+  InboxQuickReply,
+  InboxStaffMember,
+  InboxSuggestedReply,
+  InboxThreadMeta,
   PendingStorefrontInquiry,
   PendingStorefrontOrder,
   StorefrontSnapshot,
   TenantChannelsPublicStatus,
+  TenantInboxWorkspacePublic,
+  ThreadStatusLabel,
 } from "@/lib/storefront-types";
 
 export interface MineStorefrontResponse {
@@ -185,6 +191,151 @@ export async function sendChannelReply(payload: {
   const json = (await res.json()) as { delivered?: boolean; reason?: string; error?: string };
   if (!res.ok) return { delivered: false, error: json.error || "Could not send reply." };
   return { delivered: Boolean(json.delivered), reason: json.reason };
+}
+
+export async function fetchInboxWorkspace(): Promise<{
+  workspace: TenantInboxWorkspacePublic;
+  channels: TenantChannelsPublicStatus;
+} | null> {
+  const token = await getAccessToken();
+  if (!token) return null;
+  const res = await fetch("/api/inbox/workspace", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as {
+    workspace: TenantInboxWorkspacePublic;
+    channels: TenantChannelsPublicStatus;
+  };
+}
+
+export async function saveThreadMeta(payload: {
+  conversationId: string;
+  internalNote?: string | undefined;
+  assignedToId?: string | undefined;
+  statusLabel?: ThreadStatusLabel | undefined;
+}): Promise<{ threadMeta?: InboxThreadMeta | undefined; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to update thread." };
+  const res = await fetch("/api/inbox/thread-meta", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as { threadMeta?: InboxThreadMeta; error?: string };
+  if (!res.ok) return { error: json.error || "Could not save note." };
+  return { threadMeta: json.threadMeta };
+}
+
+export async function saveQuickReplies(
+  quickReplies: InboxQuickReply[],
+): Promise<{ quickReplies?: InboxQuickReply[] | undefined; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to save quick replies." };
+  const res = await fetch("/api/inbox/quick-replies", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ quickReplies }),
+  });
+  const json = (await res.json()) as { quickReplies?: InboxQuickReply[]; error?: string };
+  if (!res.ok) return { error: json.error || "Could not save quick replies." };
+  return { quickReplies: json.quickReplies };
+}
+
+export async function saveStaffTeam(
+  staff: InboxStaffMember[],
+): Promise<{ staff?: InboxStaffMember[] | undefined; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to update team." };
+  const res = await fetch("/api/inbox/team", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ staff }),
+  });
+  const json = (await res.json()) as { staff?: InboxStaffMember[]; error?: string };
+  if (!res.ok) return { error: json.error || "Could not update team." };
+  return { staff: json.staff };
+}
+
+export async function requestSuggestedReply(payload: {
+  conversationId: string;
+  customerName: string;
+  channel: string;
+  orderSummary: string;
+  recentMessages: Array<{ sender: string; body: string }>;
+}): Promise<{ suggestion?: InboxSuggestedReply | undefined; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to draft replies." };
+  const res = await fetch("/api/inbox/suggest-reply", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as { suggestion?: InboxSuggestedReply; error?: string };
+  if (!res.ok) return { error: json.error || "Could not generate suggested reply." };
+  return { suggestion: json.suggestion };
+}
+
+export async function resolveSuggestedReply(
+  conversationId: string,
+  action: "approve" | "dismiss",
+): Promise<boolean> {
+  const token = await getAccessToken();
+  if (!token) return false;
+  const res = await fetch("/api/inbox/suggest-reply/resolve", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ conversationId, action }),
+  });
+  return res.ok;
+}
+
+export async function uploadInboxMedia(payload: {
+  kind: "image" | "audio";
+  mimeType: string;
+  base64Data: string;
+  label?: string | undefined;
+}): Promise<{ token?: string | undefined; url?: string | undefined; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to upload media." };
+  const res = await fetch("/api/inbox/media", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as { token?: string; url?: string; error?: string };
+  if (!res.ok) return { error: json.error || "Could not upload media." };
+  return { token: json.token, url: json.url };
+}
+
+export async function fetchAuthenticatedMediaBlobUrl(url: string): Promise<string | null> {
+  if (!url.startsWith("/api/inbox/media/")) return url;
+  const token = await getAccessToken();
+  if (!token) return null;
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) return null;
+  const blob = await res.blob();
+  return URL.createObjectURL(blob);
 }
 
 export async function appendMessageToCustomerInbox(params: {

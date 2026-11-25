@@ -1,62 +1,212 @@
-import { useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
-import { AppShell, Empty, naira } from "@/components/app-shell";
-import { normalizeNigerianWhatsApp } from "@/lib/storefront-types";
 import {
+  ArrowLeft,
+  Check,
+  ChevronDown,
+  Clock,
+  CreditCard,
+  Image as ImageIcon,
+  Lock,
+  Mic,
+  PanelRightOpen,
+  Plus,
+  RefreshCw,
+  Search,
+  Send,
+  ShoppingBag,
+  Sparkles,
+  Square,
+  Trash2,
+  UserPlus,
+  Users,
+  X,
+  Zap,
+} from "lucide-react";
+import { supabase } from "@/integrations/supabase/client";
+import { AppShell, Empty, naira, useProfile } from "@/components/app-shell";
+import { AuthenticatedImage, VoiceNotePlayer } from "@/components/inbox-media";
+import {
+  normalizeNigerianWhatsApp,
+  parseInboxMessageBody,
+  type InboxQuickReply,
+  type InboxStaffMember,
+  type ThreadStatusLabel,
+} from "@/lib/storefront-types";
+import {
+  fetchInboxWorkspace,
   reconcilePendingStorefrontItems,
+  requestSuggestedReply,
+  resolveSuggestedReply,
+  saveQuickReplies,
+  saveStaffTeam,
+  saveThreadMeta,
   sendChannelReply,
   sendWhatsAppOrBuildLink,
+  uploadInboxMedia,
 } from "@/lib/storefront-sync";
 
 export const Route = createFileRoute("/_authenticated/inbox")({
   head: () => ({
     meta: [
       { title: "Oja inbox" },
-      { name: "description", content: "Keep every customer conversation in one place." },
+      {
+        name: "description",
+        content:
+          "Reply to customers on WhatsApp, Instagram, and Facebook in one place alongside their orders.",
+      },
       { property: "og:title", content: "Oja inbox" },
-      { property: "og:description", content: "Keep every customer conversation in one place." },
+      {
+        property: "og:description",
+        content:
+          "Reply to customers on WhatsApp, Instagram, and Facebook in one place alongside their orders.",
+      },
     ],
   }),
-  component: Inbox,
+  component: InboxPage,
 });
 
-const ago = (d: string) => {
-  const m = Math.round((Date.now() - new Date(d).getTime()) / 6e4);
-  return m < 1
-    ? "just now"
-    : m < 60
-      ? `${m} min ago`
-      : m < 1440
-        ? `${Math.round(m / 60)} hr ago`
-        : new Date(d).toLocaleDateString("en-GB");
+function formatRelativeTime(iso: string): string {
+  const diffMin = Math.round((Date.now() - new Date(iso).getTime()) / 60_000);
+  if (diffMin < 1) return "just now";
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.round(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  return new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+}
+
+function formatDurationMinutes(min: number | null): string {
+  if (min === null || !Number.isFinite(min)) return "—";
+  if (min < 1) return "<1m";
+  if (min < 60) return `${Math.round(min)}m`;
+  const h = Math.floor(min / 60);
+  const rem = Math.round(min % 60);
+  return rem > 0 ? `${h}h ${rem}m` : `${h}h`;
+}
+
+function computeResponseStats(msgs: Array<{ sender: string; created_at: string }>): {
+  firstReplyMin: number | null;
+  avgReplyMin: number | null;
+  waitingMin: number | null;
+} {
+  if (msgs.length === 0) {
+    return { firstReplyMin: null, avgReplyMin: null, waitingMin: null };
+  }
+  const replyDelays: number[] = [];
+  let pendingCustomerAt: number | null = null;
+
+  for (const m of msgs) {
+    const ts = new Date(m.created_at).getTime();
+    if (m.sender === "customer") {
+      if (pendingCustomerAt === null) pendingCustomerAt = ts;
+    } else {
+      if (pendingCustomerAt !== null && ts >= pendingCustomerAt) {
+        replyDelays.push((ts - pendingCustomerAt) / 60_000);
+        pendingCustomerAt = null;
+      }
+    }
+  }
+
+  const waitingMin =
+    pendingCustomerAt !== null ? Math.max(0, (Date.now() - pendingCustomerAt) / 60_000) : null;
+  const firstReplyMin = replyDelays.length > 0 ? (replyDelays[0] ?? null) : null;
+  const avgReplyMin =
+    replyDelays.length > 0 ? replyDelays.reduce((sum, n) => sum + n, 0) / replyDelays.length : null;
+
+  return { firstReplyMin, avgReplyMin, waitingMin };
+}
+
+function fileToBase64(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("Failed to read file"));
+    reader.readAsDataURL(file);
+  });
+}
+
+const ORDER_STATUS_LABEL: Record<string, string> = {
+  awaiting: "Awaiting payment",
+  paid: "Paid",
+  delivery: "In delivery",
+  delivered: "Delivered",
 };
 
-function Inbox() {
+const THREAD_STATUS_LABEL: Record<ThreadStatusLabel, string> = {
+  needs_action: "Needs action",
+  waiting_customer: "Waiting customer",
+  handled: "Handled",
+};
+
+function InboxPage() {
   const qc = useQueryClient();
-  const [tab, setTab] = useState<"all" | "needs">("all");
-  const [sel, setSel] = useState<string>("");
+  const { data: profile } = useProfile();
+
+  const [filterTab, setFilterTab] = useState<
+    "all" | "needs" | "WhatsApp" | "Instagram" | "Facebook"
+  >("all");
+  const [assigneeFilter, setAssigneeFilter] = useState<string>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedId, setSelectedId] = useState<string>("");
+  const [mobilePane, setMobilePane] = useState<"list" | "chat">("list");
+  const [mobileOrderDrawerOpen, setMobileOrderDrawerOpen] = useState(false);
+
   const [draft, setDraft] = useState("");
-  const [sender, setSender] = useState<"you" | "customer">("you");
+  const [composerMode, setComposerMode] = useState<"you" | "customer">("you");
   const [toast, setToast] = useState("");
   const [syncing, setSyncing] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [suggestingAi, setSuggestingAi] = useState(false);
   const [lastWaUrl, setLastWaUrl] = useState<string | null>(null);
+  const [zoomedImageUrl, setZoomedImageUrl] = useState<string | null>(null);
+
+  // Media recording & upload state
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [recordingAudio, setRecordingAudio] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Inline customer WhatsApp save
   const [phoneInput, setPhoneInput] = useState("");
-  const [newOpen, setNewOpen] = useState(false);
-  const [nName, setNName] = useState("");
-  const [nPhone, setNPhone] = useState("");
-  const [nCh, setNCh] = useState("WhatsApp");
-  const [nMsg, setNMsg] = useState("");
-  const [orderOpen, setOrderOpen] = useState(false);
-  const [oProd, setOProd] = useState("");
-  const [oQty, setOQty] = useState("1");
-  const say = (m: string) => {
-    setToast(m);
-    setTimeout(() => setToast(""), 2800);
+  const [editingPhone, setEditingPhone] = useState(false);
+
+  // Internal note local buffer per active thread
+  const [noteBuffer, setNoteBuffer] = useState("");
+  const [savingNote, setSavingNote] = useState(false);
+
+  // Quick replies drawer/modal
+  const [quickPanelOpen, setQuickPanelOpen] = useState(false);
+  const [qrTitle, setQrTitle] = useState("");
+  const [qrBody, setQrBody] = useState("");
+
+  // New conversation modal
+  const [newChatOpen, setNewChatOpen] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [newPhone, setNewPhone] = useState("");
+  const [newChannel, setNewChannel] = useState("WhatsApp");
+  const [newFirstMsg, setNewFirstMsg] = useState("");
+
+  // Order builder inside right-hand card
+  const [newOrderOpen, setNewOrderOpen] = useState(false);
+  const [orderProdId, setOrderProdId] = useState("");
+  const [orderQty, setOrderQty] = useState("1");
+  const [sendingPayLinkOrderId, setSendingPayLinkOrderId] = useState<string | null>(null);
+
+  // Team management modal (P3)
+  const [teamModalOpen, setTeamModalOpen] = useState(false);
+  const [staffName, setStaffName] = useState("");
+  const [staffRole, setStaffRole] = useState("Sales rep");
+
+  const say = (msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast((cur) => (cur === msg ? "" : cur)), 3200);
   };
 
-  const { data: convs = [], isLoading } = useQuery({
+  // Queries
+  const { data: convs = [], isLoading: convsLoading } = useQuery({
     queryKey: ["conversations"],
     refetchInterval: 15000,
     queryFn: async () => {
@@ -68,6 +218,33 @@ function Inbox() {
       return data;
     },
   });
+
+  const { data: allMessages = [] } = useQuery({
+    queryKey: ["allInboxMessages"],
+    refetchInterval: 15000,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("messages")
+        .select("id,conversation_id,sender,body,created_at")
+        .order("created_at", { ascending: true });
+      if (error) throw error;
+      return data;
+    },
+  });
+
+  const { data: allOrders = [] } = useQuery({
+    queryKey: ["orders"],
+    refetchInterval: 15000,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("orders")
+        .select("*")
+        .order("created_at", { ascending: false });
+      if (error) throw error;
+      return data;
+    },
+  });
+
   const { data: products = [] } = useQuery({
     queryKey: ["products"],
     queryFn: async () => {
@@ -76,76 +253,190 @@ function Inbox() {
       return data;
     },
   });
+
   const { data: customers = [] } = useQuery({
     queryKey: ["customerPhones"],
     queryFn: async () => {
-      const { data, error } = await supabase.from("customers").select("id,name,phone");
+      const { data, error } = await supabase.from("customers").select("id,name,phone,notes");
       if (error) throw error;
       return data;
     },
   });
 
-  const current = convs.find((c) => c.id === sel) ?? convs[0];
-  const currentCustomer = current
-    ? customers.find(
-        (c) => c.name.trim().toLowerCase() === current.customer_name.trim().toLowerCase(),
-      )
-    : undefined;
-  const currentPhone = currentCustomer?.phone || "";
-  const currentWaDigits = normalizeNigerianWhatsApp(currentPhone);
-  const liveDraftWaUrl =
-    currentWaDigits && draft.trim()
-      ? `https://wa.me/${currentWaDigits}?text=${encodeURIComponent(draft.trim())}`
-      : null;
-
-  const { data: msgs = [] } = useQuery({
-    enabled: !!current,
-    queryKey: ["messages", current?.id],
+  const { data: workspaceData } = useQuery({
+    queryKey: ["inboxWorkspace"],
     refetchInterval: 15000,
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("messages")
-        .select("*")
-        .eq("conversation_id", current!.id)
-        .order("created_at");
-      if (error) throw error;
-      return data;
-    },
-  });
-  const { data: stats } = useQuery({
-    enabled: !!current,
-    queryKey: ["custStats", current?.customer_name],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("orders")
-        .select("total,status")
-        .eq("customer_name", current!.customer_name);
-      if (error) throw error;
-      return {
-        orders: data.length,
-        spent: data.filter((o) => o.status !== "awaiting").reduce((a, o) => a + o.total, 0),
-      };
-    },
+    queryFn: fetchInboxWorkspace,
   });
 
-  const needs = convs.filter((c) => c.mode === "you");
-  const shown = tab === "needs" ? needs : convs;
-  const refresh = () => {
-    qc.invalidateQueries({ queryKey: ["conversations"] });
-    qc.invalidateQueries({ queryKey: ["messages"] });
-    qc.invalidateQueries({ queryKey: ["dashboard"] });
-    qc.invalidateQueries({ queryKey: ["inboxNeedsCount"] });
+  const workspace = workspaceData?.workspace;
+  const channelsStatus = workspaceData?.channels;
+
+  // Derived message lookup per conversation
+  const msgsByConvo = useMemo(() => {
+    const map = new Map<string, typeof allMessages>();
+    for (const m of allMessages) {
+      const list = map.get(m.conversation_id) ?? [];
+      list.push(m);
+      map.set(m.conversation_id, list);
+    }
+    return map;
+  }, [allMessages]);
+
+  const customerByLowerName = useMemo(() => {
+    const map = new Map<string, (typeof customers)[number]>();
+    for (const c of customers) {
+      map.set(c.name.trim().toLowerCase(), c);
+    }
+    return map;
+  }, [customers]);
+
+  const ordersByLowerName = useMemo(() => {
+    const map = new Map<string, typeof allOrders>();
+    for (const o of allOrders) {
+      const key = o.customer_name.trim().toLowerCase();
+      const list = map.get(key) ?? [];
+      list.push(o);
+      map.set(key, list);
+    }
+    return map;
+  }, [allOrders]);
+
+  const staffList: InboxStaffMember[] = workspace?.staff ?? [];
+  const quickReplies: InboxQuickReply[] = workspace?.quickReplies ?? [];
+
+  // Enrich + sort conversations strictly by Needs Action first, then Waiting customer, then Handled
+  const enrichedThreads = useMemo(() => {
+    const priority: Record<ThreadStatusLabel, number> = {
+      needs_action: 0,
+      waiting_customer: 1,
+      handled: 2,
+    };
+
+    return convs
+      .map((c) => {
+        const meta = workspace?.threadMeta[c.id];
+        const status: ThreadStatusLabel =
+          meta?.statusLabel ?? (c.mode === "you" ? "needs_action" : "handled");
+        const threadMsgs = msgsByConvo.get(c.id) ?? [];
+        const lastMsg = threadMsgs[threadMsgs.length - 1];
+        const cust = customerByLowerName.get(c.customer_name.trim().toLowerCase());
+        const custOrders = ordersByLowerName.get(c.customer_name.trim().toLowerCase()) ?? [];
+        const stats = computeResponseStats(threadMsgs);
+        return {
+          convo: c,
+          meta,
+          status,
+          threadMsgs,
+          lastMsg,
+          customer: cust,
+          orders: custOrders,
+          stats,
+        };
+      })
+      .sort((a, b) => {
+        const diff = priority[a.status] - priority[b.status];
+        if (diff !== 0) return diff;
+        return new Date(b.convo.updated_at).getTime() - new Date(a.convo.updated_at).getTime();
+      });
+  }, [convs, workspace, msgsByConvo, customerByLowerName, ordersByLowerName]);
+
+  const needsActionCount = useMemo(
+    () => enrichedThreads.filter((t) => t.status === "needs_action").length,
+    [enrichedThreads],
+  );
+
+  const filteredThreads = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return enrichedThreads.filter((t) => {
+      if (filterTab === "needs" && t.status !== "needs_action") return false;
+      if (
+        (filterTab === "WhatsApp" || filterTab === "Instagram" || filterTab === "Facebook") &&
+        t.convo.channel !== filterTab
+      ) {
+        return false;
+      }
+
+      if (assigneeFilter === "unassigned" && t.meta?.assignedToId) return false;
+      if (
+        assigneeFilter !== "all" &&
+        assigneeFilter !== "unassigned" &&
+        t.meta?.assignedToId !== assigneeFilter
+      ) {
+        return false;
+      }
+
+      if (!q) return true;
+      const inName = t.convo.customer_name.toLowerCase().includes(q);
+      const inPhone = (t.customer?.phone || "").toLowerCase().includes(q);
+      const inChannel = t.convo.channel.toLowerCase().includes(q);
+      const inMsgs = t.threadMsgs.some((m) => m.body.toLowerCase().includes(q));
+      const inOrders = t.orders.some(
+        (o) => String(o.order_number).includes(q) || o.items.toLowerCase().includes(q),
+      );
+      return inName || inPhone || inChannel || inMsgs || inOrders;
+    });
+  }, [enrichedThreads, filterTab, assigneeFilter, searchQuery]);
+
+  const activeThread = useMemo(() => {
+    return (
+      filteredThreads.find((t) => t.convo.id === selectedId) ??
+      enrichedThreads.find((t) => t.convo.id === selectedId) ??
+      filteredThreads[0] ??
+      enrichedThreads[0] ??
+      null
+    );
+  }, [filteredThreads, enrichedThreads, selectedId]);
+
+  const activeConvo = activeThread?.convo ?? null;
+  const activeMsgs = activeThread?.threadMsgs ?? [];
+  const activePhone = activeThread?.customer?.phone || "";
+  const activeWaDigits = normalizeNigerianWhatsApp(activePhone);
+  const activeOrders = activeThread?.orders ?? [];
+  const activePendingSuggestion = activeConvo
+    ? workspace?.pendingSuggestions[activeConvo.id]
+    : undefined;
+
+  const activeConvoId = activeConvo?.id ?? null;
+
+  // Keep internal note buffer synced when switching threads
+  useEffect(() => {
+    if (!activeConvoId) {
+      setNoteBuffer("");
+      return;
+    }
+    setNoteBuffer(workspace?.threadMeta[activeConvoId]?.internalNote ?? "");
+    setEditingPhone(false);
+    setPhoneInput(activePhone);
+    setLastWaUrl(null);
+  }, [activeConvoId, workspace?.threadMeta, activePhone]);
+
+  // Recording timer
+  useEffect(() => {
+    if (!recordingAudio) {
+      setRecordSeconds(0);
+      return;
+    }
+    const id = window.setInterval(() => setRecordSeconds((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [recordingAudio]);
+
+  const refreshAll = () => {
+    void qc.invalidateQueries({ queryKey: ["conversations"] });
+    void qc.invalidateQueries({ queryKey: ["allInboxMessages"] });
+    void qc.invalidateQueries({ queryKey: ["inboxWorkspace"] });
+    void qc.invalidateQueries({ queryKey: ["orders"] });
+    void qc.invalidateQueries({ queryKey: ["customerPhones"] });
+    void qc.invalidateQueries({ queryKey: ["dashboard"] });
+    void qc.invalidateQueries({ queryKey: ["inboxNeedsCount"] });
   };
 
-  async function syncNow() {
+  async function handleSyncNow() {
     setSyncing(true);
     try {
       const count = await reconcilePendingStorefrontItems();
-      refresh();
-      await qc.invalidateQueries({ queryKey: ["orders"] });
-      await qc.invalidateQueries({ queryKey: ["customers"] });
-      await qc.invalidateQueries({ queryKey: ["customerPhones"] });
-      say(count > 0 ? `Synced ${count} new message${count > 1 ? "s" : ""}` : "Inbox refreshed");
+      refreshAll();
+      say(count > 0 ? `Synced ${count} new update${count > 1 ? "s" : ""}` : "Inbox up to date");
     } catch {
       say("Could not sync right now");
     } finally {
@@ -153,560 +444,1613 @@ function Inbox() {
     }
   }
 
-  async function savePhone() {
-    if (!current || !phoneInput.trim()) {
+  async function handleSaveCustomerPhone() {
+    if (!activeConvo || !phoneInput.trim()) {
       say("Enter a WhatsApp number");
       return;
     }
     const phone = phoneInput.trim();
-    if (currentCustomer) {
-      await supabase.from("customers").update({ phone }).eq("id", currentCustomer.id);
+    if (activeThread?.customer) {
+      await supabase.from("customers").update({ phone }).eq("id", activeThread.customer.id);
     } else {
       await supabase
         .from("customers")
-        .insert({ name: current.customer_name, phone, channel: current.channel });
+        .insert({ name: activeConvo.customer_name, phone, channel: activeConvo.channel });
     }
-    setPhoneInput("");
-    await qc.invalidateQueries({ queryKey: ["customerPhones"] });
-    await qc.invalidateQueries({ queryKey: ["customers"] });
+    setEditingPhone(false);
+    refreshAll();
     say("WhatsApp number saved");
   }
 
-  async function send() {
-    if (!current) return;
-    const body = draft.trim();
-    if (!body) {
-      say("Type a message first");
-      return;
-    }
-    const { error } = await supabase
-      .from("messages")
-      .insert({ conversation_id: current.id, sender, body });
-    if (error) {
-      say("Could not save: " + error.message);
-      return;
-    }
-    await supabase
-      .from("conversations")
-      .update({
-        mode: sender === "customer" ? "you" : current.mode,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", current.id);
+  async function handleSetThreadStatus(nextStatus: ThreadStatusLabel) {
+    if (!activeConvo) return;
+    const dbMode = nextStatus === "needs_action" ? "you" : "oja";
+    await supabase.from("conversations").update({ mode: dbMode }).eq("id", activeConvo.id);
+    await saveThreadMeta({ conversationId: activeConvo.id, statusLabel: nextStatus });
+    refreshAll();
+    say(`Marked as ${THREAD_STATUS_LABEL[nextStatus]}`);
+  }
 
-    if (sender === "you" && (current.channel === "Instagram" || current.channel === "Facebook")) {
-      const res = await sendChannelReply({
-        channel: current.channel,
-        customerName: current.customer_name,
-        message: body,
-      });
-      setDraft("");
-      setLastWaUrl(null);
-      refresh();
-      say(res.delivered ? `Reply sent on ${current.channel} & saved` : res.reason || "Reply saved");
+  async function handleAssignStaff(assignedToId: string) {
+    if (!activeConvo) return;
+    await saveThreadMeta({ conversationId: activeConvo.id, assignedToId });
+    refreshAll();
+    const staffNameFound = staffList.find((s) => s.id === assignedToId)?.name;
+    say(staffNameFound ? `Assigned to ${staffNameFound}` : "Conversation unassigned");
+  }
+
+  async function handleSaveInternalNote() {
+    if (!activeConvo) return;
+    setSavingNote(true);
+    const res = await saveThreadMeta({
+      conversationId: activeConvo.id,
+      internalNote: noteBuffer,
+    });
+    setSavingNote(false);
+    if (res.error) {
+      say(res.error);
+      return;
+    }
+    refreshAll();
+    say("Internal note saved");
+  }
+
+  async function sendMessageBody(
+    messageBody: string,
+    modeOverride?: "you" | "customer",
+    plainTextForExternal?: string,
+  ) {
+    if (!activeConvo) return;
+    const trimmed = messageBody.trim();
+    if (!trimmed) {
+      say("Type a message or attach media first");
       return;
     }
 
-    if (sender === "you" && currentPhone) {
-      const { data } = await sendWhatsAppOrBuildLink({
-        customerName: current.customer_name,
-        customerPhone: currentPhone,
-        message: body,
+    const activeSender = modeOverride ?? composerMode;
+    setSending(true);
+    try {
+      const { error } = await supabase.from("messages").insert({
+        conversation_id: activeConvo.id,
+        sender: activeSender,
+        body: trimmed,
       });
-      setDraft("");
-      refresh();
-      if (data?.sentViaCloudApi) {
-        setLastWaUrl(null);
-        say("Reply sent on WhatsApp & saved");
+      if (error) {
+        say("Could not save: " + error.message);
         return;
       }
-      setLastWaUrl(data?.whatsappUrl ?? null);
-      say(
-        data?.cloudApiError
-          ? "Saved. Click Open WhatsApp below to send."
-          : "Saved — click Open WhatsApp to send.",
-      );
+
+      const nextStatus: ThreadStatusLabel =
+        activeSender === "customer" ? "needs_action" : "waiting_customer";
+      await supabase
+        .from("conversations")
+        .update({
+          mode: activeSender === "customer" ? "you" : "oja",
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", activeConvo.id);
+      await saveThreadMeta({ conversationId: activeConvo.id, statusLabel: nextStatus });
+
+      const textToSend = (plainTextForExternal ?? trimmed).trim();
+
+      if (
+        activeSender === "you" &&
+        (activeConvo.channel === "Instagram" || activeConvo.channel === "Facebook")
+      ) {
+        const res = await sendChannelReply({
+          channel: activeConvo.channel,
+          customerName: activeConvo.customer_name,
+          message: textToSend,
+        });
+        setDraft("");
+        setLastWaUrl(null);
+        refreshAll();
+        say(res.delivered ? `Sent on ${activeConvo.channel} & saved` : res.reason || "Reply saved");
+        return;
+      }
+
+      if (activeSender === "you" && activePhone && textToSend) {
+        const { data } = await sendWhatsAppOrBuildLink({
+          customerName: activeConvo.customer_name,
+          customerPhone: activePhone,
+          message: textToSend,
+        });
+        setDraft("");
+        refreshAll();
+        if (data?.sentViaCloudApi) {
+          setLastWaUrl(null);
+          say("Reply sent via WhatsApp Cloud API");
+        } else {
+          setLastWaUrl(data?.whatsappUrl ?? null);
+          say(
+            data?.cloudApiError
+              ? "Saved. Click Open WhatsApp to send."
+              : "Saved — tap Open WhatsApp to send.",
+          );
+        }
+        return;
+      }
+
+      setDraft("");
+      setLastWaUrl(null);
+      refreshAll();
+      say("Message saved");
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function handleGenerateAiDraft() {
+    if (!activeConvo) return;
+    setSuggestingAi(true);
+    try {
+      const orderSummary = activeOrders
+        .slice(0, 3)
+        .map(
+          (o) =>
+            `Order #${o.order_number}: ${o.items} (${naira(o.total)}, ${ORDER_STATUS_LABEL[o.status] || o.status})`,
+        )
+        .join("; ");
+
+      const recentMessages = activeMsgs.slice(-8).map((m) => ({
+        sender: m.sender,
+        body: parseInboxMessageBody(m.body).text || "[Media attachment]",
+      }));
+
+      const res = await requestSuggestedReply({
+        conversationId: activeConvo.id,
+        customerName: activeConvo.customer_name,
+        channel: activeConvo.channel,
+        orderSummary,
+        recentMessages,
+      });
+      if (res.error) {
+        say(res.error);
+        return;
+      }
+      refreshAll();
+      say("Draft ready for your approval");
+    } finally {
+      setSuggestingAi(false);
+    }
+  }
+
+  async function handleApproveSuggestion() {
+    if (!activeConvo || !activePendingSuggestion) return;
+    const text = activePendingSuggestion.draft;
+    await resolveSuggestedReply(activeConvo.id, "approve");
+    await sendMessageBody(text, "you", text);
+  }
+
+  async function handleDismissSuggestion() {
+    if (!activeConvo) return;
+    await resolveSuggestedReply(activeConvo.id, "dismiss");
+    refreshAll();
+    say("Suggested reply dismissed");
+  }
+
+  async function handleImageSelected(file: File | null) {
+    if (!file || !activeConvo) return;
+    if (file.size > 5.5 * 1024 * 1024) {
+      say("Choose an image under 5 MB");
+      return;
+    }
+    setUploadingMedia(true);
+    try {
+      const base64Data = await fileToBase64(file);
+      const uploaded = await uploadInboxMedia({
+        kind: "image",
+        mimeType: file.type || "image/jpeg",
+        base64Data,
+        label: file.name || "Photo",
+      });
+      if (uploaded.error || !uploaded.token) {
+        say(uploaded.error || "Could not upload image");
+        return;
+      }
+      const caption = draft.trim();
+      const fullBody = caption ? `${uploaded.token}\n${caption}` : uploaded.token;
+      await sendMessageBody(fullBody, composerMode, caption || "[Image attached in Oja]");
+    } finally {
+      setUploadingMedia(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  }
+
+  async function toggleVoiceRecording() {
+    if (!activeConvo) return;
+    if (recordingAudio && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      setRecordingAudio(false);
       return;
     }
 
-    setDraft("");
-    setLastWaUrl(null);
-    refresh();
-    say("Message saved");
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      say("Voice recording is not supported in this browser");
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = MediaRecorder.isTypeSupported("audio/webm")
+        ? "audio/webm"
+        : MediaRecorder.isTypeSupported("audio/mp4")
+          ? "audio/mp4"
+          : "audio/ogg";
+      const recorder = new MediaRecorder(stream, { mimeType });
+      audioChunksRef.current = [];
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(audioChunksRef.current, { type: mimeType });
+        if (blob.size < 200) return;
+        setUploadingMedia(true);
+        try {
+          const base64Data = await fileToBase64(blob);
+          const uploaded = await uploadInboxMedia({
+            kind: "audio",
+            mimeType,
+            base64Data,
+            label: "Voice note",
+          });
+          if (uploaded.token) {
+            await sendMessageBody(uploaded.token, composerMode, "[Voice note]");
+          } else {
+            say(uploaded.error || "Could not save voice note");
+          }
+        } finally {
+          setUploadingMedia(false);
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecordingAudio(true);
+    } catch {
+      say("Allow microphone access to record a voice note");
+    }
   }
-  async function setMode(mode: string) {
-    if (!current) return;
-    const { error } = await supabase.from("conversations").update({ mode }).eq("id", current.id);
+
+  async function handleOrderStatusChange(orderId: string, status: string) {
+    const { error } = await supabase.from("orders").update({ status }).eq("id", orderId);
     if (error) {
       say(error.message);
       return;
     }
-    refresh();
-    say(mode === "you" ? "Marked as needing you" : "Marked as handled");
+    refreshAll();
+    say(`Order marked ${ORDER_STATUS_LABEL[status] || status}`);
   }
-  async function create() {
-    if (!nName.trim()) {
-      say("Enter the customer name");
-      return;
-    }
-    const { data, error } = await supabase
-      .from("conversations")
-      .insert({ customer_name: nName.trim(), channel: nCh, mode: "you" })
-      .select()
-      .single();
-    if (error) {
-      say(error.message);
-      return;
-    }
-    if (nMsg.trim())
-      await supabase
-        .from("messages")
-        .insert({ conversation_id: data.id, sender: "customer", body: nMsg.trim() });
-    if (nPhone.trim()) {
-      const existing = customers.find(
-        (c) => c.name.trim().toLowerCase() === nName.trim().toLowerCase(),
-      );
-      if (existing) {
-        await supabase.from("customers").update({ phone: nPhone.trim() }).eq("id", existing.id);
-      } else {
-        await supabase
-          .from("customers")
-          .insert({ name: nName.trim(), phone: nPhone.trim(), channel: nCh });
+
+  async function handleSendOrderPaystackLink(ord: (typeof allOrders)[number]) {
+    if (!activeConvo) return;
+    setSendingPayLinkOrderId(ord.id);
+    try {
+      const baseMsg = `Hello ${activeConvo.customer_name}, here is your payment link for Order #${ord.order_number} (${ord.items}, ${naira(ord.total)}).`;
+      const { data, error } = await sendWhatsAppOrBuildLink({
+        customerName: activeConvo.customer_name,
+        customerPhone: activePhone || undefined,
+        orderNumber: ord.order_number,
+        itemsSummary: ord.items,
+        amount: ord.total,
+        attachPaystackLink: true,
+        message: baseMsg,
+      });
+      if (error || !data) {
+        say(error || "Could not prepare payment link");
+        return;
       }
-      await qc.invalidateQueries({ queryKey: ["customerPhones"] });
+
+      await supabase.from("messages").insert({
+        conversation_id: activeConvo.id,
+        sender: "you",
+        body: data.finalMessage,
+      });
+      await supabase
+        .from("conversations")
+        .update({ mode: "oja", updated_at: new Date().toISOString() })
+        .eq("id", activeConvo.id);
+
+      if (data.whatsappUrl && !data.sentViaCloudApi) {
+        setLastWaUrl(data.whatsappUrl);
+      }
+      refreshAll();
+      say(
+        data.sentViaCloudApi
+          ? "Paystack link sent on WhatsApp & logged"
+          : "Paystack link added — tap Open WhatsApp to send",
+      );
+    } finally {
+      setSendingPayLinkOrderId(null);
     }
-    setNewOpen(false);
-    setNName("");
-    setNPhone("");
-    setNMsg("");
-    setSel(data.id);
-    refresh();
-    say("Conversation added");
   }
-  async function createOrder() {
-    if (!current) return;
-    const p = products.find((x) => x.id === oProd) ?? products[0];
-    if (!p) {
-      say("Add a product on the Website page first");
+
+  async function handleCreateOrderFromSidebar() {
+    if (!activeConvo) return;
+    const prod = products.find((p) => p.id === orderProdId) ?? products[0];
+    if (!prod) {
+      say("Add products on the Website page first");
       return;
     }
-    const qty = Math.max(1, parseInt(oQty, 10) || 1);
-    const { data: last } = await supabase
+    const qty = Math.max(1, parseInt(orderQty, 10) || 1);
+    const { data: latest } = await supabase
       .from("orders")
       .select("order_number")
       .order("order_number", { ascending: false })
       .limit(1);
+    const nextNum = (latest?.[0]?.order_number ?? 1000) + 1;
+    const total = prod.price * qty;
+
     const { error } = await supabase.from("orders").insert({
-      order_number: (last?.[0]?.order_number ?? 1000) + 1,
-      customer_name: current.customer_name,
-      items: `${qty} × ${p.name}`,
-      total: p.price * qty,
-      channel: current.channel,
+      order_number: nextNum,
+      customer_name: activeConvo.customer_name,
+      items: `${qty} × ${prod.name}`,
+      total,
+      status: "awaiting",
+      channel: activeConvo.channel,
     });
     if (error) {
       say(error.message);
       return;
     }
-    setOrderOpen(false);
-    qc.invalidateQueries({ queryKey: ["orders"] });
-    qc.invalidateQueries({ queryKey: ["custStats"] });
-    say("Order created for " + current.customer_name);
+
+    setNewOrderOpen(false);
+    setOrderQty("1");
+    refreshAll();
+    say(`Order #${nextNum} created`);
   }
 
+  async function handleCreateConversation() {
+    if (!newName.trim()) {
+      say("Enter the customer name");
+      return;
+    }
+    const { data, error } = await supabase
+      .from("conversations")
+      .insert({ customer_name: newName.trim(), channel: newChannel, mode: "you" })
+      .select()
+      .single();
+    if (error || !data) {
+      say(error?.message || "Could not create chat");
+      return;
+    }
+
+    if (newFirstMsg.trim()) {
+      await supabase
+        .from("messages")
+        .insert({ conversation_id: data.id, sender: "customer", body: newFirstMsg.trim() });
+    }
+    if (newPhone.trim()) {
+      const existing = customerByLowerName.get(newName.trim().toLowerCase());
+      if (existing) {
+        await supabase.from("customers").update({ phone: newPhone.trim() }).eq("id", existing.id);
+      } else {
+        await supabase
+          .from("customers")
+          .insert({ name: newName.trim(), phone: newPhone.trim(), channel: newChannel });
+      }
+    }
+
+    setNewChatOpen(false);
+    setNewName("");
+    setNewPhone("");
+    setNewFirstMsg("");
+    setSelectedId(data.id);
+    setMobilePane("chat");
+    refreshAll();
+    say("Conversation added");
+  }
+
+  async function handleAddQuickReply() {
+    if (!qrTitle.trim() || !qrBody.trim()) {
+      say("Enter both title and message");
+      return;
+    }
+    const next: InboxQuickReply[] = [
+      ...quickReplies,
+      {
+        id: `qr_${Date.now().toString(36)}`,
+        title: qrTitle.trim(),
+        body: qrBody.trim(),
+        channel: "all",
+      },
+    ];
+    await saveQuickReplies(next);
+    setQrTitle("");
+    setQrBody("");
+    refreshAll();
+    say("Quick reply saved");
+  }
+
+  async function handleDeleteQuickReply(id: string) {
+    const next = quickReplies.filter((q) => q.id !== id);
+    await saveQuickReplies(next);
+    refreshAll();
+  }
+
+  async function handleAddStaffMember() {
+    if (!staffName.trim()) return;
+    const next: InboxStaffMember[] = [
+      ...staffList,
+      {
+        id: `st_${Date.now().toString(36)}`,
+        name: staffName.trim(),
+        role: staffRole.trim() || "Staff",
+      },
+    ];
+    await saveStaffTeam(next);
+    setStaffName("");
+    refreshAll();
+    say("Team member added");
+  }
+
+  async function handleRemoveStaffMember(id: string) {
+    const next = staffList.filter((s) => s.id !== id);
+    await saveStaffTeam(next);
+    refreshAll();
+  }
+
+  const sellerIdentityLine = useMemo(() => {
+    const biz = profile?.business_name || "Your shop";
+    const parts: string[] = [];
+    if (channelsStatus?.whatsapp.connected && channelsStatus.whatsapp.displayPhone) {
+      parts.push(`WhatsApp ${channelsStatus.whatsapp.displayPhone}`);
+    } else if (profile?.phone) {
+      parts.push(`WhatsApp ${profile.phone}`);
+    }
+    if (channelsStatus?.instagram.connected) {
+      parts.push(
+        channelsStatus.instagram.handle
+          ? `@${channelsStatus.instagram.handle}`
+          : "Instagram connected",
+      );
+    }
+    if (channelsStatus?.facebook.connected) {
+      parts.push(channelsStatus.facebook.pageName || "Facebook connected");
+    }
+    return parts.length > 0 ? `${biz} · ${parts.join(" / ")}` : biz;
+  }, [profile, channelsStatus]);
+
+  const liveDraftWaUrl =
+    activeWaDigits && draft.trim()
+      ? `https://wa.me/${activeWaDigits}?text=${encodeURIComponent(draft.trim())}`
+      : null;
+
   return (
-    <AppShell title="Inbox" intro="Every customer order, inquiry, and WhatsApp chat in one place.">
-      {toast && (
-        <p
-          role="status"
-          style={{
-            marginBottom: 18,
-            background: "#0E1B16",
-            color: "#fff",
-            borderRadius: 10,
-            padding: "12px 16px",
-          }}
-        >
-          {toast}
-        </p>
-      )}
-      <div className="row" style={{ alignItems: "flex-start", gap: 18 }}>
-        <section className="card" style={{ flex: "1 1 300px", overflow: "hidden" }}>
-          <div style={{ display: "flex", gap: 8, padding: 14, flexWrap: "wrap" }}>
+    <AppShell title="Inbox" fullBleed>
+      <div className="flex flex-col min-h-[calc(100vh-56px)] lg:h-screen bg-[#F4F7F5]">
+        {/* Top Inbox Toolbar */}
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DCE6E0] bg-white px-4 py-3 sm:px-6">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2.5">
+              <h1 className="text-lg sm:text-xl font-bold tracking-tight text-[#0E1B16]">Inbox</h1>
+              <span className="text-xs font-medium text-[#4B5B54] tabular-nums">
+                {needsActionCount} needs action · {convs.length} total
+              </span>
+            </div>
+            <p className="mt-0.5 text-xs text-[#4B5B54] truncate">
+              Replying as <span className="font-semibold text-[#0E1B16]">{sellerIdentityLine}</span>{" "}
+              ·{" "}
+              <Link to="/settings" className="font-medium text-[#0B7A5A] hover:underline">
+                Channel settings
+              </Link>
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              className="tabbtn"
-              aria-pressed={tab === "all"}
-              onClick={() => setTab("all")}
+              onClick={() => setTeamModalOpen(true)}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#C6D5CD] bg-white px-3 text-xs font-semibold text-[#0E1B16] hover:bg-[#EEF5F1] whitespace-nowrap"
             >
-              All ({convs.length})
+              <Users size={14} aria-hidden="true" />
+              <span>Team ({staffList.length})</span>
             </button>
             <button
               type="button"
-              className="tabbtn"
-              aria-pressed={tab === "needs"}
-              onClick={() => setTab("needs")}
-            >
-              Needs you ({needs.length})
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => setNewOpen(true)}
-            >
-              New chat
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
               disabled={syncing}
               onClick={() => {
-                void syncNow();
+                void handleSyncNow();
               }}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#C6D5CD] bg-white px-3 text-xs font-semibold text-[#0E1B16] hover:bg-[#EEF5F1] disabled:opacity-60 whitespace-nowrap"
             >
-              {syncing ? "Syncing…" : "Refresh"}
+              <RefreshCw size={14} className={syncing ? "animate-spin" : ""} aria-hidden="true" />
+              <span>{syncing ? "Syncing…" : "Sync"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setNewChatOpen(true)}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#0B7A5A] px-3.5 text-xs font-semibold text-white hover:bg-[#08614A] whitespace-nowrap"
+            >
+              <Plus size={14} aria-hidden="true" />
+              <span>New chat</span>
             </button>
           </div>
-          {isLoading ? (
-            <Empty>Loading…</Empty>
-          ) : shown.length === 0 ? (
-            <Empty>
-              {tab === "needs"
-                ? "Nothing needs you right now."
-                : "No conversations yet. Storefront orders, WhatsApp messages, and new chats appear here."}
-            </Empty>
-          ) : (
-            shown.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                className="convo"
-                aria-current={c.id === current?.id}
-                style={{ background: c.id === current?.id ? "#EAF4EF" : "#fff" }}
-                onClick={() => {
-                  setSel(c.id);
-                  setLastWaUrl(null);
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between" }}>
-                  <b>{c.customer_name}</b>
-                  <span className="muted" style={{ fontSize: 12 }}>
-                    {ago(c.updated_at)}
-                  </span>
-                </div>
-                <div style={{ marginTop: 8, display: "flex", gap: 6 }}>
-                  <span className="tag">{c.channel}</span>
-                  <span className={c.mode === "you" ? "tag tag-warn" : "tag"}>
-                    {c.mode === "you" ? "Needs you" : "Handled"}
-                  </span>
-                </div>
-              </button>
-            ))
-          )}
-        </section>
-        {current && (
-          <section className="card" style={{ flex: "2 1 420px" }}>
-            <div
-              style={{
-                padding: "18px 22px",
-                borderBottom: "1px solid #E5ECE8",
-                display: "flex",
-                flexWrap: "wrap",
-                gap: 12,
-                justifyContent: "space-between",
-                alignItems: "center",
-              }}
-            >
-              <div>
-                <h2 style={{ fontSize: 20 }}>{current.customer_name}</h2>
-                <p className="muted">
-                  via {current.channel}
-                  {currentPhone ? ` · ${currentPhone}` : ""} · {stats?.orders ?? 0} orders ·{" "}
-                  {naira(stats?.spent ?? 0)} spent
-                </p>
+        </header>
+
+        {toast && (
+          <div
+            role="status"
+            className="border-b border-[#08392C] bg-[#0E1B16] px-4 py-2 text-xs font-medium text-white sm:px-6"
+          >
+            {toast}
+          </div>
+        )}
+
+        {/* 3-Pane Responsive Workspace */}
+        <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[300px_1fr] xl:grid-cols-[320px_1fr_340px]">
+          {/* PANE 1: Thread List (sorted by Needs Action) */}
+          <section
+            aria-label="Conversation threads"
+            className={`${
+              mobilePane === "chat" ? "hidden md:flex" : "flex"
+            } flex-col min-h-0 border-r border-[#DCE6E0] bg-white`}
+          >
+            <div className="border-b border-[#E5ECE8] p-3 space-y-2.5">
+              {/* Search */}
+              <div className="relative">
+                <Search
+                  size={15}
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#64756D]"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  aria-label="Search chats, customers, or orders"
+                  placeholder="Search name, message, #order…"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="w-full min-h-[38px] rounded-lg border border-[#C6D5CD] bg-[#F8FBF9] pl-9 pr-3 text-sm text-[#0E1B16] placeholder:text-[#64756D] focus:border-[#0B7A5A] focus:bg-white focus:outline-none"
+                />
               </div>
-              {current.mode === "you" ? (
-                <button className="btn btn-ghost btn-sm" onClick={() => setMode("oja")}>
-                  Mark handled
-                </button>
-              ) : (
-                <button className="btn btn-ghost btn-sm" onClick={() => setMode("you")}>
-                  Mark needs me
-                </button>
+
+              {/* Segmented Filter Controls */}
+              <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                {(
+                  [
+                    ["all", `All (${convs.length})`],
+                    ["needs", `Needs (${needsActionCount})`],
+                    ["WhatsApp", "WhatsApp"],
+                    ["Instagram", "Instagram"],
+                    ["Facebook", "Facebook"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setFilterTab(key)}
+                    className={`px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      filterTab === key
+                        ? "bg-[#0B7A5A] text-white"
+                        : "bg-[#F1F5F3] text-[#33423B] hover:bg-[#E4EDE8]"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Staff Assignee Filter (P3) */}
+              {staffList.length > 0 && (
+                <div className="flex items-center gap-2">
+                  <label
+                    htmlFor="assignee-filter"
+                    className="text-[11px] font-medium text-[#4B5B54] shrink-0"
+                  >
+                    Assignee:
+                  </label>
+                  <select
+                    id="assignee-filter"
+                    value={assigneeFilter}
+                    onChange={(e) => setAssigneeFilter(e.target.value)}
+                    className="flex-1 min-h-[32px] rounded-md border border-[#C6D5CD] bg-white px-2 text-xs text-[#0E1B16]"
+                  >
+                    <option value="all">All team</option>
+                    <option value="unassigned">Unassigned</option>
+                    {staffList.map((st) => (
+                      <option key={st.id} value={st.id}>
+                        {st.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               )}
             </div>
-            {!currentPhone && (
-              <div
-                style={{
-                  padding: "10px 22px",
-                  background: "#FAFCFB",
-                  borderBottom: "1px solid #E5ECE8",
-                  display: "flex",
-                  gap: 8,
-                  flexWrap: "wrap",
-                  alignItems: "center",
-                }}
-              >
-                <input
-                  className="field"
-                  style={{ maxWidth: 230, minHeight: 38, fontSize: 14 }}
-                  type="tel"
-                  placeholder="Customer WhatsApp (e.g. 0803…)"
-                  value={phoneInput}
-                  onChange={(e) => setPhoneInput(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => {
-                    void savePhone();
-                  }}
-                >
-                  Save WhatsApp number
-                </button>
-              </div>
-            )}
-            <div
-              style={{
-                padding: "20px 22px",
-                display: "flex",
-                flexDirection: "column",
-                gap: 10,
-                minHeight: 240,
-              }}
-            >
-              {msgs.length === 0 && <p className="muted">No messages yet.</p>}
-              {msgs.map((m) => {
-                const cust = m.sender === "customer";
-                return (
-                  <div
-                    key={m.id}
-                    style={{ maxWidth: "78%", alignSelf: cust ? "flex-start" : "flex-end" }}
-                  >
-                    <p
-                      className="muted"
-                      style={{ fontSize: 12, marginBottom: 3, textAlign: cust ? "left" : "right" }}
-                    >
-                      {cust ? current.customer_name : "You"} · {ago(m.created_at)}
-                    </p>
-                    <div
-                      style={{
-                        borderRadius: 14,
-                        padding: "10px 14px",
-                        whiteSpace: "pre-wrap",
-                        background: cust ? "#EEF2F0" : "#0B7A5A",
-                        color: cust ? "#0E1B16" : "#fff",
+
+            <div className="flex-1 overflow-y-auto divide-y divide-[#EDF3EF]">
+              {convsLoading ? (
+                <div className="p-4 space-y-3">
+                  {[1, 2, 3].map((n) => (
+                    <div key={n} className="h-16 animate-pulse rounded-lg bg-[#EEF3F0]" />
+                  ))}
+                </div>
+              ) : filteredThreads.length === 0 ? (
+                <Empty>
+                  {searchQuery
+                    ? "No conversations match that search."
+                    : "No chats here yet. Storefront orders, WhatsApp messages, and Instagram DMs appear here."}
+                </Empty>
+              ) : (
+                filteredThreads.map((t) => {
+                  const isSelected = activeConvo?.id === t.convo.id;
+                  const parsedPreview = t.lastMsg ? parseInboxMessageBody(t.lastMsg.body) : null;
+                  const previewText = parsedPreview
+                    ? parsedPreview.text ||
+                      (parsedPreview.media[0]?.kind === "audio"
+                        ? "Voice note"
+                        : parsedPreview.media[0]?.kind === "image"
+                          ? "Photo"
+                          : "Message")
+                    : "No messages yet";
+                  const assignedMember = t.meta?.assignedToId
+                    ? staffList.find((s) => s.id === t.meta?.assignedToId)
+                    : undefined;
+
+                  return (
+                    <button
+                      key={t.convo.id}
+                      type="button"
+                      aria-current={isSelected ? "true" : undefined}
+                      onClick={() => {
+                        setSelectedId(t.convo.id);
+                        setMobilePane("chat");
+                        setLastWaUrl(null);
                       }}
+                      className={`w-full text-left px-4 py-3.5 transition-colors hover:bg-[#F5FAF7] ${
+                        isSelected ? "bg-[#EAF4EF]" : "bg-white"
+                      }`}
                     >
-                      {m.body}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-            <div
-              style={{
-                padding: "18px 22px",
-                borderTop: "1px solid #E5ECE8",
-                background: "#FAFCFB",
-                borderRadius: "0 0 14px 14px",
-              }}
-            >
-              <div className="row" style={{ gap: 8 }}>
-                <button
-                  type="button"
-                  className="tabbtn"
-                  aria-pressed={sender === "you"}
-                  onClick={() => setSender("you")}
-                >
-                  My reply
-                </button>
-                <button
-                  type="button"
-                  className="tabbtn"
-                  aria-pressed={sender === "customer"}
-                  onClick={() => setSender("customer")}
-                >
-                  Customer's message
-                </button>
-              </div>
-              <textarea
-                className="field"
-                aria-label="Message"
-                style={{ marginTop: 10 }}
-                placeholder={sender === "you" ? "Type your reply" : "Paste what the customer said"}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-              />
-              <div className="row" style={{ marginTop: 12, gap: 10, alignItems: "center" }}>
-                <button
-                  className="btn btn-primary btn-sm"
-                  onClick={() => {
-                    void send();
-                  }}
-                >
-                  {sender === "you" && currentPhone ? "Save & send reply" : "Save message"}
-                </button>
-                {sender === "you" && liveDraftWaUrl && (
-                  <a
-                    href={liveDraftWaUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn btn-ghost btn-sm"
-                    onClick={() => {
-                      void send();
-                    }}
-                  >
-                    Send on WhatsApp
-                  </a>
-                )}
-                {lastWaUrl && !liveDraftWaUrl && (
-                  <a
-                    href={lastWaUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn btn-ghost btn-sm"
-                  >
-                    Open in WhatsApp
-                  </a>
-                )}
-                <button
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => {
-                    setOProd(products[0]?.id ?? "");
-                    setOrderOpen(true);
-                  }}
-                >
-                  Create order from chat
-                </button>
-              </div>
-              <p className="muted" style={{ marginTop: 10, fontSize: 13 }}>
-                {currentPhone
-                  ? "Replies save here and send via WhatsApp (automatically if Cloud API token is set, or via WhatsApp Web/App)."
-                  : "Add the customer WhatsApp number above to reply directly on WhatsApp."}
-              </p>
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="font-semibold text-sm text-[#0E1B16] truncate">
+                          {t.convo.customer_name}
+                        </span>
+                        <span className="font-mono text-[11px] text-[#4B5B54] tabular-nums shrink-0">
+                          {formatRelativeTime(t.convo.updated_at)}
+                        </span>
+                      </div>
+
+                      <p className="mt-1 text-xs text-[#4B5B54] truncate">{previewText}</p>
+
+                      {/* Clean zero-pill metadata line */}
+                      <div className="mt-1.5 flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[11px]">
+                        <span className="font-medium text-[#2E4239]">{t.convo.channel}</span>
+                        <span aria-hidden="true" className="text-[#9DB0A6]">
+                          ·
+                        </span>
+                        <span
+                          className={
+                            t.status === "needs_action"
+                              ? "font-semibold text-[#B45309]"
+                              : t.status === "waiting_customer"
+                                ? "font-medium text-[#0B7A5A]"
+                                : "text-[#4B5B54]"
+                          }
+                        >
+                          {THREAD_STATUS_LABEL[t.status]}
+                        </span>
+                        {t.stats.waitingMin !== null && t.status === "needs_action" && (
+                          <>
+                            <span aria-hidden="true" className="text-[#9DB0A6]">
+                              ·
+                            </span>
+                            <span className="font-mono text-[#B45309] tabular-nums">
+                              {formatDurationMinutes(t.stats.waitingMin)} wait
+                            </span>
+                          </>
+                        )}
+                        {assignedMember && (
+                          <>
+                            <span aria-hidden="true" className="text-[#9DB0A6]">
+                              ·
+                            </span>
+                            <span className="text-[#33423B]">{assignedMember.name}</span>
+                          </>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })
+              )}
             </div>
           </section>
-        )}
+
+          {/* PANE 2: Active Chat View + Media Playback + Approval Queue + Composer */}
+          <section
+            aria-label="Active conversation"
+            className={`${
+              mobilePane === "list" ? "hidden md:flex" : "flex"
+            } flex-col min-h-0 min-w-0 bg-[#F9FBFA] xl:border-r xl:border-[#DCE6E0]`}
+          >
+            {!activeConvo || !activeThread ? (
+              <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+                <p className="text-base font-semibold text-[#0E1B16]">Select a customer thread</p>
+                <p className="mt-1 max-w-sm text-sm text-[#4B5B54]">
+                  Choose a conversation on the left or start a new chat to reply on WhatsApp or
+                  Instagram.
+                </p>
+              </div>
+            ) : (
+              <>
+                {/* Thread Header */}
+                <div className="border-b border-[#DCE6E0] bg-white px-4 py-3 sm:px-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <button
+                        type="button"
+                        aria-label="Back to threads"
+                        onClick={() => setMobilePane("list")}
+                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#C6D5CD] text-[#0E1B16] md:hidden shrink-0"
+                      >
+                        <ArrowLeft size={16} />
+                      </button>
+                      <div className="min-w-0">
+                        <h2 className="text-base sm:text-lg font-bold text-[#0E1B16] truncate">
+                          {activeConvo.customer_name}
+                        </h2>
+                        <div className="flex items-center flex-wrap gap-x-2 text-xs text-[#4B5B54]">
+                          <span>{activeConvo.channel}</span>
+                          {activePhone && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono tabular-nums">{activePhone}</span>
+                            </>
+                          )}
+                          <span aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                            <Clock size={12} aria-hidden="true" />
+                            {activeThread.stats.avgReplyMin !== null
+                              ? `Avg reply ${formatDurationMinutes(activeThread.stats.avgReplyMin)}`
+                              : "No replies yet"}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center flex-wrap gap-2">
+                      {/* Status selector */}
+                      <div className="relative">
+                        <select
+                          aria-label="Thread status"
+                          value={activeThread.status}
+                          onChange={(e) => {
+                            void handleSetThreadStatus(e.target.value as ThreadStatusLabel);
+                          }}
+                          className="min-h-[36px] appearance-none rounded-lg border border-[#C6D5CD] bg-white pl-2.5 pr-7 text-xs font-semibold text-[#0E1B16]"
+                        >
+                          <option value="needs_action">Needs action</option>
+                          <option value="waiting_customer">Waiting customer</option>
+                          <option value="handled">Handled</option>
+                        </select>
+                        <ChevronDown
+                          size={13}
+                          className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[#4B5B54]"
+                        />
+                      </div>
+
+                      {/* Staff assignment selector (P3) */}
+                      <div className="relative">
+                        <select
+                          aria-label="Assign to staff"
+                          value={activeThread.meta?.assignedToId ?? ""}
+                          onChange={(e) => {
+                            void handleAssignStaff(e.target.value);
+                          }}
+                          className="min-h-[36px] appearance-none rounded-lg border border-[#C6D5CD] bg-white pl-2.5 pr-7 text-xs font-medium text-[#0E1B16]"
+                        >
+                          <option value="">Unassigned</option>
+                          {staffList.map((st) => (
+                            <option key={st.id} value={st.id}>
+                              {st.name}
+                            </option>
+                          ))}
+                        </select>
+                        <ChevronDown
+                          size={13}
+                          className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[#4B5B54]"
+                        />
+                      </div>
+
+                      {/* Tablet/Mobile toggle for Order & Notes panel */}
+                      <button
+                        type="button"
+                        onClick={() => setMobileOrderDrawerOpen(true)}
+                        className="inline-flex xl:hidden min-h-[36px] items-center gap-1.5 rounded-lg border border-[#0B7A5A]/30 bg-[#EEF7F3] px-3 text-xs font-semibold text-[#08392C]"
+                      >
+                        <PanelRightOpen size={14} aria-hidden="true" />
+                        <span>Orders ({activeOrders.length})</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Message Feed */}
+                <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6 space-y-4">
+                  {activeMsgs.length === 0 ? (
+                    <p className="text-center text-sm text-[#4B5B54] py-8">
+                      No messages in this thread yet. Send a reply or log the customer&apos;s
+                      message below.
+                    </p>
+                  ) : (
+                    activeMsgs.map((m) => {
+                      const isCust = m.sender === "customer";
+                      const parsed = parseInboxMessageBody(m.body);
+                      return (
+                        <div
+                          key={m.id}
+                          className={`flex flex-col ${isCust ? "items-start" : "items-end"}`}
+                        >
+                          <div className="mb-1 flex items-center gap-2 text-[11px] text-[#4B5B54]">
+                            <span className="font-semibold text-[#2E4239]">
+                              {isCust ? activeConvo.customer_name : profile?.business_name || "You"}
+                            </span>
+                            <span className="font-mono tabular-nums">
+                              {formatRelativeTime(m.created_at)}
+                            </span>
+                          </div>
+
+                          <div
+                            className={`max-w-[88%] sm:max-w-[75%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed space-y-2.5 ${
+                              isCust
+                                ? "bg-white border border-[#DCE6E0] text-[#0E1B16]"
+                                : "bg-[#0B7A5A] text-white"
+                            }`}
+                          >
+                            {parsed.media.map((item, idx) =>
+                              item.kind === "image" ? (
+                                <AuthenticatedImage
+                                  key={`${m.id}-img-${idx}`}
+                                  url={item.url}
+                                  alt={item.label}
+                                  isSeller={!isCust}
+                                  onZoom={(resolved) => setZoomedImageUrl(resolved)}
+                                />
+                              ) : (
+                                <VoiceNotePlayer
+                                  key={`${m.id}-aud-${idx}`}
+                                  url={item.url}
+                                  label={item.label}
+                                  isSeller={!isCust}
+                                />
+                              ),
+                            )}
+                            {parsed.text && (
+                              <p className="whitespace-pre-wrap break-words">{parsed.text}</p>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* Suggested Reply Approval Queue Card */}
+                {activePendingSuggestion && activePendingSuggestion.status === "pending" && (
+                  <div className="mx-3 mb-2 rounded-xl border border-[#F4B63F] bg-[#FFFBEB] p-3.5 sm:mx-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-[#7A4A00]">
+                        <Sparkles size={14} aria-hidden="true" />
+                        <span>Suggested reply · Waiting for your approval</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDraft(activePendingSuggestion.draft);
+                            void handleDismissSuggestion();
+                          }}
+                          className="rounded-md border border-[#D9B978] bg-white px-2.5 py-1 text-xs font-semibold text-[#5C3D0A] hover:bg-[#FEF3C7]"
+                        >
+                          Edit in box
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void handleDismissSuggestion();
+                          }}
+                          className="rounded-md px-2 py-1 text-xs font-medium text-[#7A4A00] hover:underline"
+                        >
+                          Dismiss
+                        </button>
+                        <button
+                          type="button"
+                          disabled={sending}
+                          onClick={() => {
+                            void handleApproveSuggestion();
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md bg-[#0B7A5A] px-3 py-1 text-xs font-semibold text-white hover:bg-[#08614A]"
+                        >
+                          <Check size={13} />
+                          <span>Approve &amp; send</span>
+                        </button>
+                      </div>
+                    </div>
+                    <p className="mt-2 whitespace-pre-wrap text-sm text-[#0E1B16]">
+                      {activePendingSuggestion.draft}
+                    </p>
+                  </div>
+                )}
+
+                {/* Composer */}
+                <div className="border-t border-[#DCE6E0] bg-white px-3 py-3 sm:px-5 sm:py-4">
+                  {/* Quick Replies Strip */}
+                  {quickPanelOpen && (
+                    <div className="mb-3 rounded-xl border border-[#DCE6E0] bg-[#F8FBF9] p-3">
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <span className="text-xs font-bold text-[#0E1B16]">
+                          Saved quick replies
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setQuickPanelOpen(false)}
+                          className="text-xs text-[#4B5B54] hover:text-[#0E1B16]"
+                        >
+                          Hide
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-40 overflow-y-auto">
+                        {quickReplies.map((qr) => (
+                          <div
+                            key={qr.id}
+                            className="flex items-start justify-between gap-2 rounded-lg border border-[#DCE6E0] bg-white p-2.5"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDraft((d) => (d ? `${d}\n${qr.body}` : qr.body));
+                                setComposerMode("you");
+                                setQuickPanelOpen(false);
+                              }}
+                              className="text-left flex-1 min-w-0"
+                            >
+                              <p className="text-xs font-semibold text-[#0B7A5A] truncate">
+                                {qr.title}
+                              </p>
+                              <p className="mt-0.5 text-xs text-[#4B5B54] line-clamp-2">
+                                {qr.body}
+                              </p>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Delete quick reply ${qr.title}`}
+                              onClick={() => {
+                                void handleDeleteQuickReply(qr.id);
+                              }}
+                              className="p-1 text-[#7C8F86] hover:text-[#B42318]"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="mt-2.5 flex flex-wrap gap-2 border-t border-[#E5ECE8] pt-2.5">
+                        <input
+                          type="text"
+                          placeholder="Title (e.g. Pickup hours)"
+                          value={qrTitle}
+                          onChange={(e) => setQrTitle(e.target.value)}
+                          className="min-h-[34px] flex-1 min-w-[120px] rounded-md border border-[#C6D5CD] bg-white px-2.5 text-xs"
+                        />
+                        <input
+                          type="text"
+                          placeholder="Reply text…"
+                          value={qrBody}
+                          onChange={(e) => setQrBody(e.target.value)}
+                          className="min-h-[34px] flex-[2] min-w-[180px] rounded-md border border-[#C6D5CD] bg-white px-2.5 text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void handleAddQuickReply();
+                          }}
+                          className="min-h-[34px] rounded-md bg-[#0B7A5A] px-3 text-xs font-semibold text-white hover:bg-[#08614A]"
+                        >
+                          Save reply
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Top Composer Toolbar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                    <div className="flex items-center gap-1 rounded-lg bg-[#EEF3F0] p-1">
+                      <button
+                        type="button"
+                        onClick={() => setComposerMode("you")}
+                        className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                          composerMode === "you"
+                            ? "bg-white text-[#0E1B16] shadow-xs"
+                            : "text-[#4B5B54]"
+                        }`}
+                      >
+                        My reply
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setComposerMode("customer")}
+                        className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                          composerMode === "customer"
+                            ? "bg-white text-[#0E1B16] shadow-xs"
+                            : "text-[#4B5B54]"
+                        }`}
+                      >
+                        Log customer note
+                      </button>
+                    </div>
+
+                    <div className="flex items-center flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setQuickPanelOpen((o) => !o)}
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#C6D5CD] bg-white px-2.5 text-xs font-semibold text-[#0E1B16] hover:bg-[#F1F7F4]"
+                      >
+                        <Zap size={13} className="text-[#0B7A5A]" />
+                        <span>Quick replies</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={suggestingAi}
+                        onClick={() => {
+                          void handleGenerateAiDraft();
+                        }}
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#C6D5CD] bg-white px-2.5 text-xs font-semibold text-[#0E1B16] hover:bg-[#F1F7F4] disabled:opacity-60"
+                      >
+                        <Sparkles size={13} className="text-[#0B7A5A]" />
+                        <span>{suggestingAi ? "Drafting…" : "Draft AI reply"}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <textarea
+                    aria-label="Message"
+                    rows={2}
+                    placeholder={
+                      composerMode === "you"
+                        ? `Reply to ${activeConvo.customer_name} via ${activeConvo.channel}…`
+                        : `Log what ${activeConvo.customer_name} sent…`
+                    }
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                        e.preventDefault();
+                        void sendMessageBody(draft);
+                      }
+                    }}
+                    className="w-full rounded-xl border border-[#9DB0A6] bg-white px-3.5 py-2.5 text-sm text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none focus:ring-2 focus:ring-[#0B7A5A]/20 resize-y"
+                  />
+
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                    {/* Media Attachments */}
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,image/gif"
+                        className="hidden"
+                        onChange={(e) => {
+                          void handleImageSelected(e.target.files?.[0] ?? null);
+                        }}
+                      />
+                      <button
+                        type="button"
+                        disabled={uploadingMedia || recordingAudio}
+                        onClick={() => fileInputRef.current?.click()}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#C6D5CD] bg-white px-2.5 text-xs font-medium text-[#0E1B16] hover:bg-[#F1F7F4] disabled:opacity-50"
+                      >
+                        <ImageIcon size={14} />
+                        <span>{uploadingMedia ? "Uploading…" : "Photo"}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={uploadingMedia}
+                        onClick={() => {
+                          void toggleVoiceRecording();
+                        }}
+                        className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
+                          recordingAudio
+                            ? "border-[#B42318] bg-[#FEF3F2] text-[#B42318]"
+                            : "border-[#C6D5CD] bg-white text-[#0E1B16] hover:bg-[#F1F7F4]"
+                        }`}
+                      >
+                        {recordingAudio ? <Square size={12} /> : <Mic size={14} />}
+                        <span className="font-mono tabular-nums">
+                          {recordingAudio ? `Stop ${recordSeconds}s` : "Voice note"}
+                        </span>
+                      </button>
+                    </div>
+
+                    {/* Send Controls */}
+                    <div className="flex items-center flex-wrap gap-2">
+                      {composerMode === "you" && liveDraftWaUrl && (
+                        <a
+                          href={liveDraftWaUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => {
+                            void sendMessageBody(draft);
+                          }}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#0B7A5A] bg-white px-3 text-xs font-semibold text-[#0B7A5A] hover:bg-[#EEF7F3]"
+                        >
+                          <span>Send on WhatsApp</span>
+                        </a>
+                      )}
+                      {lastWaUrl && !liveDraftWaUrl && (
+                        <a
+                          href={lastWaUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#0B7A5A] bg-white px-3 text-xs font-semibold text-[#0B7A5A] hover:bg-[#EEF7F3]"
+                        >
+                          <span>Open WhatsApp</span>
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        disabled={sending || uploadingMedia}
+                        onClick={() => {
+                          void sendMessageBody(draft);
+                        }}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#0B7A5A] px-4 text-xs font-semibold text-white hover:bg-[#08614A] disabled:opacity-60"
+                      >
+                        <Send size={13} />
+                        <span>
+                          {sending
+                            ? "Sending…"
+                            : composerMode === "you"
+                              ? "Save & send reply"
+                              : "Save log"}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+          </section>
+
+          {/* PANE 3: Order Card + Customer Contact + Internal Notes + Response Stats (Desktop inline, Tablet/Mobile slide-over) */}
+          {activeConvo && activeThread && (
+            <aside
+              aria-label="Customer order and notes"
+              className={`${
+                mobileOrderDrawerOpen
+                  ? "fixed inset-0 z-40 flex justify-end bg-black/45 xl:static xl:inset-auto xl:bg-transparent"
+                  : "hidden xl:flex xl:flex-col"
+              } min-h-0`}
+              onClick={() => setMobileOrderDrawerOpen(false)}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="flex h-full w-full max-w-[360px] flex-col overflow-y-auto bg-white xl:max-w-none"
+              >
+                <div className="flex items-center justify-between border-b border-[#E5ECE8] px-4 py-3 xl:hidden">
+                  <span className="text-sm font-bold text-[#0E1B16]">Order card &amp; notes</span>
+                  <button
+                    type="button"
+                    aria-label="Close order drawer"
+                    onClick={() => setMobileOrderDrawerOpen(false)}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#C6D5CD]"
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+
+                {/* Order Card Section */}
+                <div className="border-b border-[#E5ECE8] p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#0E1B16]">
+                      <ShoppingBag size={15} className="text-[#0B7A5A]" />
+                      <span>Customer orders ({activeOrders.length})</span>
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOrderProdId(products[0]?.id ?? "");
+                        setNewOrderOpen((v) => !v);
+                      }}
+                      className="text-xs font-semibold text-[#0B7A5A] hover:underline"
+                    >
+                      {newOrderOpen ? "Cancel" : "+ New order"}
+                    </button>
+                  </div>
+
+                  {/* Inline Order Builder */}
+                  {newOrderOpen && (
+                    <div className="mt-3 rounded-xl border border-[#DCE6E0] bg-[#F8FBF9] p-3 space-y-2.5">
+                      {products.length === 0 ? (
+                        <p className="text-xs text-[#4B5B54]">
+                          Add products on the{" "}
+                          <Link to="/website" className="font-semibold underline">
+                            Website page
+                          </Link>{" "}
+                          first.
+                        </p>
+                      ) : (
+                        <>
+                          <select
+                            aria-label="Select product"
+                            value={orderProdId}
+                            onChange={(e) => setOrderProdId(e.target.value)}
+                            className="w-full min-h-[36px] rounded-lg border border-[#C6D5CD] bg-white px-2.5 text-xs"
+                          >
+                            {products.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name} ({naira(p.price)})
+                              </option>
+                            ))}
+                          </select>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="number"
+                              min={1}
+                              aria-label="Quantity"
+                              value={orderQty}
+                              onChange={(e) => setOrderQty(e.target.value)}
+                              className="w-20 min-h-[36px] rounded-lg border border-[#C6D5CD] bg-white px-2.5 text-xs font-mono tabular-nums"
+                            />
+                            <span className="flex-1 text-right text-xs font-bold text-[#0E1B16] font-mono tabular-nums">
+                              {naira(
+                                (products.find((p) => p.id === orderProdId)?.price ?? 0) *
+                                  Math.max(1, parseInt(orderQty, 10) || 1),
+                              )}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void handleCreateOrderFromSidebar();
+                            }}
+                            className="w-full min-h-[36px] rounded-lg bg-[#0B7A5A] text-xs font-semibold text-white hover:bg-[#08614A]"
+                          >
+                            Create order
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {activeOrders.length === 0 ? (
+                    <p className="mt-2.5 text-xs text-[#4B5B54]">
+                      No orders yet for {activeConvo.customer_name}. Create one above when they are
+                      ready to buy.
+                    </p>
+                  ) : (
+                    <div className="mt-3 space-y-2.5">
+                      {activeOrders.slice(0, 4).map((ord) => (
+                        <div
+                          key={ord.id}
+                          className="rounded-xl border border-[#DCE6E0] bg-[#F9FBFA] p-3 space-y-2"
+                        >
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="font-mono text-xs font-bold text-[#0E1B16] tabular-nums">
+                              #{ord.order_number}
+                            </span>
+                            <span className="font-mono text-sm font-bold text-[#0E1B16] tabular-nums">
+                              {naira(ord.total)}
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#33423B] leading-snug">{ord.items}</p>
+
+                          <div className="flex items-center justify-between gap-2 pt-1">
+                            <select
+                              aria-label={`Status for order #${ord.order_number}`}
+                              value={ord.status}
+                              onChange={(e) => {
+                                void handleOrderStatusChange(ord.id, e.target.value);
+                              }}
+                              className={`min-h-[30px] rounded-md border px-2 text-[11px] font-semibold ${
+                                ord.status === "awaiting"
+                                  ? "border-[#F4B63F] bg-[#FFFBEB] text-[#7A4A00]"
+                                  : "border-[#B7D8C9] bg-[#EAF4EF] text-[#0B6048]"
+                              }`}
+                            >
+                              <option value="awaiting">Awaiting payment</option>
+                              <option value="paid">Paid</option>
+                              <option value="delivery">In delivery</option>
+                              <option value="delivered">Delivered</option>
+                            </select>
+
+                            {ord.status === "awaiting" && (
+                              <button
+                                type="button"
+                                disabled={sendingPayLinkOrderId === ord.id}
+                                onClick={() => {
+                                  void handleSendOrderPaystackLink(ord);
+                                }}
+                                className="inline-flex min-h-[30px] items-center gap-1 rounded-md bg-[#0B7A5A] px-2.5 text-[11px] font-semibold text-white hover:bg-[#08614A] disabled:opacity-60"
+                              >
+                                <CreditCard size={12} />
+                                <span>
+                                  {sendingPayLinkOrderId === ord.id ? "Sending…" : "Paystack link"}
+                                </span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Contact Number & Total Spend */}
+                <div className="border-b border-[#E5ECE8] p-4 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-bold uppercase tracking-wide text-[#4B5B54]">
+                      Customer details
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setEditingPhone((v) => !v)}
+                      className="text-xs font-semibold text-[#0B7A5A] hover:underline"
+                    >
+                      {activePhone ? (editingPhone ? "Cancel" : "Edit") : "Add WhatsApp"}
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <div>
+                      <span className="text-[#4B5B54] block">Total spent</span>
+                      <span className="font-mono font-bold text-sm text-[#0E1B16] tabular-nums">
+                        {naira(
+                          activeOrders
+                            .filter((o) => o.status !== "awaiting")
+                            .reduce((s, o) => s + o.total, 0),
+                        )}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[#4B5B54] block">First reply</span>
+                      <span className="font-mono font-bold text-sm text-[#0E1B16] tabular-nums">
+                        {formatDurationMinutes(activeThread.stats.firstReplyMin)}
+                      </span>
+                    </div>
+                  </div>
+
+                  {(editingPhone || !activePhone) && (
+                    <div className="flex gap-1.5 pt-1">
+                      <input
+                        type="tel"
+                        placeholder="0803 000 0000"
+                        value={phoneInput}
+                        onChange={(e) => setPhoneInput(e.target.value)}
+                        className="flex-1 min-h-[34px] rounded-lg border border-[#C6D5CD] px-2.5 text-xs font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void handleSaveCustomerPhone();
+                        }}
+                        className="min-h-[34px] rounded-lg bg-[#0B7A5A] px-3 text-xs font-semibold text-white hover:bg-[#08614A]"
+                      >
+                        Save
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Internal Team Notes (Never sent to customer) */}
+                <div className="p-4 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-[#4B5B54]">
+                      <Lock size={12} aria-hidden="true" />
+                      <span>Internal notes</span>
+                    </h3>
+                    <span className="text-[11px] text-[#64756D]">Team only</span>
+                  </div>
+                  <textarea
+                    rows={4}
+                    aria-label="Internal team note"
+                    placeholder="Private note about delivery preference, size, or follow-up… Never sent to the customer."
+                    value={noteBuffer}
+                    onChange={(e) => setNoteBuffer(e.target.value)}
+                    className="w-full rounded-xl border border-[#C6D5CD] bg-[#FFFDF7] p-2.5 text-xs text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingNote}
+                    onClick={() => {
+                      void handleSaveInternalNote();
+                    }}
+                    className="w-full min-h-[36px] rounded-lg border border-[#C6D5CD] bg-white text-xs font-semibold text-[#0E1B16] hover:bg-[#F1F7F4] disabled:opacity-60"
+                  >
+                    {savingNote ? "Saving note…" : "Save internal note"}
+                  </button>
+                </div>
+              </div>
+            </aside>
+          )}
+        </div>
       </div>
-      {(newOpen || orderOpen) && (
+
+      {/* Image Lightbox Modal */}
+      {zoomedImageUrl && (
         <div
-          style={{
-            position: "fixed",
-            inset: 0,
-            zIndex: 50,
-            background: "rgba(14,27,22,0.45)",
-            display: "flex",
-            justifyContent: "center",
-            alignItems: "flex-start",
-            padding: "60px 16px",
-          }}
-          onClick={() => {
-            setNewOpen(false);
-            setOrderOpen(false);
-          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setZoomedImageUrl(null)}
+        >
+          <button
+            type="button"
+            aria-label="Close image preview"
+            onClick={() => setZoomedImageUrl(null)}
+            className="absolute right-4 top-4 rounded-full bg-white/15 p-2 text-white hover:bg-white/25"
+          >
+            <X size={20} />
+          </button>
+          <img
+            src={zoomedImageUrl}
+            alt="Full size attachment"
+            className="max-h-[88vh] max-w-[92vw] rounded-lg object-contain"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
+
+      {/* New Chat Modal */}
+      {newChatOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 p-4 pt-16"
+          onClick={() => setNewChatOpen(false)}
         >
           <div
             role="dialog"
             aria-modal="true"
+            aria-label="New conversation"
             onClick={(e) => e.stopPropagation()}
-            style={{
-              width: 480,
-              maxWidth: "100%",
-              background: "#fff",
-              borderRadius: 16,
-              padding: 28,
-              display: "flex",
-              flexDirection: "column",
-              gap: 14,
-            }}
+            className="w-full max-w-md rounded-2xl bg-white p-6 space-y-4 shadow-lg"
           >
-            {newOpen ? (
-              <>
-                <h2 style={{ fontSize: 22 }}>New conversation</h2>
-                <label>
-                  Customer name
-                  <input
-                    className="field"
-                    value={nName}
-                    onChange={(e) => setNName(e.target.value)}
-                  />
-                </label>
-                <label>
-                  WhatsApp / phone (optional)
-                  <input
-                    className="field"
-                    type="tel"
-                    placeholder="e.g. 0803 123 4567"
-                    value={nPhone}
-                    onChange={(e) => setNPhone(e.target.value)}
-                  />
-                </label>
-                <label>
-                  Channel
-                  <select className="field" value={nCh} onChange={(e) => setNCh(e.target.value)}>
-                    <option>WhatsApp</option>
-                    <option>Instagram</option>
-                    <option>Facebook</option>
-                    <option>Website chat</option>
-                    <option>Phone</option>
-                  </select>
-                </label>
-                <label>
-                  First message from customer (optional)
-                  <textarea
-                    className="field"
-                    value={nMsg}
-                    onChange={(e) => setNMsg(e.target.value)}
-                  />
-                </label>
-                <button className="btn btn-primary" onClick={create}>
-                  Add conversation
-                </button>
-              </>
-            ) : (
-              <>
-                <h2 style={{ fontSize: 22 }}>New order for {current?.customer_name}</h2>
-                {products.length === 0 ? (
-                  <p>You have no products yet. Add them on the Website page.</p>
-                ) : (
-                  <>
-                    <label>
-                      Product
-                      <select
-                        className="field"
-                        value={oProd}
-                        onChange={(e) => setOProd(e.target.value)}
-                      >
-                        {products.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name} ({naira(p.price)})
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label>
-                      Quantity
-                      <input
-                        className="field"
-                        inputMode="numeric"
-                        value={oQty}
-                        onChange={(e) => setOQty(e.target.value)}
-                      />
-                    </label>
-                    <p style={{ fontWeight: 600 }}>
-                      Total:{" "}
-                      {naira(
-                        (products.find((p) => p.id === oProd)?.price ?? 0) *
-                          (parseInt(oQty, 10) || 1),
-                      )}
-                    </p>
-                    <button className="btn btn-primary" onClick={createOrder}>
-                      Create order
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-[#0E1B16]">New conversation</h2>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setNewChatOpen(false)}
+                className="rounded-lg p-1.5 text-[#4B5B54] hover:bg-[#F1F5F3]"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <label className="block text-xs font-semibold text-[#0E1B16]">
+              Customer name
+              <input
+                className="mt-1 w-full min-h-[42px] rounded-lg border border-[#9DB0A6] px-3 text-sm"
+                placeholder="e.g. Chidi Okonkwo"
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+              />
+            </label>
+            <label className="block text-xs font-semibold text-[#0E1B16]">
+              WhatsApp / phone (optional)
+              <input
+                type="tel"
+                className="mt-1 w-full min-h-[42px] rounded-lg border border-[#9DB0A6] px-3 text-sm font-mono"
+                placeholder="0803 123 4567"
+                value={newPhone}
+                onChange={(e) => setNewPhone(e.target.value)}
+              />
+            </label>
+            <label className="block text-xs font-semibold text-[#0E1B16]">
+              Channel
+              <select
+                className="mt-1 w-full min-h-[42px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm"
+                value={newChannel}
+                onChange={(e) => setNewChannel(e.target.value)}
+              >
+                <option>WhatsApp</option>
+                <option>Instagram</option>
+                <option>Facebook</option>
+                <option>Website</option>
+              </select>
+            </label>
+            <label className="block text-xs font-semibold text-[#0E1B16]">
+              First message from customer (optional)
+              <textarea
+                rows={3}
+                className="mt-1 w-full rounded-lg border border-[#9DB0A6] p-3 text-sm"
+                value={newFirstMsg}
+                onChange={(e) => setNewFirstMsg(e.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => {
+                void handleCreateConversation();
+              }}
+              className="w-full min-h-[44px] rounded-lg bg-[#0B7A5A] text-sm font-semibold text-white hover:bg-[#08614A]"
+            >
+              Add conversation
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Team Staff Assignment Modal (P3) */}
+      {teamModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 p-4 pt-16"
+          onClick={() => setTeamModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Team assignment"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-white p-6 space-y-4 shadow-lg"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-[#0E1B16]">Staff &amp; assignment</h2>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setTeamModalOpen(false)}
+                className="rounded-lg p-1.5 text-[#4B5B54] hover:bg-[#F1F5F3]"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p className="text-xs text-[#4B5B54]">
+              Add teammates so you can assign customer conversations and track response speed.
+            </p>
+
+            <div className="space-y-2 max-h-48 overflow-y-auto">
+              {staffList.length === 0 ? (
+                <p className="rounded-lg bg-[#F8FBF9] p-3 text-xs text-[#4B5B54]">
+                  No staff added yet. Add your first team member below.
+                </p>
+              ) : (
+                staffList.map((st) => (
+                  <div
+                    key={st.id}
+                    className="flex items-center justify-between rounded-lg border border-[#DCE6E0] px-3 py-2"
+                  >
+                    <div>
+                      <p className="text-sm font-semibold text-[#0E1B16]">{st.name}</p>
+                      <p className="text-xs text-[#4B5B54]">{st.role}</p>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${st.name}`}
+                      onClick={() => {
+                        void handleRemoveStaffMember(st.id);
+                      }}
+                      className="rounded p-1.5 text-[#7C8F86] hover:text-[#B42318]"
+                    >
+                      <Trash2 size={14} />
                     </button>
-                  </>
-                )}
-              </>
-            )}
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="border-t border-[#E5ECE8] pt-3 space-y-2.5">
+              <input
+                type="text"
+                placeholder="Staff name (e.g. Tunde)"
+                value={staffName}
+                onChange={(e) => setStaffName(e.target.value)}
+                className="w-full min-h-[40px] rounded-lg border border-[#9DB0A6] px-3 text-sm"
+              />
+              <input
+                type="text"
+                placeholder="Role (e.g. Sales rep, Dispatch)"
+                value={staffRole}
+                onChange={(e) => setStaffRole(e.target.value)}
+                className="w-full min-h-[40px] rounded-lg border border-[#9DB0A6] px-3 text-sm"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  void handleAddStaffMember();
+                }}
+                className="inline-flex w-full min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-[#0B7A5A] text-xs font-semibold text-white hover:bg-[#08614A]"
+              >
+                <UserPlus size={14} />
+                <span>Add team member</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

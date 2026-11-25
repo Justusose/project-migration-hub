@@ -238,6 +238,87 @@ export interface TenantChannelsPublicStatus {
   };
 }
 
+export type ThreadStatusLabel = "needs_action" | "waiting_customer" | "handled";
+
+export interface InboxStaffMember {
+  id: string;
+  name: string;
+  role: string;
+}
+
+export interface InboxQuickReply {
+  id: string;
+  title: string;
+  body: string;
+  channel?: "all" | "WhatsApp" | "Instagram" | "Facebook" | undefined;
+}
+
+export interface InboxSuggestedReply {
+  id: string;
+  conversationId: string;
+  draft: string;
+  createdAt: string;
+  source: "ai" | "template";
+  status: "pending" | "approved" | "dismissed";
+}
+
+export interface InboxThreadMeta {
+  conversationId: string;
+  internalNote: string;
+  assignedToId?: string | undefined;
+  statusLabel?: ThreadStatusLabel | undefined;
+  updatedAt?: string | undefined;
+}
+
+export interface TenantInboxWorkspacePublic {
+  threadMeta: Record<string, InboxThreadMeta>;
+  quickReplies: InboxQuickReply[];
+  staff: InboxStaffMember[];
+  pendingSuggestions: Record<string, InboxSuggestedReply>;
+}
+
+export interface ParsedInboxMedia {
+  kind: "image" | "audio";
+  url: string;
+  mimeType: string;
+  label: string;
+}
+
+export interface ParsedInboxMessage {
+  media: ParsedInboxMedia[];
+  text: string;
+}
+
+export function serializeMediaToken(item: ParsedInboxMedia): string {
+  const safeLabel = item.label.replace(/[\]|[\r\n]/g, " ").trim() || item.kind;
+  const safeMime =
+    item.mimeType.replace(/[\]|[\r\n]/g, "").trim() ||
+    (item.kind === "image" ? "image/jpeg" : "audio/ogg");
+  const safeUrl = item.url.replace(/[\]|[\r\n]/g, "").trim();
+  return `[[oja-media:${item.kind}|${safeUrl}|${safeMime}|${safeLabel}]]`;
+}
+
+export function parseInboxMessageBody(rawBody: string): ParsedInboxMessage {
+  const media: ParsedInboxMedia[] = [];
+  const regex = /\[\[oja-media:(image|audio)\|([^|\]]+)\|([^|\]]*)\|([^\]]*)\]\]/g;
+  const text = rawBody
+    .replace(regex, (_, kind: string, url: string, mimeType: string, label: string) => {
+      const cleanUrl = url.trim();
+      if (isSafeHttpOrLocalUrl(cleanUrl)) {
+        media.push({
+          kind: kind === "audio" ? "audio" : "image",
+          url: cleanUrl,
+          mimeType: mimeType.trim() || (kind === "audio" ? "audio/ogg" : "image/jpeg"),
+          label: label.trim() || (kind === "audio" ? "Voice note" : "Image"),
+        });
+      }
+      return "";
+    })
+    .trim();
+
+  return { media, text };
+}
+
 export function slugifyShopName(input: string): string {
   const cleaned = input
     .toLowerCase()

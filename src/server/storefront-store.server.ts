@@ -3,9 +3,14 @@ import os from "node:os";
 import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import type {
+  InboxQuickReply,
+  InboxStaffMember,
+  InboxSuggestedReply,
+  InboxThreadMeta,
   PendingStorefrontInquiry,
   PendingStorefrontOrder,
   StorefrontSnapshot,
+  TenantInboxWorkspacePublic,
 } from "../lib/storefront-types";
 
 export interface TenantWhatsAppChannel {
@@ -46,11 +51,22 @@ export interface TenantSocialChannels {
   externalContacts?: Record<string, string> | undefined;
 }
 
+export interface StoredInboxMediaMeta {
+  id: string;
+  userId: string;
+  mimeType: string;
+  sizeBytes: number;
+  storageKey: string;
+  createdAt: string;
+}
+
 interface StoreDataFile {
   storefronts: Record<string, StorefrontSnapshot>;
   orders: PendingStorefrontOrder[];
   inquiries: PendingStorefrontInquiry[];
   channels: Record<string, TenantSocialChannels>;
+  inboxWorkspaces: Record<string, TenantInboxWorkspacePublic>;
+  mediaIndex: Record<string, StoredInboxMediaMeta>;
 }
 
 const DEFAULT_SUPABASE_URL = "https://vjmftozvmglitnkeikiz.supabase.co";
@@ -118,6 +134,11 @@ function normalizeStoreData(parsed: Partial<StoreDataFile>): StoreDataFile {
     orders: Array.isArray(parsed.orders) ? parsed.orders : [],
     inquiries: Array.isArray(parsed.inquiries) ? parsed.inquiries : [],
     channels: parsed.channels && typeof parsed.channels === "object" ? parsed.channels : {},
+    inboxWorkspaces:
+      parsed.inboxWorkspaces && typeof parsed.inboxWorkspaces === "object"
+        ? parsed.inboxWorkspaces
+        : {},
+    mediaIndex: parsed.mediaIndex && typeof parsed.mediaIndex === "object" ? parsed.mediaIndex : {},
   };
 }
 
@@ -134,7 +155,14 @@ async function readStoreFile(): Promise<StoreDataFile> {
     }
     // If bucket or file hasn't been created yet, return empty store rather than stale /tmp
     if (error) {
-      return { storefronts: {}, orders: [], inquiries: [], channels: {} };
+      return {
+        storefronts: {},
+        orders: [],
+        inquiries: [],
+        channels: {},
+        inboxWorkspaces: {},
+        mediaIndex: {},
+      };
     }
   }
 
@@ -144,7 +172,14 @@ async function readStoreFile(): Promise<StoreDataFile> {
     const parsed = JSON.parse(raw) as Partial<StoreDataFile>;
     return normalizeStoreData(parsed);
   } catch {
-    return { storefronts: {}, orders: [], inquiries: [], channels: {} };
+    return {
+      storefronts: {},
+      orders: [],
+      inquiries: [],
+      channels: {},
+      inboxWorkspaces: {},
+      mediaIndex: {},
+    };
   }
 }
 
@@ -479,4 +514,198 @@ export function ackPendingItemsForUser(
     }
     await writeStoreFile(data);
   });
+}
+
+const DEFAULT_QUICK_REPLIES: InboxQuickReply[] = [
+  {
+    id: "qr_confirm",
+    title: "Order received",
+    body: "Thank you for reaching out! We have received your order details and will confirm stock and dispatch shortly.",
+    channel: "all",
+  },
+  {
+    id: "qr_delivery",
+    title: "Delivery fee & timeline",
+    body: "Lagos delivery is 24 hours (₦2,500–₦3,500 depending on location). Nationwide waybill takes 2–4 working days.",
+    channel: "all",
+  },
+  {
+    id: "qr_payment",
+    title: "Payment confirmation",
+    body: "You can complete payment securely using the Paystack link above, or reply here once your transfer is sent so we dispatch right away.",
+    channel: "all",
+  },
+];
+
+function ensureWorkspace(raw?: TenantInboxWorkspacePublic): TenantInboxWorkspacePublic {
+  if (!raw) {
+    return {
+      threadMeta: {},
+      quickReplies: [...DEFAULT_QUICK_REPLIES],
+      staff: [],
+      pendingSuggestions: {},
+    };
+  }
+  return {
+    threadMeta: raw.threadMeta && typeof raw.threadMeta === "object" ? raw.threadMeta : {},
+    quickReplies: Array.isArray(raw.quickReplies) ? raw.quickReplies : [...DEFAULT_QUICK_REPLIES],
+    staff: Array.isArray(raw.staff) ? raw.staff : [],
+    pendingSuggestions:
+      raw.pendingSuggestions && typeof raw.pendingSuggestions === "object"
+        ? raw.pendingSuggestions
+        : {},
+  };
+}
+
+export async function getTenantInboxWorkspace(userId: string): Promise<TenantInboxWorkspacePublic> {
+  const data = await readStoreFile();
+  return ensureWorkspace(data.inboxWorkspaces[userId]);
+}
+
+export function updateTenantThreadMeta(
+  userId: string,
+  conversationId: string,
+  patch: Partial<InboxThreadMeta>,
+): Promise<InboxThreadMeta> {
+  return serialized(async () => {
+    const data = await readStoreFile();
+    const ws = ensureWorkspace(data.inboxWorkspaces[userId]);
+    const current = ws.threadMeta[conversationId] ?? {
+      conversationId,
+      internalNote: "",
+    };
+    const next: InboxThreadMeta = {
+      ...current,
+      ...patch,
+      conversationId,
+      updatedAt: new Date().toISOString(),
+    };
+    ws.threadMeta[conversationId] = next;
+    data.inboxWorkspaces[userId] = ws;
+    await writeStoreFile(data);
+    return next;
+  });
+}
+
+export function saveTenantQuickReplies(
+  userId: string,
+  quickReplies: InboxQuickReply[],
+): Promise<InboxQuickReply[]> {
+  return serialized(async () => {
+    const data = await readStoreFile();
+    const ws = ensureWorkspace(data.inboxWorkspaces[userId]);
+    ws.quickReplies = quickReplies;
+    data.inboxWorkspaces[userId] = ws;
+    await writeStoreFile(data);
+    return ws.quickReplies;
+  });
+}
+
+export function saveTenantStaff(
+  userId: string,
+  staff: InboxStaffMember[],
+): Promise<InboxStaffMember[]> {
+  return serialized(async () => {
+    const data = await readStoreFile();
+    const ws = ensureWorkspace(data.inboxWorkspaces[userId]);
+    ws.staff = staff;
+    data.inboxWorkspaces[userId] = ws;
+    await writeStoreFile(data);
+    return ws.staff;
+  });
+}
+
+export function saveTenantSuggestedReply(
+  userId: string,
+  conversationId: string,
+  suggestion: InboxSuggestedReply | null,
+): Promise<void> {
+  return serialized(async () => {
+    const data = await readStoreFile();
+    const ws = ensureWorkspace(data.inboxWorkspaces[userId]);
+    if (suggestion) {
+      ws.pendingSuggestions[conversationId] = suggestion;
+    } else {
+      delete ws.pendingSuggestions[conversationId];
+    }
+    data.inboxWorkspaces[userId] = ws;
+    await writeStoreFile(data);
+  });
+}
+
+const SAFE_MEDIA_ID_REGEX = /^[a-zA-Z0-9_-]{4,80}$/;
+
+export function saveTenantInboxMedia(params: {
+  userId: string;
+  mediaId: string;
+  mimeType: string;
+  bytes: Buffer;
+}): Promise<StoredInboxMediaMeta> {
+  if (!SAFE_MEDIA_ID_REGEX.test(params.mediaId)) {
+    throw new Error("Invalid media identifier");
+  }
+  const storageKey = `media/${params.userId}/${params.mediaId}`;
+  return serialized(async () => {
+    const admin = getSupabaseAdminClient();
+    if (admin) {
+      await ensureStorageBucket(admin);
+      const { error } = await admin.storage.from(STORAGE_BUCKET).upload(storageKey, params.bytes, {
+        contentType: params.mimeType,
+        upsert: true,
+      });
+      if (error) {
+        throw new Error(`Could not save media: ${error.message}`);
+      }
+    } else {
+      const localPath = path.resolve(DATA_DIR, "media", params.userId, params.mediaId);
+      assertConfinedDataPath(localPath);
+      await mkdir(path.dirname(localPath), { recursive: true });
+      await writeFile(localPath, params.bytes);
+    }
+
+    const meta: StoredInboxMediaMeta = {
+      id: params.mediaId,
+      userId: params.userId,
+      mimeType: params.mimeType,
+      sizeBytes: params.bytes.byteLength,
+      storageKey,
+      createdAt: new Date().toISOString(),
+    };
+
+    const data = await readStoreFile();
+    data.mediaIndex[params.mediaId] = meta;
+    await writeStoreFile(data);
+    return meta;
+  });
+}
+
+export async function readTenantInboxMedia(
+  userId: string,
+  mediaId: string,
+): Promise<{ meta: StoredInboxMediaMeta; bytes: Buffer } | null> {
+  if (!SAFE_MEDIA_ID_REGEX.test(mediaId)) return null;
+  const data = await readStoreFile();
+  const meta = data.mediaIndex[mediaId];
+  if (!meta || meta.userId !== userId) return null;
+
+  const admin = getSupabaseAdminClient();
+  if (admin) {
+    const { data: blob, error } = await admin.storage
+      .from(STORAGE_BUCKET)
+      .download(meta.storageKey);
+    if (!error && blob) {
+      const ab = await blob.arrayBuffer();
+      return { meta, bytes: Buffer.from(ab) };
+    }
+    return null;
+  }
+
+  const localPath = path.resolve(DATA_DIR, "media", userId, mediaId);
+  assertConfinedDataPath(localPath);
+  try {
+    const bytes = await readFile(localPath);
+    return { meta, bytes };
+  } catch {
+    return null;
+  }
 }
