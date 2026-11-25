@@ -200,11 +200,42 @@ export interface PendingStorefrontInquiry {
   slug: string;
   userId: string;
   customerName: string;
+  customerPhone?: string | undefined;
   channel: string;
   sectionTitle: string;
   body: string;
   createdAt: string;
   syncedToSupabase: boolean;
+}
+
+export interface TenantChannelsPublicStatus {
+  slug: string;
+  whatsapp: {
+    connected: boolean;
+    phoneNumberId: string;
+    displayPhone: string;
+    hasAccessToken: boolean;
+    hasCustomVerifyToken: boolean;
+    webhookPath: string;
+  };
+  instagram: {
+    connected: boolean;
+    accountId: string;
+    handle: string;
+    hasAccessToken: boolean;
+    webhookPath: string;
+  };
+  facebook: {
+    connected: boolean;
+    pageId: string;
+    pageName: string;
+    hasAccessToken: boolean;
+    webhookPath: string;
+  };
+  websiteChat: {
+    connected: boolean;
+    shopPath: string;
+  };
 }
 
 export function slugifyShopName(input: string): string {

@@ -8,10 +8,49 @@ import type {
   StorefrontSnapshot,
 } from "../lib/storefront-types";
 
+export interface TenantWhatsAppChannel {
+  connected: boolean;
+  phoneNumberId: string;
+  displayPhone: string;
+  accessToken?: string | undefined;
+  verifyToken?: string | undefined;
+  appSecret?: string | undefined;
+  updatedAt: string;
+}
+
+export interface TenantInstagramChannel {
+  connected: boolean;
+  accountId: string;
+  handle: string;
+  accessToken?: string | undefined;
+  verifyToken?: string | undefined;
+  appSecret?: string | undefined;
+  updatedAt: string;
+}
+
+export interface TenantFacebookChannel {
+  connected: boolean;
+  pageId: string;
+  pageName: string;
+  accessToken?: string | undefined;
+  verifyToken?: string | undefined;
+  appSecret?: string | undefined;
+  updatedAt: string;
+}
+
+export interface TenantSocialChannels {
+  userId: string;
+  whatsapp?: TenantWhatsAppChannel | undefined;
+  instagram?: TenantInstagramChannel | undefined;
+  facebook?: TenantFacebookChannel | undefined;
+  externalContacts?: Record<string, string> | undefined;
+}
+
 interface StoreDataFile {
   storefronts: Record<string, StorefrontSnapshot>;
   orders: PendingStorefrontOrder[];
   inquiries: PendingStorefrontInquiry[];
+  channels: Record<string, TenantSocialChannels>;
 }
 
 const DEFAULT_SUPABASE_URL = "https://vjmftozvmglitnkeikiz.supabase.co";
@@ -78,6 +117,7 @@ function normalizeStoreData(parsed: Partial<StoreDataFile>): StoreDataFile {
       parsed.storefronts && typeof parsed.storefronts === "object" ? parsed.storefronts : {},
     orders: Array.isArray(parsed.orders) ? parsed.orders : [],
     inquiries: Array.isArray(parsed.inquiries) ? parsed.inquiries : [],
+    channels: parsed.channels && typeof parsed.channels === "object" ? parsed.channels : {},
   };
 }
 
@@ -94,7 +134,7 @@ async function readStoreFile(): Promise<StoreDataFile> {
     }
     // If bucket or file hasn't been created yet, return empty store rather than stale /tmp
     if (error) {
-      return { storefronts: {}, orders: [], inquiries: [] };
+      return { storefronts: {}, orders: [], inquiries: [], channels: {} };
     }
   }
 
@@ -104,7 +144,7 @@ async function readStoreFile(): Promise<StoreDataFile> {
     const parsed = JSON.parse(raw) as Partial<StoreDataFile>;
     return normalizeStoreData(parsed);
   } catch {
-    return { storefronts: {}, orders: [], inquiries: [] };
+    return { storefronts: {}, orders: [], inquiries: [], channels: {} };
   }
 }
 
@@ -167,6 +207,137 @@ export async function getStorefrontByPhoneDigits(
   );
 }
 
+export async function getTenantChannels(userId: string): Promise<TenantSocialChannels | null> {
+  const data = await readStoreFile();
+  return data.channels[userId] ?? null;
+}
+
+export function upsertTenantChannels(
+  userId: string,
+  updater: (current: TenantSocialChannels) => TenantSocialChannels,
+): Promise<TenantSocialChannels> {
+  return serialized(async () => {
+    const data = await readStoreFile();
+    const current: TenantSocialChannels = data.channels[userId] ?? { userId };
+    const next = updater(current);
+    data.channels[userId] = next;
+    await writeStoreFile(data);
+    return next;
+  });
+}
+
+export function saveTenantExternalContact(
+  userId: string,
+  channel: string,
+  customerName: string,
+  externalId: string,
+): Promise<void> {
+  const cleanId = externalId.trim();
+  const key = `${channel.toLowerCase()}:${customerName.trim().toLowerCase()}`;
+  if (!cleanId || !customerName.trim()) return Promise.resolve();
+  return serialized(async () => {
+    const data = await readStoreFile();
+    const current: TenantSocialChannels = data.channels[userId] ?? { userId };
+    current.externalContacts = {
+      ...(current.externalContacts ?? {}),
+      [key]: cleanId,
+    };
+    data.channels[userId] = current;
+    await writeStoreFile(data);
+  });
+}
+
+export async function getTenantExternalContact(
+  userId: string,
+  channel: string,
+  customerName: string,
+): Promise<string | null> {
+  const data = await readStoreFile();
+  const key = `${channel.toLowerCase()}:${customerName.trim().toLowerCase()}`;
+  return data.channels[userId]?.externalContacts?.[key] ?? null;
+}
+
+export async function findTenantByWhatsAppMetadata(params: {
+  phoneNumberId?: string | undefined;
+  displayPhone?: string | undefined;
+}): Promise<{
+  userId: string;
+  slug: string;
+  channels: TenantSocialChannels | null;
+} | null> {
+  const data = await readStoreFile();
+  const cleanId = params.phoneNumberId?.trim();
+  if (cleanId) {
+    const matchedCh = Object.values(data.channels).find(
+      (ch) => ch.whatsapp?.connected && ch.whatsapp.phoneNumberId.trim() === cleanId,
+    );
+    if (matchedCh) {
+      const sf = Object.values(data.storefronts).find((s) => s.userId === matchedCh.userId);
+      return {
+        userId: matchedCh.userId,
+        slug: sf?.slug || "shop",
+        channels: matchedCh,
+      };
+    }
+  }
+
+  const digits = (params.displayPhone ?? "").replace(/\D/g, "");
+  if (digits.length >= 10) {
+    const tail = digits.slice(-10);
+    const matchedCh = Object.values(data.channels).find((ch) => {
+      const d = (ch.whatsapp?.displayPhone ?? "").replace(/\D/g, "");
+      return ch.whatsapp?.connected && d.length >= 10 && d.slice(-10) === tail;
+    });
+    if (matchedCh) {
+      const sf = Object.values(data.storefronts).find((s) => s.userId === matchedCh.userId);
+      return {
+        userId: matchedCh.userId,
+        slug: sf?.slug || "shop",
+        channels: matchedCh,
+      };
+    }
+
+    const sf = Object.values(data.storefronts).find((s) => {
+      const d = s.whatsappPhone.replace(/\D/g, "");
+      return d.length >= 10 && d.slice(-10) === tail;
+    });
+    if (sf) {
+      return {
+        userId: sf.userId,
+        slug: sf.slug,
+        channels: data.channels[sf.userId] ?? null,
+      };
+    }
+  }
+
+  return null;
+}
+
+export async function findTenantByMetaChannelId(
+  channel: "instagram" | "facebook",
+  targetId: string,
+): Promise<{
+  userId: string;
+  slug: string;
+  channels: TenantSocialChannels;
+} | null> {
+  const cleanId = targetId.trim();
+  if (!cleanId) return null;
+  const data = await readStoreFile();
+  const matchedCh = Object.values(data.channels).find((ch) =>
+    channel === "instagram"
+      ? ch.instagram?.connected && ch.instagram.accountId.trim() === cleanId
+      : ch.facebook?.connected && ch.facebook.pageId.trim() === cleanId,
+  );
+  if (!matchedCh) return null;
+  const sf = Object.values(data.storefronts).find((s) => s.userId === matchedCh.userId);
+  return {
+    userId: matchedCh.userId,
+    slug: sf?.slug || "shop",
+    channels: matchedCh,
+  };
+}
+
 export function upsertStorefront(
   snapshot: StorefrontSnapshot,
 ): Promise<{ ok: true; snapshot: StorefrontSnapshot } | { ok: false; conflict: string }> {
@@ -191,6 +362,25 @@ export function upsertStorefront(
     data.storefronts[snapshot.slug] = saved;
     await writeStoreFile(data);
     return { ok: true, snapshot: saved };
+  });
+}
+
+export function updateStorefrontPhoneForUser(userId: string, displayPhone: string): Promise<void> {
+  const cleanPhone = displayPhone.trim();
+  if (!cleanPhone) return Promise.resolve();
+  return serialized(async () => {
+    const data = await readStoreFile();
+    let changed = false;
+    for (const sf of Object.values(data.storefronts)) {
+      if (sf.userId === userId && sf.whatsappPhone !== cleanPhone) {
+        sf.whatsappPhone = cleanPhone;
+        sf.updatedAt = new Date().toISOString();
+        changed = true;
+      }
+    }
+    if (changed) {
+      await writeStoreFile(data);
+    }
   });
 }
 
@@ -223,6 +413,16 @@ export function getPendingOrderByReference(
   return serialized(async () => {
     const data = await readStoreFile();
     return data.orders.find((o) => o.paymentReference === reference) ?? null;
+  });
+}
+
+export function getPendingOrderByNumber(
+  userId: string,
+  orderNumber: number,
+): Promise<PendingStorefrontOrder | null> {
+  return serialized(async () => {
+    const data = await readStoreFile();
+    return data.orders.find((o) => o.userId === userId && o.orderNumber === orderNumber) ?? null;
   });
 }
 
