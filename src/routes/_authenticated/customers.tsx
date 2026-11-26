@@ -1,8 +1,9 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Fragment, useState, type CSSProperties } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BusinessName } from '@/components/app-shell'
+import { BusinessName } from "@/components/app-shell";
 import { supabase } from "@/integrations/supabase/client";
+import { isPaidRevenueStatus } from "@/lib/storefront-types";
 
 const css =
   "\nbody{margin:0;font-family:'Inter',system-ui,sans-serif;color:#0E1B16;background:#F4F7F5}\nh1,h2,h3{font-family:'Space Grotesk','Inter',system-ui,sans-serif;margin:0;letter-spacing:-0.01em}\np{margin:0}\na{color:#0B7A5A;text-decoration:none}\na:hover{color:#08392C}\nbutton,input,select,textarea{font-family:inherit}\n.side{flex:0 0 248px;box-sizing:border-box;background:#08392C;padding:22px 16px;display:flex;flex-direction:column;gap:6px}\n@media (max-width:860px){.side{flex:1 1 100%}}\n.nav{display:flex;align-items:center;gap:12px;padding:0 14px;min-height:44px;border-radius:10px;color:#D3E4DC;font-weight:500;font-size:15px}\n.nav:hover{background:rgba(255,255,255,0.09);color:#fff}\n.nav-on{background:rgba(255,255,255,0.16);color:#fff}\n.btn{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:48px;padding:0 22px;border-radius:10px;font-weight:600;font-size:15px;cursor:pointer;border:0;text-decoration:none}\n.btn-primary{background:#0B7A5A;color:#fff}\n.btn-primary:hover{background:#08614A;color:#fff}\n.btn-ghost{background:#fff;color:#0E1B16;border:1.5px solid #B7C6BE}\n.btn-ghost:hover{background:#EEF5F1;color:#0E1B16}\n.btn-sm{min-height:40px;padding:0 16px;font-size:14px;border-radius:9px}\n.card{background:#fff;border:1px solid #DCE6E0;border-radius:14px}\n.field{width:100%;box-sizing:border-box;min-height:46px;border:1.5px solid #7C8F86;border-radius:10px;padding:0 14px;font-size:16px;color:#0E1B16;background:#fff}\ntextarea.field{padding:12px 14px;min-height:110px;line-height:1.5;resize:vertical}\n.field:focus{border-color:#0B7A5A;outline:3px solid rgba(11,122,90,0.28);outline-offset:0}\n.field-bad{border-color:#B42318}\n.tag{display:inline-block;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;white-space:nowrap;background:#E5F2EC;color:#0B6048}\n.tabbtn{min-height:44px;padding:0 16px;border:1.5px solid #B7C6BE;background:#fff;border-radius:10px;font-weight:600;font-size:14px;cursor:pointer;color:#0E1B16}\ntable{border-collapse:collapse;width:100%;min-width:640px}\nth{text-align:left;font-size:13px;font-weight:600;color:#4B5B54;padding:12px 16px;border-bottom:1px solid #E5ECE8;background:#FAFCFB}\ntd{padding:14px 16px;border-bottom:1px solid #EEF3F0;font-size:15px;vertical-align:middle}\n:focus-visible{outline:3px solid #0B7A5A;outline-offset:3px}\n.dark :focus-visible{outline-color:#F4B63F}\n";
@@ -25,20 +26,18 @@ function parseStyle(value: string): CSSProperties {
   ) as CSSProperties;
 }
 
-export const Route = createFileRoute('/_authenticated/customers')({
+export const Route = createFileRoute("/_authenticated/customers")({
   head: () => ({
     meta: [
       { title: "Customers | Oja" },
       {
         name: "description",
-        content:
-          "Remember every customer, manage tags, and bring shoppers back.",
+        content: "Remember every customer, manage tags, and bring shoppers back.",
       },
       { property: "og:title", content: "Customers | Oja" },
       {
         property: "og:description",
-        content:
-          "Remember every customer, manage tags, and bring shoppers back.",
+        content: "Remember every customer, manage tags, and bring shoppers back.",
       },
     ],
   }),
@@ -69,13 +68,27 @@ function Page() {
   const v = (() => {
     const s = state;
     const base = (db?.customers || []).map((c: any) => {
-      const mine = (db?.orders || []).filter((o: any) => o.customer_name.trim().toLowerCase() === c.name.trim().toLowerCase());
-      const last = mine.reduce((m: number, o: any) => Math.max(m, new Date(o.created_at).getTime()), new Date(c.created_at).getTime());
+      const mine = (db?.orders || []).filter(
+        (o: any) => o.customer_name.trim().toLowerCase() === c.name.trim().toLowerCase(),
+      );
+      const last = mine.reduce(
+        (m: number, o: any) => Math.max(m, new Date(o.created_at).getTime()),
+        new Date(c.created_at).getTime(),
+      );
       return {
-        dbId: c.id, name: c.name, phone: c.phone, ch: c.channel, note: c.notes, tags: c.tags || [],
+        dbId: c.id,
+        name: c.name,
+        phone: c.phone,
+        ch: c.channel,
+        note: c.notes,
+        tags: c.tags || [],
         orders: mine.length,
-        spent: mine.filter((o: any) => o.status !== "awaiting").reduce((t: number, o: any) => t + o.total, 0),
-        owes: mine.filter((o: any) => o.status === "awaiting").reduce((t: number, o: any) => t + o.total, 0),
+        spent: mine
+          .filter((o: any) => isPaidRevenueStatus(o.status))
+          .reduce((t: number, o: any) => t + o.total, 0),
+        owes: mine
+          .filter((o: any) => o.status === "awaiting")
+          .reduce((t: number, o: any) => t + o.total, 0),
         days: Math.floor((Date.now() - last) / 86400000),
       };
     });
@@ -97,22 +110,13 @@ function Page() {
       label: d[1],
       count: all.filter(inSeg[d[0]]).length,
       pressed: tab === d[0] ? "true" : "false",
-      style:
-        tab === d[0]
-          ? "background:#0B7A5A;color:#fff;border-color:#0B7A5A"
-          : "",
+      style: tab === d[0] ? "background:#0B7A5A;color:#fff;border-color:#0B7A5A" : "",
       pick: () => setState({ tab: d[0] }),
     }));
     const shown = all.filter(inSeg[tab]);
     const fmt = (n: any) => "₦" + n.toLocaleString("en-US");
     const lastTxt = (d: any, orders: any) =>
-      orders === 0
-        ? "No orders yet"
-        : d === 0
-          ? "Today"
-          : d === 1
-            ? "Yesterday"
-            : d + " days ago";
+      orders === 0 ? "No orders yet" : d === 0 ? "Today" : d === 1 ? "Yesterday" : d + " days ago";
     const rows = shown.map((c: any) => ({
       name: c.name,
       orders: String(c.orders),
@@ -143,8 +147,7 @@ function Page() {
       tabs,
       rows,
       empty: shown.length === 0,
-      importList: () =>
-        say("Importing from a spreadsheet is available in the live product"),
+      importList: () => say("Importing from a spreadsheet is available in the live product"),
       drawerOpen: !!sel,
       selName: sel ? sel.name : "",
       selPhone: sel ? sel.phone : "",
@@ -162,18 +165,24 @@ function Page() {
       addTag: () => {
         const t = (s.tagDraft || "").trim();
         if (!t || !sel) return;
-        supabase.from("customers").update({ tags: sel.tags.concat([t]) }).eq("id", sel.dbId).then(async ({ error }) => {
-          if (error) { say("Could not save tag: " + error.message); return; }
-          await qc.invalidateQueries({ queryKey: ["customers"] });
-          setState({ tagDraft: "" });
-        });
+        supabase
+          .from("customers")
+          .update({ tags: sel.tags.concat([t]) })
+          .eq("id", sel.dbId)
+          .then(async ({ error }) => {
+            if (error) {
+              say("Could not save tag: " + error.message);
+              return;
+            }
+            await qc.invalidateQueries({ queryKey: ["customers"] });
+            setState({ tagDraft: "" });
+          });
       },
       msgOpen: !!s.msgOpen,
       msgClosed: !s.msgOpen,
       msg: s.msg || "",
       onMsg: (e: any) => setState({ msg: e.target.value }),
-      draftMsg: () =>
-        setState({ msgOpen: true, msg: sel ? draftFor(sel) : "" }),
+      draftMsg: () => setState({ msgOpen: true, msg: sel ? draftFor(sel) : "" }),
       cancelMsg: () => setState({ msgOpen: false }),
       sendMsg: () => {
         setState({ msgOpen: false });
@@ -198,12 +207,18 @@ function Page() {
           return;
         }
         const name = aName.trim();
-        supabase.from("customers").insert({ name, phone: aPhone.trim(), channel: "Added by you", tags: ["New"] }).then(async ({ error }) => {
-          if (error) { say("Could not add customer: " + error.message); return; }
-          await qc.invalidateQueries({ queryKey: ["customers"] });
-          setState({ addOpen: false, aName: "", aPhone: "", aTried: false, tab: "all" });
-          say(name + " added");
-        });
+        supabase
+          .from("customers")
+          .insert({ name, phone: aPhone.trim(), channel: "Added by you", tags: ["New"] })
+          .then(async ({ error }) => {
+            if (error) {
+              say("Could not add customer: " + error.message);
+              return;
+            }
+            await qc.invalidateQueries({ queryKey: ["customers"] });
+            setState({ addOpen: false, aName: "", aPhone: "", aTried: false, tab: "all" });
+            say(name + " added");
+          });
       },
     };
   })();
@@ -234,14 +249,7 @@ function Page() {
           >
             <svg width="32" height="32" viewBox="0 0 34 34" aria-hidden="true">
               <rect width="34" height="34" rx="9" fill="#0B7A5A"></rect>
-              <circle
-                cx="17"
-                cy="17"
-                r="7"
-                fill="none"
-                stroke="#fff"
-                strokeWidth="3"
-              ></circle>
+              <circle cx="17" cy="17" r="7" fill="none" stroke="#fff" strokeWidth="3"></circle>
               <circle cx="25" cy="9" r="3" fill="#F4B63F"></circle>
             </svg>
             <span
@@ -254,10 +262,7 @@ function Page() {
               Oja
             </span>
           </Link>
-          <nav
-            aria-label="App"
-            style={{ display: "flex", flexDirection: "column", gap: "4px" }}
-          >
+          <nav aria-label="App" style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
             <Link className="nav" to="/dashboard">
               <svg
                 width="20"
@@ -452,30 +457,16 @@ function Page() {
             }}
           >
             <div>
-              <h1
-                style={{ fontSize: "32px", lineHeight: 1.15, fontWeight: 700 }}
-              >
-                Customers
-              </h1>
-              <p
-                style={{ marginTop: "6px", fontSize: "16px", color: "#4B5B54" }}
-              >
+              <h1 style={{ fontSize: "32px", lineHeight: 1.15, fontWeight: 700 }}>Customers</h1>
+              <p style={{ marginTop: "6px", fontSize: "16px", color: "#4B5B54" }}>
                 What it is for: remember every customer and bring them back.
               </p>
             </div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: "10px" }}>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={v.importList}
-              >
+              <button type="button" className="btn btn-ghost btn-sm" onClick={v.importList}>
                 Import customers
               </button>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={v.openAdd}
-              >
+              <button type="button" className="btn btn-primary btn-sm" onClick={v.openAdd}>
                 + Add customer
               </button>
             </div>
@@ -532,9 +523,7 @@ function Page() {
                   <th scope="col">Last order</th>
                   <th scope="col">Tags</th>
                   <th scope="col">
-                    <span style={{ position: "absolute", left: "-9999px" }}>
-                      Action
-                    </span>
+                    <span style={{ position: "absolute", left: "-9999px" }}>Action</span>
                   </th>
                 </tr>
               </thead>
@@ -562,11 +551,7 @@ function Page() {
                         </span>
                       </td>
                       <td style={{ textAlign: "right" }}>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          onClick={r.open}
-                        >
+                        <button type="button" className="btn btn-ghost btn-sm" onClick={r.open}>
                           Open
                         </button>
                       </td>
@@ -634,14 +619,8 @@ function Page() {
                       gap: "12px",
                     }}
                   >
-                    <h2 style={{ fontSize: "24px", fontWeight: 700 }}>
-                      {v.selName}
-                    </h2>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={v.closeDrawer}
-                    >
+                    <h2 style={{ fontSize: "24px", fontWeight: 700 }}>{v.selName}</h2>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={v.closeDrawer}>
                       Close
                     </button>
                   </div>
@@ -704,9 +683,7 @@ function Page() {
                       }}
                     >
                       <span style={{ color: "#4B5B54" }}>Notes</span>
-                      <span style={{ fontWeight: 600, textAlign: "right" }}>
-                        {v.selNote}
-                      </span>
+                      <span style={{ fontWeight: 600, textAlign: "right" }}>{v.selNote}</span>
                     </div>
                   </div>
                   <div>
@@ -732,10 +709,7 @@ function Page() {
                         gap: "10px",
                       }}
                     >
-                      <label
-                        htmlFor="c-tag"
-                        style={{ position: "absolute", left: "-9999px" }}
-                      >
+                      <label htmlFor="c-tag" style={{ position: "absolute", left: "-9999px" }}>
                         New tag
                       </label>
                       <input
@@ -765,10 +739,7 @@ function Page() {
                           gap: "8px",
                         }}
                       >
-                        <label
-                          htmlFor="c-msg"
-                          style={{ fontWeight: 600, fontSize: "15px" }}
-                        >
+                        <label htmlFor="c-msg" style={{ fontWeight: 600, fontSize: "15px" }}>
                           Message Oja drafted (you can edit it)
                         </label>
                         <textarea
@@ -811,11 +782,7 @@ function Page() {
                           gap: "12px",
                         }}
                       >
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          onClick={v.draftMsg}
-                        >
+                        <button type="button" className="btn btn-primary" onClick={v.draftMsg}>
                           Send a message
                         </button>
                         <Link className="btn btn-ghost" to="/inbox">
@@ -876,14 +843,8 @@ function Page() {
                       gap: "12px",
                     }}
                   >
-                    <h2 style={{ fontSize: "24px", fontWeight: 700 }}>
-                      Add customer
-                    </h2>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={v.closeAdd}
-                    >
+                    <h2 style={{ fontSize: "24px", fontWeight: 700 }}>Add customer</h2>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={v.closeAdd}>
                       Close
                     </button>
                   </div>
@@ -894,10 +855,7 @@ function Page() {
                       gap: "8px",
                     }}
                   >
-                    <label
-                      htmlFor="a-name"
-                      style={{ fontWeight: 600, fontSize: "15px" }}
-                    >
+                    <label htmlFor="a-name" style={{ fontWeight: 600, fontSize: "15px" }}>
                       Full name
                     </label>
                     <input
@@ -910,10 +868,7 @@ function Page() {
                     />
                     {v.aNameErr && (
                       <>
-                        <p
-                          role="alert"
-                          style={{ fontSize: "14px", color: "#B42318" }}
-                        >
+                        <p role="alert" style={{ fontSize: "14px", color: "#B42318" }}>
                           Enter the customer's name.
                         </p>
                       </>
@@ -926,10 +881,7 @@ function Page() {
                       gap: "8px",
                     }}
                   >
-                    <label
-                      htmlFor="a-phone"
-                      style={{ fontWeight: 600, fontSize: "15px" }}
-                    >
+                    <label htmlFor="a-phone" style={{ fontWeight: 600, fontSize: "15px" }}>
                       WhatsApp number
                     </label>
                     <input
@@ -943,21 +895,13 @@ function Page() {
                     />
                     {v.aPhoneErr && (
                       <>
-                        <p
-                          role="alert"
-                          style={{ fontSize: "14px", color: "#B42318" }}
-                        >
-                          Enter a valid Nigerian number, for example 0803 000
-                          0000.
+                        <p role="alert" style={{ fontSize: "14px", color: "#B42318" }}>
+                          Enter a valid Nigerian number, for example 0803 000 0000.
                         </p>
                       </>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={v.saveAdd}
-                  >
+                  <button type="button" className="btn btn-primary" onClick={v.saveAdd}>
                     Add customer
                   </button>
                 </div>

@@ -28,6 +28,22 @@ describe("App routing", () => {
 
     expect(matches.at(-1)?.routeId).toBe("/shop/$slug");
   });
+
+  it("matches /payments route", () => {
+    const router = createRouter({ routeTree, context: { queryClient: new QueryClient() } });
+
+    const matches = router.matchRoutes("/payments");
+
+    expect(matches.at(-1)?.routeId).toBe("/_authenticated/payments");
+  });
+
+  it("matches /doc/$token public invoice and receipt route", () => {
+    const router = createRouter({ routeTree, context: { queryClient: new QueryClient() } });
+
+    const matches = router.matchRoutes("/doc/sample-token.sig");
+
+    expect(matches.at(-1)?.routeId).toBe("/doc/$token");
+  });
 });
 
 describe("Storefront helpers & validation", () => {

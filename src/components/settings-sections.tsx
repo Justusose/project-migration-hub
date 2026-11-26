@@ -1,0 +1,2168 @@
+import { useEffect, useState, type ChangeEvent } from "react";
+import { useNavigate } from "@tanstack/react-router";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  AlertTriangle,
+  Bell,
+  Building2,
+  CheckCircle2,
+  Clock,
+  CreditCard,
+  Download,
+  ExternalLink,
+  FileText,
+  Globe2,
+  Lock,
+  Plus,
+  RefreshCw,
+  Shield,
+  Trash2,
+  Upload,
+  X,
+  XCircle,
+} from "lucide-react";
+import { AuthenticatedImage } from "@/components/inbox-media";
+import { supabase } from "@/integrations/supabase/client";
+import {
+  deleteMyAccount,
+  downloadBusinessExport,
+  saveSettingsSection,
+  startBillingCheckout,
+  syncWhatsAppTemplates,
+  uploadInboxMedia,
+  verifyBillingPayment,
+} from "@/lib/storefront-sync";
+import {
+  formatNaira,
+  type BillingInvoice,
+  type BillingWorkspaceState,
+  type BusinessProfileSettings,
+  type NotificationPreferences,
+  type PaymentsSetupConfig,
+  type PrivacyGovernanceConfig,
+  type RegionPreferences,
+  type TenantSettingsWorkspace,
+  type WhatsAppTemplateItem,
+} from "@/lib/storefront-types";
+
+const NIGERIAN_BANKS = [
+  "Access Bank",
+  "First Bank of Nigeria",
+  "Guaranty Trust Bank (GTBank)",
+  "Kuda Microfinance Bank",
+  "Moniepoint Microfinance Bank",
+  "OPay Digital Services",
+  "PalmPay",
+  "Providus Bank",
+  "Stanbic IBTC Bank",
+  "Sterling Bank",
+  "United Bank for Africa (UBA)",
+  "Wema Bank",
+  "Zenith Bank",
+  "Other bank",
+];
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = String(reader.result || "");
+      const idx = res.indexOf(",");
+      resolve(idx >= 0 ? res.slice(idx + 1) : res);
+    };
+    reader.onerror = () => reject(new Error("Could not read image"));
+    reader.readAsDataURL(file);
+  });
+}
+
+/* -------------------------------------------------------------------------- */
+/* 1. Business Profile Sub-Page                                               */
+/* -------------------------------------------------------------------------- */
+export function BusinessProfileSubPage({
+  initialProfile,
+  initialBizName,
+  initialPhone,
+  onSaved,
+  onToast,
+}: {
+  initialProfile: BusinessProfileSettings;
+  initialBizName: string;
+  initialPhone: string;
+  onSaved: (next: TenantSettingsWorkspace) => void;
+  onToast: (msg: string) => void;
+}) {
+  const qc = useQueryClient();
+  const [bizName, setBizName] = useState(initialBizName);
+  const [phone, setPhone] = useState(initialPhone);
+  const [draft, setDraft] = useState<BusinessProfileSettings>(initialProfile);
+  const [newZone, setNewZone] = useState("");
+  const [newFee, setNewFee] = useState("2500");
+  const [newEta, setNewEta] = useState("Same day / 24h");
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setBizName(initialBizName);
+    setPhone(initialPhone);
+  }, [initialBizName, initialPhone]);
+
+  useEffect(() => {
+    setDraft(initialProfile);
+  }, [initialProfile]);
+
+  async function handleLogoSelect(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      onToast("Choose a PNG, JPG, or WebP logo image.");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      onToast("Logo must be under 5 MB.");
+      return;
+    }
+    setUploadingLogo(true);
+    try {
+      const base64Data = await fileToBase64(file);
+      const up = await uploadInboxMedia({
+        kind: "image",
+        mimeType: file.type,
+        base64Data,
+        label: "Business logo",
+      });
+      if (up.error || !up.url) {
+        onToast(up.error || "Could not upload logo.");
+        return;
+      }
+      setDraft((prev) => ({ ...prev, logoUrl: up.url! }));
+      onToast("Logo uploaded — click Save business profile to keep it.");
+    } finally {
+      setUploadingLogo(false);
+    }
+  }
+
+  function applyWeekdayPreset() {
+    setDraft((prev) => ({
+      ...prev,
+      hours: prev.hours.map((h) =>
+        h.day === "Sun" ? { ...h, open: false } : { ...h, open: true, from: "08:30", to: "18:30" },
+      ),
+    }));
+  }
+
+  function addDeliveryArea() {
+    const zone = newZone.trim();
+    if (!zone) {
+      onToast("Enter a delivery area name.");
+      return;
+    }
+    const feeNum = Math.max(0, Math.round(Number(newFee) || 0));
+    setDraft((prev) => ({
+      ...prev,
+      deliveryAreas: [
+        ...prev.deliveryAreas,
+        {
+          id: `zone_${Date.now()}`,
+          zone,
+          fee: feeNum,
+          eta: newEta.trim() || "24h",
+        },
+      ],
+    }));
+    setNewZone("");
+  }
+
+  async function handleSave() {
+    if (!bizName.trim()) {
+      onToast("Enter your business name.");
+      return;
+    }
+    setSaving(true);
+    try {
+      const { data: u } = await supabase.auth.getUser();
+      if (u.user) {
+        const { error: pErr } = await supabase
+          .from("profiles")
+          .update({ business_name: bizName.trim(), phone: phone.trim() })
+          .eq("id", u.user.id);
+        if (pErr) {
+          onToast("Could not update profile: " + pErr.message);
+          return;
+        }
+      }
+
+      const res = await saveSettingsSection({ section: "businessProfile", data: draft });
+      if (res.error || !res.settings) {
+        onToast(res.error || "Could not save business profile.");
+        return;
+      }
+      onSaved(res.settings);
+      await qc.invalidateQueries({ queryKey: ["profile"] });
+      await qc.invalidateQueries({ queryKey: ["tenantChannels"] });
+      onToast("Business profile saved.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Core Identity & Logo */}
+      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6">
+        <h2 className="text-lg font-bold text-[#0E1B16]">Business identity</h2>
+        <p className="mt-1 text-sm text-[#4B5B54]">
+          Shown on your storefront, Paystack receipts, and customer WhatsApp replies.
+        </p>
+
+        <div className="mt-5 flex flex-col gap-4 sm:flex-row sm:items-center">
+          <div className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-[#DCE6E0] bg-[#F4F7F5]">
+            {draft.logoUrl ? (
+              <AuthenticatedImage
+                url={draft.logoUrl}
+                alt={`${bizName || "Business"} logo`}
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              <Building2 size={28} className="text-[#6B7D74]" aria-hidden="true" />
+            )}
+          </div>
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-lg border border-[#C6D5CD] bg-white px-3.5 text-sm font-semibold text-[#0E1B16] hover:bg-[#F4F7F5]">
+                <Upload size={15} aria-hidden="true" />
+                <span>{uploadingLogo ? "Uploading…" : "Upload logo"}</span>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={(e) => void handleLogoSelect(e)}
+                  className="sr-only"
+                />
+              </label>
+              {draft.logoUrl && (
+                <button
+                  type="button"
+                  onClick={() => setDraft((prev) => ({ ...prev, logoUrl: "" }))}
+                  className="min-h-[40px] rounded-lg border border-[#E5B8B2] bg-white px-3.5 text-sm font-semibold text-[#B42318]"
+                >
+                  Remove
+                </button>
+              )}
+            </div>
+            <p className="text-xs text-[#5A6C63]">Square PNG, JPG, or WebP up to 5 MB.</p>
+          </div>
+        </div>
+
+        <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label htmlFor="bp-name" className="block text-sm font-semibold text-[#0E1B16]">
+              Business name
+            </label>
+            <input
+              id="bp-name"
+              type="text"
+              value={bizName}
+              onChange={(e) => setBizName(e.target.value)}
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] px-3.5 text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="bp-phone" className="block text-sm font-semibold text-[#0E1B16]">
+              Primary WhatsApp number
+            </label>
+            <input
+              id="bp-phone"
+              type="tel"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="e.g. 0803 123 4567"
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] px-3.5 text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="bp-city" className="block text-sm font-semibold text-[#0E1B16]">
+              City / State
+            </label>
+            <input
+              id="bp-city"
+              type="text"
+              value={draft.city}
+              onChange={(e) => setDraft((prev) => ({ ...prev, city: e.target.value }))}
+              placeholder="e.g. Lagos, Abuja, Port Harcourt"
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] px-3.5 text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="bp-tagline" className="block text-sm font-semibold text-[#0E1B16]">
+              Short tagline
+            </label>
+            <input
+              id="bp-tagline"
+              type="text"
+              value={draft.tagline}
+              onChange={(e) => setDraft((prev) => ({ ...prev, tagline: e.target.value }))}
+              placeholder="e.g. Same-day Lagos delivery on skincare & wellness"
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] px-3.5 text-sm"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Business Hours */}
+      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold text-[#0E1B16]">Opening hours</h2>
+            <p className="mt-1 text-sm text-[#4B5B54]">
+              Customers and suggested replies use these hours to set reply expectations.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={applyWeekdayPreset}
+            className="min-h-[38px] rounded-lg border border-[#C6D5CD] bg-white px-3.5 text-xs font-semibold text-[#0E1B16] hover:bg-[#F4F7F5]"
+          >
+            Set Mon–Sat 08:30–18:30
+          </button>
+        </div>
+
+        <div className="mt-4 divide-y divide-[#EEF3F0]">
+          {draft.hours.map((row, idx) => (
+            <div key={row.day} className="flex flex-wrap items-center justify-between gap-3 py-3">
+              <div className="flex items-center gap-3 min-w-[140px]">
+                <input
+                  id={`hr-${row.day}`}
+                  type="checkbox"
+                  checked={row.open}
+                  onChange={(e) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      hours: prev.hours.map((h, i) =>
+                        i === idx ? { ...h, open: e.target.checked } : h,
+                      ),
+                    }))
+                  }
+                  className="h-4 w-4 accent-[#0B7A5A]"
+                />
+                <label
+                  htmlFor={`hr-${row.day}`}
+                  className="text-sm font-semibold text-[#0E1B16] w-10"
+                >
+                  {row.day}
+                </label>
+                <span className="text-xs text-[#5A6C63]">{row.open ? "Open" : "Closed"}</span>
+              </div>
+
+              {row.open && (
+                <div className="flex items-center gap-2 font-mono text-xs tabular-nums">
+                  <input
+                    type="time"
+                    value={row.from}
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        hours: prev.hours.map((h, i) =>
+                          i === idx ? { ...h, from: e.target.value } : h,
+                        ),
+                      }))
+                    }
+                    className="min-h-[38px] rounded-lg border border-[#C6D5CD] px-2.5 text-xs"
+                  />
+                  <span className="text-[#5A6C63]">to</span>
+                  <input
+                    type="time"
+                    value={row.to}
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        hours: prev.hours.map((h, i) =>
+                          i === idx ? { ...h, to: e.target.value } : h,
+                        ),
+                      }))
+                    }
+                    className="min-h-[38px] rounded-lg border border-[#C6D5CD] px-2.5 text-xs"
+                  />
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Delivery Areas */}
+      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6">
+        <h2 className="text-lg font-bold text-[#0E1B16]">Delivery areas & fees</h2>
+        <p className="mt-1 text-sm text-[#4B5B54]">
+          Keep your shipping zones clear for your storefront and quick replies.
+        </p>
+
+        <div className="mt-4 divide-y divide-[#EEF3F0] border-t border-[#EEF3F0]">
+          {draft.deliveryAreas.length === 0 && (
+            <p className="py-4 text-sm text-[#5A6C63]">No delivery areas added yet.</p>
+          )}
+          {draft.deliveryAreas.map((area) => (
+            <div key={area.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+              <div>
+                <p className="text-sm font-semibold text-[#0E1B16]">{area.zone}</p>
+                <p className="text-xs text-[#5A6C63] tabular-nums">
+                  {formatNaira(area.fee)} · {area.eta}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label={`Remove ${area.zone}`}
+                onClick={() =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    deliveryAreas: prev.deliveryAreas.filter((a) => a.id !== area.id),
+                  }))
+                }
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-[#E5B8B2] px-2.5 text-xs font-semibold text-[#B42318] hover:bg-[#FEF3F2]"
+              >
+                <Trash2 size={13} />
+                <span>Remove</span>
+              </button>
+            </div>
+          ))}
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-12">
+          <input
+            type="text"
+            placeholder="Zone name (e.g. Lekki Phase 1)"
+            value={newZone}
+            onChange={(e) => setNewZone(e.target.value)}
+            className="sm:col-span-5 min-h-[42px] rounded-lg border border-[#9DB0A6] px-3 text-sm"
+          />
+          <input
+            type="number"
+            min={0}
+            placeholder="Fee (₦)"
+            value={newFee}
+            onChange={(e) => setNewFee(e.target.value)}
+            className="sm:col-span-3 min-h-[42px] rounded-lg border border-[#9DB0A6] px-3 text-sm tabular-nums"
+          />
+          <input
+            type="text"
+            placeholder="ETA (e.g. 24h)"
+            value={newEta}
+            onChange={(e) => setNewEta(e.target.value)}
+            className="sm:col-span-2 min-h-[42px] rounded-lg border border-[#9DB0A6] px-3 text-sm"
+          />
+          <button
+            type="button"
+            onClick={addDeliveryArea}
+            className="sm:col-span-2 inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-[#C6D5CD] bg-white px-3 text-sm font-semibold text-[#0E1B16] hover:bg-[#F4F7F5]"
+          >
+            <Plus size={15} />
+            <span>Add</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="flex justify-end">
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => void handleSave()}
+          className="min-h-[44px] rounded-lg bg-[#0B7A5A] px-6 text-sm font-semibold text-white hover:bg-[#08614A] disabled:opacity-60"
+        >
+          {saving ? "Saving…" : "Save business profile"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* 2. Payments Setup Sub-Page                                                 */
+/* -------------------------------------------------------------------------- */
+export function PaymentsSetupSubPage({
+  initialPayments,
+  paystackConfigured,
+  onSaved,
+  onToast,
+}: {
+  initialPayments: PaymentsSetupConfig;
+  paystackConfigured: boolean;
+  onSaved: (next: TenantSettingsWorkspace) => void;
+  onToast: (msg: string) => void;
+}) {
+  const [draft, setDraft] = useState<PaymentsSetupConfig>(initialPayments);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setDraft(initialPayments);
+  }, [initialPayments]);
+
+  async function handleSave() {
+    if (draft.accountNumber && !/^\d{10}$/.test(draft.accountNumber.trim())) {
+      onToast("Enter a valid 10-digit bank account number.");
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await saveSettingsSection({ section: "payments", data: draft });
+      if (res.error || !res.settings) {
+        onToast(res.error || "Could not save payment settings.");
+        return;
+      }
+      onSaved(res.settings);
+      onToast("Payment & payout details saved.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#E7F6EF] text-[#0B7A5A]">
+              <CreditCard size={20} aria-hidden="true" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-lg font-bold text-[#0E1B16]">Paystack Checkout</h2>
+                <span aria-hidden="true" className="text-[#B7C6BE]">
+                  ·
+                </span>
+                {paystackConfigured ? (
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#0B6048]">
+                    <CheckCircle2 size={14} />
+                    <span>Live & active</span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#8A5300]">
+                    <AlertTriangle size={14} />
+                    <span>Server key missing</span>
+                  </span>
+                )}
+              </div>
+              <p className="mt-1 text-sm text-[#4B5B54]">
+                Powers card, bank transfer, and USSD payment links sent from your storefront and
+                Inbox.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-5 grid grid-cols-1 gap-4 border-t border-[#EEF3F0] pt-5 sm:grid-cols-2">
+          <div>
+            <label htmlFor="pay-curr" className="block text-sm font-semibold text-[#0E1B16]">
+              Checkout currency
+            </label>
+            <select
+              id="pay-curr"
+              value={draft.checkoutCurrency}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  checkoutCurrency: e.target.value as PaymentsSetupConfig["checkoutCurrency"],
+                }))
+              }
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm"
+            >
+              <option value="NGN">NGN (Nigerian Naira)</option>
+              <option value="GHS">GHS (Ghanaian Cedi)</option>
+              <option value="KES">KES (Kenyan Shilling)</option>
+              <option value="ZAR">ZAR (South African Rand)</option>
+              <option value="USD">USD (US Dollar)</option>
+            </select>
+          </div>
+
+          <div className="flex items-center justify-between rounded-xl border border-[#E5ECE8] bg-[#F8FAF9] px-4 py-3">
+            <div>
+              <p className="text-sm font-semibold text-[#0E1B16]">Auto-send payment receipts</p>
+              <p className="text-xs text-[#5A6C63]">
+                Confirm immediately when Paystack matches payment.
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={draft.autoSendReceipt}
+              onChange={(e) => setDraft((prev) => ({ ...prev, autoSendReceipt: e.target.checked }))}
+              className="h-5 w-5 accent-[#0B7A5A]"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Bank Payout Details */}
+      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6">
+        <h2 className="text-lg font-bold text-[#0E1B16]">Settlement & payout bank account</h2>
+        <p className="mt-1 text-sm text-[#4B5B54]">
+          Where your storefront and payment-link settlements are deposited.
+        </p>
+
+        <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label htmlFor="pay-bank" className="block text-sm font-semibold text-[#0E1B16]">
+              Bank name
+            </label>
+            <select
+              id="pay-bank"
+              value={NIGERIAN_BANKS.includes(draft.bankName) ? draft.bankName : "Other bank"}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  bankName: e.target.value === "Other bank" ? "" : e.target.value,
+                }))
+              }
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm"
+            >
+              <option value="">Select settlement bank…</option>
+              {NIGERIAN_BANKS.map((b) => (
+                <option key={b} value={b}>
+                  {b}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="pay-acct-num" className="block text-sm font-semibold text-[#0E1B16]">
+              Account number (10 digits)
+            </label>
+            <input
+              id="pay-acct-num"
+              type="text"
+              inputMode="numeric"
+              maxLength={10}
+              placeholder="0123456789"
+              value={draft.accountNumber}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  accountNumber: e.target.value.replace(/\D/g, "").slice(0, 10),
+                }))
+              }
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] px-3.5 font-mono text-sm tabular-nums"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="pay-acct-name" className="block text-sm font-semibold text-[#0E1B16]">
+              Account name
+            </label>
+            <input
+              id="pay-acct-name"
+              type="text"
+              placeholder="e.g. Adanna Beauty Enterprises"
+              value={draft.accountName}
+              onChange={(e) => setDraft((prev) => ({ ...prev, accountName: e.target.value }))}
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] px-3.5 text-sm"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="pay-sched" className="block text-sm font-semibold text-[#0E1B16]">
+              Payout schedule
+            </label>
+            <select
+              id="pay-sched"
+              value={draft.payoutSchedule}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  payoutSchedule: e.target.value as PaymentsSetupConfig["payoutSchedule"],
+                }))
+              }
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm"
+            >
+              <option value="daily">Daily automatic payout (T+1)</option>
+              <option value="weekly">Weekly payout (Fridays)</option>
+              <option value="manual">Manual settlement request</option>
+            </select>
+          </div>
+
+          <div className="sm:col-span-2">
+            <label htmlFor="pay-subacct" className="block text-sm font-semibold text-[#0E1B16]">
+              Paystack Subaccount Code (optional, for split settlements)
+            </label>
+            <input
+              id="pay-subacct"
+              type="text"
+              placeholder="e.g. ACCT_xxxxxxxxxxxx"
+              value={draft.subaccountCode}
+              onChange={(e) => setDraft((prev) => ({ ...prev, subaccountCode: e.target.value }))}
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] px-3.5 font-mono text-xs"
+            />
+          </div>
+        </div>
+
+        <div className="mt-5 flex justify-end">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void handleSave()}
+            className="min-h-[44px] rounded-lg bg-[#0B7A5A] px-6 text-sm font-semibold text-white hover:bg-[#08614A] disabled:opacity-60"
+          >
+            {saving ? "Saving…" : "Save payment details"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* 3. Message Templates Sub-Page                                              */
+/* -------------------------------------------------------------------------- */
+export function TemplatesSubPage({
+  initialTemplates,
+  onSaved,
+  onToast,
+}: {
+  initialTemplates: WhatsAppTemplateItem[];
+  onSaved: (next: TenantSettingsWorkspace) => void;
+  onToast: (msg: string) => void;
+}) {
+  const [templates, setTemplates] = useState<WhatsAppTemplateItem[]>(initialTemplates);
+  const [filterStatus, setFilterStatus] = useState<"all" | WhatsAppTemplateItem["status"]>("all");
+  const [syncing, setSyncing] = useState(false);
+  const [editing, setEditing] = useState<WhatsAppTemplateItem | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setTemplates(initialTemplates);
+  }, [initialTemplates]);
+
+  async function handleSyncFromMeta() {
+    setSyncing(true);
+    try {
+      const res = await syncWhatsAppTemplates();
+      if (res.error) {
+        onToast(res.error);
+        return;
+      }
+      if (res.templates) setTemplates(res.templates);
+      onToast(res.message || "Templates refreshed.");
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  async function handleSaveTemplate() {
+    if (!editing || !editing.name.trim() || !editing.body.trim()) {
+      onToast("Enter a template name and message body.");
+      return;
+    }
+    setSaving(true);
+    try {
+      const exists = templates.some((t) => t.id === editing.id);
+      const cleanItem: WhatsAppTemplateItem = {
+        ...editing,
+        name: editing.name.trim().toLowerCase().replace(/\s+/g, "_"),
+        body: editing.body.trim(),
+        updatedAt: new Date().toISOString(),
+      };
+      const nextList = exists
+        ? templates.map((t) => (t.id === cleanItem.id ? cleanItem : t))
+        : [cleanItem, ...templates];
+      const res = await saveSettingsSection({ section: "templates", data: nextList });
+      if (res.error || !res.settings) {
+        onToast(res.error || "Could not save template.");
+        return;
+      }
+      setTemplates(res.settings.templates);
+      onSaved(res.settings);
+      setEditing(null);
+      onToast("Message template saved.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const visible = templates.filter((t) =>
+    filterStatus === "all" ? true : t.status === filterStatus,
+  );
+
+  function statusBadge(st: WhatsAppTemplateItem["status"]) {
+    if (st === "approved") {
+      return (
+        <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#0B6048]">
+          <CheckCircle2 size={14} />
+          <span>Approved</span>
+        </span>
+      );
+    }
+    if (st === "pending") {
+      return (
+        <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#8A5300]">
+          <Clock size={14} />
+          <span>Pending Meta review</span>
+        </span>
+      );
+    }
+    if (st === "rejected") {
+      return (
+        <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#B42318]">
+          <XCircle size={14} />
+          <span>Action needed</span>
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#33423B]">
+        <CheckCircle2 size={14} />
+        <span>Ready (Link mode)</span>
+      </span>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-lg font-bold text-[#0E1B16]">WhatsApp message templates</h2>
+            <p className="mt-1 text-sm text-[#4B5B54]">
+              Check approval status of the order, payment, and dispatch templates used across your
+              business.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2.5 shrink-0">
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={() => void handleSyncFromMeta()}
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-[#C6D5CD] bg-white px-3.5 text-sm font-semibold text-[#0E1B16] hover:bg-[#F4F7F5] disabled:opacity-60"
+            >
+              <RefreshCw size={14} className={syncing ? "animate-spin" : ""} />
+              <span>{syncing ? "Syncing…" : "Sync from Meta"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setEditing({
+                  id: `tpl_${Date.now()}`,
+                  name: "",
+                  category: "UTILITY",
+                  language: "en",
+                  status: "pending",
+                  body: "",
+                  updatedAt: new Date().toISOString(),
+                })
+              }
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#0B7A5A] px-4 text-sm font-semibold text-white hover:bg-[#08614A]"
+            >
+              <Plus size={15} />
+              <span>New template</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Filter bar */}
+        <div className="mt-4 flex flex-wrap gap-1.5 border-t border-[#EEF3F0] pt-4">
+          {(
+            [
+              ["all", "All templates"],
+              ["approved", "Approved"],
+              ["pending", "Pending"],
+              ["link_mode", "Link mode"],
+              ["rejected", "Needs edit"],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setFilterStatus(key)}
+              className={`min-h-[34px] rounded-lg px-3 text-xs font-semibold transition-colors ${
+                filterStatus === key
+                  ? "bg-[#0B7A5A] text-white"
+                  : "bg-[#F4F7F5] text-[#33423B] hover:bg-[#E7EFEA]"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="mt-4 divide-y divide-[#EEF3F0]">
+          {visible.length === 0 && (
+            <p className="py-6 text-sm text-[#5A6C63]">No templates match that status filter.</p>
+          )}
+          {visible.map((tpl) => (
+            <div key={tpl.id} className="py-4 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <span className="font-mono font-semibold text-[#0E1B16]">{tpl.name}</span>
+                  <span className="text-[#B7C6BE]">·</span>
+                  <span className="text-xs text-[#5A6C63]">{tpl.category}</span>
+                  <span className="text-[#B7C6BE]">·</span>
+                  <span className="text-xs text-[#5A6C63] uppercase">{tpl.language}</span>
+                  <span className="text-[#B7C6BE]">·</span>
+                  {statusBadge(tpl.status)}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditing(tpl)}
+                  className="min-h-[34px] rounded-lg border border-[#C6D5CD] bg-white px-3 text-xs font-semibold text-[#0E1B16] hover:bg-[#F4F7F5]"
+                >
+                  Edit
+                </button>
+              </div>
+              <p className="rounded-lg bg-[#F8FAF9] px-3.5 py-2.5 text-sm leading-relaxed text-[#253B32]">
+                {tpl.body}
+              </p>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {editing && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+          onClick={() => setEditing(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Edit message template"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[500px] rounded-2xl border border-[#DCE6E0] bg-white p-6 shadow-xl space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-bold text-[#0E1B16]">Message template</h3>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setEditing(null)}
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#DCE6E0]"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-sm font-semibold text-[#0E1B16]">Template key</label>
+              <input
+                type="text"
+                placeholder="e.g. dispatch_rider_update"
+                value={editing.name}
+                onChange={(e) => setEditing({ ...editing, name: e.target.value })}
+                className="mt-1.5 w-full min-h-[42px] rounded-lg border border-[#9DB0A6] px-3 font-mono text-sm"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-sm font-semibold text-[#0E1B16]">Category</label>
+                <select
+                  value={editing.category}
+                  onChange={(e) =>
+                    setEditing({
+                      ...editing,
+                      category: e.target.value as WhatsAppTemplateItem["category"],
+                    })
+                  }
+                  className="mt-1.5 w-full min-h-[42px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm"
+                >
+                  <option value="UTILITY">Utility</option>
+                  <option value="MARKETING">Marketing</option>
+                  <option value="AUTHENTICATION">Authentication</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-semibold text-[#0E1B16]">Language</label>
+                <select
+                  value={editing.language}
+                  onChange={(e) => setEditing({ ...editing, language: e.target.value })}
+                  className="mt-1.5 w-full min-h-[42px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm"
+                >
+                  <option value="en">English (en)</option>
+                  <option value="en_GB">English UK (en_GB)</option>
+                  <option value="en_US">English US (en_US)</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-sm font-semibold text-[#0E1B16]">
+                Message body (use {"{{1}}"}, {"{{2}}"} for variables)
+              </label>
+              <textarea
+                rows={4}
+                value={editing.body}
+                onChange={(e) => setEditing({ ...editing, body: e.target.value })}
+                className="mt-1.5 w-full rounded-lg border border-[#9DB0A6] p-3 text-sm"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditing(null)}
+                className="min-h-[40px] rounded-lg border border-[#C6D5CD] bg-white px-4 text-sm font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleSaveTemplate()}
+                className="min-h-[40px] rounded-lg bg-[#0B7A5A] px-5 text-sm font-semibold text-white"
+              >
+                {saving ? "Saving…" : "Save template"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* 4. Notifications Sub-Page                                                  */
+/* -------------------------------------------------------------------------- */
+export function NotificationsSubPage({
+  initialPrefs,
+  onSaved,
+  onToast,
+}: {
+  initialPrefs: NotificationPreferences;
+  onSaved: (next: TenantSettingsWorkspace) => void;
+  onToast: (msg: string) => void;
+}) {
+  const [draft, setDraft] = useState<NotificationPreferences>(initialPrefs);
+  const [perm, setPerm] = useState<string>(() =>
+    typeof Notification !== "undefined" ? Notification.permission : "unsupported",
+  );
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setDraft(initialPrefs);
+  }, [initialPrefs]);
+
+  async function requestPushPermission() {
+    if (typeof Notification === "undefined") {
+      onToast("Browser push alerts are not supported in this browser.");
+      return;
+    }
+    const result = await Notification.requestPermission();
+    setPerm(result);
+    if (result === "granted") {
+      setDraft((prev) => ({ ...prev, pushEnabled: true }));
+      new Notification("Oja notifications active", {
+        body: "You will now see live alerts for new customer chats and paid orders.",
+      });
+      onToast("Browser push notifications enabled.");
+    } else {
+      onToast("Browser notifications blocked — enable them in browser site settings.");
+    }
+  }
+
+  async function handleSave() {
+    setSaving(true);
+    try {
+      const res = await saveSettingsSection({ section: "notifications", data: draft });
+      if (res.error || !res.settings) {
+        onToast(res.error || "Could not save notification preferences.");
+        return;
+      }
+      onSaved(res.settings);
+      onToast("Notification preferences saved.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const toggleRows: Array<{
+    key: keyof Omit<NotificationPreferences, "dailySummaryHour">;
+    title: string;
+    desc: string;
+  }> = [
+    {
+      key: "newMessageAlert",
+      title: "New WhatsApp & Instagram customer messages",
+      desc: "Show live Inbox badge and highlight threads waiting for your reply.",
+    },
+    {
+      key: "newOrderAlert",
+      title: "New storefront orders",
+      desc: "Alert immediately when a shopper submits an order on your public shop.",
+    },
+    {
+      key: "paymentConfirmedAlert",
+      title: "Paystack payment confirmations",
+      desc: "Notify as soon as a customer completes payment.",
+    },
+    {
+      key: "unpaidReminderDigest",
+      title: "Unpaid order follow-up reminders",
+      desc: "Surface orders awaiting payment for more than 24 hours.",
+    },
+    {
+      key: "lowStockAlert",
+      title: "Low stock warnings",
+      desc: "Warn when a product drops below 3 remaining units.",
+    },
+    {
+      key: "inAppSound",
+      title: "Subtle sound chime in Inbox",
+      desc: "Play a soft chime when a customer replies while Inbox is open.",
+    },
+  ];
+
+  return (
+    <div className="space-y-6">
+      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EDF5F1] text-[#0B7A5A]">
+              <Bell size={18} />
+            </div>
+            <div>
+              <h2 className="text-lg font-bold text-[#0E1B16]">Browser push notifications</h2>
+              <p className="mt-0.5 text-sm text-[#4B5B54]">
+                Browser status:{" "}
+                <span className="font-semibold text-[#0E1B16]">
+                  {perm === "granted"
+                    ? "Allowed"
+                    : perm === "denied"
+                      ? "Blocked in browser"
+                      : perm === "default"
+                        ? "Not enabled yet"
+                        : "Unavailable"}
+                </span>
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void requestPushPermission()}
+            className="min-h-[40px] shrink-0 rounded-lg border border-[#C6D5CD] bg-white px-4 text-sm font-semibold text-[#0E1B16] hover:bg-[#F4F7F5]"
+          >
+            {perm === "granted" ? "Send test notification" : "Enable push notifications"}
+          </button>
+        </div>
+      </div>
+
+      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6">
+        <h2 className="text-lg font-bold text-[#0E1B16]">In-app alert preferences</h2>
+        <div className="mt-4 divide-y divide-[#EEF3F0]">
+          {toggleRows.map((row) => (
+            <label
+              key={row.key}
+              className="flex cursor-pointer items-center justify-between gap-4 py-3.5"
+            >
+              <div>
+                <p className="text-sm font-semibold text-[#0E1B16]">{row.title}</p>
+                <p className="text-xs text-[#5A6C63]">{row.desc}</p>
+              </div>
+              <input
+                type="checkbox"
+                checked={Boolean(draft[row.key])}
+                onChange={(e) => setDraft((prev) => ({ ...prev, [row.key]: e.target.checked }))}
+                className="h-5 w-5 shrink-0 accent-[#0B7A5A]"
+              />
+            </label>
+          ))}
+
+          <div className="flex flex-wrap items-center justify-between gap-4 pt-4">
+            <div>
+              <p className="text-sm font-semibold text-[#0E1B16]">Daily summary time</p>
+              <p className="text-xs text-[#5A6C63]">
+                End-of-day recap of paid orders and pending chats.
+              </p>
+            </div>
+            <input
+              type="time"
+              value={draft.dailySummaryHour}
+              onChange={(e) => setDraft((prev) => ({ ...prev, dailySummaryHour: e.target.value }))}
+              className="min-h-[40px] rounded-lg border border-[#9DB0A6] px-3 font-mono text-sm"
+            />
+          </div>
+        </div>
+
+        <div className="mt-5 flex justify-end">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void handleSave()}
+            className="min-h-[44px] rounded-lg bg-[#0B7A5A] px-6 text-sm font-semibold text-white hover:bg-[#08614A] disabled:opacity-60"
+          >
+            {saving ? "Saving…" : "Save notification preferences"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* 5. Plan & Billing Sub-Page                                                 */
+/* -------------------------------------------------------------------------- */
+const PLAN_DETAILS = [
+  {
+    id: "starter" as const,
+    name: "Starter",
+    audience: "For solo sellers launching on WhatsApp",
+    priceLabel: "₦0 / month",
+    credits: "250 message credits / mo",
+    seats: "1 team member",
+    channels: "WhatsApp, Instagram & Storefront",
+  },
+  {
+    id: "growth" as const,
+    name: "Growth",
+    audience: "For growing brands replying across teams",
+    priceLabel: "₦15,000 / month",
+    credits: "2,500 message credits / mo",
+    seats: "Up to 5 team members",
+    channels: "All channels + AI suggested replies",
+  },
+  {
+    id: "business" as const,
+    name: "Business",
+    audience: "For high-volume multi-staff commerce",
+    priceLabel: "₦45,000 / month",
+    credits: "10,000 message credits / mo",
+    seats: "Unlimited team members",
+    channels: "Priority Meta sync & custom templates",
+  },
+];
+
+export function BillingSubPage({
+  initialBilling,
+  pendingVerifyRef,
+  onSaved,
+  onToast,
+}: {
+  initialBilling: BillingWorkspaceState;
+  pendingVerifyRef?: string | undefined;
+  onSaved: (next: TenantSettingsWorkspace) => void;
+  onToast: (msg: string) => void;
+}) {
+  const [billing, setBilling] = useState<BillingWorkspaceState>(initialBilling);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [activeCheckout, setActiveCheckout] = useState<{
+    url: string;
+    reference: string;
+  } | null>(null);
+  const [receiptInvoice, setReceiptInvoice] = useState<BillingInvoice | null>(null);
+
+  useEffect(() => {
+    setBilling(initialBilling);
+  }, [initialBilling]);
+
+  useEffect(() => {
+    if (!pendingVerifyRef) return;
+    void handleVerifyRef(pendingVerifyRef);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingVerifyRef]);
+
+  async function handlePlanSelect(planId: "starter" | "growth" | "business") {
+    setBusyKey(planId);
+    try {
+      const res = await startBillingCheckout({ kind: "plan", planId });
+      if (res.error) {
+        onToast(res.error);
+        return;
+      }
+      if (res.billing) setBilling(res.billing);
+      if (res.requiresPayment && res.paymentUrl && res.reference) {
+        setActiveCheckout({ url: res.paymentUrl, reference: res.reference });
+        onToast("Paystack checkout ready — complete payment below.");
+      } else {
+        onToast("Workspace plan updated.");
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleTopup(packId: "pack_500" | "pack_2000" | "pack_5000") {
+    setBusyKey(packId);
+    try {
+      const res = await startBillingCheckout({ kind: "topup", packId });
+      if (res.error) {
+        onToast(res.error);
+        return;
+      }
+      if (res.billing) setBilling(res.billing);
+      if (res.requiresPayment && res.paymentUrl && res.reference) {
+        setActiveCheckout({ url: res.paymentUrl, reference: res.reference });
+        onToast("Paystack top-up checkout ready.");
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleVerifyRef(reference: string) {
+    setBusyKey(reference);
+    try {
+      const res = await verifyBillingPayment(reference);
+      if (res.error) {
+        onToast(res.error);
+        return;
+      }
+      if (res.billing) setBilling(res.billing);
+      if (res.status === "paid") {
+        setActiveCheckout(null);
+        onToast("Payment verified and credits added to your account.");
+      } else {
+        onToast(`Payment status: ${res.status || "awaiting completion"}.`);
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function toggleAutoTopUp(nextVal: boolean) {
+    const res = await saveSettingsSection({
+      section: "billingPrefs",
+      data: { autoTopUp: nextVal },
+    });
+    if (res.error || !res.settings) {
+      onToast(res.error || "Could not update auto top-up.");
+      return;
+    }
+    setBilling(res.settings.billing);
+    onSaved(res.settings);
+    onToast(nextVal ? "Auto top-up reminder enabled." : "Auto top-up disabled.");
+  }
+
+  const creditPct = Math.min(
+    100,
+    Math.round((billing.messageCredits / Math.max(1, billing.monthlyIncludedCredits)) * 100),
+  );
+
+  return (
+    <div className="space-y-6">
+      {activeCheckout && (
+        <div className="rounded-xl border border-[#B7D8C9] bg-[#F4FAF7] p-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <p className="text-sm font-bold text-[#08392C]">Complete Paystack payment</p>
+            <p className="mt-0.5 text-xs text-[#33423B]">
+              Reference <code className="font-mono">{activeCheckout.reference}</code> · Open
+              checkout in a new tab, then verify here.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <a
+              href={activeCheckout.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#0B7A5A] px-4 text-sm font-semibold text-white hover:bg-[#08614A]"
+            >
+              <span>Pay on Paystack</span>
+              <ExternalLink size={14} />
+            </a>
+            <button
+              type="button"
+              disabled={busyKey === activeCheckout.reference}
+              onClick={() => void handleVerifyRef(activeCheckout.reference)}
+              className="min-h-[40px] rounded-lg border border-[#0B7A5A] bg-white px-4 text-sm font-semibold text-[#0B7A5A]"
+            >
+              {busyKey === activeCheckout.reference ? "Verifying…" : "Verify payment"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Credits meter */}
+      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h2 className="text-lg font-bold text-[#0E1B16]">Message credits</h2>
+            <p className="mt-1 text-sm text-[#4B5B54]">
+              Used for outbound WhatsApp templates, automated reminders, and AI reply drafts.
+            </p>
+          </div>
+          <div className="text-right tabular-nums">
+            <p className="font-mono text-2xl font-bold text-[#0E1B16]">
+              {billing.messageCredits.toLocaleString("en-US")}
+            </p>
+            <p className="text-xs text-[#5A6C63]">credits remaining</p>
+          </div>
+        </div>
+
+        <div className="mt-4 h-2.5 w-full overflow-hidden rounded-full bg-[#E5ECE8]">
+          <div
+            className="h-full rounded-full bg-[#0B7A5A] transition-all"
+            style={{ width: `${creditPct}%` }}
+          />
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[#4B5B54] tabular-nums">
+          <span>
+            Included monthly:{" "}
+            <strong className="text-[#0E1B16]">
+              {billing.monthlyIncludedCredits.toLocaleString("en-US")}
+            </strong>{" "}
+            · Used this cycle:{" "}
+            <strong className="text-[#0E1B16]">
+              {billing.creditsUsedThisMonth.toLocaleString("en-US")}
+            </strong>
+          </span>
+          <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#0E1B16]">
+            <input
+              type="checkbox"
+              checked={billing.autoTopUp}
+              onChange={(e) => void toggleAutoTopUp(e.target.checked)}
+              className="h-4 w-4 accent-[#0B7A5A]"
+            />
+            <span>Alert me when credits drop below 50</span>
+          </label>
+        </div>
+
+        {/* Top-up packs */}
+        <div className="mt-5 grid grid-cols-1 gap-3 border-t border-[#EEF3F0] pt-5 sm:grid-cols-3">
+          {(
+            [
+              ["pack_500", "500 credits", 3500],
+              ["pack_2000", "2,000 credits", 12000],
+              ["pack_5000", "5,000 credits", 25000],
+            ] as const
+          ).map(([packId, label, price]) => (
+            <button
+              key={packId}
+              type="button"
+              disabled={busyKey !== null}
+              onClick={() => void handleTopup(packId)}
+              className="flex flex-col items-start rounded-xl border border-[#DCE6E0] bg-[#F8FAF9] p-4 text-left hover:border-[#0B7A5A] hover:bg-white disabled:opacity-60"
+            >
+              <span className="text-sm font-bold text-[#0E1B16] tabular-nums">{label}</span>
+              <span className="mt-1 font-mono text-base font-semibold text-[#0B7A5A] tabular-nums">
+                {formatNaira(price)}
+              </span>
+              <span className="mt-2 text-xs font-semibold text-[#33423B]">
+                {busyKey === packId ? "Preparing checkout…" : "Top up now →"}
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Plans */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        {PLAN_DETAILS.map((plan) => {
+          const isCurrent = billing.planId === plan.id;
+          return (
+            <div
+              key={plan.id}
+              className={`flex flex-col justify-between rounded-xl border p-5 ${
+                isCurrent ? "border-[#0B7A5A] bg-[#F4FAF7]" : "border-[#DCE6E0] bg-white"
+              }`}
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-base font-bold text-[#0E1B16]">{plan.name}</h3>
+                  {isCurrent && (
+                    <span className="text-xs font-semibold text-[#0B6048]">Current plan</span>
+                  )}
+                </div>
+                <p className="mt-1 text-xs text-[#4B5B54]">{plan.audience}</p>
+                <p className="mt-4 font-mono text-xl font-bold text-[#0E1B16] tabular-nums">
+                  {plan.priceLabel}
+                </p>
+                <ul className="mt-4 space-y-2 border-t border-[#E5ECE8] pt-3 text-xs text-[#33423B] tabular-nums">
+                  <li>{plan.credits}</li>
+                  <li>{plan.seats}</li>
+                  <li>{plan.channels}</li>
+                </ul>
+              </div>
+
+              <button
+                type="button"
+                disabled={isCurrent || busyKey !== null}
+                onClick={() => void handlePlanSelect(plan.id)}
+                className={`mt-5 min-h-[42px] w-full rounded-lg text-sm font-semibold ${
+                  isCurrent
+                    ? "border border-[#B7D8C9] bg-white text-[#0B6048] cursor-default"
+                    : "bg-[#0B7A5A] text-white hover:bg-[#08614A]"
+                }`}
+              >
+                {isCurrent
+                  ? "Active plan"
+                  : busyKey === plan.id
+                    ? "Starting checkout…"
+                    : plan.id === "starter"
+                      ? "Switch to Starter"
+                      : `Upgrade to ${plan.name}`}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Invoices */}
+      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6">
+        <h2 className="text-lg font-bold text-[#0E1B16]">Invoices & payment history</h2>
+        {billing.invoices.length === 0 ? (
+          <p className="mt-3 text-sm text-[#5A6C63]">
+            No billing invoices yet. Plan upgrades and credit top-ups appear here automatically.
+          </p>
+        ) : (
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="border-b border-[#E5ECE8] text-xs font-semibold text-[#5A6C63]">
+                  <th className="py-2.5 pr-4">Date</th>
+                  <th className="py-2.5 pr-4">Description</th>
+                  <th className="py-2.5 pr-4 text-right">Amount</th>
+                  <th className="py-2.5 pr-4">Status</th>
+                  <th className="py-2.5 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EEF3F0] tabular-nums">
+                {billing.invoices.map((inv) => (
+                  <tr key={inv.id}>
+                    <td className="py-3 pr-4 text-xs text-[#4B5B54] whitespace-nowrap">
+                      {new Date(inv.date).toLocaleDateString()}
+                    </td>
+                    <td className="py-3 pr-4 font-medium text-[#0E1B16]">{inv.description}</td>
+                    <td className="py-3 pr-4 text-right font-mono font-semibold text-[#0E1B16]">
+                      {formatNaira(inv.amount)}
+                    </td>
+                    <td className="py-3 pr-4">
+                      <span
+                        className={`text-xs font-semibold ${
+                          inv.status === "paid" ? "text-[#0B6048]" : "text-[#8A5300]"
+                        }`}
+                      >
+                        {inv.status === "paid" ? "Paid" : "Pending"}
+                      </span>
+                    </td>
+                    <td className="py-3 text-right whitespace-nowrap">
+                      {inv.status === "pending" && inv.reference ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleVerifyRef(inv.reference!)}
+                          className="text-xs font-semibold text-[#0B7A5A] hover:underline"
+                        >
+                          Verify
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setReceiptInvoice(inv)}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#0B7A5A] hover:underline"
+                        >
+                          <FileText size={13} />
+                          <span>Receipt</span>
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {receiptInvoice && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+          onClick={() => setReceiptInvoice(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Invoice receipt"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[440px] rounded-2xl border border-[#DCE6E0] bg-white p-6 shadow-xl space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-bold text-[#0E1B16]">Oja Payment Receipt</h3>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setReceiptInvoice(null)}
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#DCE6E0]"
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <div className="space-y-2 border-y border-[#EEF3F0] py-4 text-sm tabular-nums">
+              <div className="flex justify-between">
+                <span className="text-[#5A6C63]">Invoice</span>
+                <span className="font-mono text-xs">
+                  {receiptInvoice.reference || receiptInvoice.id}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#5A6C63]">Date</span>
+                <span>{new Date(receiptInvoice.date).toLocaleString()}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#5A6C63]">Item</span>
+                <span className="font-semibold">{receiptInvoice.description}</span>
+              </div>
+              <div className="flex justify-between pt-2 text-base font-bold">
+                <span>Total paid</span>
+                <span className="font-mono text-[#0B7A5A]">
+                  {formatNaira(receiptInvoice.amount)}
+                </span>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="min-h-[40px] rounded-lg bg-[#0B7A5A] px-4 text-sm font-semibold text-white"
+              >
+                Print / Save PDF
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* 6. Language & Region Sub-Page                                              */
+/* -------------------------------------------------------------------------- */
+export function RegionSubPage({
+  initialRegion,
+  onSaved,
+  onToast,
+}: {
+  initialRegion: RegionPreferences;
+  onSaved: (next: TenantSettingsWorkspace) => void;
+  onToast: (msg: string) => void;
+}) {
+  const [draft, setDraft] = useState<RegionPreferences>(initialRegion);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setDraft(initialRegion);
+  }, [initialRegion]);
+
+  async function handleSave() {
+    setSaving(true);
+    try {
+      const res = await saveSettingsSection({ section: "region", data: draft });
+      if (res.error || !res.settings) {
+        onToast(res.error || "Could not save region settings.");
+        return;
+      }
+      onSaved(res.settings);
+      onToast("Language and region settings saved.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6 space-y-5">
+      <div className="flex items-start gap-3">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EDF5F1] text-[#0B7A5A]">
+          <Globe2 size={18} />
+        </div>
+        <div>
+          <h2 className="text-lg font-bold text-[#0E1B16]">Language & region</h2>
+          <p className="mt-0.5 text-sm text-[#4B5B54]">
+            Controls currency display, reply tone, timezone timestamps, and phone formatting.
+          </p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div>
+          <label htmlFor="reg-lang" className="block text-sm font-semibold text-[#0E1B16]">
+            Workspace & reply language
+          </label>
+          <select
+            id="reg-lang"
+            value={draft.language}
+            onChange={(e) =>
+              setDraft((prev) => ({
+                ...prev,
+                language: e.target.value as RegionPreferences["language"],
+              }))
+            }
+            className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm"
+          >
+            <option value="en-NG">English (Nigeria)</option>
+            <option value="en">English (International)</option>
+            <option value="pcm">English + Nigerian Pidgin-friendly replies</option>
+          </select>
+        </div>
+
+        <div>
+          <label htmlFor="reg-country" className="block text-sm font-semibold text-[#0E1B16]">
+            Primary country
+          </label>
+          <select
+            id="reg-country"
+            value={draft.country}
+            onChange={(e) =>
+              setDraft((prev) => ({
+                ...prev,
+                country: e.target.value as RegionPreferences["country"],
+              }))
+            }
+            className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm"
+          >
+            <option value="NG">Nigeria (+234)</option>
+            <option value="GH">Ghana (+233)</option>
+            <option value="KE">Kenya (+254)</option>
+            <option value="ZA">South Africa (+27)</option>
+            <option value="GB">United Kingdom (+44)</option>
+            <option value="US">United States (+1)</option>
+          </select>
+        </div>
+
+        <div>
+          <label htmlFor="reg-curr" className="block text-sm font-semibold text-[#0E1B16]">
+            Default currency
+          </label>
+          <select
+            id="reg-curr"
+            value={draft.currency}
+            onChange={(e) =>
+              setDraft((prev) => ({
+                ...prev,
+                currency: e.target.value as RegionPreferences["currency"],
+              }))
+            }
+            className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm"
+          >
+            <option value="NGN">Nigerian Naira (₦)</option>
+            <option value="GHS">Ghanaian Cedi (₵)</option>
+            <option value="KES">Kenyan Shilling (KSh)</option>
+            <option value="ZAR">South African Rand (R)</option>
+            <option value="GBP">British Pound (£)</option>
+            <option value="USD">US Dollar ($)</option>
+          </select>
+        </div>
+
+        <div>
+          <label htmlFor="reg-tz" className="block text-sm font-semibold text-[#0E1B16]">
+            Timezone
+          </label>
+          <select
+            id="reg-tz"
+            value={draft.timezone}
+            onChange={(e) => setDraft((prev) => ({ ...prev, timezone: e.target.value }))}
+            className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm"
+          >
+            <option value="Africa/Lagos">Africa/Lagos (WAT · UTC+1)</option>
+            <option value="Africa/Accra">Africa/Accra (GMT · UTC+0)</option>
+            <option value="Africa/Nairobi">Africa/Nairobi (EAT · UTC+3)</option>
+            <option value="Africa/Johannesburg">Africa/Johannesburg (SAST · UTC+2)</option>
+            <option value="Europe/London">Europe/London (GMT/BST)</option>
+            <option value="America/New_York">America/New_York (ET)</option>
+          </select>
+        </div>
+
+        <div>
+          <label htmlFor="reg-date" className="block text-sm font-semibold text-[#0E1B16]">
+            Date format
+          </label>
+          <select
+            id="reg-date"
+            value={draft.dateFormat}
+            onChange={(e) =>
+              setDraft((prev) => ({
+                ...prev,
+                dateFormat: e.target.value as RegionPreferences["dateFormat"],
+              }))
+            }
+            className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm"
+          >
+            <option value="DD/MM/YYYY">DD/MM/YYYY (25/11/2026)</option>
+            <option value="MM/DD/YYYY">MM/DD/YYYY (11/25/2026)</option>
+            <option value="YYYY-MM-DD">YYYY-MM-DD (2026-11-25)</option>
+          </select>
+        </div>
+
+        <div>
+          <label htmlFor="reg-time" className="block text-sm font-semibold text-[#0E1B16]">
+            Time format
+          </label>
+          <select
+            id="reg-time"
+            value={draft.timeFormat}
+            onChange={(e) =>
+              setDraft((prev) => ({
+                ...prev,
+                timeFormat: e.target.value as RegionPreferences["timeFormat"],
+              }))
+            }
+            className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm"
+          >
+            <option value="12h">12-hour (2:30 PM)</option>
+            <option value="24h">24-hour (14:30)</option>
+          </select>
+        </div>
+      </div>
+
+      <label className="flex cursor-pointer items-center justify-between gap-4 border-t border-[#EEF3F0] pt-4">
+        <div>
+          <p className="text-sm font-semibold text-[#0E1B16]">
+            Auto-format local phone numbers to international WhatsApp format
+          </p>
+          <p className="text-xs text-[#5A6C63]">
+            Automatically turns 0803... into +234 803... for reliable WhatsApp delivery.
+          </p>
+        </div>
+        <input
+          type="checkbox"
+          checked={draft.autoFormatPhones}
+          onChange={(e) => setDraft((prev) => ({ ...prev, autoFormatPhones: e.target.checked }))}
+          className="h-5 w-5 accent-[#0B7A5A]"
+        />
+      </label>
+
+      <div className="flex justify-end">
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => void handleSave()}
+          className="min-h-[44px] rounded-lg bg-[#0B7A5A] px-6 text-sm font-semibold text-white hover:bg-[#08614A] disabled:opacity-60"
+        >
+          {saving ? "Saving…" : "Save language & region"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* 7. Data & Privacy Sub-Page                                                 */
+/* -------------------------------------------------------------------------- */
+export function PrivacySubPage({
+  initialPrivacy,
+  onSaved,
+  onToast,
+}: {
+  initialPrivacy: PrivacyGovernanceConfig;
+  onSaved: (next: TenantSettingsWorkspace) => void;
+  onToast: (msg: string) => void;
+}) {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const [draft, setDraft] = useState<PrivacyGovernanceConfig>(initialPrivacy);
+  const [newOptOut, setNewOptOut] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteConfirm, setDeleteConfirm] = useState("");
+  const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => {
+    setDraft(initialPrivacy);
+  }, [initialPrivacy]);
+
+  function addSuppressed() {
+    const clean = newOptOut.trim();
+    if (!clean) return;
+    setDraft((prev) => ({
+      ...prev,
+      suppressedContacts: [
+        {
+          id: `opt_${Date.now()}`,
+          contact: clean,
+          reason: "Added manually by business owner",
+          createdAt: new Date().toISOString(),
+        },
+        ...prev.suppressedContacts,
+      ],
+    }));
+    setNewOptOut("");
+  }
+
+  async function handleSavePrivacy() {
+    setSaving(true);
+    try {
+      const res = await saveSettingsSection({ section: "privacy", data: draft });
+      if (res.error || !res.settings) {
+        onToast(res.error || "Could not save privacy rules.");
+        return;
+      }
+      onSaved(res.settings);
+      onToast("Customer opt-out rules saved.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleExport() {
+    setExporting(true);
+    try {
+      const res = await downloadBusinessExport();
+      if (!res.ok) {
+        onToast(res.error || "Could not export business data.");
+        return;
+      }
+      onToast("Business data export downloaded.");
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  async function handleDeleteAccount() {
+    if (deleteConfirm.trim() !== "DELETE MY ACCOUNT") {
+      onToast('Type "DELETE MY ACCOUNT" exactly to confirm.');
+      return;
+    }
+    setDeleting(true);
+    try {
+      const res = await deleteMyAccount(deleteConfirm.trim());
+      if (res.error) {
+        onToast(res.error);
+        return;
+      }
+      await qc.cancelQueries();
+      qc.clear();
+      await supabase.auth.signOut();
+      void navigate({ to: "/signin", replace: true });
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Customer Opt-Out Rules */}
+      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6 space-y-5">
+        <div className="flex items-start gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EDF5F1] text-[#0B7A5A]">
+            <Shield size={18} />
+          </div>
+          <div>
+            <h2 className="text-lg font-bold text-[#0E1B16]">Customer opt-out rules</h2>
+            <p className="mt-0.5 text-sm text-[#4B5B54]">
+              Automatically respect customer unsubscribe requests and quiet hours for follow-ups.
+            </p>
+          </div>
+        </div>
+
+        <label className="flex cursor-pointer items-center justify-between gap-4 border-t border-[#EEF3F0] pt-4">
+          <div>
+            <p className="text-sm font-semibold text-[#0E1B16]">Auto-honor opt-out keywords</p>
+            <p className="text-xs text-[#5A6C63]">
+              Pause promotional follow-ups automatically when a customer replies with a stop word.
+            </p>
+          </div>
+          <input
+            type="checkbox"
+            checked={draft.autoHonorOptOut}
+            onChange={(e) => setDraft((prev) => ({ ...prev, autoHonorOptOut: e.target.checked }))}
+            className="h-5 w-5 accent-[#0B7A5A]"
+          />
+        </label>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label className="block text-sm font-semibold text-[#0E1B16]">Opt-out keywords</label>
+            <input
+              type="text"
+              value={draft.optOutKeywords}
+              onChange={(e) => setDraft((prev) => ({ ...prev, optOutKeywords: e.target.value }))}
+              className="mt-1.5 w-full min-h-[42px] rounded-lg border border-[#9DB0A6] px-3 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-semibold text-[#0E1B16]">
+              Quiet hours (no automated messages)
+            </label>
+            <div className="mt-1.5 flex items-center gap-2 font-mono text-xs">
+              <input
+                type="checkbox"
+                checked={draft.quietHoursEnabled}
+                onChange={(e) =>
+                  setDraft((prev) => ({ ...prev, quietHoursEnabled: e.target.checked }))
+                }
+                className="h-4 w-4 accent-[#0B7A5A]"
+              />
+              <input
+                type="time"
+                disabled={!draft.quietHoursEnabled}
+                value={draft.quietHoursStart}
+                onChange={(e) => setDraft((prev) => ({ ...prev, quietHoursStart: e.target.value }))}
+                className="min-h-[40px] rounded-lg border border-[#9DB0A6] px-2.5"
+              />
+              <span>to</span>
+              <input
+                type="time"
+                disabled={!draft.quietHoursEnabled}
+                value={draft.quietHoursEnd}
+                onChange={(e) => setDraft((prev) => ({ ...prev, quietHoursEnd: e.target.value }))}
+                className="min-h-[40px] rounded-lg border border-[#9DB0A6] px-2.5"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-sm font-semibold text-[#0E1B16]">
+            Automatic opt-out confirmation message
+          </label>
+          <textarea
+            rows={2}
+            value={draft.optOutAutoReply}
+            onChange={(e) => setDraft((prev) => ({ ...prev, optOutAutoReply: e.target.value }))}
+            className="mt-1.5 w-full rounded-lg border border-[#9DB0A6] p-3 text-sm"
+          />
+        </div>
+
+        {/* Suppression list */}
+        <div className="border-t border-[#EEF3F0] pt-4">
+          <p className="text-sm font-semibold text-[#0E1B16]">Suppressed / opted-out contacts</p>
+          <div className="mt-2.5 flex gap-2">
+            <input
+              type="text"
+              placeholder="Phone number or @handle (e.g. 0803...)"
+              value={newOptOut}
+              onChange={(e) => setNewOptOut(e.target.value)}
+              className="flex-1 min-h-[40px] rounded-lg border border-[#9DB0A6] px-3 text-sm"
+            />
+            <button
+              type="button"
+              onClick={addSuppressed}
+              className="min-h-[40px] rounded-lg border border-[#C6D5CD] bg-white px-4 text-sm font-semibold text-[#0E1B16]"
+            >
+              Add
+            </button>
+          </div>
+
+          {draft.suppressedContacts.length > 0 && (
+            <div className="mt-3 divide-y divide-[#EEF3F0] rounded-lg border border-[#E5ECE8]">
+              {draft.suppressedContacts.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-center justify-between px-3.5 py-2.5 text-sm"
+                >
+                  <div>
+                    <span className="font-mono font-semibold text-[#0E1B16]">{item.contact}</span>
+                    <span className="ml-2 text-xs text-[#5A6C63]">· {item.reason}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        suppressedContacts: prev.suppressedContacts.filter((c) => c.id !== item.id),
+                      }))
+                    }
+                    className="text-xs font-semibold text-[#B42318] hover:underline"
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="flex justify-end">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void handleSavePrivacy()}
+            className="min-h-[42px] rounded-lg bg-[#0B7A5A] px-5 text-sm font-semibold text-white hover:bg-[#08614A]"
+          >
+            {saving ? "Saving…" : "Save opt-out rules"}
+          </button>
+        </div>
+      </div>
+
+      {/* Export & Deletion */}
+      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-lg font-bold text-[#0E1B16]">Data export</h2>
+            <p className="mt-0.5 text-sm text-[#4B5B54]">
+              Download a full JSON archive of your products, customers, orders, messages, and
+              settings. Private channel secrets are omitted automatically.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={exporting}
+            onClick={() => void handleExport()}
+            className="inline-flex min-h-[42px] shrink-0 items-center gap-2 rounded-lg border border-[#C6D5CD] bg-white px-4 text-sm font-semibold text-[#0E1B16] hover:bg-[#F4F7F5]"
+          >
+            <Download size={15} />
+            <span>{exporting ? "Preparing export…" : "Download JSON export"}</span>
+          </button>
+        </div>
+
+        <div className="flex flex-col gap-3 border-t border-[#EEF3F0] pt-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h3 className="text-base font-bold text-[#B42318]">Delete account & business data</h3>
+            <p className="mt-0.5 text-sm text-[#4B5B54]">
+              Permanently erases your storefront, orders, connected channels, Inbox notes, and
+              account data.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setDeleteConfirm("");
+              setDeleteOpen(true);
+            }}
+            className="min-h-[42px] shrink-0 rounded-lg border border-[#E5B8B2] bg-[#FEF3F2] px-4 text-sm font-semibold text-[#B42318] hover:bg-[#FDE4E1]"
+          >
+            Delete account
+          </button>
+        </div>
+      </div>
+
+      {deleteOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setDeleteOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm permanent account deletion"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[460px] rounded-2xl border border-[#F3C6C2] bg-white p-6 shadow-xl space-y-4"
+          >
+            <div className="flex items-start gap-3 text-[#B42318]">
+              <Lock size={20} className="mt-0.5 shrink-0" />
+              <div>
+                <h3 className="text-lg font-bold">Permanently delete your Oja account?</h3>
+                <p className="mt-1 text-sm text-[#4B5B54]">
+                  This cannot be undone. Export your data first if you want a backup. Type{" "}
+                  <code className="font-mono font-bold text-[#0E1B16]">DELETE MY ACCOUNT</code>{" "}
+                  below to proceed.
+                </p>
+              </div>
+            </div>
+
+            <input
+              type="text"
+              placeholder="DELETE MY ACCOUNT"
+              value={deleteConfirm}
+              onChange={(e) => setDeleteConfirm(e.target.value)}
+              className="w-full min-h-[44px] rounded-lg border border-[#E5B8B2] px-3.5 font-mono text-sm"
+            />
+
+            <div className="flex justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setDeleteOpen(false)}
+                className="min-h-[40px] rounded-lg border border-[#C6D5CD] bg-white px-4 text-sm font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleting || deleteConfirm.trim() !== "DELETE MY ACCOUNT"}
+                onClick={() => void handleDeleteAccount()}
+                className="min-h-[40px] rounded-lg bg-[#B42318] px-4 text-sm font-semibold text-white disabled:opacity-50"
+              >
+                {deleting ? "Deleting…" : "Delete permanently"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

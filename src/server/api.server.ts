@@ -4,14 +4,29 @@ import { z } from "zod";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "../integrations/supabase/types";
 import {
+  BusinessProfileSettingsSchema,
   formatNaira,
   isSafeHttpOrLocalUrl,
   normalizeNigerianWhatsApp,
+  NotificationPreferencesSchema,
+  OrderDeliveryMethodSchema,
+  OrderLineItemSchema,
+  OrderPipelineStageSchema,
+  OrderRefundFlagSchema,
+  PaymentsSetupSchema,
+  PrivacyGovernanceSchema,
+  RegionPreferencesSchema,
   serializeMediaToken,
   SLUG_REGEX,
   slugifyShopName,
   StorefrontSnapshotSchema,
   StoreSectionSchema,
+  WhatsAppTemplateItemSchema,
+  type BillingInvoice,
+  type ChannelHealthStatus,
+  type OrderLineItem,
+  type OrderPipelineRecord,
+  type PaymentRecord,
   type PendingStorefrontInquiry,
   type PendingStorefrontOrder,
   type PublicStorefrontPayload,
@@ -19,9 +34,35 @@ import {
   type TenantChannelsPublicStatus,
 } from "../lib/storefront-types";
 import {
+  computeAutomaticStage,
+  computeOrderTotals,
+  createTimelineEvent,
+  formatLineItemsSummary,
+  parseItemsSummaryToLineItems,
+  stageToDefaultSupabaseStatus,
+  type HydratedPipelineOrder,
+} from "../lib/orders-pipeline";
+import {
+  buildAutomaticReceiptMessage,
+  buildPaymentNudgeMessage,
+  computeSettlementStatus,
+  computeSharedFeeSplit,
+  DEFAULT_PLATFORM_FEE_PERCENT,
+  isPaymentCompletedStatus,
+  matchPaymentStatus,
+  NIGERIAN_BANK_DIRECTORY,
+  type HydratedPaymentRow,
+  type PaymentsWorkspaceSummary,
+  type PaystackBankOption,
+  type PaystackSettlementItem,
+  type PublicDocumentLineItem,
+  type PublicOrderDocument,
+} from "../lib/payments-ledger";
+import {
   ackPendingItemsForUser,
   addPendingInquiry,
   addPendingOrder,
+  deleteAllTenantData,
   findTenantByMetaChannelId,
   findTenantByWhatsAppMetadata,
   getNextOrderNumberForUser,
@@ -33,16 +74,24 @@ import {
   getSupabaseAdminConfig,
   getTenantChannels,
   getTenantExternalContact,
+  getTenantFullExportData,
   getTenantInboxWorkspace,
+  getTenantOrdersWorkspace,
+  getTenantPaymentsWorkspace,
+  getTenantSettingsWorkspace,
   isPersistentStorageConfigured,
   markOrderPaidByReference,
   readTenantInboxMedia,
+  recordPaystackVerificationOutcome,
   saveTenantExternalContact,
   saveTenantInboxMedia,
   saveTenantQuickReplies,
   saveTenantStaff,
   saveTenantSuggestedReply,
   updateStorefrontPhoneForUser,
+  updateTenantOrdersWorkspace,
+  updateTenantPaymentsWorkspace,
+  updateTenantSettingsWorkspace,
   updateTenantThreadMeta,
   upsertStorefront,
   upsertTenantChannels,
@@ -131,6 +180,19 @@ async function verifySupabaseUser(
   } catch {
     return null;
   }
+}
+
+function getUserScopedSupabaseClient(request: Request): SupabaseClient<Database> | null {
+  const authHeader = request.headers.get("authorization") ?? "";
+  if (!authHeader.toLowerCase().startsWith("bearer ")) return null;
+  const { url, key } = getSupabasePublicConfig();
+  return createClient<Database>(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: {
+      headers: { Authorization: authHeader },
+      fetch: (input, init) => fetch(input, { ...init, cache: "no-store" }),
+    },
+  });
 }
 
 async function ensureCustomerInSupabaseAdmin(
@@ -392,6 +454,114 @@ function safeTimingEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+const EPHEMERAL_DOC_SECRET = crypto.randomBytes(32).toString("hex");
+
+function getDocumentSigningKey(): string {
+  return (
+    process.env["DOCUMENT_SIGNING_SECRET"]?.trim() ||
+    process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim() ||
+    process.env["PAYSTACK_SECRET_KEY"]?.trim() ||
+    process.env["SESSION_SECRET"]?.trim() ||
+    EPHEMERAL_DOC_SECRET
+  );
+}
+
+function getPlatformSupportInfo() {
+  return {
+    name: "Oja",
+    supportPhone: process.env["PLATFORM_SUPPORT_PHONE"]?.trim() || "+234 800 652 7467",
+    supportEmail: process.env["PLATFORM_SUPPORT_EMAIL"]?.trim() || "support@oja.ng",
+  };
+}
+
+function createDocumentToken(params: {
+  userId: string;
+  key: string;
+  orderNumber?: number | undefined;
+}): string {
+  const payload = {
+    u: params.userId,
+    k: params.key,
+    ...(params.orderNumber !== undefined ? { n: params.orderNumber } : {}),
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", getDocumentSigningKey())
+    .update(encoded)
+    .digest("base64url");
+  return `${encoded}.${sig}`;
+}
+
+function verifyDocumentToken(
+  token: string,
+): { u: string; k: string; n?: number | undefined } | null {
+  const clean = token.trim();
+  const dot = clean.indexOf(".");
+  if (dot <= 0 || dot >= clean.length - 1) return null;
+  const encoded = clean.slice(0, dot);
+  const sig = clean.slice(dot + 1);
+  const expected = crypto
+    .createHmac("sha256", getDocumentSigningKey())
+    .update(encoded)
+    .digest("base64url");
+  if (!safeTimingEqual(sig, expected)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as {
+      u?: unknown;
+      k?: unknown;
+      n?: unknown;
+    };
+    if (typeof parsed.u !== "string" || !parsed.u || typeof parsed.k !== "string" || !parsed.k) {
+      return null;
+    }
+    return {
+      u: parsed.u,
+      k: parsed.k,
+      ...(typeof parsed.n === "number" && Number.isFinite(parsed.n) ? { n: parsed.n } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function resolvePublicPayerEmail(
+  rawEmail: string | undefined,
+  slug: string,
+  orderNum: number,
+): string {
+  const trimmed = (rawEmail || "").trim();
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed)) {
+    return trimmed;
+  }
+  const cleanSlugPart =
+    slug
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, "")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 24) || "shop";
+  return `orders+${cleanSlugPart}-${orderNum}@oja.ng`;
+}
+
+function buildPaystackSubaccountFields(params: {
+  subaccountCode: string;
+  chargeAmountNaira: number;
+  platformFeeNaira: number;
+}): Record<string, unknown> {
+  const cleanCode = params.subaccountCode.trim();
+  if (!/^ACCT_/i.test(cleanCode)) return {};
+  const chargeKobo = Math.round(params.chargeAmountNaira * 100);
+  const rawTxChargeKobo = Math.round(params.platformFeeNaira * 100);
+  const safeTxChargeKobo = Math.max(0, Math.min(chargeKobo - 100, rawTxChargeKobo));
+  const result: Record<string, unknown> = {
+    subaccount: cleanCode,
+    bearer: "subaccount",
+  };
+  if (safeTxChargeKobo > 0 && safeTxChargeKobo < chargeKobo) {
+    result["transaction_charge"] = safeTxChargeKobo;
+  }
+  return result;
+}
+
 const GenerateSectionBodySchema = z.object({
   prompt: z.string().trim().min(3, "Describe the section you want to add").max(600),
   shopName: z.string().trim().max(160).default("Oja Shop"),
@@ -445,26 +615,37 @@ const SendWhatsAppBodySchema = z.object({
 const ConnectWhatsAppSchema = z.object({
   displayPhone: z.string().trim().min(7, "Enter your business WhatsApp number").max(30),
   phoneNumberId: z.string().trim().max(80).default(""),
+  connectionMode: z.enum(["oauth", "easy", "manual"]).optional(),
   accessToken: z.string().trim().max(500).optional(),
   verifyToken: z.string().trim().max(120).optional(),
   appSecret: z.string().trim().max(120).optional(),
 });
 
-const ConnectInstagramSchema = z.object({
-  accountId: z.string().trim().min(2, "Enter your Instagram Professional Account ID").max(80),
-  handle: z.string().trim().max(80).default(""),
-  accessToken: z.string().trim().max(500).optional(),
-  verifyToken: z.string().trim().max(120).optional(),
-  appSecret: z.string().trim().max(120).optional(),
-});
+const ConnectInstagramSchema = z
+  .object({
+    accountId: z.string().trim().max(80).default(""),
+    handle: z.string().trim().max(80).default(""),
+    connectionMode: z.enum(["oauth", "easy", "manual"]).optional(),
+    accessToken: z.string().trim().max(500).optional(),
+    verifyToken: z.string().trim().max(120).optional(),
+    appSecret: z.string().trim().max(120).optional(),
+  })
+  .refine((d) => d.handle.replace(/^@/, "").length >= 2 || d.accountId.length >= 2, {
+    message: "Enter your Instagram handle (e.g. @mybrand) or connect with Meta",
+  });
 
-const ConnectFacebookSchema = z.object({
-  pageId: z.string().trim().min(2, "Enter your Facebook Page ID").max(80),
-  pageName: z.string().trim().max(120).default(""),
-  accessToken: z.string().trim().max(500).optional(),
-  verifyToken: z.string().trim().max(120).optional(),
-  appSecret: z.string().trim().max(120).optional(),
-});
+const ConnectFacebookSchema = z
+  .object({
+    pageId: z.string().trim().max(80).default(""),
+    pageName: z.string().trim().max(120).default(""),
+    connectionMode: z.enum(["oauth", "easy", "manual"]).optional(),
+    accessToken: z.string().trim().max(500).optional(),
+    verifyToken: z.string().trim().max(120).optional(),
+    appSecret: z.string().trim().max(120).optional(),
+  })
+  .refine((d) => d.pageName.length >= 2 || d.pageId.length >= 2, {
+    message: "Enter your Facebook Page name or connect with Meta",
+  });
 
 const ChannelReplySchema = z.object({
   channel: z.enum(["Instagram", "Facebook"]),
@@ -1034,10 +1215,23 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
     ? `https://wa.me/${waDigits}?text=${encodeURIComponent(waText)}`
     : null;
 
+  const reqUrl = new URL(request.url);
+  const settingsWs = await getTenantSettingsWorkspace(snapshot.userId);
+  const feeSplit = computeSharedFeeSplit(authoritativeTotal);
+  const expiresAt = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
+  const docKey = `ref:${orderId}`;
+  const documentToken = createDocumentToken({
+    userId: snapshot.userId,
+    key: docKey,
+    orderNumber,
+  });
+  const invoicePath = `/doc/${encodeURIComponent(documentToken)}?type=invoice`;
+  const receiptPath = `/doc/${encodeURIComponent(documentToken)}?type=receipt`;
+  const invoiceFullUrl = `${reqUrl.origin}${invoicePath}`;
   let paymentUrl: string | undefined;
 
   if (input.paymentMethod === "paystack") {
-    const paystackKey = process.env["PAYSTACK_SECRET_KEY"];
+    const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
     if (!paystackKey) {
       return jsonResponse(
         {
@@ -1048,35 +1242,43 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
       );
     }
 
-    const reqUrl = new URL(request.url);
     const callbackUrl = `${reqUrl.origin}/shop/${encodeURIComponent(cleanSlug)}?reference=${encodeURIComponent(reference)}`;
-    const payerEmail =
-      input.customerEmail && input.customerEmail.trim()
-        ? input.customerEmail.trim()
-        : `${cleanSlug}+order${orderNumber}@oja-shop.local`;
+    const payerEmail = resolvePublicPayerEmail(input.customerEmail, cleanSlug, orderNumber);
+    const subaccountCode = settingsWs.payments.subaccountCode?.trim() || "";
 
     try {
+      const psBody: Record<string, unknown> = {
+        email: payerEmail,
+        amount: feeSplit.checkoutAmount * 100,
+        currency: settingsWs.payments.checkoutCurrency || "NGN",
+        reference,
+        callback_url: callbackUrl,
+        metadata: {
+          slug: cleanSlug,
+          orderId,
+          orderNumber,
+          customerName: input.customerName,
+          customerPhone: input.customerPhone,
+          deliveryAddress: input.deliveryAddress,
+          orderAmount: authoritativeTotal,
+          customerFeeShare: feeSplit.customerFeeShare,
+          sellerFeeShare: feeSplit.sellerFeeShare,
+          platformFee: feeSplit.platformFee,
+        },
+        ...buildPaystackSubaccountFields({
+          subaccountCode,
+          chargeAmountNaira: feeSplit.checkoutAmount,
+          platformFeeNaira: feeSplit.platformFee,
+        }),
+      };
+
       const psRes = await fetch("https://api.paystack.co/transaction/initialize", {
         method: "POST",
         headers: {
           Authorization: `Bearer ${paystackKey}`,
           "content-type": "application/json",
         },
-        body: JSON.stringify({
-          email: payerEmail,
-          amount: authoritativeTotal * 100,
-          currency: "NGN",
-          reference,
-          callback_url: callbackUrl,
-          metadata: {
-            slug: cleanSlug,
-            orderId,
-            orderNumber,
-            customerName: input.customerName,
-            customerPhone: input.customerPhone,
-            deliveryAddress: input.deliveryAddress,
-          },
-        }),
+        body: JSON.stringify(psBody),
       });
 
       const psJson = (await psRes.json()) as {
@@ -1096,6 +1298,7 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
     }
   }
 
+  const nowIso = new Date().toISOString();
   const pendingOrder: PendingStorefrontOrder = {
     id: orderId,
     slug: cleanSlug,
@@ -1112,12 +1315,64 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
     channel: input.paymentMethod === "paystack" ? "Website · Paystack" : "Website · WhatsApp",
     paymentReference: reference,
     ...(paymentUrl ? { paymentUrl } : {}),
-    createdAt: new Date().toISOString(),
+    createdAt: nowIso,
     syncedToSupabase: false,
   };
 
   pendingOrder.syncedToSupabase = await tryMirrorOrderToSupabaseAdmin(pendingOrder);
   await addPendingOrder(pendingOrder);
+
+  // Record in Payments ledger immediately so seller sees fee breakdown & Paystack link
+  const initPaymentRecord: PaymentRecord = {
+    key: docKey,
+    orderNumber,
+    customerName: input.customerName,
+    customerPhone: input.customerPhone,
+    customerEmail: input.customerEmail ?? "",
+    channel: pendingOrder.channel,
+    itemsSummary,
+    orderAmount: authoritativeTotal,
+    platformFee: feeSplit.platformFee,
+    providerFee: feeSplit.providerFee,
+    customerFeeShare: feeSplit.customerFeeShare,
+    sellerFeeShare: feeSplit.sellerFeeShare,
+    checkoutAmount: feeSplit.checkoutAmount,
+    netSettlement: feeSplit.netSettlement,
+    subaccountCode: settingsWs.payments.subaccountCode?.trim() || "",
+    reference: paymentUrl ? reference : "",
+    paymentUrl: paymentUrl ?? "",
+    expiresAt,
+    amountPaid: 0,
+    status: "awaiting",
+    paystackStatus: "pending",
+    paystackChannel: "",
+    receiptSent: false,
+    receiptMessage: "",
+    receiptChannel: "",
+    nudgeDraft: buildPaymentNudgeMessage({
+      businessName: snapshot.businessName,
+      customerName: input.customerName,
+      orderNumber,
+      itemsSummary,
+      status: "awaiting",
+      checkoutAmount: feeSplit.checkoutAmount,
+      amountPaid: 0,
+      paymentUrl,
+      invoiceUrl: invoiceFullUrl,
+    }),
+    settlementStatus: "pending",
+    settlementBatchId: "",
+    refundStatus: "none",
+    refundAmount: 0,
+    refundReference: "",
+    refundReason: "",
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  await updateTenantPaymentsWorkspace(snapshot.userId, (cur) => ({
+    ...cur,
+    transactions: { ...cur.transactions, [initPaymentRecord.key]: initPaymentRecord },
+  }));
 
   const inboxLines = [
     `Order #${orderNumber} (${pendingOrder.channel})`,
@@ -1127,6 +1382,7 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
     `Delivery: ${input.deliveryAddress}`,
     input.note ? `Note: ${input.note}` : "",
     paymentUrl ? `Paystack link: ${paymentUrl}` : "",
+    `Invoice: ${invoiceFullUrl}`,
   ]
     .filter(Boolean)
     .join("\n");
@@ -1140,7 +1396,7 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
     channel: input.paymentMethod === "whatsapp" ? "WhatsApp" : "Website",
     sectionTitle: `Order #${orderNumber}`,
     body: inboxLines,
-    createdAt: new Date().toISOString(),
+    createdAt: nowIso,
     syncedToSupabase: false,
   };
   orderInquiry.syncedToSupabase = await tryMirrorInquiryToSupabaseAdmin(orderInquiry);
@@ -1153,15 +1409,204 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
         orderNumber: pendingOrder.orderNumber,
         itemsSummary: pendingOrder.itemsSummary,
         total: pendingOrder.total,
+        checkoutAmount: feeSplit.checkoutAmount,
+        customerFeeShare: feeSplit.customerFeeShare,
         status: pendingOrder.status,
         reference,
       },
       paymentUrl: paymentUrl ?? null,
       reference,
       whatsappUrl,
+      documentToken,
+      invoicePath,
+      receiptPath,
     },
     201,
   );
+}
+
+async function sendWhatsAppCloudTextForUser(
+  userId: string,
+  customerPhone: string,
+  text: string,
+): Promise<{
+  sent: boolean;
+  cloudApiConfigured: boolean;
+  error?: string | undefined;
+  waDigits: string;
+}> {
+  const waDigits = normalizeNigerianWhatsApp(customerPhone);
+  const tenantCh = await getTenantChannels(userId);
+  const tenantToken = tenantCh?.whatsapp?.connected ? tenantCh.whatsapp.accessToken?.trim() : "";
+  const tenantPhoneId = tenantCh?.whatsapp?.connected
+    ? tenantCh.whatsapp.phoneNumberId?.trim()
+    : "";
+
+  const envToken = process.env["WHATSAPP_ACCESS_TOKEN"]?.trim() ?? "";
+  const envPhoneId = process.env["WHATSAPP_PHONE_NUMBER_ID"]?.trim() ?? "";
+
+  const accessToken = tenantToken || envToken;
+  const phoneNumberId = tenantPhoneId || envPhoneId;
+  const cloudApiConfigured = Boolean(accessToken && phoneNumberId);
+
+  if (!cloudApiConfigured || !accessToken || !phoneNumberId || !waDigits) {
+    return { sent: false, cloudApiConfigured, waDigits };
+  }
+
+  try {
+    const waRes = await fetch(
+      `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneNumberId)}/messages`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          messaging_product: "whatsapp",
+          to: waDigits,
+          type: "text",
+          text: { body: text },
+        }),
+      },
+    );
+    const waJson = (await waRes.json()) as { error?: { message?: string } };
+    if (waRes.ok) {
+      return { sent: true, cloudApiConfigured: true, waDigits };
+    }
+    return {
+      sent: false,
+      cloudApiConfigured: true,
+      error: waJson.error?.message || "Meta WhatsApp API could not deliver this message.",
+      waDigits,
+    };
+  } catch {
+    return {
+      sent: false,
+      cloudApiConfigured: true,
+      error: "Could not reach WhatsApp Cloud API.",
+      waDigits,
+    };
+  }
+}
+
+async function syncPaymentOutcomeToSupabaseAndReceipt(params: {
+  userId: string;
+  paymentRecord: PaymentRecord;
+  autoSendReceipt: boolean;
+  userDb?: SupabaseClient<Database> | null | undefined;
+  origin?: string | undefined;
+}): Promise<PaymentRecord> {
+  const { userId, paymentRecord, autoSendReceipt } = params;
+  const isConfirmed = paymentRecord.status === "confirmed" || paymentRecord.status === "overpaid";
+
+  let db: SupabaseClient<Database> | null = params.userDb ?? null;
+  if (!db) {
+    const cfg = getSupabaseAdminConfig();
+    if (cfg) {
+      db = createClient<Database>(cfg.url, cfg.serviceKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+    }
+  }
+
+  // Update Supabase orders table status cleanly (never upgrade part-paid to paid)
+  if (db && isConfirmed) {
+    if (paymentRecord.orderId) {
+      await db
+        .from("orders")
+        .update({ status: "paid" })
+        .eq("id", paymentRecord.orderId)
+        .eq("user_id", userId)
+        .in("status", ["quoted", "awaiting"]);
+    } else if (paymentRecord.orderNumber) {
+      await db
+        .from("orders")
+        .update({ status: "paid" })
+        .eq("user_id", userId)
+        .eq("order_number", paymentRecord.orderNumber)
+        .in("status", ["quoted", "awaiting"]);
+    }
+  }
+
+  const docToken = createDocumentToken({
+    userId,
+    key: paymentRecord.orderId ? `ord:${paymentRecord.orderId}` : paymentRecord.key,
+    orderNumber: paymentRecord.orderNumber,
+  });
+  const receiptPath = `/doc/${encodeURIComponent(docToken)}?type=receipt`;
+  const receiptFullUrl = params.origin ? `${params.origin}${receiptPath}` : receiptPath;
+  const outboundReceiptMessage =
+    paymentRecord.receiptMessage && !paymentRecord.receiptMessage.includes("/doc/")
+      ? `${paymentRecord.receiptMessage}\nOfficial receipt: ${receiptFullUrl}`
+      : paymentRecord.receiptMessage;
+
+  if (!isConfirmed || !autoSendReceipt || paymentRecord.receiptSent || !outboundReceiptMessage) {
+    return paymentRecord;
+  }
+
+  const now = new Date().toISOString();
+  const waSend = await sendWhatsAppCloudTextForUser(
+    userId,
+    paymentRecord.customerPhone,
+    outboundReceiptMessage,
+  );
+
+  // Log automatic receipt to Inbox + follow_ups
+  if (db) {
+    try {
+      const { data: convo } = await db
+        .from("conversations")
+        .select("id")
+        .eq("user_id", userId)
+        .ilike("customer_name", paymentRecord.customerName.trim())
+        .order("updated_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (convo) {
+        await db.from("messages").insert({
+          user_id: userId,
+          conversation_id: convo.id,
+          sender: "you",
+          body: outboundReceiptMessage,
+        });
+      }
+
+      await db.from("follow_ups").insert({
+        user_id: userId,
+        customer_name: paymentRecord.customerName,
+        kind: "Payment receipt",
+        message: outboundReceiptMessage,
+        status: waSend.sent ? "sent" : "draft",
+      });
+    } catch {
+      // Non-fatal Inbox/follow-up mirror
+    }
+  }
+
+  if (!waSend.sent) {
+    return paymentRecord;
+  }
+
+  let updatedRec = paymentRecord;
+  await updateTenantPaymentsWorkspace(userId, (cur) => {
+    const existing = cur.transactions[paymentRecord.key] ?? paymentRecord;
+    updatedRec = {
+      ...existing,
+      receiptMessage: outboundReceiptMessage,
+      receiptSent: true,
+      receiptSentAt: now,
+      receiptChannel: "WhatsApp",
+      updatedAt: now,
+    };
+    return {
+      ...cur,
+      transactions: { ...cur.transactions, [paymentRecord.key]: updatedRec },
+    };
+  });
+
+  return updatedRec;
 }
 
 async function handleVerifyPayment(request: Request): Promise<Response> {
@@ -1176,9 +1621,21 @@ async function handleVerifyPayment(request: Request): Promise<Response> {
     return jsonResponse({ error: "Order reference not found." }, 404);
   }
 
+  const docToken = createDocumentToken({
+    userId: existing.userId,
+    key: `ref:${existing.id}`,
+    orderNumber: existing.orderNumber,
+  });
+  const invoicePath = `/doc/${encodeURIComponent(docToken)}?type=invoice`;
+  const receiptPath = `/doc/${encodeURIComponent(docToken)}?type=receipt`;
+
   if (existing.status === "paid") {
     return jsonResponse({
       status: "paid",
+      paymentStatus: "confirmed",
+      documentToken: docToken,
+      invoicePath,
+      receiptPath,
       order: {
         orderNumber: existing.orderNumber,
         customerName: existing.customerName,
@@ -1189,7 +1646,7 @@ async function handleVerifyPayment(request: Request): Promise<Response> {
     });
   }
 
-  const paystackKey = process.env["PAYSTACK_SECRET_KEY"];
+  const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
   if (!paystackKey) {
     return jsonResponse({ error: "PAYSTACK_SECRET_KEY is not configured." }, 503);
   }
@@ -1205,30 +1662,65 @@ async function handleVerifyPayment(request: Request): Promise<Response> {
     );
     const json = (await res.json()) as {
       status?: boolean;
-      data?: { status?: string; amount?: number; reference?: string };
+      data?: {
+        status?: string;
+        amount?: number;
+        reference?: string;
+        channel?: string;
+        paid_at?: string;
+      };
     };
 
-    if (
-      res.ok &&
-      json.status &&
-      json.data?.status === "success" &&
-      (json.data.amount ?? 0) >= existing.total * 100
-    ) {
-      const updated = await markOrderPaidByReference(reference);
-      return jsonResponse({
-        status: "paid",
-        order: {
-          orderNumber: (updated ?? existing).orderNumber,
-          customerName: (updated ?? existing).customerName,
-          itemsSummary: (updated ?? existing).itemsSummary,
-          total: (updated ?? existing).total,
-          reference,
-        },
+    const paystackStatus = json.data?.status ?? "pending";
+    const amountPaidNaira = Math.round((json.data?.amount ?? 0) / 100);
+
+    if (res.ok && json.status) {
+      const outcome = await recordPaystackVerificationOutcome({
+        reference,
+        amountPaidNaira: paystackStatus === "success" ? amountPaidNaira : 0,
+        paystackStatus,
+        paystackChannel: json.data?.channel,
+        paidAt: json.data?.paid_at,
       });
+
+      if (outcome) {
+        const finalRec = await syncPaymentOutcomeToSupabaseAndReceipt({
+          userId: outcome.userId,
+          paymentRecord: outcome.paymentRecord,
+          autoSendReceipt: outcome.autoSendReceipt,
+          origin: url.origin,
+        });
+        const finalToken = createDocumentToken({
+          userId: outcome.userId,
+          key: finalRec.orderId ? `ord:${finalRec.orderId}` : finalRec.key,
+          orderNumber: existing.orderNumber,
+        });
+        const isConfirmed = finalRec.status === "confirmed" || finalRec.status === "overpaid";
+        return jsonResponse({
+          status: isConfirmed ? "paid" : finalRec.status,
+          paymentStatus: finalRec.status,
+          amountPaid: finalRec.amountPaid,
+          receiptSent: finalRec.receiptSent,
+          documentToken: finalToken,
+          invoicePath: `/doc/${encodeURIComponent(finalToken)}?type=invoice`,
+          receiptPath: `/doc/${encodeURIComponent(finalToken)}?type=receipt`,
+          order: {
+            orderNumber: existing.orderNumber,
+            customerName: existing.customerName,
+            itemsSummary: existing.itemsSummary,
+            total: existing.total,
+            reference,
+          },
+        });
+      }
     }
 
     return jsonResponse({
-      status: json.data?.status || "awaiting",
+      status: paystackStatus || "awaiting",
+      paymentStatus: "awaiting",
+      documentToken: docToken,
+      invoicePath,
+      receiptPath,
       order: {
         orderNumber: existing.orderNumber,
         customerName: existing.customerName,
@@ -1244,7 +1736,7 @@ async function handleVerifyPayment(request: Request): Promise<Response> {
 }
 
 async function handlePaystackWebhook(request: Request): Promise<Response> {
-  const paystackKey = process.env["PAYSTACK_SECRET_KEY"];
+  const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
   if (!paystackKey) {
     return jsonResponse({ error: "PAYSTACK_SECRET_KEY is not configured." }, 503);
   }
@@ -1260,11 +1752,70 @@ async function handlePaystackWebhook(request: Request): Promise<Response> {
   try {
     const payload = JSON.parse(rawBody) as {
       event?: string;
-      data?: { reference?: string };
+      data?: {
+        reference?: string;
+        transaction_reference?: string;
+        amount?: number;
+        status?: string;
+        channel?: string;
+        paid_at?: string;
+      };
     };
-    if (payload.event === "charge.success" && payload.data?.reference) {
-      await markOrderPaidByReference(payload.data.reference);
+
+    const ref = payload.data?.reference || payload.data?.transaction_reference || "";
+    if (!ref) {
+      return jsonResponse({ received: true });
     }
+
+    if (payload.event === "charge.success") {
+      const amountPaidNaira = Math.round((payload.data?.amount ?? 0) / 100);
+      const outcome = await recordPaystackVerificationOutcome({
+        reference: ref,
+        amountPaidNaira,
+        paystackStatus: "success",
+        paystackChannel: payload.data?.channel,
+        paidAt: payload.data?.paid_at,
+      });
+      if (outcome) {
+        await syncPaymentOutcomeToSupabaseAndReceipt({
+          userId: outcome.userId,
+          paymentRecord: outcome.paymentRecord,
+          autoSendReceipt: outcome.autoSendReceipt,
+        });
+      } else {
+        await markOrderPaidByReference(ref);
+      }
+    } else if (payload.event === "charge.failed" || payload.event === "charge.abandoned") {
+      await recordPaystackVerificationOutcome({
+        reference: ref,
+        amountPaidNaira: 0,
+        paystackStatus: payload.event === "charge.abandoned" ? "abandoned" : "failed",
+      });
+    } else if (payload.event === "refund.processed") {
+      const refundNaira = Math.round((payload.data?.amount ?? 0) / 100);
+      const pending = await getPendingOrderByReference(ref);
+      if (pending) {
+        await updateTenantPaymentsWorkspace(pending.userId, (cur) => {
+          const entry = Object.values(cur.transactions).find((t) => t.reference === ref);
+          if (!entry) return cur;
+          const isFull = refundNaira >= entry.amountPaid || refundNaira >= entry.orderAmount;
+          return {
+            ...cur,
+            transactions: {
+              ...cur.transactions,
+              [entry.key]: {
+                ...entry,
+                refundStatus: isFull ? "refunded" : "partial",
+                refundAmount: refundNaira || entry.refundAmount,
+                refundedAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+              },
+            },
+          };
+        });
+      }
+    }
+
     return jsonResponse({ received: true });
   } catch {
     return jsonResponse({ error: "Invalid webhook JSON." }, 400);
@@ -1807,6 +2358,56 @@ async function handleMetaWebhookPost(request: Request, tenantSlug?: string): Pro
   }
 }
 
+function isMetaOAuthConfigured(): boolean {
+  return Boolean(process.env["META_APP_ID"]?.trim() && process.env["META_APP_SECRET"]?.trim());
+}
+
+function defaultHealthForChannel(
+  ch: "whatsapp" | "instagram" | "facebook",
+  tenantCh: TenantSocialChannels | null,
+): ChannelHealthStatus {
+  if (ch === "whatsapp") {
+    if (!tenantCh?.whatsapp?.connected) {
+      return { status: "disconnected", detail: "Not connected yet" };
+    }
+    if (tenantCh.whatsapp.lastHealthCheck) return tenantCh.whatsapp.lastHealthCheck;
+    if (
+      tenantCh.whatsapp.phoneNumberId &&
+      (tenantCh.whatsapp.accessToken || process.env["WHATSAPP_ACCESS_TOKEN"])
+    ) {
+      return { status: "healthy", detail: "Cloud API connected and ready" };
+    }
+    return {
+      status: "warning",
+      detail: "Easy Link Mode active · Connect Meta for automatic two-way Inbox sync",
+    };
+  }
+  if (ch === "instagram") {
+    if (!tenantCh?.instagram?.connected) {
+      return { status: "disconnected", detail: "Not connected yet" };
+    }
+    if (tenantCh.instagram.lastHealthCheck) return tenantCh.instagram.lastHealthCheck;
+    if (tenantCh.instagram.accountId && tenantCh.instagram.accessToken) {
+      return { status: "healthy", detail: "Instagram Messaging API active" };
+    }
+    return {
+      status: "warning",
+      detail: "Profile linked · Connect Meta to auto-sync DMs",
+    };
+  }
+  if (!tenantCh?.facebook?.connected) {
+    return { status: "disconnected", detail: "Not connected yet" };
+  }
+  if (tenantCh.facebook.lastHealthCheck) return tenantCh.facebook.lastHealthCheck;
+  if (tenantCh.facebook.pageId && tenantCh.facebook.accessToken) {
+    return { status: "healthy", detail: "Messenger API active" };
+  }
+  return {
+    status: "warning",
+    detail: "Page linked · Connect Meta to auto-sync Messenger",
+  };
+}
+
 async function buildPublicChannelsStatus(userId: string): Promise<TenantChannelsPublicStatus> {
   const [storefront, profile, tenantCh] = await Promise.all([
     getStorefrontByUserId(userId),
@@ -1819,28 +2420,39 @@ async function buildPublicChannelsStatus(userId: string): Promise<TenantChannels
 
   return {
     slug,
+    metaOAuthAvailable: isMetaOAuthConfigured(),
     whatsapp: {
       connected: Boolean(tenantCh?.whatsapp?.connected),
+      connectionMode:
+        tenantCh?.whatsapp?.connectionMode ??
+        (tenantCh?.whatsapp?.phoneNumberId ? "manual" : "easy"),
       phoneNumberId: tenantCh?.whatsapp?.phoneNumberId ?? "",
       displayPhone:
         tenantCh?.whatsapp?.displayPhone || storefront?.whatsappPhone || profile?.phone || "",
       hasAccessToken: Boolean(tenantCh?.whatsapp?.accessToken),
       hasCustomVerifyToken: Boolean(tenantCh?.whatsapp?.verifyToken),
       webhookPath: `/api/webhooks/whatsapp/${encodeURIComponent(slug)}`,
+      health: defaultHealthForChannel("whatsapp", tenantCh),
     },
     instagram: {
       connected: Boolean(tenantCh?.instagram?.connected),
+      connectionMode:
+        tenantCh?.instagram?.connectionMode ?? (tenantCh?.instagram?.accountId ? "manual" : "easy"),
       accountId: tenantCh?.instagram?.accountId ?? "",
       handle: tenantCh?.instagram?.handle ?? "",
       hasAccessToken: Boolean(tenantCh?.instagram?.accessToken),
       webhookPath: `/api/webhooks/meta/${encodeURIComponent(slug)}`,
+      health: defaultHealthForChannel("instagram", tenantCh),
     },
     facebook: {
       connected: Boolean(tenantCh?.facebook?.connected),
+      connectionMode:
+        tenantCh?.facebook?.connectionMode ?? (tenantCh?.facebook?.pageId ? "manual" : "easy"),
       pageId: tenantCh?.facebook?.pageId ?? "",
       pageName: tenantCh?.facebook?.pageName ?? "",
       hasAccessToken: Boolean(tenantCh?.facebook?.accessToken),
       webhookPath: `/api/webhooks/meta/${encodeURIComponent(slug)}`,
+      health: defaultHealthForChannel("facebook", tenantCh),
     },
     websiteChat: {
       connected: published,
@@ -1870,6 +2482,8 @@ async function handleConnectChannel(
     return jsonResponse({ error: "Invalid JSON payload." }, 400);
   }
 
+  const now = new Date().toISOString();
+
   if (channel === "whatsapp") {
     const parsed = ConnectWhatsAppSchema.safeParse(rawBody);
     if (!parsed.success) {
@@ -1879,18 +2493,31 @@ async function handleConnectChannel(
       );
     }
     const d = parsed.data;
-    await upsertTenantChannels(user.id, (cur) => ({
-      ...cur,
-      whatsapp: {
-        connected: true,
-        phoneNumberId: d.phoneNumberId,
-        displayPhone: d.displayPhone,
-        accessToken: d.accessToken || cur.whatsapp?.accessToken,
-        verifyToken: d.verifyToken || cur.whatsapp?.verifyToken,
-        appSecret: d.appSecret || cur.whatsapp?.appSecret,
-        updatedAt: new Date().toISOString(),
-      },
-    }));
+    const mode = d.connectionMode ?? (d.phoneNumberId || d.accessToken ? "manual" : "easy");
+    await upsertTenantChannels(user.id, (cur) => {
+      const nextToken = d.accessToken || cur.whatsapp?.accessToken;
+      return {
+        ...cur,
+        whatsapp: {
+          connected: true,
+          connectionMode: mode,
+          phoneNumberId: d.phoneNumberId,
+          displayPhone: d.displayPhone,
+          accessToken: nextToken,
+          verifyToken: d.verifyToken || cur.whatsapp?.verifyToken,
+          appSecret: d.appSecret || cur.whatsapp?.appSecret,
+          lastHealthCheck:
+            d.phoneNumberId && nextToken
+              ? { status: "healthy", detail: "Cloud API credentials saved", checkedAt: now }
+              : {
+                  status: "warning",
+                  detail: "Easy Link Mode active · Customers can order & pay on WhatsApp",
+                  checkedAt: now,
+                },
+          updatedAt: now,
+        },
+      };
+    });
     await updateStorefrontPhoneForUser(user.id, d.displayPhone);
   } else if (channel === "instagram") {
     const parsed = ConnectInstagramSchema.safeParse(rawBody);
@@ -1901,18 +2528,31 @@ async function handleConnectChannel(
       );
     }
     const d = parsed.data;
-    await upsertTenantChannels(user.id, (cur) => ({
-      ...cur,
-      instagram: {
-        connected: true,
-        accountId: d.accountId,
-        handle: d.handle.replace(/^@/, ""),
-        accessToken: d.accessToken || cur.instagram?.accessToken,
-        verifyToken: d.verifyToken || cur.instagram?.verifyToken,
-        appSecret: d.appSecret || cur.instagram?.appSecret,
-        updatedAt: new Date().toISOString(),
-      },
-    }));
+    const mode = d.connectionMode ?? (d.accountId || d.accessToken ? "manual" : "easy");
+    await upsertTenantChannels(user.id, (cur) => {
+      const nextToken = d.accessToken || cur.instagram?.accessToken;
+      return {
+        ...cur,
+        instagram: {
+          connected: true,
+          connectionMode: mode,
+          accountId: d.accountId,
+          handle: d.handle.replace(/^@/, ""),
+          accessToken: nextToken,
+          verifyToken: d.verifyToken || cur.instagram?.verifyToken,
+          appSecret: d.appSecret || cur.instagram?.appSecret,
+          lastHealthCheck:
+            d.accountId && nextToken
+              ? { status: "healthy", detail: "Instagram Messaging API saved", checkedAt: now }
+              : {
+                  status: "warning",
+                  detail: "Instagram handle linked · Connect Meta to auto-sync DMs",
+                  checkedAt: now,
+                },
+          updatedAt: now,
+        },
+      };
+    });
   } else {
     const parsed = ConnectFacebookSchema.safeParse(rawBody);
     if (!parsed.success) {
@@ -1922,18 +2562,31 @@ async function handleConnectChannel(
       );
     }
     const d = parsed.data;
-    await upsertTenantChannels(user.id, (cur) => ({
-      ...cur,
-      facebook: {
-        connected: true,
-        pageId: d.pageId,
-        pageName: d.pageName,
-        accessToken: d.accessToken || cur.facebook?.accessToken,
-        verifyToken: d.verifyToken || cur.facebook?.verifyToken,
-        appSecret: d.appSecret || cur.facebook?.appSecret,
-        updatedAt: new Date().toISOString(),
-      },
-    }));
+    const mode = d.connectionMode ?? (d.pageId || d.accessToken ? "manual" : "easy");
+    await upsertTenantChannels(user.id, (cur) => {
+      const nextToken = d.accessToken || cur.facebook?.accessToken;
+      return {
+        ...cur,
+        facebook: {
+          connected: true,
+          connectionMode: mode,
+          pageId: d.pageId,
+          pageName: d.pageName,
+          accessToken: nextToken,
+          verifyToken: d.verifyToken || cur.facebook?.verifyToken,
+          appSecret: d.appSecret || cur.facebook?.appSecret,
+          lastHealthCheck:
+            d.pageId && nextToken
+              ? { status: "healthy", detail: "Messenger Page credentials saved", checkedAt: now }
+              : {
+                  status: "warning",
+                  detail: "Page linked · Connect Meta to auto-sync Messenger",
+                  checkedAt: now,
+                },
+          updatedAt: now,
+        },
+      };
+    });
   }
 
   const status = await buildPublicChannelsStatus(user.id);
@@ -2049,6 +2702,7 @@ async function handleSendWhatsApp(request: Request): Promise<Response> {
   let paymentUrl: string | null = null;
 
   if (input.attachPaystackLink && input.amount && input.amount > 0) {
+    const orderAmount = input.amount;
     const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
     const existingOrder = input.orderNumber
       ? await getPendingOrderByNumber(user.id, input.orderNumber)
@@ -2057,35 +2711,52 @@ async function handleSendWhatsApp(request: Request): Promise<Response> {
     if (existingOrder?.paymentUrl && existingOrder.status === "awaiting") {
       paymentUrl = existingOrder.paymentUrl;
     } else if (paystackKey) {
-      const storefront = await getStorefrontByUserId(user.id);
+      const [storefront, settingsWs] = await Promise.all([
+        getStorefrontByUserId(user.id),
+        getTenantSettingsWorkspace(user.id),
+      ]);
       const slug = storefront?.slug || "shop";
       const orderNum = input.orderNumber ?? (await getNextOrderNumberForUser(user.id));
       const reference = `OJA-${orderNum}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
       const reqUrl = new URL(request.url);
       const callbackUrl = storefront?.published
         ? `${reqUrl.origin}/shop/${encodeURIComponent(slug)}?reference=${encodeURIComponent(reference)}`
-        : `${reqUrl.origin}/orders`;
+        : `${reqUrl.origin}/payments`;
+
+      const feeSplit = computeSharedFeeSplit(orderAmount);
+      const subaccountCode = settingsWs.payments.subaccountCode?.trim() || "";
+      const expiresAt = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
 
       try {
+        const psBody: Record<string, unknown> = {
+          email: resolvePublicPayerEmail(undefined, slug, orderNum),
+          amount: feeSplit.checkoutAmount * 100,
+          currency: settingsWs.payments.checkoutCurrency || "NGN",
+          reference,
+          callback_url: callbackUrl,
+          metadata: {
+            slug,
+            orderNumber: orderNum,
+            customerName: input.customerName,
+            customerPhone: input.customerPhone || "",
+            orderAmount,
+            customerFeeShare: feeSplit.customerFeeShare,
+            sellerFeeShare: feeSplit.sellerFeeShare,
+          },
+          ...buildPaystackSubaccountFields({
+            subaccountCode,
+            chargeAmountNaira: feeSplit.checkoutAmount,
+            platformFeeNaira: feeSplit.platformFee,
+          }),
+        };
+
         const psRes = await fetch("https://api.paystack.co/transaction/initialize", {
           method: "POST",
           headers: {
             Authorization: `Bearer ${paystackKey}`,
             "content-type": "application/json",
           },
-          body: JSON.stringify({
-            email: `${slug}+order${orderNum}@oja-shop.local`,
-            amount: input.amount * 100,
-            currency: "NGN",
-            reference,
-            callback_url: callbackUrl,
-            metadata: {
-              slug,
-              orderNumber: orderNum,
-              customerName: input.customerName,
-              customerPhone: input.customerPhone || "",
-            },
-          }),
+          body: JSON.stringify(psBody),
         });
         const psJson = (await psRes.json()) as {
           status?: boolean;
@@ -2093,8 +2764,10 @@ async function handleSendWhatsApp(request: Request): Promise<Response> {
         };
         if (psRes.ok && psJson.status && psJson.data?.authorization_url) {
           paymentUrl = psJson.data.authorization_url;
+          const nowIso = new Date().toISOString();
+          const pendingId = `rem_${crypto.randomUUID()}`;
           await addPendingOrder({
-            id: `rem_${crypto.randomUUID()}`,
+            id: pendingId,
             slug,
             userId: user.id,
             orderNumber: orderNum,
@@ -2102,14 +2775,56 @@ async function handleSendWhatsApp(request: Request): Promise<Response> {
             customerPhone: input.customerPhone || "",
             deliveryAddress: "",
             itemsSummary: input.itemsSummary || `Order #${orderNum}`,
-            total: input.amount,
+            total: orderAmount,
             status: "awaiting",
             channel: "Reminder · Paystack",
             paymentReference: reference,
             paymentUrl,
-            createdAt: new Date().toISOString(),
+            createdAt: nowIso,
             syncedToSupabase: true,
           });
+          await updateTenantPaymentsWorkspace(user.id, (cur) => ({
+            ...cur,
+            transactions: {
+              ...cur.transactions,
+              [`ref:${pendingId}`]: {
+                key: `ref:${pendingId}`,
+                orderNumber: orderNum,
+                customerName: input.customerName,
+                customerPhone: input.customerPhone || "",
+                customerEmail: "",
+                channel: "WhatsApp · Paystack",
+                itemsSummary: input.itemsSummary || `Order #${orderNum}`,
+                orderAmount,
+                platformFee: feeSplit.platformFee,
+                providerFee: feeSplit.providerFee,
+                customerFeeShare: feeSplit.customerFeeShare,
+                sellerFeeShare: feeSplit.sellerFeeShare,
+                checkoutAmount: feeSplit.checkoutAmount,
+                netSettlement: feeSplit.netSettlement,
+                subaccountCode,
+                reference,
+                paymentUrl: paymentUrl ?? "",
+                expiresAt,
+                amountPaid: 0,
+                status: "awaiting",
+                paystackStatus: "pending",
+                paystackChannel: "",
+                receiptSent: false,
+                receiptMessage: "",
+                receiptChannel: "",
+                nudgeDraft: "",
+                settlementStatus: "pending",
+                settlementBatchId: "",
+                refundStatus: "none",
+                refundAmount: 0,
+                refundReference: "",
+                refundReason: "",
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              },
+            },
+          }));
         }
       } catch {
         // Non-fatal: still build WhatsApp reminder message without Paystack link
@@ -2121,80 +2836,20 @@ async function handleSendWhatsApp(request: Request): Promise<Response> {
     }
   }
 
-  const waDigits = normalizeNigerianWhatsApp(input.customerPhone ?? "");
-  const whatsappUrl = waDigits
-    ? `https://wa.me/${waDigits}?text=${encodeURIComponent(finalMessage)}`
+  const waSend = await sendWhatsAppCloudTextForUser(
+    user.id,
+    input.customerPhone ?? "",
+    finalMessage,
+  );
+  const whatsappUrl = waSend.waDigits
+    ? `https://wa.me/${waSend.waDigits}?text=${encodeURIComponent(finalMessage)}`
     : null;
-
-  // Prefer the signed-in business's own WhatsApp Cloud API credentials over platform env vars
-  const tenantCh = await getTenantChannels(user.id);
-  const tenantToken = tenantCh?.whatsapp?.connected ? tenantCh.whatsapp.accessToken?.trim() : "";
-  const tenantPhoneId = tenantCh?.whatsapp?.connected
-    ? tenantCh.whatsapp.phoneNumberId?.trim()
-    : "";
-
-  const envToken = process.env["WHATSAPP_ACCESS_TOKEN"]?.trim() ?? "";
-  const envPhoneId = process.env["WHATSAPP_PHONE_NUMBER_ID"]?.trim() ?? "";
-
-  const accessToken = tenantToken || envToken;
-  const phoneNumberId = tenantPhoneId || envPhoneId;
-  const cloudApiConfigured = Boolean(accessToken && phoneNumberId);
-
-  if (cloudApiConfigured && accessToken && phoneNumberId && waDigits) {
-    try {
-      const waRes = await fetch(
-        `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneNumberId)}/messages`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({
-            messaging_product: "whatsapp",
-            to: waDigits,
-            type: "text",
-            text: { body: finalMessage },
-          }),
-        },
-      );
-      const waJson = (await waRes.json()) as { error?: { message?: string } };
-      if (waRes.ok) {
-        return jsonResponse({
-          ok: true,
-          sentViaCloudApi: true,
-          cloudApiConfigured: true,
-          whatsappUrl,
-          finalMessage,
-          paymentUrl,
-        });
-      }
-      return jsonResponse({
-        ok: true,
-        sentViaCloudApi: false,
-        cloudApiConfigured: true,
-        cloudApiError: waJson.error?.message || "Meta WhatsApp API could not deliver this message.",
-        whatsappUrl,
-        finalMessage,
-        paymentUrl,
-      });
-    } catch {
-      return jsonResponse({
-        ok: true,
-        sentViaCloudApi: false,
-        cloudApiConfigured: true,
-        cloudApiError: "Could not reach WhatsApp Cloud API.",
-        whatsappUrl,
-        finalMessage,
-        paymentUrl,
-      });
-    }
-  }
 
   return jsonResponse({
     ok: true,
-    sentViaCloudApi: false,
-    cloudApiConfigured,
+    sentViaCloudApi: waSend.sent,
+    cloudApiConfigured: waSend.cloudApiConfigured,
+    ...(waSend.error ? { cloudApiError: waSend.error } : {}),
     whatsappUrl,
     finalMessage,
     paymentUrl,
@@ -2469,6 +3124,3805 @@ async function handleGetInboxMedia(request: Request, mediaId: string): Promise<R
   });
 }
 
+const EPHEMERAL_OAUTH_SECRET = crypto.randomBytes(32).toString("hex");
+
+function getMetaOAuthSigningKey(): string {
+  return (
+    process.env["META_APP_SECRET"]?.trim() ||
+    process.env["SESSION_SECRET"]?.trim() ||
+    EPHEMERAL_OAUTH_SECRET
+  );
+}
+
+function isAllowedOAuthOrigin(rawOrigin: string): boolean {
+  try {
+    const parsed = new URL(rawOrigin);
+    if (parsed.protocol === "https:") {
+      return (
+        parsed.hostname.endsWith(".run.app") ||
+        parsed.hostname.endsWith(".vercel.app") ||
+        parsed.hostname.endsWith(".oja.ng")
+      );
+    }
+    if (parsed.protocol === "http:") {
+      return parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function signOAuthState(payload: {
+  userId: string;
+  channel: string;
+  returnOrigin: string;
+  redirectUri: string;
+  exp: number;
+}): string {
+  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", getMetaOAuthSigningKey())
+    .update(encoded)
+    .digest("base64url");
+  return `${encoded}.${sig}`;
+}
+
+function verifyOAuthState(token: string): {
+  userId: string;
+  channel: string;
+  returnOrigin: string;
+  redirectUri: string;
+  exp: number;
+} | null {
+  const dot = token.indexOf(".");
+  if (dot <= 0) return null;
+  const encoded = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  const expected = crypto
+    .createHmac("sha256", getMetaOAuthSigningKey())
+    .update(encoded)
+    .digest("base64url");
+  if (!safeTimingEqual(sig, expected)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as {
+      userId?: string;
+      channel?: string;
+      returnOrigin?: string;
+      redirectUri?: string;
+      exp?: number;
+    };
+    if (!parsed.userId || !parsed.redirectUri || !parsed.exp || Date.now() > parsed.exp) {
+      return null;
+    }
+    return {
+      userId: parsed.userId,
+      channel: parsed.channel || "all",
+      returnOrigin: parsed.returnOrigin || "",
+      redirectUri: parsed.redirectUri,
+      exp: parsed.exp,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function handleMetaOAuthStart(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const reqUrl = new URL(request.url);
+  const channel = reqUrl.searchParams.get("channel") || "all";
+  const clientOrigin = reqUrl.searchParams.get("origin") || "";
+  const envAppUrl = process.env["APP_URL"]?.trim() || "";
+  const baseOrigin =
+    (clientOrigin && isAllowedOAuthOrigin(clientOrigin) ? clientOrigin : "") ||
+    (envAppUrl ? envAppUrl.replace(/\/$/, "") : reqUrl.origin);
+  const redirectUri = `${baseOrigin}/api/oauth/meta/callback`;
+
+  const metaAppId = process.env["META_APP_ID"]?.trim() || "";
+  const metaAppSecret = process.env["META_APP_SECRET"]?.trim() || "";
+  if (!metaAppId || !metaAppSecret) {
+    return jsonResponse({
+      configured: false,
+      callbackUrl: redirectUri,
+      error: "One-click Meta login is waiting on META_APP_ID and META_APP_SECRET.",
+    });
+  }
+
+  const state = signOAuthState({
+    userId: user.id,
+    channel,
+    returnOrigin: baseOrigin,
+    redirectUri,
+    exp: Date.now() + 15 * 60_000,
+  });
+
+  const scopes =
+    channel === "whatsapp"
+      ? "whatsapp_business_management,whatsapp_business_messaging,business_management"
+      : "pages_show_list,pages_messaging,instagram_basic,instagram_manage_messages,whatsapp_business_management,whatsapp_business_messaging";
+
+  const params = new URLSearchParams({
+    client_id: metaAppId,
+    redirect_uri: redirectUri,
+    state,
+    response_type: "code",
+    scope: scopes,
+  });
+
+  return jsonResponse({
+    configured: true,
+    callbackUrl: redirectUri,
+    url: `https://www.facebook.com/v21.0/dialog/oauth?${params.toString()}`,
+  });
+}
+
+function oauthPopupHtml(opts: {
+  ok: boolean;
+  channel: string;
+  message: string;
+  targetOrigin: string;
+}): Response {
+  const payload = JSON.stringify({
+    type: opts.ok ? "OJA_META_OAUTH_SUCCESS" : "OJA_META_OAUTH_ERROR",
+    channel: opts.channel,
+    message: opts.message,
+  });
+  const originLiteral = JSON.stringify(
+    opts.targetOrigin && isAllowedOAuthOrigin(opts.targetOrigin) ? opts.targetOrigin : "*",
+  );
+  const html = `<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Oja Meta Connection</title></head>
+<body style="font-family:system-ui,sans-serif;padding:32px;text-align:center;color:#0E1B16;background:#F4F7F5;">
+  <div style="max-width:420px;margin:40px auto;background:#fff;border:1px solid #DCE6E0;border-radius:14px;padding:24px;">
+    <h2 style="margin:0 0 8px;font-size:18px;">${opts.ok ? "Connected to Oja" : "Connection not completed"}</h2>
+    <p style="margin:0;font-size:14px;color:#4B5B54;">${escapeHtml(opts.message)}</p>
+  </div>
+  <script>
+    if (window.opener) {
+      window.opener.postMessage(${payload}, ${originLiteral});
+      setTimeout(function() { window.close(); }, 600);
+    }
+  </script>
+</body>
+</html>`;
+  return new Response(html, {
+    status: opts.ok ? 200 : 400,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
+async function handleMetaOAuthCallback(request: Request): Promise<Response> {
+  const reqUrl = new URL(request.url);
+  const code = reqUrl.searchParams.get("code") || "";
+  const stateParam = reqUrl.searchParams.get("state") || "";
+  const oauthErr =
+    reqUrl.searchParams.get("error_description") || reqUrl.searchParams.get("error") || "";
+
+  const verifiedState = verifyOAuthState(stateParam);
+  if (!verifiedState) {
+    return oauthPopupHtml({
+      ok: false,
+      channel: "all",
+      message:
+        "Authorization session expired or invalid. Please return to Oja Settings and try again.",
+      targetOrigin: "",
+    });
+  }
+
+  if (oauthErr || !code) {
+    return oauthPopupHtml({
+      ok: false,
+      channel: verifiedState.channel,
+      message: oauthErr || "Meta authorization was cancelled.",
+      targetOrigin: verifiedState.returnOrigin,
+    });
+  }
+
+  const metaAppId = process.env["META_APP_ID"]?.trim() || "";
+  const metaAppSecret = process.env["META_APP_SECRET"]?.trim() || "";
+  if (!metaAppId || !metaAppSecret) {
+    return oauthPopupHtml({
+      ok: false,
+      channel: verifiedState.channel,
+      message: "Meta OAuth credentials are not configured on this server.",
+      targetOrigin: verifiedState.returnOrigin,
+    });
+  }
+
+  try {
+    const tokenParams = new URLSearchParams({
+      client_id: metaAppId,
+      client_secret: metaAppSecret,
+      redirect_uri: verifiedState.redirectUri,
+      code,
+    });
+    const tokenRes = await fetch(
+      `https://graph.facebook.com/v21.0/oauth/access_token?${tokenParams.toString()}`,
+    );
+    const tokenJson = (await tokenRes.json()) as {
+      access_token?: string;
+      error?: { message?: string };
+    };
+    if (!tokenRes.ok || !tokenJson.access_token) {
+      return oauthPopupHtml({
+        ok: false,
+        channel: verifiedState.channel,
+        message: tokenJson.error?.message || "Could not complete Meta sign-in.",
+        targetOrigin: verifiedState.returnOrigin,
+      });
+    }
+
+    // Upgrade to long-lived user access token when supported
+    let accessToken = tokenJson.access_token;
+    try {
+      const longParams = new URLSearchParams({
+        grant_type: "fb_exchange_token",
+        client_id: metaAppId,
+        client_secret: metaAppSecret,
+        fb_exchange_token: accessToken,
+      });
+      const longRes = await fetch(
+        `https://graph.facebook.com/v21.0/oauth/access_token?${longParams.toString()}`,
+      );
+      if (longRes.ok) {
+        const longJson = (await longRes.json()) as { access_token?: string };
+        if (longJson.access_token) accessToken = longJson.access_token;
+      }
+    } catch {
+      // Keep initial token if exchange is unavailable
+    }
+
+    const now = new Date().toISOString();
+    let discoveredCount = 0;
+
+    // Discover Facebook Pages + linked Instagram Business Accounts
+    const pagesRes = await fetch(
+      "https://graph.facebook.com/v21.0/me/accounts?fields=id,name,access_token,instagram_business_account{id,username}",
+      { headers: { Authorization: `Bearer ${accessToken}` } },
+    );
+    if (pagesRes.ok) {
+      const pagesJson = (await pagesRes.json()) as {
+        data?: Array<{
+          id?: string;
+          name?: string;
+          access_token?: string;
+          instagram_business_account?: { id?: string; username?: string };
+        }>;
+      };
+      const firstPage = pagesJson.data?.[0];
+      if (firstPage?.id) {
+        const pageToken = firstPage.access_token || accessToken;
+        await upsertTenantChannels(verifiedState.userId, (cur) => ({
+          ...cur,
+          facebook: {
+            connected: true,
+            connectionMode: "oauth",
+            pageId: firstPage.id!,
+            pageName: firstPage.name || "Facebook Page",
+            accessToken: pageToken,
+            lastHealthCheck: {
+              status: "healthy",
+              detail: `Connected via Meta (${firstPage.name || firstPage.id})`,
+              checkedAt: now,
+            },
+            updatedAt: now,
+          },
+          ...(firstPage.instagram_business_account?.id
+            ? {
+                instagram: {
+                  connected: true,
+                  connectionMode: "oauth",
+                  accountId: firstPage.instagram_business_account.id,
+                  handle: (firstPage.instagram_business_account.username || "").replace(/^@/, ""),
+                  accessToken: pageToken,
+                  lastHealthCheck: {
+                    status: "healthy",
+                    detail: `Connected via Meta (@${firstPage.instagram_business_account.username || firstPage.instagram_business_account.id})`,
+                    checkedAt: now,
+                  },
+                  updatedAt: now,
+                },
+              }
+            : {}),
+        }));
+        discoveredCount++;
+      }
+    }
+
+    // Discover WhatsApp Business Accounts & Phone Numbers
+    const bizRes = await fetch(
+      "https://graph.facebook.com/v21.0/me/businesses?fields=id,name,owned_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name}}",
+      { headers: { Authorization: `Bearer ${accessToken}` } },
+    );
+    if (bizRes.ok) {
+      const bizJson = (await bizRes.json()) as {
+        data?: Array<{
+          owned_whatsapp_business_accounts?: {
+            data?: Array<{
+              phone_numbers?: {
+                data?: Array<{
+                  id?: string;
+                  display_phone_number?: string;
+                  verified_name?: string;
+                }>;
+              };
+            }>;
+          };
+        }>;
+      };
+      const firstPhone =
+        bizJson.data?.[0]?.owned_whatsapp_business_accounts?.data?.[0]?.phone_numbers?.data?.[0];
+      if (firstPhone?.id) {
+        const displayPhone = firstPhone.display_phone_number || "";
+        await upsertTenantChannels(verifiedState.userId, (cur) => ({
+          ...cur,
+          whatsapp: {
+            connected: true,
+            connectionMode: "oauth",
+            phoneNumberId: firstPhone.id!,
+            displayPhone,
+            accessToken,
+            lastHealthCheck: {
+              status: "healthy",
+              detail: `Connected via Meta (${firstPhone.verified_name || displayPhone})`,
+              checkedAt: now,
+            },
+            updatedAt: now,
+          },
+        }));
+        if (displayPhone) {
+          await updateStorefrontPhoneForUser(verifiedState.userId, displayPhone);
+        }
+        discoveredCount++;
+      }
+    }
+
+    return oauthPopupHtml({
+      ok: true,
+      channel: verifiedState.channel,
+      message:
+        discoveredCount > 0
+          ? "Your Meta business account has been connected to Oja."
+          : "Meta login succeeded, though no active WhatsApp or Instagram business assets were found on that Meta profile.",
+      targetOrigin: verifiedState.returnOrigin,
+    });
+  } catch {
+    return oauthPopupHtml({
+      ok: false,
+      channel: verifiedState.channel,
+      message: "Could not complete Meta connection. Please try again.",
+      targetOrigin: verifiedState.returnOrigin,
+    });
+  }
+}
+
+async function handleCheckChannelsHealth(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  if (!checkRateLimit(`health:${user.id}`, 12, 60_000)) {
+    return jsonResponse({ error: "Please wait a moment before running health checks again." }, 429);
+  }
+
+  const cur = await getTenantChannels(user.id);
+  const now = new Date().toISOString();
+
+  let waHealth: ChannelHealthStatus | undefined;
+  if (cur?.whatsapp?.connected) {
+    const token = cur.whatsapp.accessToken?.trim() || process.env["WHATSAPP_ACCESS_TOKEN"]?.trim();
+    const phoneId = cur.whatsapp.phoneNumberId?.trim();
+    if (phoneId && token) {
+      try {
+        const r = await fetch(
+          `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneId)}?fields=display_phone_number,verified_name,quality_rating`,
+          { headers: { Authorization: `Bearer ${token}` } },
+        );
+        const j = (await r.json()) as {
+          verified_name?: string;
+          display_phone_number?: string;
+          quality_rating?: string;
+          error?: { message?: string };
+        };
+        if (r.ok) {
+          waHealth = {
+            status: "healthy",
+            detail: `Cloud API verified (${j.verified_name || j.display_phone_number || phoneId}${j.quality_rating ? ` · Quality ${j.quality_rating}` : ""})`,
+            checkedAt: now,
+          };
+        } else {
+          waHealth = {
+            status: "error",
+            detail: j.error?.message || "Meta rejected the WhatsApp token or Phone Number ID",
+            checkedAt: now,
+          };
+        }
+      } catch {
+        waHealth = {
+          status: "error",
+          detail: "Could not reach Meta Graph API for WhatsApp verification",
+          checkedAt: now,
+        };
+      }
+    } else {
+      waHealth = {
+        status: "warning",
+        detail: "Easy Link Mode active · Customers can order & pay via WhatsApp links",
+        checkedAt: now,
+      };
+    }
+  }
+
+  let igHealth: ChannelHealthStatus | undefined;
+  if (cur?.instagram?.connected) {
+    const token = cur.instagram.accessToken?.trim();
+    const accId = cur.instagram.accountId?.trim();
+    if (accId && token) {
+      try {
+        const r = await fetch(
+          `https://graph.facebook.com/v21.0/${encodeURIComponent(accId)}?fields=username,name`,
+          { headers: { Authorization: `Bearer ${token}` } },
+        );
+        const j = (await r.json()) as { username?: string; error?: { message?: string } };
+        if (r.ok) {
+          igHealth = {
+            status: "healthy",
+            detail: `Instagram DM API verified (@${j.username || cur.instagram.handle || accId})`,
+            checkedAt: now,
+          };
+        } else {
+          igHealth = {
+            status: "error",
+            detail: j.error?.message || "Instagram token needs reconnection",
+            checkedAt: now,
+          };
+        }
+      } catch {
+        igHealth = { status: "error", detail: "Could not reach Meta Graph API", checkedAt: now };
+      }
+    } else {
+      igHealth = {
+        status: "warning",
+        detail: "Handle linked · Connect Meta to auto-sync Instagram DMs",
+        checkedAt: now,
+      };
+    }
+  }
+
+  let fbHealth: ChannelHealthStatus | undefined;
+  if (cur?.facebook?.connected) {
+    const token = cur.facebook.accessToken?.trim();
+    const pageId = cur.facebook.pageId?.trim();
+    if (pageId && token) {
+      try {
+        const r = await fetch(
+          `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}?fields=name`,
+          { headers: { Authorization: `Bearer ${token}` } },
+        );
+        const j = (await r.json()) as { name?: string; error?: { message?: string } };
+        if (r.ok) {
+          fbHealth = {
+            status: "healthy",
+            detail: `Messenger API verified (${j.name || cur.facebook.pageName || pageId})`,
+            checkedAt: now,
+          };
+        } else {
+          fbHealth = {
+            status: "error",
+            detail: j.error?.message || "Facebook Page token needs reconnection",
+            checkedAt: now,
+          };
+        }
+      } catch {
+        fbHealth = { status: "error", detail: "Could not reach Meta Graph API", checkedAt: now };
+      }
+    } else {
+      fbHealth = {
+        status: "warning",
+        detail: "Page linked · Connect Meta to auto-sync Messenger",
+        checkedAt: now,
+      };
+    }
+  }
+
+  if (cur && (waHealth || igHealth || fbHealth)) {
+    await upsertTenantChannels(user.id, (prev) => ({
+      ...prev,
+      ...(prev.whatsapp && waHealth
+        ? { whatsapp: { ...prev.whatsapp, lastHealthCheck: waHealth } }
+        : {}),
+      ...(prev.instagram && igHealth
+        ? { instagram: { ...prev.instagram, lastHealthCheck: igHealth } }
+        : {}),
+      ...(prev.facebook && fbHealth
+        ? { facebook: { ...prev.facebook, lastHealthCheck: fbHealth } }
+        : {}),
+    }));
+  }
+
+  const channels = await buildPublicChannelsStatus(user.id);
+  return jsonResponse({ channels });
+}
+
+const PLAN_CATALOG: Record<
+  "starter" | "growth" | "business",
+  { name: string; priceNgn: number; credits: number }
+> = {
+  starter: { name: "Starter", priceNgn: 0, credits: 250 },
+  growth: { name: "Growth", priceNgn: 15000, credits: 2500 },
+  business: { name: "Business", priceNgn: 45000, credits: 10000 },
+};
+
+const TOPUP_CATALOG: Record<
+  "pack_500" | "pack_2000" | "pack_5000",
+  { label: string; priceNgn: number; credits: number }
+> = {
+  pack_500: { label: "500 message credits", priceNgn: 3500, credits: 500 },
+  pack_2000: { label: "2,000 message credits", priceNgn: 12000, credits: 2000 },
+  pack_5000: { label: "5,000 message credits", priceNgn: 25000, credits: 5000 },
+};
+
+const SettingsSectionUpdateSchema = z.discriminatedUnion("section", [
+  z.object({ section: z.literal("businessProfile"), data: BusinessProfileSettingsSchema }),
+  z.object({ section: z.literal("payments"), data: PaymentsSetupSchema }),
+  z.object({ section: z.literal("templates"), data: z.array(WhatsAppTemplateItemSchema).max(40) }),
+  z.object({ section: z.literal("notifications"), data: NotificationPreferencesSchema }),
+  z.object({ section: z.literal("region"), data: RegionPreferencesSchema }),
+  z.object({ section: z.literal("privacy"), data: PrivacyGovernanceSchema }),
+  z.object({
+    section: z.literal("billingPrefs"),
+    data: z.object({ autoTopUp: z.boolean() }),
+  }),
+]);
+
+const BillingCheckoutSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("plan"), planId: z.enum(["starter", "growth", "business"]) }),
+  z.object({ kind: z.literal("topup"), packId: z.enum(["pack_500", "pack_2000", "pack_5000"]) }),
+]);
+
+async function handleGetSettingsWorkspace(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const [settings, channels] = await Promise.all([
+    getTenantSettingsWorkspace(user.id),
+    buildPublicChannelsStatus(user.id),
+  ]);
+
+  const userAgent = request.headers.get("user-agent") || "Browser session";
+  const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "";
+
+  return jsonResponse({
+    settings,
+    channels,
+    envStatus: {
+      paystackConfigured: Boolean(process.env["PAYSTACK_SECRET_KEY"]?.trim()),
+      geminiConfigured: Boolean(process.env["GEMINI_API_KEY"]?.trim()),
+      metaOAuthConfigured: isMetaOAuthConfigured(),
+      storagePersistent: isPersistentStorageConfigured(),
+    },
+    sessionContext: {
+      email: user.email || "",
+      userAgent,
+      ipHint: forwarded,
+      serverTime: new Date().toISOString(),
+    },
+  });
+}
+
+async function handleUpdateSettingsSection(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const parsed = SettingsSectionUpdateSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse(
+      { error: parsed.error.issues[0]?.message || "Invalid settings values." },
+      400,
+    );
+  }
+
+  const payload = parsed.data;
+  const updated = await updateTenantSettingsWorkspace(user.id, (cur) => {
+    if (payload.section === "businessProfile") {
+      return { ...cur, businessProfile: payload.data };
+    }
+    if (payload.section === "payments") {
+      return { ...cur, payments: payload.data };
+    }
+    if (payload.section === "templates") {
+      return { ...cur, templates: payload.data };
+    }
+    if (payload.section === "notifications") {
+      return { ...cur, notifications: payload.data };
+    }
+    if (payload.section === "region") {
+      return { ...cur, region: payload.data };
+    }
+    if (payload.section === "privacy") {
+      return { ...cur, privacy: payload.data };
+    }
+    return {
+      ...cur,
+      billing: {
+        ...cur.billing,
+        autoTopUp: payload.data.autoTopUp,
+      },
+    };
+  });
+
+  return jsonResponse({ settings: updated });
+}
+
+async function handleSyncTemplates(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const curCh = await getTenantChannels(user.id);
+  const currentSettings = await getTenantSettingsWorkspace(user.id);
+  const token =
+    curCh?.whatsapp?.accessToken?.trim() || process.env["WHATSAPP_ACCESS_TOKEN"]?.trim();
+  const phoneId = curCh?.whatsapp?.phoneNumberId?.trim();
+
+  if (!token || !phoneId) {
+    return jsonResponse({
+      templates: currentSettings.templates,
+      syncedFromMeta: false,
+      message: "WhatsApp Cloud API is not linked yet. Showing your workspace templates.",
+    });
+  }
+
+  try {
+    const phoneMetaRes = await fetch(
+      `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneId)}?fields=whatsapp_business_account`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    const phoneMetaJson = (await phoneMetaRes.json()) as {
+      whatsapp_business_account?: { id?: string };
+    };
+    const wabaId = phoneMetaJson.whatsapp_business_account?.id;
+    if (!wabaId) {
+      return jsonResponse({
+        templates: currentSettings.templates,
+        syncedFromMeta: false,
+        message: "Could not locate your WhatsApp Business Account ID for template sync.",
+      });
+    }
+
+    const tplRes = await fetch(
+      `https://graph.facebook.com/v21.0/${encodeURIComponent(wabaId)}/message_templates?limit=25`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    if (!tplRes.ok) {
+      return jsonResponse({
+        templates: currentSettings.templates,
+        syncedFromMeta: false,
+        message: "Meta template API returned an authorization notice; kept local templates.",
+      });
+    }
+
+    const tplJson = (await tplRes.json()) as {
+      data?: Array<{
+        id?: string;
+        name?: string;
+        category?: string;
+        language?: string;
+        status?: string;
+        components?: Array<{ type?: string; text?: string }>;
+      }>;
+    };
+
+    const metaList = (tplJson.data ?? []).map((item) => {
+      const bodyText =
+        item.components?.find((c) => c.type === "BODY")?.text ||
+        item.components
+          ?.map((c) => c.text)
+          .filter(Boolean)
+          .join("\n") ||
+        "Template body";
+      const rawStatus = (item.status || "").toUpperCase();
+      const mappedStatus: "approved" | "pending" | "rejected" | "link_mode" =
+        rawStatus === "APPROVED" ? "approved" : rawStatus === "REJECTED" ? "rejected" : "pending";
+      const cat: "UTILITY" | "MARKETING" | "AUTHENTICATION" =
+        item.category === "MARKETING"
+          ? "MARKETING"
+          : item.category === "AUTHENTICATION"
+            ? "AUTHENTICATION"
+            : "UTILITY";
+
+      return {
+        id: item.id || `meta_${item.name || crypto.randomUUID()}`,
+        name: item.name || "whatsapp_template",
+        category: cat,
+        language: item.language || "en",
+        status: mappedStatus,
+        body: bodyText.slice(0, 1024),
+        updatedAt: new Date().toISOString(),
+      };
+    });
+
+    if (metaList.length > 0) {
+      const updated = await updateTenantSettingsWorkspace(user.id, (cur) => ({
+        ...cur,
+        templates: metaList,
+      }));
+      return jsonResponse({
+        templates: updated.templates,
+        syncedFromMeta: true,
+        message: `Synced ${metaList.length} templates from Meta WhatsApp Manager.`,
+      });
+    }
+
+    return jsonResponse({
+      templates: currentSettings.templates,
+      syncedFromMeta: false,
+      message: "No templates returned by Meta yet; kept your Oja templates.",
+    });
+  } catch {
+    return jsonResponse({
+      templates: currentSettings.templates,
+      syncedFromMeta: false,
+      message: "Could not reach Meta template API right now.",
+    });
+  }
+}
+
+async function handleBillingCheckout(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const parsed = BillingCheckoutSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse(
+      { error: parsed.error.issues[0]?.message || "Invalid billing request." },
+      400,
+    );
+  }
+
+  const input = parsed.data;
+  const now = new Date().toISOString();
+
+  if (input.kind === "plan" && input.planId === "starter") {
+    const updated = await updateTenantSettingsWorkspace(user.id, (cur) => ({
+      ...cur,
+      billing: {
+        ...cur.billing,
+        planId: "starter",
+        monthlyIncludedCredits: PLAN_CATALOG.starter.credits,
+      },
+    }));
+    return jsonResponse({ requiresPayment: false, billing: updated.billing });
+  }
+
+  const amountNgn =
+    input.kind === "plan"
+      ? PLAN_CATALOG[input.planId].priceNgn
+      : TOPUP_CATALOG[input.packId].priceNgn;
+  const description =
+    input.kind === "plan"
+      ? `Oja ${PLAN_CATALOG[input.planId].name} plan (Monthly)`
+      : `Oja Top-up · ${TOPUP_CATALOG[input.packId].label}`;
+  const creditsAdded =
+    input.kind === "plan"
+      ? PLAN_CATALOG[input.planId].credits
+      : TOPUP_CATALOG[input.packId].credits;
+
+  const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
+  if (!paystackKey) {
+    return jsonResponse(
+      { error: "Paystack billing is not configured yet (PAYSTACK_SECRET_KEY missing)." },
+      503,
+    );
+  }
+
+  const reference = `OJA-BIL-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
+  const reqUrl = new URL(request.url);
+  const callbackUrl = `${reqUrl.origin}/settings?tab=billing&reference=${encodeURIComponent(reference)}`;
+
+  try {
+    const psRes = await fetch("https://api.paystack.co/transaction/initialize", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${paystackKey}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        email: user.email || `${user.id.slice(0, 8)}@oja-merchant.local`,
+        amount: amountNgn * 100,
+        currency: "NGN",
+        reference,
+        callback_url: callbackUrl,
+      }),
+    });
+    const psJson = (await psRes.json()) as {
+      status?: boolean;
+      message?: string;
+      data?: { authorization_url?: string };
+    };
+    if (!psRes.ok || !psJson.status || !psJson.data?.authorization_url) {
+      return jsonResponse({ error: psJson.message || "Could not start Paystack checkout." }, 502);
+    }
+
+    const invoice: BillingInvoice = {
+      id: `inv_${crypto.randomUUID()}`,
+      date: now,
+      description,
+      amount: amountNgn,
+      status: "pending",
+      reference,
+      kind: input.kind,
+      ...(input.kind === "plan" ? { planId: input.planId } : {}),
+      creditsAdded,
+    };
+
+    const updated = await updateTenantSettingsWorkspace(user.id, (cur) => ({
+      ...cur,
+      billing: {
+        ...cur.billing,
+        invoices: [invoice, ...cur.billing.invoices].slice(0, 50),
+      },
+    }));
+
+    return jsonResponse({
+      requiresPayment: true,
+      paymentUrl: psJson.data.authorization_url,
+      reference,
+      billing: updated.billing,
+    });
+  } catch {
+    return jsonResponse({ error: "Could not reach Paystack right now." }, 502);
+  }
+}
+
+async function handleBillingVerify(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+  const ref =
+    rawBody &&
+    typeof rawBody === "object" &&
+    typeof (rawBody as { reference?: unknown }).reference === "string"
+      ? (rawBody as { reference: string }).reference.trim()
+      : "";
+  if (!ref) return jsonResponse({ error: "Missing payment reference." }, 400);
+
+  const curSettings = await getTenantSettingsWorkspace(user.id);
+  const inv = curSettings.billing.invoices.find((i) => i.reference === ref);
+  if (!inv) return jsonResponse({ error: "Invoice reference not found." }, 404);
+  if (inv.status === "paid") {
+    return jsonResponse({ status: "paid", billing: curSettings.billing });
+  }
+
+  const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
+  if (!paystackKey) return jsonResponse({ error: "PAYSTACK_SECRET_KEY not configured." }, 503);
+
+  try {
+    const res = await fetch(
+      `https://api.paystack.co/transaction/verify/${encodeURIComponent(ref)}`,
+      { headers: { Authorization: `Bearer ${paystackKey}` } },
+    );
+    const json = (await res.json()) as {
+      status?: boolean;
+      data?: { status?: string; amount?: number };
+    };
+    if (
+      !res.ok ||
+      !json.status ||
+      json.data?.status !== "success" ||
+      (json.data.amount ?? 0) < inv.amount * 100
+    ) {
+      return jsonResponse({ status: json.data?.status || "pending", billing: curSettings.billing });
+    }
+
+    const updated = await updateTenantSettingsWorkspace(user.id, (cur) => {
+      const target = cur.billing.invoices.find((x) => x.reference === ref);
+      if (!target || target.status === "paid") return cur;
+      const nextInvoices = cur.billing.invoices.map((x) =>
+        x.reference === ref ? { ...x, status: "paid" as const } : x,
+      );
+      const nextPlan = target.planId ?? cur.billing.planId;
+      const added = target.creditsAdded ?? 0;
+      return {
+        ...cur,
+        billing: {
+          ...cur.billing,
+          planId: nextPlan,
+          monthlyIncludedCredits: PLAN_CATALOG[nextPlan].credits,
+          messageCredits: cur.billing.messageCredits + added,
+          invoices: nextInvoices,
+        },
+      };
+    });
+
+    return jsonResponse({ status: "paid", billing: updated.billing });
+  } catch {
+    return jsonResponse({ error: "Could not verify billing payment." }, 502);
+  }
+}
+
+async function handleExportAccountData(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  if (!checkRateLimit(`export:${user.id}`, 5, 60_000)) {
+    return jsonResponse({ error: "Too many export requests. Please wait a minute." }, 429);
+  }
+
+  const storeExport = await getTenantFullExportData(user.id);
+  const cfg = getSupabaseAdminConfig();
+  let supabaseTables: Record<string, unknown> = {};
+
+  if (cfg) {
+    try {
+      const admin = createClient<Database>(cfg.url, cfg.serviceKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      const [profileRes, productsRes, customersRes, ordersRes, convosRes, msgsRes] =
+        await Promise.all([
+          admin.from("profiles").select("*").eq("id", user.id).maybeSingle(),
+          admin.from("products").select("*").eq("user_id", user.id),
+          admin.from("customers").select("*").eq("user_id", user.id),
+          admin.from("orders").select("*").eq("user_id", user.id),
+          admin.from("conversations").select("*").eq("user_id", user.id),
+          admin.from("messages").select("*").eq("user_id", user.id),
+        ]);
+      supabaseTables = {
+        profile: profileRes.data ?? null,
+        products: productsRes.data ?? [],
+        customers: customersRes.data ?? [],
+        orders: ordersRes.data ?? [],
+        conversations: convosRes.data ?? [],
+        messages: msgsRes.data ?? [],
+      };
+    } catch {
+      supabaseTables = {};
+    }
+  }
+
+  const payload = {
+    exportedAt: new Date().toISOString(),
+    account: { id: user.id, email: user.email || "" },
+    ...supabaseTables,
+    workspace: storeExport,
+  };
+
+  return new Response(JSON.stringify(payload, null, 2), {
+    status: 200,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "content-disposition": `attachment; filename="oja-business-export-${new Date().toISOString().slice(0, 10)}.json"`,
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
+async function handleDeleteAccount(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  if (!checkRateLimit(`delete:${user.id}`, 3, 3600_000)) {
+    return jsonResponse({ error: "Too many deletion attempts." }, 429);
+  }
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+  const confirmation =
+    rawBody &&
+    typeof rawBody === "object" &&
+    typeof (rawBody as { confirmation?: unknown }).confirmation === "string"
+      ? (rawBody as { confirmation: string }).confirmation.trim()
+      : "";
+  if (confirmation !== "DELETE MY ACCOUNT") {
+    return jsonResponse(
+      { error: 'Type "DELETE MY ACCOUNT" exactly to confirm permanent deletion.' },
+      400,
+    );
+  }
+
+  await deleteAllTenantData(user.id);
+
+  const cfg = getSupabaseAdminConfig();
+  if (cfg) {
+    try {
+      const admin = createClient<Database>(cfg.url, cfg.serviceKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      await admin.from("messages").delete().eq("user_id", user.id);
+      await admin.from("conversations").delete().eq("user_id", user.id);
+      await admin.from("orders").delete().eq("user_id", user.id);
+      await admin.from("customers").delete().eq("user_id", user.id);
+      await admin.from("products").delete().eq("user_id", user.id);
+      await admin.from("follow_ups").delete().eq("user_id", user.id);
+      await admin.from("profiles").delete().eq("id", user.id);
+      await admin.auth.admin.deleteUser(user.id);
+    } catch {
+      // Non-fatal if auth user already invalidated
+    }
+  }
+
+  return jsonResponse({ deleted: true });
+}
+
+const CreateOrderPipelineSchema = z.object({
+  initialStage: z.enum(["enquiry", "quoted", "awaiting_payment"]).default("awaiting_payment"),
+  customerName: z.string().trim().min(1, "Customer name is required").max(160),
+  customerPhone: z.string().trim().max(40).default(""),
+  channel: z.string().trim().min(1).max(60).default("WhatsApp"),
+  items: z.array(OrderLineItemSchema).max(50).default([]),
+  deliveryMethod: OrderDeliveryMethodSchema.default("delivery"),
+  deliveryArea: z.string().trim().max(120).default(""),
+  deliveryAddress: z.string().trim().max(260).default(""),
+  deliveryFee: z.number().int().min(0).max(5000000).default(0),
+  discount: z.number().int().min(0).max(50000000).default(0),
+  notes: z.string().trim().max(2000).default(""),
+  enquiryMessage: z.string().trim().max(1000).default(""),
+});
+
+const UpdateOrderPipelineSchema = z.object({
+  key: z.string().trim().min(1).max(140),
+  action: z
+    .enum([
+      "save_details",
+      "convert_to_quote",
+      "convert_to_awaiting",
+      "mark_paid",
+      "mark_delivered",
+      "mark_delivery_transit",
+      "set_override",
+      "clear_override",
+      "set_cancel",
+      "set_refund",
+      "save_notes",
+      "log_reminder",
+      "log_followup",
+    ])
+    .default("save_details"),
+  items: z.array(OrderLineItemSchema).max(50).optional(),
+  deliveryMethod: OrderDeliveryMethodSchema.optional(),
+  deliveryArea: z.string().trim().max(120).optional(),
+  deliveryAddress: z.string().trim().max(260).optional(),
+  deliveryFee: z.number().int().min(0).max(5000000).optional(),
+  discount: z.number().int().min(0).max(50000000).optional(),
+  customerPhone: z.string().trim().max(40).optional(),
+  notes: z.string().trim().max(2000).optional(),
+  manualStage: OrderPipelineStageSchema.optional(),
+  useManualOverride: z.boolean().optional(),
+  cancelled: z.boolean().optional(),
+  cancelledReason: z.string().trim().max(300).optional(),
+  refundFlag: OrderRefundFlagSchema.optional(),
+  refundAmount: z.number().int().min(0).max(100000000).optional(),
+  refundNote: z.string().trim().max(300).optional(),
+  reminderLabel: z.string().trim().max(200).optional(),
+});
+
+async function ensureCustomerInUserSupabase(
+  db: SupabaseClient<Database>,
+  params: {
+    userId: string;
+    name: string;
+    phone?: string | undefined;
+    channel: string;
+  },
+): Promise<void> {
+  const cleanName = params.name.trim();
+  if (!cleanName) return;
+  const { data: existing } = await db
+    .from("customers")
+    .select("id,phone")
+    .ilike("name", cleanName)
+    .limit(1)
+    .maybeSingle();
+
+  if (existing) {
+    if (params.phone && params.phone.trim() && existing.phone !== params.phone.trim()) {
+      await db.from("customers").update({ phone: params.phone.trim() }).eq("id", existing.id);
+    }
+    return;
+  }
+
+  await db.from("customers").insert({
+    user_id: params.userId,
+    name: cleanName,
+    phone: (params.phone ?? "").trim(),
+    channel: params.channel || "WhatsApp",
+    notes: "",
+    tags: [],
+  });
+}
+
+async function handleGetOrdersWorkspace(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  const db = getUserScopedSupabaseClient(request);
+  if (!user || !db) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const [ordersWs, settingsWs, storefront, pending] = await Promise.all([
+    getTenantOrdersWorkspace(user.id),
+    getTenantSettingsWorkspace(user.id),
+    getStorefrontByUserId(user.id),
+    getPendingItemsForUser(user.id),
+  ]);
+
+  const [ordersRes, convosRes, msgsRes, customersRes, followUpsRes, productsRes] =
+    await Promise.all([
+      db.from("orders").select("*").order("order_number", { ascending: false }),
+      db.from("conversations").select("*").order("updated_at", { ascending: false }),
+      db
+        .from("messages")
+        .select("conversation_id,body,sender,created_at")
+        .order("created_at", { ascending: false })
+        .limit(400),
+      db.from("customers").select("id,name,phone,channel"),
+      db.from("follow_ups").select("id,customer_name,kind,status,scheduled_for,created_at"),
+      db.from("products").select("id,name,price").order("created_at", { ascending: true }),
+    ]);
+
+  if (ordersRes.error) {
+    return jsonResponse({ error: ordersRes.error.message }, 500);
+  }
+
+  const orders = ordersRes.data ?? [];
+  const conversations = convosRes.data ?? [];
+  const messages = msgsRes.data ?? [];
+  const customers = customersRes.data ?? [];
+  const followUps = followUpsRes.data ?? [];
+  const products = productsRes.data ?? [];
+
+  const customerByLowerName = new Map(customers.map((c) => [c.name.trim().toLowerCase(), c]));
+
+  const orderCountByLowerName = new Map<string, number>();
+  for (const o of orders) {
+    const statusLower = (o.status || "").toLowerCase();
+    if (statusLower === "cancelled" || statusLower === "refunded") continue;
+    const key = o.customer_name.trim().toLowerCase();
+    orderCountByLowerName.set(key, (orderCountByLowerName.get(key) ?? 0) + 1);
+  }
+
+  const pendingByOrderNumber = new Map<number, PendingStorefrontOrder>();
+  for (const p of pending.orders) {
+    pendingByOrderNumber.set(p.orderNumber, p);
+  }
+
+  const latestMsgByConvoId = new Map<
+    string,
+    { body: string; sender: string; created_at: string }
+  >();
+  for (const m of messages) {
+    if (!latestMsgByConvoId.has(m.conversation_id)) {
+      latestMsgByConvoId.set(m.conversation_id, m);
+    }
+  }
+
+  const cards: HydratedPipelineOrder[] = [];
+  const linkedOrderNumbersByConvo = new Set<string>();
+
+  for (const ord of orders) {
+    const key = `ord:${ord.id}`;
+    const stored = ordersWs.records[key];
+    const pendingMatch = pendingByOrderNumber.get(ord.order_number);
+    const cust = customerByLowerName.get(ord.customer_name.trim().toLowerCase());
+    const convoMatch = conversations.find(
+      (c) => c.customer_name.trim().toLowerCase() === ord.customer_name.trim().toLowerCase(),
+    );
+    if (convoMatch) {
+      const convoMs = new Date(convoMatch.updated_at).getTime();
+      const ordMs = new Date(ord.created_at).getTime();
+      const statusLower = ord.status.toLowerCase();
+      // Only treat conversation as actively linked to this order if order isn't already delivered/settled
+      // OR conversation isn't significantly newer (> 2 hours after order creation)
+      if (
+        statusLower === "quoted" ||
+        statusLower === "awaiting" ||
+        statusLower === "paid" ||
+        statusLower === "delivery" ||
+        convoMs - ordMs <= 2 * 3600 * 1000
+      ) {
+        linkedOrderNumbersByConvo.add(convoMatch.id);
+      }
+    }
+
+    const items: OrderLineItem[] =
+      stored?.items && stored.items.length > 0
+        ? stored.items
+        : parseItemsSummaryToLineItems(ord.items, ord.total);
+
+    const deliveryMethod = stored?.deliveryMethod ?? "delivery";
+    const deliveryFee = stored?.deliveryFee ?? 0;
+    const discount = stored?.discount ?? 0;
+    const computedTotals = computeOrderTotals({
+      items,
+      deliveryMethod,
+      deliveryFee,
+      discount,
+      fallbackSubtotal: Math.max(0, ord.total - deliveryFee + discount),
+    });
+
+    const customerLower = ord.customer_name.trim().toLowerCase();
+    const customerFollowUps = followUps.filter(
+      (f) => f.customer_name.trim().toLowerCase() === customerLower,
+    );
+    const postDeliveryFollowUp = customerFollowUps.some(
+      (f) =>
+        f.status === "sent" &&
+        new Date(f.created_at).getTime() >= new Date(ord.created_at).getTime() &&
+        !/payment/i.test(f.kind),
+    );
+    const latestReminder = customerFollowUps
+      .filter((f) => f.status === "sent" && /payment/i.test(f.kind))
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())[0];
+
+    const customerOrderCount = orderCountByLowerName.get(customerLower) ?? 1;
+    const { stage: autoStage, reason: autoReason } = computeAutomaticStage({
+      supabaseStatus: ord.status,
+      hasOrder: true,
+      itemsCount: items.length,
+      quotedAt: stored?.quotedAt,
+      paidAt: stored?.paidAt,
+      deliveredAt: stored?.deliveredAt,
+      lastReminderAt: stored?.lastReminderAt || latestReminder?.created_at,
+      createdAt: ord.created_at,
+      customerOrderCount,
+      hasPostDeliveryFollowUp: postDeliveryFollowUp,
+      cancelled: stored?.cancelled || ord.status === "cancelled",
+      refundFlag: stored?.refundFlag ?? (ord.status === "refunded" ? "refunded" : "none"),
+    });
+
+    const useManualOverride = Boolean(stored?.useManualOverride && stored?.manualStage);
+    const effectiveStage =
+      useManualOverride && stored?.manualStage ? stored.manualStage : autoStage;
+
+    const baseTimeline =
+      stored?.timeline && stored.timeline.length > 0
+        ? stored.timeline
+        : [
+            createTimelineEvent(
+              ord.status === "quoted" ? "quoted" : "awaiting_payment",
+              ord.status === "quoted"
+                ? `Quote #${ord.order_number} created via ${ord.channel}`
+                : `Order #${ord.order_number} created via ${ord.channel}`,
+              "auto",
+              ord.created_at,
+            ),
+            ...(ord.status === "paid" || ord.status === "delivery" || ord.status === "delivered"
+              ? [
+                  createTimelineEvent(
+                    "payment",
+                    "Payment received and matched",
+                    "payment",
+                    ord.updated_at || ord.created_at,
+                  ),
+                ]
+              : []),
+            ...(ord.status === "delivered"
+              ? [
+                  createTimelineEvent(
+                    "delivered",
+                    "Delivered to customer",
+                    "seller",
+                    ord.updated_at || ord.created_at,
+                  ),
+                ]
+              : []),
+          ];
+
+    const latestMsg = convoMatch ? latestMsgByConvoId.get(convoMatch.id) : undefined;
+    const documentToken = createDocumentToken({
+      userId: user.id,
+      key,
+      orderNumber: ord.order_number,
+    });
+
+    cards.push({
+      key,
+      orderId: ord.id,
+      orderNumber: ord.order_number,
+      conversationId: stored?.conversationId ?? convoMatch?.id,
+      customerName: ord.customer_name,
+      customerPhone: stored?.customerPhone || cust?.phone || pendingMatch?.customerPhone || "",
+      channel: ord.channel || "WhatsApp",
+      items,
+      deliveryMethod,
+      deliveryArea: stored?.deliveryArea ?? "",
+      deliveryAddress: stored?.deliveryAddress || pendingMatch?.deliveryAddress || "",
+      deliveryFee: computedTotals.deliveryFee,
+      subtotal: computedTotals.subtotal,
+      discount: computedTotals.discount,
+      total: ord.total > 0 && computedTotals.total === 0 ? ord.total : computedTotals.total,
+      autoStage,
+      manualStage: stored?.manualStage,
+      useManualOverride,
+      notes: stored?.notes ?? (pendingMatch?.note ? `Checkout note: ${pendingMatch.note}` : ""),
+      cancelled: stored?.cancelled || ord.status === "cancelled",
+      cancelledReason: stored?.cancelledReason ?? "",
+      cancelledAt: stored?.cancelledAt,
+      refundFlag: stored?.refundFlag ?? (ord.status === "refunded" ? "refunded" : "none"),
+      refundAmount: stored?.refundAmount ?? 0,
+      refundNote: stored?.refundNote ?? "",
+      quotedAt: stored?.quotedAt,
+      paidAt: stored?.paidAt,
+      deliveredAt: stored?.deliveredAt,
+      lastReminderAt: stored?.lastReminderAt || latestReminder?.created_at,
+      timeline: baseTimeline,
+      createdAt: ord.created_at,
+      updatedAt: stored?.updatedAt || ord.updated_at,
+      effectiveStage,
+      autoReason: useManualOverride
+        ? `Manual override (${effectiveStage.replace(/_/g, " ")})`
+        : autoReason,
+      customerOrderCount,
+      isRepeatBuyer: customerOrderCount >= 2,
+      isFromStorefront: Boolean(pendingMatch) || /website/i.test(ord.channel),
+      supabaseStatus: ord.status,
+      documentToken,
+      latestMessagePreview: latestMsg?.body,
+      latestMessageAt: latestMsg?.created_at,
+      hasFollowUpSent: postDeliveryFollowUp,
+    });
+  }
+
+  // Include active Enquiry / Quoted conversations not linked to an order
+  for (const convo of conversations) {
+    if (linkedOrderNumbersByConvo.has(convo.id)) continue;
+    const key = `inq:${convo.id}`;
+    const stored = ordersWs.records[key];
+    // Skip enquiries that were already converted into an order record
+    if (stored?.orderId) continue;
+
+    const cust = customerByLowerName.get(convo.customer_name.trim().toLowerCase());
+    const latestMsg = latestMsgByConvoId.get(convo.id);
+    const items = stored?.items ?? [];
+    const deliveryMethod = stored?.deliveryMethod ?? "delivery";
+    const totals = computeOrderTotals({
+      items,
+      deliveryMethod,
+      deliveryFee: stored?.deliveryFee ?? 0,
+      discount: stored?.discount ?? 0,
+    });
+    const customerLower = convo.customer_name.trim().toLowerCase();
+    const customerOrderCount = orderCountByLowerName.get(customerLower) ?? 0;
+
+    const { stage: autoStage, reason: autoReason } = computeAutomaticStage({
+      supabaseStatus: "enquiry",
+      hasOrder: false,
+      itemsCount: items.length,
+      quotedAt: stored?.quotedAt,
+      createdAt: convo.created_at,
+      customerOrderCount,
+      hasPostDeliveryFollowUp: false,
+      cancelled: stored?.cancelled,
+      refundFlag: stored?.refundFlag ?? "none",
+    });
+
+    const useManualOverride = Boolean(stored?.useManualOverride && stored?.manualStage);
+    const effectiveStage =
+      useManualOverride && stored?.manualStage ? stored.manualStage : autoStage;
+
+    cards.push({
+      key,
+      conversationId: convo.id,
+      customerName: convo.customer_name,
+      customerPhone: stored?.customerPhone || cust?.phone || "",
+      channel: convo.channel || "WhatsApp",
+      items,
+      deliveryMethod,
+      deliveryArea: stored?.deliveryArea ?? "",
+      deliveryAddress: stored?.deliveryAddress ?? "",
+      deliveryFee: totals.deliveryFee,
+      subtotal: totals.subtotal,
+      discount: totals.discount,
+      total: totals.total,
+      autoStage,
+      manualStage: stored?.manualStage,
+      useManualOverride,
+      notes: stored?.notes ?? "",
+      cancelled: stored?.cancelled ?? false,
+      cancelledReason: stored?.cancelledReason ?? "",
+      cancelledAt: stored?.cancelledAt,
+      refundFlag: stored?.refundFlag ?? "none",
+      refundAmount: stored?.refundAmount ?? 0,
+      refundNote: stored?.refundNote ?? "",
+      quotedAt: stored?.quotedAt,
+      paidAt: stored?.paidAt,
+      deliveredAt: stored?.deliveredAt,
+      lastReminderAt: stored?.lastReminderAt,
+      timeline:
+        stored?.timeline && stored.timeline.length > 0
+          ? stored.timeline
+          : [
+              createTimelineEvent(
+                "enquiry",
+                `Customer inquiry started on ${convo.channel || "WhatsApp"}`,
+                "customer",
+                convo.created_at,
+              ),
+            ],
+      createdAt: convo.created_at,
+      updatedAt: stored?.updatedAt || convo.updated_at,
+      effectiveStage,
+      autoReason: useManualOverride
+        ? `Manual override (${effectiveStage.replace(/_/g, " ")})`
+        : autoReason,
+      customerOrderCount,
+      isRepeatBuyer: customerOrderCount >= 1,
+      isFromStorefront: /website/i.test(convo.channel),
+      supabaseStatus: "enquiry",
+      latestMessagePreview: latestMsg?.body,
+      latestMessageAt: latestMsg?.created_at,
+      hasFollowUpSent: false,
+    });
+  }
+
+  // Include standalone manual enquiries saved in ordersWorkspaces (without a conversationId or orderId)
+  const seenKeys = new Set(cards.map((c) => c.key));
+  for (const stored of Object.values(ordersWs.records)) {
+    if (seenKeys.has(stored.key) || stored.orderId) continue;
+    const customerLower = stored.customerName.trim().toLowerCase();
+    const customerOrderCount = orderCountByLowerName.get(customerLower) ?? 0;
+    const totals = computeOrderTotals({
+      items: stored.items,
+      deliveryMethod: stored.deliveryMethod,
+      deliveryFee: stored.deliveryFee,
+      discount: stored.discount,
+    });
+    const { stage: autoStage, reason: autoReason } = computeAutomaticStage({
+      supabaseStatus: stored.quotedAt ? "quoted" : "enquiry",
+      hasOrder: false,
+      itemsCount: stored.items.length,
+      quotedAt: stored.quotedAt,
+      createdAt: stored.createdAt,
+      customerOrderCount,
+      hasPostDeliveryFollowUp: false,
+      cancelled: stored.cancelled,
+      refundFlag: stored.refundFlag,
+    });
+    const useManualOverride = Boolean(stored.useManualOverride && stored.manualStage);
+    const effectiveStage = useManualOverride && stored.manualStage ? stored.manualStage : autoStage;
+
+    cards.push({
+      ...stored,
+      deliveryFee: totals.deliveryFee,
+      subtotal: totals.subtotal,
+      discount: totals.discount,
+      total: totals.total,
+      autoStage,
+      effectiveStage,
+      autoReason: useManualOverride
+        ? `Manual override (${effectiveStage.replace(/_/g, " ")})`
+        : autoReason,
+      customerOrderCount,
+      isRepeatBuyer: customerOrderCount >= 1,
+      isFromStorefront: false,
+      supabaseStatus: stored.quotedAt ? "quoted" : "enquiry",
+    });
+  }
+
+  // Sort most recently updated/created first
+  cards.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+
+  const mergedProducts =
+    products.length > 0
+      ? products.map((p) => ({ id: p.id, name: p.name, price: p.price }))
+      : (storefront?.products ?? []).map((p) => ({ id: p.id, name: p.name, price: p.price }));
+
+  return jsonResponse({
+    cards,
+    deliveryAreas: settingsWs.businessProfile.deliveryAreas,
+    products: mergedProducts,
+    currency: settingsWs.region.currency || "NGN",
+  });
+}
+
+async function handleCreateOrderPipeline(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  const db = getUserScopedSupabaseClient(request);
+  if (!user || !db) return jsonResponse({ error: "Authentication required." }, 401);
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const parsed = CreateOrderPipelineSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse(
+      { error: parsed.error.issues[0]?.message || "Invalid order details." },
+      400,
+    );
+  }
+
+  const input = parsed.data;
+  const now = new Date().toISOString();
+  const totals = computeOrderTotals({
+    items: input.items,
+    deliveryMethod: input.deliveryMethod,
+    deliveryFee: input.deliveryFee,
+    discount: input.discount,
+  });
+
+  await ensureCustomerInUserSupabase(db, {
+    userId: user.id,
+    name: input.customerName,
+    phone: input.customerPhone,
+    channel: input.channel,
+  });
+
+  if (input.initialStage === "enquiry") {
+    const { data: convo, error: convoErr } = await db
+      .from("conversations")
+      .insert({
+        user_id: user.id,
+        customer_name: input.customerName,
+        channel: input.channel,
+        mode: "you",
+      })
+      .select("id")
+      .single();
+
+    if (convoErr || !convo) {
+      return jsonResponse({ error: convoErr?.message || "Could not create enquiry." }, 500);
+    }
+
+    const introText =
+      input.enquiryMessage.trim() ||
+      (input.items.length > 0
+        ? `Inquiry about: ${formatLineItemsSummary(input.items)}`
+        : "New customer inquiry");
+
+    await db.from("messages").insert({
+      conversation_id: convo.id,
+      user_id: user.id,
+      sender: "customer",
+      body: introText,
+    });
+
+    const key = `inq:${convo.id}`;
+    const record: OrderPipelineRecord = {
+      key,
+      conversationId: convo.id,
+      customerName: input.customerName,
+      customerPhone: input.customerPhone,
+      channel: input.channel,
+      items: input.items,
+      deliveryMethod: input.deliveryMethod,
+      deliveryArea: input.deliveryArea,
+      deliveryAddress: input.deliveryAddress,
+      deliveryFee: totals.deliveryFee,
+      subtotal: totals.subtotal,
+      discount: totals.discount,
+      total: totals.total,
+      autoStage: "enquiry",
+      useManualOverride: false,
+      notes: input.notes,
+      cancelled: false,
+      cancelledReason: "",
+      refundFlag: "none",
+      refundAmount: 0,
+      refundNote: "",
+      timeline: [
+        createTimelineEvent("enquiry", `Enquiry logged via ${input.channel}`, "seller", now),
+      ],
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    await updateTenantOrdersWorkspace(user.id, (cur) => ({
+      ...cur,
+      records: { ...cur.records, [key]: record },
+    }));
+
+    return jsonResponse({ key, record }, 201);
+  }
+
+  const { data: maxRow } = await db
+    .from("orders")
+    .select("order_number")
+    .order("order_number", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  const storeNext = await getNextOrderNumberForUser(user.id);
+  const nextOrderNumber = Math.max((maxRow?.order_number ?? 1000) + 1, storeNext);
+  const supabaseStatus = input.initialStage === "quoted" ? "quoted" : "awaiting";
+  const summary = formatLineItemsSummary(input.items);
+
+  const { data: createdOrder, error: orderErr } = await db
+    .from("orders")
+    .insert({
+      user_id: user.id,
+      order_number: nextOrderNumber,
+      customer_name: input.customerName,
+      items: summary,
+      total: totals.total,
+      status: supabaseStatus,
+      channel: input.channel,
+    })
+    .select("*")
+    .single();
+
+  if (orderErr || !createdOrder) {
+    return jsonResponse({ error: orderErr?.message || "Could not create order." }, 500);
+  }
+
+  const key = `ord:${createdOrder.id}`;
+  const record: OrderPipelineRecord = {
+    key,
+    orderId: createdOrder.id,
+    orderNumber: createdOrder.order_number,
+    customerName: createdOrder.customer_name,
+    customerPhone: input.customerPhone,
+    channel: createdOrder.channel,
+    items: input.items,
+    deliveryMethod: input.deliveryMethod,
+    deliveryArea: input.deliveryArea,
+    deliveryAddress: input.deliveryAddress,
+    deliveryFee: totals.deliveryFee,
+    subtotal: totals.subtotal,
+    discount: totals.discount,
+    total: totals.total,
+    autoStage: input.initialStage,
+    useManualOverride: false,
+    notes: input.notes,
+    cancelled: false,
+    cancelledReason: "",
+    refundFlag: "none",
+    refundAmount: 0,
+    refundNote: "",
+    ...(input.initialStage === "quoted" ? { quotedAt: now } : {}),
+    timeline: [
+      createTimelineEvent(
+        input.initialStage === "quoted" ? "quoted" : "awaiting_payment",
+        input.initialStage === "quoted"
+          ? `Quote #${createdOrder.order_number} prepared (${formatNaira(totals.total)})`
+          : `Order #${createdOrder.order_number} created — awaiting payment (${formatNaira(totals.total)})`,
+        "seller",
+        now,
+      ),
+    ],
+    createdAt: createdOrder.created_at,
+    updatedAt: now,
+  };
+
+  await updateTenantOrdersWorkspace(user.id, (cur) => ({
+    ...cur,
+    records: { ...cur.records, [key]: record },
+  }));
+
+  return jsonResponse({ key, record }, 201);
+}
+
+async function handleUpdateOrderPipeline(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  const db = getUserScopedSupabaseClient(request);
+  if (!user || !db) return jsonResponse({ error: "Authentication required." }, 401);
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const parsed = UpdateOrderPipelineSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse(
+      { error: parsed.error.issues[0]?.message || "Invalid update payload." },
+      400,
+    );
+  }
+
+  const input = parsed.data;
+  const now = new Date().toISOString();
+  const ws = await getTenantOrdersWorkspace(user.id);
+  let record: OrderPipelineRecord | undefined = ws.records[input.key];
+
+  // Hydrate missing workspace record cleanly from Supabase if key matches ord:<id> or inq:<id>
+  if (!record && input.key.startsWith("ord:")) {
+    const orderId = input.key.slice(4);
+    const { data: ord, error: ordErr } = await db
+      .from("orders")
+      .select("*")
+      .eq("id", orderId)
+      .maybeSingle();
+    if (ordErr || !ord) {
+      return jsonResponse({ error: "Order not found." }, 404);
+    }
+    const { data: cust } = await db
+      .from("customers")
+      .select("phone")
+      .ilike("name", ord.customer_name.trim())
+      .limit(1)
+      .maybeSingle();
+
+    const parsedItems = parseItemsSummaryToLineItems(ord.items, ord.total);
+    record = {
+      key: input.key,
+      orderId: ord.id,
+      orderNumber: ord.order_number,
+      customerName: ord.customer_name,
+      customerPhone: cust?.phone ?? "",
+      channel: ord.channel || "WhatsApp",
+      items: parsedItems,
+      deliveryMethod: "delivery",
+      deliveryArea: "",
+      deliveryAddress: "",
+      deliveryFee: 0,
+      subtotal: ord.total,
+      discount: 0,
+      total: ord.total,
+      autoStage:
+        ord.status === "delivered"
+          ? "delivered"
+          : ord.status === "paid" || ord.status === "delivery"
+            ? "paid"
+            : ord.status === "quoted"
+              ? "quoted"
+              : "awaiting_payment",
+      useManualOverride: false,
+      notes: "",
+      cancelled: ord.status === "cancelled",
+      cancelledReason: "",
+      refundFlag: ord.status === "refunded" ? "refunded" : "none",
+      refundAmount: 0,
+      refundNote: "",
+      timeline: [
+        createTimelineEvent(
+          "system",
+          `Order #${ord.order_number} loaded from ${ord.channel}`,
+          "auto",
+          ord.created_at,
+        ),
+      ],
+      createdAt: ord.created_at,
+      updatedAt: ord.updated_at,
+    };
+  } else if (!record && input.key.startsWith("inq:")) {
+    const convoId = input.key.slice(4);
+    const { data: convo, error: convoErr } = await db
+      .from("conversations")
+      .select("*")
+      .eq("id", convoId)
+      .maybeSingle();
+    if (convoErr || !convo) {
+      return jsonResponse({ error: "Enquiry conversation not found." }, 404);
+    }
+    const { data: cust } = await db
+      .from("customers")
+      .select("phone")
+      .ilike("name", convo.customer_name.trim())
+      .limit(1)
+      .maybeSingle();
+
+    record = {
+      key: input.key,
+      conversationId: convo.id,
+      customerName: convo.customer_name,
+      customerPhone: cust?.phone ?? "",
+      channel: convo.channel || "WhatsApp",
+      items: [],
+      deliveryMethod: "delivery",
+      deliveryArea: "",
+      deliveryAddress: "",
+      deliveryFee: 0,
+      subtotal: 0,
+      discount: 0,
+      total: 0,
+      autoStage: "enquiry",
+      useManualOverride: false,
+      notes: "",
+      cancelled: false,
+      cancelledReason: "",
+      refundFlag: "none",
+      refundAmount: 0,
+      refundNote: "",
+      timeline: [
+        createTimelineEvent(
+          "enquiry",
+          `Customer inquiry started on ${convo.channel || "WhatsApp"}`,
+          "customer",
+          convo.created_at,
+        ),
+      ],
+      createdAt: convo.created_at,
+      updatedAt: convo.updated_at,
+    };
+  }
+
+  if (!record) {
+    return jsonResponse({ error: "Pipeline record not found." }, 404);
+  }
+
+  const nextItems = input.items !== undefined ? input.items : record.items;
+  const nextMethod = input.deliveryMethod ?? record.deliveryMethod;
+  const nextArea = input.deliveryArea !== undefined ? input.deliveryArea : record.deliveryArea;
+  const nextAddress =
+    input.deliveryAddress !== undefined ? input.deliveryAddress : record.deliveryAddress;
+  const nextFeeInput = input.deliveryFee !== undefined ? input.deliveryFee : record.deliveryFee;
+  const nextDiscount = input.discount !== undefined ? input.discount : record.discount;
+
+  const totals = computeOrderTotals({
+    items: nextItems,
+    deliveryMethod: nextMethod,
+    deliveryFee: nextFeeInput,
+    discount: nextDiscount,
+    fallbackSubtotal: nextItems.length === 0 ? record.subtotal : 0,
+  });
+
+  const nextPhone = input.customerPhone !== undefined ? input.customerPhone : record.customerPhone;
+  const nextNotes = input.notes !== undefined ? input.notes : record.notes;
+  const newEvents = [...record.timeline];
+
+  if (nextPhone && nextPhone !== record.customerPhone) {
+    await ensureCustomerInUserSupabase(db, {
+      userId: user.id,
+      name: record.customerName,
+      phone: nextPhone,
+      channel: record.channel,
+    });
+  }
+
+  if (input.deliveryFee !== undefined && totals.deliveryFee !== record.deliveryFee) {
+    newEvents.unshift(
+      createTimelineEvent(
+        "delivery_fee",
+        nextMethod === "pickup"
+          ? "Switched to pickup (₦0 delivery fee)"
+          : `Delivery fee updated to ${formatNaira(totals.deliveryFee)}${nextArea ? ` (${nextArea})` : ""}`,
+        "seller",
+        now,
+      ),
+    );
+  } else if (input.items !== undefined && totals.subtotal !== record.subtotal) {
+    newEvents.unshift(
+      createTimelineEvent(
+        "system",
+        `Items updated (${formatLineItemsSummary(nextItems)} · ${formatNaira(totals.total)})`,
+        "seller",
+        now,
+      ),
+    );
+  }
+
+  let updatedOrderId = record.orderId;
+  let updatedOrderNumber = record.orderNumber;
+  let finalKey = record.key;
+  let quotedAt = record.quotedAt;
+  let paidAt = record.paidAt;
+  let deliveredAt = record.deliveredAt;
+  let lastReminderAt = record.lastReminderAt;
+  let cancelled = input.cancelled ?? record.cancelled;
+  const cancelledReason =
+    input.cancelledReason !== undefined ? input.cancelledReason : record.cancelledReason;
+  let cancelledAt = record.cancelledAt;
+  let refundFlag = input.refundFlag ?? record.refundFlag;
+  const refundAmount = input.refundAmount ?? record.refundAmount;
+  const refundNote = input.refundNote !== undefined ? input.refundNote : record.refundNote;
+  let useManualOverride =
+    input.useManualOverride !== undefined ? input.useManualOverride : record.useManualOverride;
+  let manualStage = input.manualStage ?? record.manualStage;
+  let autoStage = record.autoStage;
+
+  // Helper to materialize Supabase order if upgrading from Enquiry
+  const ensureSupabaseOrder = async (targetStatus: string) => {
+    const itemsSummary = formatLineItemsSummary(nextItems);
+    if (updatedOrderId) {
+      await db
+        .from("orders")
+        .update({
+          status: targetStatus,
+          items: itemsSummary,
+          total: totals.total,
+        })
+        .eq("id", updatedOrderId);
+      return;
+    }
+
+    const { data: maxRow } = await db
+      .from("orders")
+      .select("order_number")
+      .order("order_number", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    const storeNext = await getNextOrderNumberForUser(user.id);
+    const nextNum = Math.max((maxRow?.order_number ?? 1000) + 1, storeNext);
+    const { data: created, error: createErr } = await db
+      .from("orders")
+      .insert({
+        user_id: user.id,
+        order_number: nextNum,
+        customer_name: record.customerName,
+        items: itemsSummary,
+        total: totals.total,
+        status: targetStatus,
+        channel: record.channel,
+      })
+      .select("*")
+      .single();
+    if (!createErr && created) {
+      updatedOrderId = created.id;
+      updatedOrderNumber = created.order_number;
+      finalKey = `ord:${created.id}`;
+    }
+  };
+
+  switch (input.action) {
+    case "convert_to_quote": {
+      quotedAt = now;
+      autoStage = "quoted";
+      useManualOverride = false;
+      await ensureSupabaseOrder("quoted");
+      newEvents.unshift(
+        createTimelineEvent(
+          "quoted",
+          `Quote ${updatedOrderNumber ? `#${updatedOrderNumber} ` : ""}prepared (${formatNaira(totals.total)})`,
+          "seller",
+          now,
+        ),
+      );
+      break;
+    }
+    case "convert_to_awaiting": {
+      autoStage = "awaiting_payment";
+      useManualOverride = false;
+      await ensureSupabaseOrder("awaiting");
+      newEvents.unshift(
+        createTimelineEvent(
+          "awaiting_payment",
+          `Moved to awaiting payment (${formatNaira(totals.total)})`,
+          "seller",
+          now,
+        ),
+      );
+      break;
+    }
+    case "mark_paid": {
+      paidAt = paidAt || now;
+      autoStage = "paid";
+      useManualOverride = false;
+      await ensureSupabaseOrder("paid");
+      newEvents.unshift(
+        createTimelineEvent("payment", "Payment received and matched by seller", "seller", now),
+      );
+      break;
+    }
+    case "mark_delivery_transit": {
+      await ensureSupabaseOrder("delivery");
+      newEvents.unshift(
+        createTimelineEvent(
+          "system",
+          `Rider dispatched${nextArea ? ` to ${nextArea}` : ""}`,
+          "seller",
+          now,
+        ),
+      );
+      break;
+    }
+    case "mark_delivered": {
+      deliveredAt = now;
+      autoStage = "delivered";
+      useManualOverride = false;
+      await ensureSupabaseOrder("delivered");
+      newEvents.unshift(createTimelineEvent("delivered", "Marked as delivered", "seller", now));
+      break;
+    }
+    case "set_override": {
+      if (input.manualStage) {
+        manualStage = input.manualStage;
+        useManualOverride = true;
+        if (updatedOrderId && !cancelled && refundFlag !== "refunded") {
+          const targetStatus = stageToDefaultSupabaseStatus(input.manualStage);
+          if (targetStatus !== "enquiry") {
+            await ensureSupabaseOrder(targetStatus);
+          }
+        }
+        newEvents.unshift(
+          createTimelineEvent(
+            "override",
+            `Stage manually pinned to ${input.manualStage.replace(/_/g, " ")}`,
+            "seller",
+            now,
+          ),
+        );
+      }
+      break;
+    }
+    case "clear_override": {
+      useManualOverride = false;
+      newEvents.unshift(
+        createTimelineEvent("override", "Resumed automatic stage progression", "seller", now),
+      );
+      break;
+    }
+    case "set_cancel": {
+      cancelled = Boolean(input.cancelled);
+      cancelledAt = cancelled ? now : undefined;
+      if (updatedOrderId) {
+        const restoredStatus = deliveredAt
+          ? "delivered"
+          : paidAt
+            ? "paid"
+            : quotedAt
+              ? "quoted"
+              : "awaiting";
+        await db
+          .from("orders")
+          .update({ status: cancelled ? "cancelled" : restoredStatus })
+          .eq("id", updatedOrderId);
+      }
+      newEvents.unshift(
+        createTimelineEvent(
+          "cancelled",
+          cancelled
+            ? `Order cancelled${cancelledReason ? `: ${cancelledReason}` : ""}`
+            : "Cancellation flag cleared",
+          "seller",
+          now,
+        ),
+      );
+      break;
+    }
+    case "set_refund": {
+      refundFlag = input.refundFlag ?? "none";
+      if (updatedOrderId) {
+        const nextStatus =
+          refundFlag === "refunded"
+            ? "refunded"
+            : cancelled
+              ? "cancelled"
+              : deliveredAt
+                ? "delivered"
+                : paidAt
+                  ? "paid"
+                  : "awaiting";
+        await db.from("orders").update({ status: nextStatus }).eq("id", updatedOrderId);
+      }
+      const refundLabel =
+        refundFlag === "none"
+          ? "Refund flag cleared"
+          : refundFlag === "requested"
+            ? "Refund requested by customer"
+            : refundFlag === "partial"
+              ? `Partial refund flagged${refundAmount > 0 ? ` (${formatNaira(refundAmount)})` : ""}`
+              : `Full refund marked${refundAmount > 0 ? ` (${formatNaira(refundAmount)})` : ""}`;
+      newEvents.unshift(createTimelineEvent("refund", refundLabel, "seller", now));
+      break;
+    }
+    case "save_notes": {
+      newEvents.unshift(createTimelineEvent("note", "Internal notes updated", "seller", now));
+      break;
+    }
+    case "log_reminder": {
+      lastReminderAt = now;
+      newEvents.unshift(
+        createTimelineEvent(
+          "follow_up",
+          input.reminderLabel || "Payment link / reminder sent",
+          "seller",
+          now,
+        ),
+      );
+      break;
+    }
+    case "log_followup": {
+      lastReminderAt = now;
+      newEvents.unshift(
+        createTimelineEvent(
+          "follow_up",
+          input.reminderLabel || "Post-delivery follow-up check-in sent",
+          "seller",
+          now,
+        ),
+      );
+      break;
+    }
+    case "save_details": {
+      if (updatedOrderId) {
+        await db
+          .from("orders")
+          .update({
+            items: formatLineItemsSummary(nextItems),
+            total: totals.total,
+          })
+          .eq("id", updatedOrderId);
+      }
+      break;
+    }
+  }
+
+  const updatedRecord: OrderPipelineRecord = {
+    ...record,
+    key: finalKey,
+    ...(updatedOrderId ? { orderId: updatedOrderId } : {}),
+    ...(updatedOrderNumber ? { orderNumber: updatedOrderNumber } : {}),
+    items: nextItems,
+    deliveryMethod: nextMethod,
+    deliveryArea: nextArea,
+    deliveryAddress: nextAddress,
+    deliveryFee: totals.deliveryFee,
+    subtotal: totals.subtotal,
+    discount: totals.discount,
+    total: totals.total,
+    customerPhone: nextPhone,
+    notes: nextNotes,
+    autoStage,
+    ...(manualStage ? { manualStage } : {}),
+    useManualOverride,
+    cancelled,
+    cancelledReason,
+    ...(cancelledAt ? { cancelledAt } : {}),
+    refundFlag,
+    refundAmount,
+    refundNote,
+    ...(quotedAt ? { quotedAt } : {}),
+    ...(paidAt ? { paidAt } : {}),
+    ...(deliveredAt ? { deliveredAt } : {}),
+    ...(lastReminderAt ? { lastReminderAt } : {}),
+    timeline: newEvents.slice(0, 120),
+    updatedAt: now,
+  };
+
+  await updateTenantOrdersWorkspace(user.id, (cur) => {
+    const nextRecords = { ...cur.records };
+    if (finalKey !== record.key && record.key.startsWith("inq:")) {
+      // Mark old inquiry record with linked orderId so it no longer duplicates as an open inquiry
+      nextRecords[record.key] = {
+        ...record,
+        ...(updatedOrderId ? { orderId: updatedOrderId } : {}),
+        ...(updatedOrderNumber ? { orderNumber: updatedOrderNumber } : {}),
+        updatedAt: now,
+      };
+    }
+    nextRecords[finalKey] = updatedRecord;
+    return {
+      ...cur,
+      records: nextRecords,
+    };
+  });
+
+  return jsonResponse({ record: updatedRecord });
+}
+
+const GeneratePaymentLinkSchema = z.object({
+  key: z.string().trim().min(1).max(140),
+  balanceOnly: z.boolean().optional(),
+});
+
+const VerifyOrderPaymentSchema = z.object({
+  key: z.string().trim().min(1).max(140),
+  reference: z.string().trim().min(2).max(120).optional(),
+});
+
+const SendPaymentNudgeSchema = z.object({
+  key: z.string().trim().min(1).max(140),
+  kind: z.enum(["nudge", "receipt"]),
+  message: z.string().trim().min(2).max(2000),
+});
+
+const ConnectPaystackSubaccountSchema = z.object({
+  mode: z.enum(["create", "link"]),
+  businessName: z.string().trim().max(120).optional(),
+  bankCode: z.string().trim().max(30).optional(),
+  bankName: z.string().trim().max(120).optional(),
+  accountNumber: z.string().trim().max(20).optional(),
+  existingSubaccountCode: z.string().trim().max(80).optional(),
+  payoutSchedule: z.enum(["daily", "weekly", "manual"]).optional(),
+  autoSendReceipt: z.boolean().optional(),
+});
+
+const IssuePaymentRefundSchema = z.object({
+  key: z.string().trim().min(1).max(140),
+  refundType: z.enum(["partial", "full"]),
+  amount: z.number().int().min(1).max(100000000),
+  reason: z.string().trim().min(2).max(300),
+});
+
+async function handleGetPaymentsWorkspace(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  const db = getUserScopedSupabaseClient(request);
+  if (!user || !db) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const [
+    paymentWs,
+    ordersWs,
+    settingsWs,
+    storefront,
+    pending,
+    ordersRes,
+    customersRes,
+    profileRes,
+  ] = await Promise.all([
+    getTenantPaymentsWorkspace(user.id),
+    getTenantOrdersWorkspace(user.id),
+    getTenantSettingsWorkspace(user.id),
+    getStorefrontByUserId(user.id),
+    getPendingItemsForUser(user.id),
+    db.from("orders").select("*").order("order_number", { ascending: false }),
+    db.from("customers").select("id,name,phone"),
+    db.from("profiles").select("business_name").eq("id", user.id).maybeSingle(),
+  ]);
+
+  if (ordersRes.error) {
+    return jsonResponse({ error: ordersRes.error.message }, 500);
+  }
+
+  const businessName = profileRes.data?.business_name || storefront?.businessName || "Oja Store";
+  const subaccountCode = settingsWs.payments.subaccountCode?.trim() || "";
+  const payoutSchedule = settingsWs.payments.payoutSchedule || "daily";
+  const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim() || "";
+
+  const customers = customersRes.data ?? [];
+  const customerByLowerName = new Map(customers.map((c) => [c.name.trim().toLowerCase(), c]));
+
+  const pendingByOrderNumber = new Map<number, PendingStorefrontOrder>();
+  for (const p of pending.orders) {
+    pendingByOrderNumber.set(p.orderNumber, p);
+  }
+
+  const txByOrderId = new Map<string, PaymentRecord>();
+  const txByOrderNumber = new Map<number, PaymentRecord>();
+  for (const tx of Object.values(paymentWs.transactions)) {
+    if (tx.orderId) txByOrderId.set(tx.orderId, tx);
+    if (tx.orderNumber) txByOrderNumber.set(tx.orderNumber, tx);
+  }
+
+  const hydratedRows: HydratedPaymentRow[] = [];
+  const usedTxKeys = new Set<string>();
+
+  const reqOrigin = new URL(request.url).origin;
+
+  for (const ord of ordersRes.data ?? []) {
+    const orderKey = `ord:${ord.id}`;
+    const storedPipeline = ordersWs.records[orderKey];
+    const pendingMatch = pendingByOrderNumber.get(ord.order_number);
+    const cust = customerByLowerName.get(ord.customer_name.trim().toLowerCase());
+    const storedTx =
+      paymentWs.transactions[orderKey] ??
+      txByOrderId.get(ord.id) ??
+      txByOrderNumber.get(ord.order_number);
+
+    if (storedTx) usedTxKeys.add(storedTx.key);
+
+    const documentToken = createDocumentToken({
+      userId: user.id,
+      key: orderKey,
+      orderNumber: ord.order_number,
+    });
+    const invoicePath = `/doc/${encodeURIComponent(documentToken)}?type=invoice`;
+    const receiptPath = `/doc/${encodeURIComponent(documentToken)}?type=receipt`;
+    const invoiceUrl = `${reqOrigin}${invoicePath}`;
+    const receiptUrl = `${reqOrigin}${receiptPath}`;
+
+    const orderAmount = Math.max(0, storedTx?.orderAmount || ord.total || 0);
+    const feeSplit = computeSharedFeeSplit(orderAmount);
+    const checkoutAmount = storedTx?.checkoutAmount || feeSplit.checkoutAmount;
+    const customerPhone =
+      storedTx?.customerPhone ||
+      storedPipeline?.customerPhone ||
+      cust?.phone ||
+      pendingMatch?.customerPhone ||
+      "";
+    const itemsSummary =
+      storedTx?.itemsSummary ||
+      ord.items ||
+      pendingMatch?.itemsSummary ||
+      `Order #${ord.order_number}`;
+
+    const inferredPaid =
+      storedTx?.amountPaid !== undefined && storedTx.amountPaid > 0
+        ? storedTx.amountPaid
+        : ord.status === "paid" || ord.status === "delivery" || ord.status === "delivered"
+          ? orderAmount
+          : 0;
+
+    const match = matchPaymentStatus({
+      amountPaid: inferredPaid,
+      expectedCheckoutAmount: checkoutAmount,
+      orderAmount,
+      paystackStatus: storedTx?.paystackStatus,
+      expiresAt: storedTx?.expiresAt,
+      supabaseOrderStatus: ord.status,
+    });
+
+    const paidAt =
+      storedTx?.paidAt ||
+      (match.status === "confirmed" || match.status === "overpaid"
+        ? storedPipeline?.paidAt || ord.updated_at || ord.created_at
+        : undefined);
+
+    const settlementStatus = computeSettlementStatus({
+      paymentStatus: match.status,
+      paidAt,
+      payoutSchedule,
+      explicitStatus: storedTx?.settlementStatus,
+    });
+
+    const reference = storedTx?.reference || pendingMatch?.paymentReference || "";
+    const paymentUrl = storedTx?.paymentUrl || pendingMatch?.paymentUrl || "";
+
+    const nudgeDraft =
+      storedTx?.nudgeDraft ||
+      buildPaymentNudgeMessage({
+        businessName,
+        customerName: ord.customer_name,
+        orderNumber: ord.order_number,
+        itemsSummary,
+        status: match.status,
+        checkoutAmount,
+        amountPaid: inferredPaid,
+        paymentUrl,
+        invoiceUrl,
+      });
+
+    const receiptMessage =
+      storedTx?.receiptMessage ||
+      (match.status === "confirmed" || match.status === "overpaid"
+        ? buildAutomaticReceiptMessage({
+            businessName,
+            customerName: ord.customer_name,
+            orderNumber: ord.order_number,
+            itemsSummary,
+            orderAmount,
+            customerFeeShare: storedTx?.customerFeeShare ?? feeSplit.customerFeeShare,
+            amountPaid: inferredPaid || checkoutAmount,
+            reference,
+            paystackChannel: storedTx?.paystackChannel,
+            paidAt,
+            receiptUrl,
+          })
+        : "");
+
+    const waDigits = normalizeNigerianWhatsApp(customerPhone);
+    const whatsappNudgeUrl = waDigits
+      ? `https://wa.me/${waDigits}?text=${encodeURIComponent(nudgeDraft)}`
+      : null;
+    const whatsappReceiptUrl =
+      waDigits && receiptMessage
+        ? `https://wa.me/${waDigits}?text=${encodeURIComponent(receiptMessage)}`
+        : null;
+
+    const refundStatus =
+      storedTx?.refundStatus && storedTx.refundStatus !== "none"
+        ? storedTx.refundStatus
+        : ord.status === "refunded"
+          ? "refunded"
+          : (storedPipeline?.refundFlag ?? (match.status === "overpaid" ? "requested" : "none"));
+
+    const refundAmount =
+      storedTx?.refundAmount ??
+      (storedPipeline?.refundAmount ||
+        (refundStatus === "refunded"
+          ? inferredPaid || orderAmount
+          : match.status === "overpaid"
+            ? match.overpaidBy
+            : 0));
+
+    hydratedRows.push({
+      key: orderKey,
+      orderId: ord.id,
+      orderNumber: ord.order_number,
+      customerName: ord.customer_name,
+      customerPhone,
+      customerEmail: storedTx?.customerEmail || pendingMatch?.customerEmail || "",
+      channel: storedTx?.channel || ord.channel || "WhatsApp",
+      itemsSummary,
+      orderAmount,
+      platformFee: storedTx?.platformFee ?? feeSplit.platformFee,
+      providerFee: storedTx?.providerFee ?? feeSplit.providerFee,
+      customerFeeShare: storedTx?.customerFeeShare ?? feeSplit.customerFeeShare,
+      sellerFeeShare: storedTx?.sellerFeeShare ?? feeSplit.sellerFeeShare,
+      checkoutAmount,
+      netSettlement: storedTx?.netSettlement ?? feeSplit.netSettlement,
+      subaccountCode: storedTx?.subaccountCode || subaccountCode,
+      reference,
+      paymentUrl,
+      ...(storedTx?.expiresAt ? { expiresAt: storedTx.expiresAt } : {}),
+      amountPaid: inferredPaid,
+      status: match.status,
+      paystackStatus:
+        storedTx?.paystackStatus || (match.status === "confirmed" ? "success" : "pending"),
+      paystackChannel: storedTx?.paystackChannel || "",
+      ...(paidAt ? { paidAt } : {}),
+      receiptSent: Boolean(storedTx?.receiptSent),
+      ...(storedTx?.receiptSentAt ? { receiptSentAt: storedTx.receiptSentAt } : {}),
+      receiptMessage,
+      receiptChannel: storedTx?.receiptChannel || "",
+      nudgeDraft,
+      ...(storedTx?.lastNudgeAt ? { lastNudgeAt: storedTx.lastNudgeAt } : {}),
+      settlementStatus,
+      settlementBatchId: storedTx?.settlementBatchId || "",
+      ...(storedTx?.settledAt ? { settledAt: storedTx.settledAt } : {}),
+      refundStatus,
+      refundAmount,
+      refundReference: storedTx?.refundReference || "",
+      refundReason:
+        storedTx?.refundReason ||
+        (match.status === "overpaid" ? `Overpaid by ${formatNaira(match.overpaidBy)}` : ""),
+      ...(storedTx?.refundedAt ? { refundedAt: storedTx.refundedAt } : {}),
+      createdAt: storedTx?.createdAt || ord.created_at,
+      updatedAt: storedTx?.updatedAt || ord.updated_at,
+      balanceDue: match.balanceDue,
+      overpaidBy: match.overpaidBy,
+      supabaseOrderStatus: ord.status,
+      waDigits,
+      whatsappNudgeUrl,
+      whatsappReceiptUrl,
+      documentToken,
+      invoicePath,
+      receiptPath,
+    });
+  }
+
+  // Include storefront Paystack transactions not yet in Supabase orders table
+  for (const tx of Object.values(paymentWs.transactions)) {
+    if (usedTxKeys.has(tx.key)) continue;
+    const documentToken = createDocumentToken({
+      userId: user.id,
+      key: tx.orderId ? `ord:${tx.orderId}` : tx.key,
+      orderNumber: tx.orderNumber,
+    });
+    const invoicePath = `/doc/${encodeURIComponent(documentToken)}?type=invoice`;
+    const receiptPath = `/doc/${encodeURIComponent(documentToken)}?type=receipt`;
+    const invoiceUrl = `${reqOrigin}${invoicePath}`;
+    const receiptUrl = `${reqOrigin}${receiptPath}`;
+
+    const match = matchPaymentStatus({
+      amountPaid: tx.amountPaid,
+      expectedCheckoutAmount: tx.checkoutAmount,
+      orderAmount: tx.orderAmount,
+      paystackStatus: tx.paystackStatus,
+      expiresAt: tx.expiresAt,
+    });
+    const nudgeDraft =
+      tx.nudgeDraft ||
+      buildPaymentNudgeMessage({
+        businessName,
+        customerName: tx.customerName,
+        orderNumber: tx.orderNumber,
+        itemsSummary: tx.itemsSummary,
+        status: match.status,
+        checkoutAmount: tx.checkoutAmount,
+        amountPaid: tx.amountPaid,
+        paymentUrl: tx.paymentUrl,
+        invoiceUrl,
+      });
+    const receiptMessage =
+      tx.receiptMessage ||
+      (match.status === "confirmed" || match.status === "overpaid"
+        ? buildAutomaticReceiptMessage({
+            businessName,
+            customerName: tx.customerName,
+            orderNumber: tx.orderNumber,
+            itemsSummary: tx.itemsSummary,
+            orderAmount: tx.orderAmount,
+            customerFeeShare: tx.customerFeeShare,
+            amountPaid: tx.amountPaid || tx.checkoutAmount,
+            reference: tx.reference,
+            paystackChannel: tx.paystackChannel,
+            paidAt: tx.paidAt,
+            receiptUrl,
+          })
+        : "");
+    const waDigits = normalizeNigerianWhatsApp(tx.customerPhone);
+    hydratedRows.push({
+      ...tx,
+      status: match.status,
+      nudgeDraft,
+      receiptMessage,
+      balanceDue: match.balanceDue,
+      overpaidBy: match.overpaidBy,
+      supabaseOrderStatus:
+        match.status === "confirmed" || match.status === "overpaid" ? "paid" : "awaiting",
+      waDigits,
+      whatsappNudgeUrl: waDigits
+        ? `https://wa.me/${waDigits}?text=${encodeURIComponent(nudgeDraft)}`
+        : null,
+      whatsappReceiptUrl:
+        waDigits && receiptMessage
+          ? `https://wa.me/${waDigits}?text=${encodeURIComponent(receiptMessage)}`
+          : null,
+      documentToken,
+      invoicePath,
+      receiptPath,
+    });
+  }
+
+  hydratedRows.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  // Fetch live settlements from Paystack if key & subaccount are configured
+  const settlements: PaystackSettlementItem[] = [];
+  if (paystackKey && /^ACCT_/i.test(subaccountCode)) {
+    try {
+      const sRes = await fetch(
+        `https://api.paystack.co/settlement?subaccount=${encodeURIComponent(subaccountCode)}&perPage=20`,
+        { headers: { Authorization: `Bearer ${paystackKey}` } },
+      );
+      if (sRes.ok) {
+        const sJson = (await sRes.json()) as {
+          status?: boolean;
+          data?: Array<{
+            id?: number | string;
+            status?: string;
+            total_amount?: number;
+            settled_by?: string;
+            settlement_date?: string;
+            total_fees?: number;
+            deductions?: number;
+          }>;
+        };
+        for (const item of sJson.data ?? []) {
+          const totalNaira = Math.round((item.total_amount ?? 0) / 100);
+          const dedNaira = Math.round(((item.total_fees ?? 0) + (item.deductions ?? 0)) / 100);
+          settlements.push({
+            id: String(item.id ?? crypto.randomUUID().slice(0, 8)),
+            status: item.status || "processing",
+            totalAmount: totalNaira,
+            settledAmount: Math.max(0, totalNaira - dedNaira),
+            deductions: dedNaira,
+            settlementDate: item.settlement_date || "",
+            subaccountCode,
+            bankAccount: settingsWs.payments.bankName
+              ? `${settingsWs.payments.bankName} · ••••${settingsWs.payments.accountNumber.slice(-4)}`
+              : subaccountCode,
+          });
+        }
+      }
+    } catch {
+      // Non-fatal: still render internal settlement projections below
+    }
+  }
+
+  const summary: PaymentsWorkspaceSummary = {
+    confirmedNetTotal: hydratedRows
+      .filter(
+        (r) =>
+          (r.status === "confirmed" || r.status === "overpaid") && r.refundStatus !== "refunded",
+      )
+      .reduce((s, r) => s + r.netSettlement, 0),
+    confirmedGrossTotal: hydratedRows
+      .filter((r) => r.status === "confirmed" || r.status === "overpaid")
+      .reduce((s, r) => s + (r.amountPaid || r.checkoutAmount), 0),
+    awaitingTotal: hydratedRows
+      .filter((r) => r.status === "awaiting")
+      .reduce((s, r) => s + r.checkoutAmount, 0),
+    awaitingCount: hydratedRows.filter((r) => r.status === "awaiting").length,
+    partPaidRemainingTotal: hydratedRows
+      .filter((r) => r.status === "part-paid")
+      .reduce((s, r) => s + r.balanceDue, 0),
+    partPaidCount: hydratedRows.filter((r) => r.status === "part-paid").length,
+    overpaidTotal: hydratedRows
+      .filter((r) => r.status === "overpaid")
+      .reduce((s, r) => s + r.overpaidBy, 0),
+    overpaidCount: hydratedRows.filter((r) => r.status === "overpaid").length,
+    expiredCount: hydratedRows.filter((r) => r.status === "expired").length,
+    refundsTotal: hydratedRows
+      .filter((r) => r.refundStatus === "partial" || r.refundStatus === "refunded")
+      .reduce((s, r) => s + r.refundAmount, 0),
+    refundsCount: hydratedRows.filter((r) => r.refundStatus !== "none").length,
+    settlementProcessingTotal: hydratedRows
+      .filter((r) => r.settlementStatus === "processing" && r.refundStatus !== "refunded")
+      .reduce((s, r) => s + r.netSettlement, 0),
+    settlementSettledTotal: hydratedRows
+      .filter((r) => r.settlementStatus === "settled" && r.refundStatus !== "refunded")
+      .reduce((s, r) => s + r.netSettlement, 0),
+    receiptsPendingCount: hydratedRows.filter(
+      (r) => (r.status === "confirmed" || r.status === "overpaid") && !r.receiptSent,
+    ).length,
+  };
+
+  return jsonResponse({
+    rows: hydratedRows,
+    settlements,
+    summary,
+    settingsPayments: settingsWs.payments,
+    subaccountConfigured: /^ACCT_/i.test(subaccountCode),
+    paystackConfigured: Boolean(paystackKey),
+    businessName,
+  });
+}
+
+async function handleGenerateOrderPaymentLink(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  const db = getUserScopedSupabaseClient(request);
+  if (!user || !db) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
+  if (!paystackKey) {
+    return jsonResponse(
+      { error: "PAYSTACK_SECRET_KEY is not configured in Settings > Secrets." },
+      503,
+    );
+  }
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const parsed = GeneratePaymentLinkSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse({ error: "Invalid payment link request." }, 400);
+  }
+
+  const { key, balanceOnly } = parsed.data;
+  const [paymentWs, ordersWs, settingsWs, storefront, profileRes] = await Promise.all([
+    getTenantPaymentsWorkspace(user.id),
+    getTenantOrdersWorkspace(user.id),
+    getTenantSettingsWorkspace(user.id),
+    getStorefrontByUserId(user.id),
+    db.from("profiles").select("business_name").eq("id", user.id).maybeSingle(),
+  ]);
+
+  let orderId: string | undefined;
+  let orderNumber: number | undefined;
+  let customerName = "Customer";
+  let customerPhone = "";
+  let customerEmail = "";
+  let channel = "WhatsApp · Paystack";
+  let itemsSummary = "Order payment";
+  let orderAmount = 0;
+  let supabaseOrderStatus = "";
+
+  let existingTx = paymentWs.transactions[key];
+  if (key.startsWith("ord:")) {
+    const id = key.slice(4);
+    const { data: ord } = await db.from("orders").select("*").eq("id", id).maybeSingle();
+    if (!ord) return jsonResponse({ error: "Order not found." }, 404);
+    orderId = ord.id;
+    orderNumber = ord.order_number;
+    customerName = ord.customer_name;
+    channel = ord.channel || channel;
+    itemsSummary = ord.items || itemsSummary;
+    orderAmount = ord.total;
+    supabaseOrderStatus = ord.status;
+
+    if (!existingTx) {
+      existingTx = Object.values(paymentWs.transactions).find(
+        (t) => t.orderId === ord.id || t.orderNumber === ord.order_number,
+      );
+    }
+
+    const storedPipeline = ordersWs.records[key];
+    const { data: cust } = await db
+      .from("customers")
+      .select("phone")
+      .ilike("name", ord.customer_name.trim())
+      .limit(1)
+      .maybeSingle();
+    customerPhone = existingTx?.customerPhone || storedPipeline?.customerPhone || cust?.phone || "";
+    customerEmail = existingTx?.customerEmail || "";
+  } else if (existingTx) {
+    orderId = existingTx.orderId;
+    orderNumber = existingTx.orderNumber;
+    customerName = existingTx.customerName;
+    customerPhone = existingTx.customerPhone;
+    customerEmail = existingTx.customerEmail;
+    channel = existingTx.channel;
+    itemsSummary = existingTx.itemsSummary;
+    orderAmount = existingTx.orderAmount;
+  } else {
+    return jsonResponse({ error: "Order not found." }, 404);
+  }
+
+  const feeSplit = computeSharedFeeSplit(orderAmount);
+  const currentMatch = matchPaymentStatus({
+    amountPaid: existingTx?.amountPaid ?? 0,
+    expectedCheckoutAmount: existingTx?.checkoutAmount || feeSplit.checkoutAmount,
+    orderAmount,
+    paystackStatus: existingTx?.paystackStatus,
+    expiresAt: existingTx?.expiresAt,
+    supabaseOrderStatus,
+  });
+
+  if (isPaymentCompletedStatus(currentMatch.status, supabaseOrderStatus)) {
+    return jsonResponse(
+      { error: "This payment is already confirmed and completed. No payment link is needed." },
+      409,
+    );
+  }
+
+  const previousPaid = existingTx?.amountPaid ?? 0;
+  const remainingDue = Math.max(100, feeSplit.checkoutAmount - previousPaid);
+  const chargeAmount =
+    balanceOnly && currentMatch.status === "part-paid" ? remainingDue : feeSplit.checkoutAmount;
+
+  if (chargeAmount < 100) {
+    return jsonResponse(
+      { error: "Paystack payment links require an order total of at least ₦100." },
+      400,
+    );
+  }
+
+  const slug = storefront?.slug || "shop";
+  const orderNum = orderNumber ?? (await getNextOrderNumberForUser(user.id));
+  const reference = `OJA-${orderNum}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+  const reqUrl = new URL(request.url);
+  const callbackUrl = storefront?.published
+    ? `${reqUrl.origin}/shop/${encodeURIComponent(slug)}?reference=${encodeURIComponent(reference)}`
+    : `${reqUrl.origin}/payments?reference=${encodeURIComponent(reference)}`;
+
+  const payerEmail = resolvePublicPayerEmail(customerEmail, slug, orderNum);
+  const subaccountCode = settingsWs.payments.subaccountCode?.trim() || "";
+  const isPartialCharge = balanceOnly && chargeAmount < feeSplit.checkoutAmount;
+  const platformFeeNaira = isPartialCharge
+    ? Math.min(
+        Math.round(chargeAmount * (DEFAULT_PLATFORM_FEE_PERCENT / 100)),
+        feeSplit.platformFee,
+      )
+    : feeSplit.platformFee;
+
+  const psBody: Record<string, unknown> = {
+    email: payerEmail,
+    amount: chargeAmount * 100,
+    currency: settingsWs.payments.checkoutCurrency || "NGN",
+    reference,
+    callback_url: callbackUrl,
+    ...buildPaystackSubaccountFields({
+      subaccountCode,
+      chargeAmountNaira: chargeAmount,
+      platformFeeNaira,
+    }),
+    metadata: {
+      slug,
+      orderKey: key,
+      orderId: orderId ?? "",
+      orderNumber: orderNum,
+      customerName,
+      customerPhone,
+      orderAmount,
+      customerFeeShare: feeSplit.customerFeeShare,
+      sellerFeeShare: feeSplit.sellerFeeShare,
+      balanceOnly: Boolean(balanceOnly),
+    },
+  };
+
+  try {
+    const psRes = await fetch("https://api.paystack.co/transaction/initialize", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${paystackKey}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(psBody),
+    });
+    const psJson = (await psRes.json()) as {
+      status?: boolean;
+      message?: string;
+      data?: { authorization_url?: string };
+    };
+    if (!psRes.ok || !psJson.status || !psJson.data?.authorization_url) {
+      return jsonResponse({ error: psJson.message || "Could not initialize Paystack link." }, 502);
+    }
+
+    const paymentUrl = psJson.data.authorization_url;
+    const nowIso = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
+    const businessName = profileRes.data?.business_name || storefront?.businessName || "Oja Store";
+
+    const documentToken = createDocumentToken({
+      userId: user.id,
+      key: orderId ? `ord:${orderId}` : key,
+      orderNumber: orderNum,
+    });
+    const invoicePath = `/doc/${encodeURIComponent(documentToken)}?type=invoice`;
+    const receiptPath = `/doc/${encodeURIComponent(documentToken)}?type=receipt`;
+    const invoiceUrl = `${reqUrl.origin}${invoicePath}`;
+
+    // Store fresh reference on pendingOrders so public callback & webhook resolve immediately
+    await addPendingOrder({
+      id: `pay_${crypto.randomUUID()}`,
+      slug,
+      userId: user.id,
+      orderNumber: orderNum,
+      customerName,
+      customerPhone,
+      ...(customerEmail ? { customerEmail } : {}),
+      deliveryAddress: ordersWs.records[key]?.deliveryAddress || "",
+      itemsSummary,
+      total: orderAmount,
+      status: "awaiting",
+      channel,
+      paymentReference: reference,
+      paymentUrl,
+      createdAt: nowIso,
+      syncedToSupabase: true,
+    });
+
+    const nextStatus = currentMatch.status === "part-paid" ? "part-paid" : "awaiting";
+    const savedRec: PaymentRecord = {
+      key,
+      ...(orderId ? { orderId } : {}),
+      orderNumber: orderNum,
+      customerName,
+      customerPhone,
+      customerEmail,
+      channel,
+      itemsSummary,
+      orderAmount,
+      platformFee: feeSplit.platformFee,
+      providerFee: feeSplit.providerFee,
+      customerFeeShare: feeSplit.customerFeeShare,
+      sellerFeeShare: feeSplit.sellerFeeShare,
+      checkoutAmount: feeSplit.checkoutAmount,
+      netSettlement: feeSplit.netSettlement,
+      subaccountCode,
+      reference,
+      paymentUrl,
+      expiresAt,
+      amountPaid: existingTx?.amountPaid ?? 0,
+      status: nextStatus,
+      paystackStatus: "pending",
+      paystackChannel: existingTx?.paystackChannel || "",
+      ...(existingTx?.paidAt ? { paidAt: existingTx.paidAt } : {}),
+      receiptSent: existingTx?.receiptSent ?? false,
+      ...(existingTx?.receiptSentAt ? { receiptSentAt: existingTx.receiptSentAt } : {}),
+      receiptMessage: existingTx?.receiptMessage || "",
+      receiptChannel: existingTx?.receiptChannel || "",
+      nudgeDraft: buildPaymentNudgeMessage({
+        businessName,
+        customerName,
+        orderNumber: orderNum,
+        itemsSummary,
+        status: nextStatus,
+        checkoutAmount: feeSplit.checkoutAmount,
+        amountPaid: existingTx?.amountPaid ?? 0,
+        paymentUrl,
+        invoiceUrl,
+      }),
+      ...(existingTx?.lastNudgeAt ? { lastNudgeAt: existingTx.lastNudgeAt } : {}),
+      settlementStatus: existingTx?.settlementStatus ?? "pending",
+      settlementBatchId: existingTx?.settlementBatchId || "",
+      ...(existingTx?.settledAt ? { settledAt: existingTx.settledAt } : {}),
+      refundStatus: existingTx?.refundStatus ?? "none",
+      refundAmount: existingTx?.refundAmount ?? 0,
+      refundReference: existingTx?.refundReference || "",
+      refundReason: existingTx?.refundReason || "",
+      ...(existingTx?.refundedAt ? { refundedAt: existingTx.refundedAt } : {}),
+      createdAt: existingTx?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    await updateTenantPaymentsWorkspace(user.id, (cur) => ({
+      ...cur,
+      transactions: { ...cur.transactions, [key]: savedRec },
+    }));
+
+    return jsonResponse({
+      record: savedRec,
+      paymentUrl,
+      reference,
+      documentToken,
+      invoicePath,
+      receiptPath,
+    });
+  } catch (err) {
+    console.error("[payments/link]", err);
+    return jsonResponse({ error: "Could not reach Paystack to generate link." }, 502);
+  }
+}
+
+async function handleVerifyOrderPayment(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  const db = getUserScopedSupabaseClient(request);
+  if (!user || !db) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
+  if (!paystackKey) {
+    return jsonResponse(
+      { error: "PAYSTACK_SECRET_KEY is not configured in Settings > Secrets." },
+      503,
+    );
+  }
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const parsed = VerifyOrderPaymentSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse({ error: "Invalid verification request." }, 400);
+  }
+
+  const pws = await getTenantPaymentsWorkspace(user.id);
+  const storedRec = pws.transactions[parsed.data.key];
+  const ref = parsed.data.reference || storedRec?.reference || "";
+  if (!ref) {
+    return jsonResponse({ error: "Generate a Paystack payment link first before verifying." }, 400);
+  }
+
+  try {
+    const psRes = await fetch(
+      `https://api.paystack.co/transaction/verify/${encodeURIComponent(ref)}`,
+      { headers: { Authorization: `Bearer ${paystackKey}` } },
+    );
+    const psJson = (await psRes.json()) as {
+      status?: boolean;
+      message?: string;
+      data?: { status?: string; amount?: number; channel?: string; paid_at?: string };
+    };
+
+    if (!psRes.ok || !psJson.status || !psJson.data) {
+      return jsonResponse({ error: psJson.message || "Paystack verification failed." }, 502);
+    }
+
+    const paystackStatus = psJson.data.status || "pending";
+    const amountPaidNaira = Math.round((psJson.data.amount ?? 0) / 100);
+
+    // Ensure transaction key exists in paymentWorkspaces before recording verification outcome
+    if (!storedRec && parsed.data.key.startsWith("ord:")) {
+      const id = parsed.data.key.slice(4);
+      const { data: ord } = await db.from("orders").select("*").eq("id", id).maybeSingle();
+      if (ord) {
+        const feeSplit = computeSharedFeeSplit(ord.total);
+        const now = new Date().toISOString();
+        await updateTenantPaymentsWorkspace(user.id, (cur) => ({
+          ...cur,
+          transactions: {
+            ...cur.transactions,
+            [parsed.data.key]: {
+              key: parsed.data.key,
+              orderId: ord.id,
+              orderNumber: ord.order_number,
+              customerName: ord.customer_name,
+              customerPhone: "",
+              customerEmail: "",
+              channel: ord.channel || "WhatsApp",
+              itemsSummary: ord.items,
+              orderAmount: ord.total,
+              platformFee: feeSplit.platformFee,
+              providerFee: feeSplit.providerFee,
+              customerFeeShare: feeSplit.customerFeeShare,
+              sellerFeeShare: feeSplit.sellerFeeShare,
+              checkoutAmount: feeSplit.checkoutAmount,
+              netSettlement: feeSplit.netSettlement,
+              subaccountCode: "",
+              reference: ref,
+              paymentUrl: "",
+              amountPaid: 0,
+              status: "awaiting",
+              paystackStatus: "pending",
+              paystackChannel: "",
+              receiptSent: false,
+              receiptMessage: "",
+              receiptChannel: "",
+              nudgeDraft: "",
+              settlementStatus: "pending",
+              settlementBatchId: "",
+              refundStatus: "none",
+              refundAmount: 0,
+              refundReference: "",
+              refundReason: "",
+              createdAt: ord.created_at,
+              updatedAt: now,
+            },
+          },
+        }));
+      }
+    }
+
+    const outcome = await recordPaystackVerificationOutcome({
+      reference: ref,
+      amountPaidNaira: paystackStatus === "success" ? amountPaidNaira : 0,
+      paystackStatus,
+      paystackChannel: psJson.data.channel,
+      paidAt: psJson.data.paid_at,
+    });
+
+    if (!outcome || outcome.userId !== user.id) {
+      return jsonResponse({ error: "Transaction does not belong to your workspace." }, 403);
+    }
+
+    const finalRec = await syncPaymentOutcomeToSupabaseAndReceipt({
+      userId: user.id,
+      paymentRecord: outcome.paymentRecord,
+      autoSendReceipt: outcome.autoSendReceipt,
+      userDb: db,
+      origin: new URL(request.url).origin,
+    });
+
+    return jsonResponse({ record: finalRec, paystackStatus });
+  } catch (err) {
+    console.error("[payments/verify-order]", err);
+    return jsonResponse({ error: "Could not reach Paystack verification endpoint." }, 502);
+  }
+}
+
+async function handleSendPaymentNudgeOrReceipt(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  const db = getUserScopedSupabaseClient(request);
+  if (!user || !db) return jsonResponse({ error: "Authentication required." }, 401);
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const parsed = SendPaymentNudgeSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse({ error: "Invalid nudge or receipt payload." }, 400);
+  }
+
+  const { key, kind, message } = parsed.data;
+  const pws = await getTenantPaymentsWorkspace(user.id);
+  let rec = pws.transactions[key];
+  let customerPhone = rec?.customerPhone ?? "";
+  let customerName = rec?.customerName ?? "";
+  let orderNumber = rec?.orderNumber;
+
+  if (!rec && key.startsWith("ord:")) {
+    const id = key.slice(4);
+    const { data: ord } = await db.from("orders").select("*").eq("id", id).maybeSingle();
+    if (!ord) return jsonResponse({ error: "Order not found." }, 404);
+    customerName = ord.customer_name;
+    orderNumber = ord.order_number;
+    const { data: cust } = await db
+      .from("customers")
+      .select("phone")
+      .ilike("name", ord.customer_name.trim())
+      .limit(1)
+      .maybeSingle();
+    customerPhone = cust?.phone ?? "";
+  } else if (!rec) {
+    return jsonResponse({ error: "Payment record not found." }, 404);
+  }
+
+  const waSend = await sendWhatsAppCloudTextForUser(user.id, customerPhone, message);
+  const whatsappUrl = waSend.waDigits
+    ? `https://wa.me/${waSend.waDigits}?text=${encodeURIComponent(message)}`
+    : null;
+
+  const now = new Date().toISOString();
+
+  // Log in Inbox & follow_ups
+  try {
+    const { data: convo } = await db
+      .from("conversations")
+      .select("id")
+      .ilike("customer_name", customerName.trim())
+      .order("updated_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (convo) {
+      await db.from("messages").insert({
+        user_id: user.id,
+        conversation_id: convo.id,
+        sender: "you",
+        body: message,
+      });
+    }
+
+    await db.from("follow_ups").insert({
+      user_id: user.id,
+      customer_name: customerName,
+      kind: kind === "receipt" ? "Payment receipt" : "Payment nudge",
+      message,
+      status: waSend.sent || Boolean(whatsappUrl) ? "sent" : "draft",
+    });
+  } catch {
+    // Non-fatal mirror
+  }
+
+  // Persist update in paymentWorkspaces & ordersWorkspaces
+  await updateTenantPaymentsWorkspace(user.id, (cur) => {
+    const existing = cur.transactions[key] ?? rec;
+    if (!existing) return cur;
+    const updated: PaymentRecord =
+      kind === "receipt"
+        ? {
+            ...existing,
+            receiptSent: true,
+            receiptSentAt: now,
+            receiptMessage: message,
+            receiptChannel: waSend.sent ? "WhatsApp" : "WhatsApp link",
+            updatedAt: now,
+          }
+        : {
+            ...existing,
+            nudgeDraft: message,
+            lastNudgeAt: now,
+            updatedAt: now,
+          };
+    rec = updated;
+    return {
+      ...cur,
+      transactions: { ...cur.transactions, [key]: updated },
+    };
+  });
+
+  if (key.startsWith("ord:")) {
+    await updateTenantOrdersWorkspace(user.id, (cur) => {
+      const ordRec = cur.records[key];
+      if (!ordRec) return cur;
+      return {
+        ...cur,
+        records: {
+          ...cur.records,
+          [key]: {
+            ...ordRec,
+            lastReminderAt: kind === "nudge" ? now : ordRec.lastReminderAt,
+            timeline: [
+              createTimelineEvent(
+                "follow_up",
+                kind === "receipt"
+                  ? `Payment receipt sent for ${orderNumber ? `#${orderNumber}` : "order"}`
+                  : `Payment nudge sent for ${orderNumber ? `#${orderNumber}` : "order"}`,
+                "seller",
+                now,
+              ),
+              ...ordRec.timeline,
+            ].slice(0, 120),
+            updatedAt: now,
+          },
+        },
+      };
+    });
+  }
+
+  return jsonResponse({
+    ok: true,
+    sentViaCloudApi: waSend.sent,
+    cloudApiConfigured: waSend.cloudApiConfigured,
+    ...(waSend.error ? { cloudApiError: waSend.error } : {}),
+    whatsappUrl,
+    record: rec ?? null,
+  });
+}
+
+async function handleGetPaystackBanks(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
+  if (!paystackKey) {
+    return jsonResponse({ banks: NIGERIAN_BANK_DIRECTORY, source: "directory" });
+  }
+
+  try {
+    const res = await fetch("https://api.paystack.co/bank?currency=NGN&perPage=100", {
+      headers: { Authorization: `Bearer ${paystackKey}` },
+    });
+    const json = (await res.json()) as {
+      status?: boolean;
+      data?: Array<{ name?: string; code?: string }>;
+    };
+    if (res.ok && json.status && Array.isArray(json.data) && json.data.length > 0) {
+      const banks: PaystackBankOption[] = json.data
+        .filter((b): b is { name: string; code: string } => Boolean(b.name && b.code))
+        .map((b) => ({ name: b.name, code: b.code }));
+      return jsonResponse({ banks, source: "paystack" });
+    }
+  } catch {
+    // Fall back to curated Nigerian bank directory
+  }
+
+  return jsonResponse({ banks: NIGERIAN_BANK_DIRECTORY, source: "directory" });
+}
+
+async function handleConnectPaystackSubaccount(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const parsed = ConnectPaystackSubaccountSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse(
+      { error: parsed.error.issues[0]?.message || "Invalid subaccount setup details." },
+      400,
+    );
+  }
+
+  const input = parsed.data;
+  const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
+  const currentSettings = await getTenantSettingsWorkspace(user.id);
+
+  if (input.mode === "link") {
+    const code = (input.existingSubaccountCode || "").trim();
+    if (!/^ACCT_[A-Za-z0-9]+$/.test(code)) {
+      return jsonResponse(
+        { error: "Enter a valid Paystack Subaccount code (starts with ACCT_)." },
+        400,
+      );
+    }
+
+    let bankName = input.bankName || currentSettings.payments.bankName;
+    let accountNumber = input.accountNumber || currentSettings.payments.accountNumber;
+    let accountName = input.businessName || currentSettings.payments.accountName;
+
+    if (paystackKey) {
+      try {
+        const res = await fetch(`https://api.paystack.co/subaccount/${encodeURIComponent(code)}`, {
+          headers: { Authorization: `Bearer ${paystackKey}` },
+        });
+        const json = (await res.json()) as {
+          status?: boolean;
+          message?: string;
+          data?: {
+            business_name?: string;
+            settlement_bank?: string;
+            account_number?: string;
+          };
+        };
+        if (!res.ok || !json.status) {
+          return jsonResponse(
+            { error: json.message || `Subaccount ${code} was not found on Paystack.` },
+            404,
+          );
+        }
+        bankName = json.data?.settlement_bank || bankName;
+        accountNumber = json.data?.account_number || accountNumber;
+        accountName = json.data?.business_name || accountName;
+      } catch {
+        // Proceed with local save if Paystack subaccount lookup temporarily unavailable
+      }
+    }
+
+    const updated = await updateTenantSettingsWorkspace(user.id, (cur) => ({
+      ...cur,
+      payments: {
+        ...cur.payments,
+        provider: "paystack",
+        subaccountCode: code,
+        bankName,
+        accountNumber,
+        accountName,
+        payoutSchedule: input.payoutSchedule ?? cur.payments.payoutSchedule,
+        autoSendReceipt: input.autoSendReceipt ?? cur.payments.autoSendReceipt,
+      },
+    }));
+
+    return jsonResponse({ payments: updated.payments, subaccountCode: code });
+  }
+
+  // Create new Paystack subaccount via API
+  const cleanAcctNum = (input.accountNumber || "").replace(/\D/g, "");
+  if (!/^\d{10}$/.test(cleanAcctNum)) {
+    return jsonResponse({ error: "Enter a valid 10-digit Nigerian bank account number." }, 400);
+  }
+  if (!input.bankCode) {
+    return jsonResponse({ error: "Select your settlement bank." }, 400);
+  }
+  if (!paystackKey) {
+    return jsonResponse(
+      {
+        error:
+          "PAYSTACK_SECRET_KEY is required to create a live subaccount, or switch to 'Link existing ACCT_ code'.",
+      },
+      503,
+    );
+  }
+
+  try {
+    const bizName = (input.businessName || "Oja Merchant").trim();
+    const psRes = await fetch("https://api.paystack.co/subaccount", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${paystackKey}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        business_name: bizName,
+        settlement_bank: input.bankCode,
+        account_number: cleanAcctNum,
+        percentage_charge: DEFAULT_PLATFORM_FEE_PERCENT,
+        description: `Oja merchant subaccount for ${bizName}`,
+      }),
+    });
+    const psJson = (await psRes.json()) as {
+      status?: boolean;
+      message?: string;
+      data?: {
+        subaccount_code?: string;
+        settlement_bank?: string;
+        account_number?: string;
+        business_name?: string;
+      };
+    };
+
+    if (!psRes.ok || !psJson.status || !psJson.data?.subaccount_code) {
+      return jsonResponse(
+        { error: psJson.message || "Paystack could not verify and create this subaccount." },
+        502,
+      );
+    }
+
+    const code = psJson.data.subaccount_code;
+    const bankLabel =
+      psJson.data.settlement_bank || input.bankName || currentSettings.payments.bankName;
+    const updated = await updateTenantSettingsWorkspace(user.id, (cur) => ({
+      ...cur,
+      payments: {
+        ...cur.payments,
+        provider: "paystack",
+        subaccountCode: code,
+        bankName: bankLabel,
+        accountNumber: psJson.data?.account_number || cleanAcctNum,
+        accountName: psJson.data?.business_name || bizName,
+        payoutSchedule: input.payoutSchedule ?? cur.payments.payoutSchedule,
+        autoSendReceipt: input.autoSendReceipt ?? cur.payments.autoSendReceipt,
+      },
+    }));
+
+    return jsonResponse({ payments: updated.payments, subaccountCode: code });
+  } catch (err) {
+    console.error("[payments/subaccount]", err);
+    return jsonResponse({ error: "Could not connect to Paystack to register subaccount." }, 502);
+  }
+}
+
+async function handleIssuePaymentRefund(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  const db = getUserScopedSupabaseClient(request);
+  if (!user || !db) return jsonResponse({ error: "Authentication required." }, 401);
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const parsed = IssuePaymentRefundSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse(
+      { error: parsed.error.issues[0]?.message || "Invalid refund request." },
+      400,
+    );
+  }
+
+  const { key, refundType, amount, reason } = parsed.data;
+  const pws = await getTenantPaymentsWorkspace(user.id);
+  const existing = pws.transactions[key];
+  if (!existing) {
+    return jsonResponse({ error: "Payment record not found." }, 404);
+  }
+
+  const maxRefundable = Math.max(existing.amountPaid, existing.orderAmount);
+  if (amount > maxRefundable && maxRefundable > 0) {
+    return jsonResponse(
+      { error: `Refund amount cannot exceed paid total (${formatNaira(maxRefundable)}).` },
+      400,
+    );
+  }
+
+  const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
+  let paystackSynced = false;
+  let refundReference =
+    existing.refundReference || `RFND-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+
+  if (paystackKey && existing.reference && existing.amountPaid > 0) {
+    try {
+      const rRes = await fetch("https://api.paystack.co/refund", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${paystackKey}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          transaction: existing.reference,
+          amount: amount * 100,
+          merchant_note: reason,
+        }),
+      });
+      const rJson = (await rRes.json()) as {
+        status?: boolean;
+        message?: string;
+        data?: { id?: number | string };
+      };
+      if (rRes.ok && rJson.status) {
+        paystackSynced = true;
+        if (rJson.data?.id) {
+          refundReference = `PS-RFND-${rJson.data.id}`;
+        }
+      }
+    } catch {
+      // Allow fallback manual refund reconciliation if Paystack test reference isn't refundable online
+    }
+  }
+
+  const now = new Date().toISOString();
+  const nextFlag = refundType === "full" ? ("refunded" as const) : ("partial" as const);
+  const updatedRec: PaymentRecord = {
+    ...existing,
+    refundStatus: nextFlag,
+    refundAmount: amount,
+    refundReference,
+    refundReason: reason,
+    refundedAt: now,
+    updatedAt: now,
+  };
+
+  await updateTenantPaymentsWorkspace(user.id, (cur) => ({
+    ...cur,
+    transactions: { ...cur.transactions, [key]: updatedRec },
+  }));
+
+  if (existing.orderId && nextFlag === "refunded") {
+    await db
+      .from("orders")
+      .update({ status: "refunded" })
+      .eq("id", existing.orderId)
+      .eq("user_id", user.id);
+  }
+
+  await updateTenantOrdersWorkspace(user.id, (cur) => {
+    const ordRec = cur.records[key];
+    if (!ordRec) return cur;
+    return {
+      ...cur,
+      records: {
+        ...cur.records,
+        [key]: {
+          ...ordRec,
+          refundFlag: nextFlag,
+          refundAmount: amount,
+          refundNote: reason,
+          timeline: [
+            createTimelineEvent(
+              "refund",
+              `${nextFlag === "refunded" ? "Full" : "Partial"} refund (${formatNaira(amount)}) ${paystackSynced ? "submitted to Paystack" : "recorded"}: ${reason}`,
+              "seller",
+              now,
+            ),
+            ...ordRec.timeline,
+          ].slice(0, 120),
+          updatedAt: now,
+        },
+      },
+    };
+  });
+
+  return jsonResponse({ record: updatedRec, paystackSynced, refundReference });
+}
+
+async function handleGetPublicDocumentLogo(token: string): Promise<Response> {
+  const verified = verifyDocumentToken(token);
+  if (!verified) return jsonResponse({ error: "Document link is invalid." }, 404);
+
+  const settingsWs = await getTenantSettingsWorkspace(verified.u);
+  const rawLogo = (settingsWs.businessProfile.logoUrl || "").trim();
+  const match = /^\/api\/inbox\/media\/([^/?#]+)/.exec(rawLogo);
+  if (!match?.[1]) {
+    return jsonResponse({ error: "Merchant logo not found." }, 404);
+  }
+
+  const found = await readTenantInboxMedia(verified.u, decodeURIComponent(match[1]));
+  if (!found) {
+    return jsonResponse({ error: "Merchant logo not found." }, 404);
+  }
+
+  return new Response(new Uint8Array(found.bytes), {
+    status: 200,
+    headers: {
+      "content-type": found.meta.mimeType,
+      "content-length": String(found.bytes.byteLength),
+      "cache-control": "public, max-age=300",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
+async function handleGetPublicDocument(token: string): Promise<Response> {
+  const verified = verifyDocumentToken(token);
+  if (!verified) {
+    return jsonResponse({ error: "Invoice or receipt link is invalid or expired." }, 404);
+  }
+
+  const [paymentWs, ordersWs, settingsWs, storefront, pendingByNum] = await Promise.all([
+    getTenantPaymentsWorkspace(verified.u),
+    getTenantOrdersWorkspace(verified.u),
+    getTenantSettingsWorkspace(verified.u),
+    getStorefrontByUserId(verified.u),
+    verified.n !== undefined
+      ? getPendingOrderByNumber(verified.u, verified.n)
+      : Promise.resolve(null),
+  ]);
+
+  let txRecord = paymentWs.transactions[verified.k];
+  if (!txRecord && verified.k.startsWith("ord:")) {
+    const targetId = verified.k.slice(4);
+    txRecord = Object.values(paymentWs.transactions).find((t) => t.orderId === targetId);
+  }
+  if (!txRecord && verified.n !== undefined) {
+    txRecord = Object.values(paymentWs.transactions).find((t) => t.orderNumber === verified.n);
+  }
+
+  let pipelineRecord = ordersWs.records[verified.k];
+  if (!pipelineRecord && verified.k.startsWith("ord:")) {
+    const targetId = verified.k.slice(4);
+    pipelineRecord = Object.values(ordersWs.records).find((r) => r.orderId === targetId);
+  }
+  if (!pipelineRecord && verified.n !== undefined) {
+    pipelineRecord = Object.values(ordersWs.records).find((r) => r.orderNumber === verified.n);
+  }
+
+  const cfg = getSupabaseAdminConfig();
+  let supaOrder: Database["public"]["Tables"]["orders"]["Row"] | null = null;
+  let supaProfile: Pick<
+    Database["public"]["Tables"]["profiles"]["Row"],
+    "business_name" | "phone" | "site_domain"
+  > | null = null;
+  let customerPhoneFromDb = "";
+  let merchantEmail = "";
+
+  if (cfg) {
+    try {
+      const admin = createClient<Database>(cfg.url, cfg.serviceKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      const orderNumHint = txRecord?.orderNumber ?? pipelineRecord?.orderNumber ?? verified.n;
+
+      const [profileRes, orderRes, authUserRes] = await Promise.all([
+        admin
+          .from("profiles")
+          .select("business_name,phone,site_domain")
+          .eq("id", verified.u)
+          .maybeSingle(),
+        verified.k.startsWith("ord:")
+          ? admin
+              .from("orders")
+              .select("*")
+              .eq("user_id", verified.u)
+              .eq("id", verified.k.slice(4))
+              .maybeSingle()
+          : orderNumHint !== undefined
+            ? admin
+                .from("orders")
+                .select("*")
+                .eq("user_id", verified.u)
+                .eq("order_number", orderNumHint)
+                .maybeSingle()
+            : Promise.resolve({ data: null }),
+        admin.auth.admin.getUserById(verified.u),
+      ]);
+
+      supaProfile = profileRes.data ?? null;
+      supaOrder = orderRes.data ?? null;
+      merchantEmail = authUserRes.data?.user?.email || "";
+
+      const lookupName =
+        txRecord?.customerName ||
+        pipelineRecord?.customerName ||
+        supaOrder?.customer_name ||
+        pendingByNum?.customerName ||
+        "";
+      if (
+        lookupName &&
+        !txRecord?.customerPhone &&
+        !pipelineRecord?.customerPhone &&
+        !pendingByNum?.customerPhone
+      ) {
+        const custRes = await admin
+          .from("customers")
+          .select("phone")
+          .eq("user_id", verified.u)
+          .ilike("name", lookupName.trim())
+          .limit(1)
+          .maybeSingle();
+        customerPhoneFromDb = custRes.data?.phone || "";
+      }
+    } catch {
+      // Non-fatal: continue hydrating from local JSON/storage records
+    }
+  }
+
+  const orderNumber =
+    txRecord?.orderNumber ??
+    pipelineRecord?.orderNumber ??
+    supaOrder?.order_number ??
+    pendingByNum?.orderNumber ??
+    verified.n;
+
+  const pendingOrder =
+    pendingByNum ??
+    (orderNumber !== undefined ? await getPendingOrderByNumber(verified.u, orderNumber) : null);
+
+  if (!txRecord && !pipelineRecord && !supaOrder && !pendingOrder) {
+    return jsonResponse({ error: "Invoice or receipt not found." }, 404);
+  }
+
+  const orderAmount = Math.max(
+    0,
+    txRecord?.orderAmount || pipelineRecord?.total || supaOrder?.total || pendingOrder?.total || 0,
+  );
+  const feeSplit = computeSharedFeeSplit(orderAmount);
+  const checkoutAmount = txRecord?.checkoutAmount || feeSplit.checkoutAmount;
+  const customerFeeShare = txRecord?.customerFeeShare ?? feeSplit.customerFeeShare;
+  const supabaseStatus =
+    supaOrder?.status ?? (pendingOrder?.status === "paid" ? "paid" : undefined);
+
+  const inferredPaid =
+    txRecord?.amountPaid !== undefined && txRecord.amountPaid > 0
+      ? txRecord.amountPaid
+      : supabaseStatus === "paid" || supabaseStatus === "delivery" || supabaseStatus === "delivered"
+        ? orderAmount
+        : 0;
+
+  const match = matchPaymentStatus({
+    amountPaid: inferredPaid,
+    expectedCheckoutAmount: checkoutAmount,
+    orderAmount,
+    paystackStatus: txRecord?.paystackStatus,
+    expiresAt: txRecord?.expiresAt,
+    supabaseOrderStatus: supabaseStatus,
+  });
+  const isPaid = isPaymentCompletedStatus(match.status, supabaseStatus);
+  const paidAt =
+    txRecord?.paidAt ||
+    (isPaid ? pipelineRecord?.paidAt || supaOrder?.updated_at || supaOrder?.created_at : undefined);
+
+  const rawItemsSummary =
+    txRecord?.itemsSummary ||
+    supaOrder?.items ||
+    pendingOrder?.itemsSummary ||
+    (pipelineRecord?.items?.length ? formatLineItemsSummary(pipelineRecord.items) : "") ||
+    "Order items";
+
+  const deliveryFee =
+    pipelineRecord && pipelineRecord.deliveryMethod !== "pickup"
+      ? Math.max(0, pipelineRecord.deliveryFee)
+      : 0;
+  const discount = Math.max(0, pipelineRecord?.discount ?? 0);
+  const itemsTotalFallback = Math.max(0, orderAmount - deliveryFee + discount);
+
+  const parsedItems =
+    pipelineRecord?.items && pipelineRecord.items.length > 0
+      ? pipelineRecord.items
+      : parseItemsSummaryToLineItems(rawItemsSummary, itemsTotalFallback);
+
+  const items: PublicDocumentLineItem[] = parsedItems.map((it) => {
+    const qty = Math.max(1, it.qty || 1);
+    const unitPrice = Math.max(0, it.unitPrice || 0);
+    return {
+      name: it.name || "Item",
+      ...(it.size?.trim() ? { size: it.size.trim() } : {}),
+      qty,
+      unitPrice,
+      lineTotal: qty * unitPrice,
+    };
+  });
+
+  if (items.length === 0) {
+    items.push({
+      name: rawItemsSummary,
+      qty: 1,
+      unitPrice: itemsTotalFallback || orderAmount,
+      lineTotal: itemsTotalFallback || orderAmount,
+    });
+  }
+
+  const itemsSum = items.reduce((sum, it) => sum + it.lineTotal, 0);
+  const subtotal = pipelineRecord?.subtotal || itemsSum || orderAmount;
+
+  const rawLogoUrl = (settingsWs.businessProfile.logoUrl || "").trim();
+  const safeLogoUrl = /^\/api\/inbox\/media\/([^/?#]+)/.test(rawLogoUrl)
+    ? `/api/documents/${encodeURIComponent(token)}/logo`
+    : rawLogoUrl && isSafeHttpOrLocalUrl(rawLogoUrl)
+      ? rawLogoUrl
+      : null;
+
+  const doc: PublicOrderDocument = {
+    token,
+    ...(orderNumber !== undefined ? { orderNumber } : {}),
+    reference: txRecord?.reference || pendingOrder?.paymentReference || "",
+    status: match.status,
+    isPaid,
+    channel:
+      txRecord?.channel ||
+      pipelineRecord?.channel ||
+      supaOrder?.channel ||
+      pendingOrder?.channel ||
+      "WhatsApp",
+    issuedAt:
+      txRecord?.createdAt ||
+      pipelineRecord?.createdAt ||
+      supaOrder?.created_at ||
+      pendingOrder?.createdAt ||
+      new Date().toISOString(),
+    ...(paidAt ? { paidAt } : {}),
+    ...(txRecord?.expiresAt ? { expiresAt: txRecord.expiresAt } : {}),
+    business: {
+      name: supaProfile?.business_name || storefront?.businessName || "Oja Merchant",
+      tagline: settingsWs.businessProfile.tagline || storefront?.headline || "",
+      city: settingsWs.businessProfile.city || "",
+      phone: supaProfile?.phone || storefront?.whatsappPhone || "",
+      email: merchantEmail,
+      logoUrl: safeLogoUrl,
+      ...(storefront?.published && storefront.slug ? { slug: storefront.slug } : {}),
+    },
+    customer: {
+      name:
+        txRecord?.customerName ||
+        pipelineRecord?.customerName ||
+        supaOrder?.customer_name ||
+        pendingOrder?.customerName ||
+        "Customer",
+      phone:
+        txRecord?.customerPhone ||
+        pipelineRecord?.customerPhone ||
+        pendingOrder?.customerPhone ||
+        customerPhoneFromDb ||
+        "",
+      email: txRecord?.customerEmail || pendingOrder?.customerEmail || "",
+      deliveryMethod: pipelineRecord?.deliveryMethod ?? "delivery",
+      deliveryArea: pipelineRecord?.deliveryArea || "",
+      deliveryAddress: pipelineRecord?.deliveryAddress || pendingOrder?.deliveryAddress || "",
+    },
+    items,
+    itemsSummary: rawItemsSummary,
+    subtotal,
+    deliveryFee,
+    discount,
+    orderAmount,
+    customerFeeShare,
+    checkoutAmount,
+    amountPaid: inferredPaid || (isPaid ? checkoutAmount : 0),
+    balanceDue: isPaid ? 0 : match.balanceDue,
+    overpaidBy: match.overpaidBy,
+    currency: settingsWs.payments.checkoutCurrency || "NGN",
+    paymentUrl: isPaid ? "" : txRecord?.paymentUrl || pendingOrder?.paymentUrl || "",
+    paystackChannel: txRecord?.paystackChannel || "",
+    refundStatus: txRecord?.refundStatus ?? pipelineRecord?.refundFlag ?? "none",
+    refundAmount: txRecord?.refundAmount ?? pipelineRecord?.refundAmount ?? 0,
+    refundReference: txRecord?.refundReference || "",
+    platform: getPlatformSupportInfo(),
+  };
+
+  return jsonResponse(doc);
+}
+
 export async function handleApiRequest(request: Request): Promise<Response | null> {
   const url = new URL(request.url);
   const { pathname } = url;
@@ -2482,6 +6936,45 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
 
   if (pathname === "/api/ai/generate-section" && method === "POST") {
     return handleGenerateSection(request);
+  }
+
+  if (pathname === "/api/oauth/meta/start" && method === "GET") {
+    return handleMetaOAuthStart(request);
+  }
+
+  if (
+    (pathname === "/api/oauth/meta/callback" || pathname === "/api/oauth/meta/callback/") &&
+    method === "GET"
+  ) {
+    return handleMetaOAuthCallback(request);
+  }
+
+  if (pathname === "/api/settings/workspace" && method === "GET") {
+    return handleGetSettingsWorkspace(request);
+  }
+
+  if (pathname === "/api/settings/section" && method === "PUT") {
+    return handleUpdateSettingsSection(request);
+  }
+
+  if (pathname === "/api/settings/templates/sync" && method === "POST") {
+    return handleSyncTemplates(request);
+  }
+
+  if (pathname === "/api/settings/billing/checkout" && method === "POST") {
+    return handleBillingCheckout(request);
+  }
+
+  if (pathname === "/api/settings/billing/verify" && method === "POST") {
+    return handleBillingVerify(request);
+  }
+
+  if (pathname === "/api/settings/export" && method === "GET") {
+    return handleExportAccountData(request);
+  }
+
+  if (pathname === "/api/settings/account/delete" && method === "POST") {
+    return handleDeleteAccount(request);
   }
 
   if (pathname === "/api/inbox/workspace" && method === "GET") {
@@ -2525,6 +7018,10 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
     return handleGetChannels(request);
   }
 
+  if (pathname === "/api/channels/health" && method === "POST") {
+    return handleCheckChannelsHealth(request);
+  }
+
   if (pathname === "/api/channels/reply" && method === "POST") {
     return handleChannelReply(request);
   }
@@ -2548,8 +7045,58 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
     return handleAckPending(request);
   }
 
+  if (pathname === "/api/orders/workspace" && method === "GET") {
+    return handleGetOrdersWorkspace(request);
+  }
+
+  if (pathname === "/api/orders/create" && method === "POST") {
+    return handleCreateOrderPipeline(request);
+  }
+
+  if (pathname === "/api/orders/pipeline" && method === "PUT") {
+    return handleUpdateOrderPipeline(request);
+  }
+
+  if (pathname === "/api/payments/workspace" && method === "GET") {
+    return handleGetPaymentsWorkspace(request);
+  }
+
+  if (pathname === "/api/payments/link" && method === "POST") {
+    return handleGenerateOrderPaymentLink(request);
+  }
+
+  if (pathname === "/api/payments/verify-order" && method === "POST") {
+    return handleVerifyOrderPayment(request);
+  }
+
+  if (pathname === "/api/payments/send-nudge" && method === "POST") {
+    return handleSendPaymentNudgeOrReceipt(request);
+  }
+
+  if (pathname === "/api/payments/banks" && method === "GET") {
+    return handleGetPaystackBanks(request);
+  }
+
+  if (pathname === "/api/payments/subaccount" && method === "POST") {
+    return handleConnectPaystackSubaccount(request);
+  }
+
+  if (pathname === "/api/payments/refund" && method === "POST") {
+    return handleIssuePaymentRefund(request);
+  }
+
   if (pathname === "/api/payments/verify" && method === "GET") {
     return handleVerifyPayment(request);
+  }
+
+  const documentLogoMatch = /^\/api\/documents\/([^/]+)\/logo$/.exec(pathname);
+  if (documentLogoMatch?.[1] && method === "GET") {
+    return handleGetPublicDocumentLogo(decodeURIComponent(documentLogoMatch[1]));
+  }
+
+  const documentMatch = /^\/api\/documents\/([^/]+)$/.exec(pathname);
+  if (documentMatch?.[1] && method === "GET") {
+    return handleGetPublicDocument(decodeURIComponent(documentMatch[1]));
   }
 
   if (pathname === "/api/webhooks/paystack" && method === "POST") {

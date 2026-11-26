@@ -3,43 +3,61 @@ import os from "node:os";
 import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import type {
+  ChannelHealthStatus,
   InboxQuickReply,
   InboxStaffMember,
   InboxSuggestedReply,
   InboxThreadMeta,
+  PaymentRecord,
   PendingStorefrontInquiry,
   PendingStorefrontOrder,
   StorefrontSnapshot,
   TenantInboxWorkspacePublic,
+  TenantOrdersWorkspace,
+  TenantPaymentsWorkspace,
+  TenantSettingsWorkspace,
 } from "../lib/storefront-types";
+import { createTimelineEvent } from "../lib/orders-pipeline";
+import {
+  buildAutomaticReceiptMessage,
+  computeSettlementStatus,
+  computeSharedFeeSplit,
+  matchPaymentStatus,
+} from "../lib/payments-ledger";
 
 export interface TenantWhatsAppChannel {
   connected: boolean;
+  connectionMode?: "oauth" | "easy" | "manual" | undefined;
   phoneNumberId: string;
   displayPhone: string;
   accessToken?: string | undefined;
   verifyToken?: string | undefined;
   appSecret?: string | undefined;
+  lastHealthCheck?: ChannelHealthStatus | undefined;
   updatedAt: string;
 }
 
 export interface TenantInstagramChannel {
   connected: boolean;
+  connectionMode?: "oauth" | "easy" | "manual" | undefined;
   accountId: string;
   handle: string;
   accessToken?: string | undefined;
   verifyToken?: string | undefined;
   appSecret?: string | undefined;
+  lastHealthCheck?: ChannelHealthStatus | undefined;
   updatedAt: string;
 }
 
 export interface TenantFacebookChannel {
   connected: boolean;
+  connectionMode?: "oauth" | "easy" | "manual" | undefined;
   pageId: string;
   pageName: string;
   accessToken?: string | undefined;
   verifyToken?: string | undefined;
   appSecret?: string | undefined;
+  lastHealthCheck?: ChannelHealthStatus | undefined;
   updatedAt: string;
 }
 
@@ -66,6 +84,9 @@ interface StoreDataFile {
   inquiries: PendingStorefrontInquiry[];
   channels: Record<string, TenantSocialChannels>;
   inboxWorkspaces: Record<string, TenantInboxWorkspacePublic>;
+  settingsWorkspaces: Record<string, TenantSettingsWorkspace>;
+  ordersWorkspaces: Record<string, TenantOrdersWorkspace>;
+  paymentWorkspaces: Record<string, TenantPaymentsWorkspace>;
   mediaIndex: Record<string, StoredInboxMediaMeta>;
 }
 
@@ -138,6 +159,18 @@ function normalizeStoreData(parsed: Partial<StoreDataFile>): StoreDataFile {
       parsed.inboxWorkspaces && typeof parsed.inboxWorkspaces === "object"
         ? parsed.inboxWorkspaces
         : {},
+    settingsWorkspaces:
+      parsed.settingsWorkspaces && typeof parsed.settingsWorkspaces === "object"
+        ? parsed.settingsWorkspaces
+        : {},
+    ordersWorkspaces:
+      parsed.ordersWorkspaces && typeof parsed.ordersWorkspaces === "object"
+        ? parsed.ordersWorkspaces
+        : {},
+    paymentWorkspaces:
+      parsed.paymentWorkspaces && typeof parsed.paymentWorkspaces === "object"
+        ? parsed.paymentWorkspaces
+        : {},
     mediaIndex: parsed.mediaIndex && typeof parsed.mediaIndex === "object" ? parsed.mediaIndex : {},
   };
 }
@@ -155,14 +188,7 @@ async function readStoreFile(): Promise<StoreDataFile> {
     }
     // If bucket or file hasn't been created yet, return empty store rather than stale /tmp
     if (error) {
-      return {
-        storefronts: {},
-        orders: [],
-        inquiries: [],
-        channels: {},
-        inboxWorkspaces: {},
-        mediaIndex: {},
-      };
+      return normalizeStoreData({});
     }
   }
 
@@ -172,14 +198,7 @@ async function readStoreFile(): Promise<StoreDataFile> {
     const parsed = JSON.parse(raw) as Partial<StoreDataFile>;
     return normalizeStoreData(parsed);
   } catch {
-    return {
-      storefronts: {},
-      orders: [],
-      inquiries: [],
-      channels: {},
-      inboxWorkspaces: {},
-      mediaIndex: {},
-    };
+    return normalizeStoreData({});
   }
 }
 
@@ -437,8 +456,243 @@ export function markOrderPaidByReference(
     if (!order) return null;
     order.status = "paid";
     order.syncedToSupabase = false;
+
+    const ws: TenantOrdersWorkspace = data.ordersWorkspaces[order.userId] ?? {
+      records: {},
+      updatedAt: new Date().toISOString(),
+    };
+    const now = new Date().toISOString();
+    const existingEntry = Object.values(ws.records).find(
+      (r) =>
+        r.orderNumber === order.orderNumber &&
+        r.customerName.trim().toLowerCase() === order.customerName.trim().toLowerCase(),
+    );
+    if (existingEntry) {
+      existingEntry.autoStage = "paid";
+      existingEntry.paidAt = now;
+      existingEntry.updatedAt = now;
+      existingEntry.timeline = [
+        createTimelineEvent("payment", `Paystack payment confirmed (${reference})`, "payment", now),
+        ...existingEntry.timeline,
+      ].slice(0, 120);
+      ws.records[existingEntry.key] = existingEntry;
+      ws.updatedAt = now;
+      data.ordersWorkspaces[order.userId] = ws;
+    }
+
     await writeStoreFile(data);
     return order;
+  });
+}
+
+export function recordPaystackVerificationOutcome(params: {
+  reference: string;
+  amountPaidNaira: number;
+  paystackStatus: string;
+  paystackChannel?: string | undefined;
+  paidAt?: string | undefined;
+}): Promise<{
+  userId: string;
+  paymentRecord: PaymentRecord;
+  pendingOrder: PendingStorefrontOrder | null;
+  autoSendReceipt: boolean;
+} | null> {
+  return serialized(async () => {
+    const data = await readStoreFile();
+    const now = new Date().toISOString();
+    const cleanRef = params.reference.trim();
+
+    let targetUserId = "";
+    let existingRec: PaymentRecord | undefined;
+
+    for (const [uid, pws] of Object.entries(data.paymentWorkspaces)) {
+      const found = Object.values(pws.transactions).find((t) => t.reference.trim() === cleanRef);
+      if (found) {
+        targetUserId = uid;
+        existingRec = found;
+        break;
+      }
+    }
+
+    const pendingOrder = data.orders.find((o) => o.paymentReference === cleanRef) ?? null;
+    if (!targetUserId && pendingOrder) {
+      targetUserId = pendingOrder.userId;
+    }
+
+    if (!targetUserId) return null;
+
+    const settings = mergeSettingsWorkspace(data.settingsWorkspaces[targetUserId]);
+    const storefront = Object.values(data.storefronts).find((s) => s.userId === targetUserId);
+    const pws: TenantPaymentsWorkspace = data.paymentWorkspaces[targetUserId] ?? {
+      transactions: {},
+      updatedAt: now,
+    };
+
+    const baseKey =
+      existingRec?.key ?? (pendingOrder ? `ref:${pendingOrder.id}` : `ref:${cleanRef}`);
+
+    const orderAmount =
+      existingRec?.orderAmount ?? pendingOrder?.total ?? Math.max(0, params.amountPaidNaira);
+    const feeSplit = computeSharedFeeSplit(orderAmount);
+    const expectedCheckout = existingRec?.checkoutAmount ?? feeSplit.checkoutAmount;
+
+    // Accumulate partial payments across new balance references; stay idempotent on repeated polls of the same reference
+    const isSameRef = existingRec?.reference === cleanRef;
+    const isPriorVerifiedSuccess =
+      isSameRef && existingRec?.paystackStatus === "success" && (existingRec?.amountPaid ?? 0) > 0;
+    const effectivePaid =
+      params.paystackStatus === "success"
+        ? isSameRef
+          ? isPriorVerifiedSuccess
+            ? Math.max(existingRec?.amountPaid ?? 0, params.amountPaidNaira)
+            : params.amountPaidNaira
+          : existingRec?.status === "part-paid"
+            ? (existingRec.amountPaid ?? 0) + params.amountPaidNaira
+            : Math.max(existingRec?.amountPaid ?? 0, params.amountPaidNaira)
+        : (existingRec?.amountPaid ?? 0);
+
+    const match = matchPaymentStatus({
+      amountPaid: effectivePaid,
+      expectedCheckoutAmount: expectedCheckout,
+      orderAmount,
+      paystackStatus: params.paystackStatus,
+      expiresAt: existingRec?.expiresAt,
+    });
+
+    const isSettlingStatus = match.status === "confirmed" || match.status === "overpaid";
+    const paidAt =
+      isSettlingStatus || match.status === "part-paid"
+        ? params.paidAt || existingRec?.paidAt || now
+        : existingRec?.paidAt;
+
+    const settlementStatus = computeSettlementStatus({
+      paymentStatus: match.status,
+      paidAt,
+      payoutSchedule: settings.payments.payoutSchedule,
+      explicitStatus: existingRec?.settlementStatus,
+    });
+
+    const receiptMessage = isSettlingStatus
+      ? buildAutomaticReceiptMessage({
+          businessName: storefront?.businessName || "Oja Store",
+          customerName: existingRec?.customerName || pendingOrder?.customerName || "Customer",
+          orderNumber: existingRec?.orderNumber ?? pendingOrder?.orderNumber,
+          itemsSummary: existingRec?.itemsSummary || pendingOrder?.itemsSummary || "Order payment",
+          orderAmount,
+          customerFeeShare: existingRec?.customerFeeShare ?? feeSplit.customerFeeShare,
+          amountPaid: effectivePaid,
+          reference: cleanRef,
+          paystackChannel: params.paystackChannel,
+          paidAt,
+        })
+      : existingRec?.receiptMessage || "";
+
+    const updatedRec: PaymentRecord = {
+      key: baseKey,
+      ...(existingRec?.orderId ? { orderId: existingRec.orderId } : {}),
+      ...(existingRec?.orderNumber !== undefined
+        ? { orderNumber: existingRec.orderNumber }
+        : pendingOrder?.orderNumber !== undefined
+          ? { orderNumber: pendingOrder.orderNumber }
+          : {}),
+      customerName: existingRec?.customerName || pendingOrder?.customerName || "Customer",
+      customerPhone: existingRec?.customerPhone || pendingOrder?.customerPhone || "",
+      customerEmail: existingRec?.customerEmail || pendingOrder?.customerEmail || "",
+      channel: existingRec?.channel || pendingOrder?.channel || "Website · Paystack",
+      itemsSummary: existingRec?.itemsSummary || pendingOrder?.itemsSummary || "",
+      orderAmount,
+      platformFee: existingRec?.platformFee ?? feeSplit.platformFee,
+      providerFee: existingRec?.providerFee ?? feeSplit.providerFee,
+      customerFeeShare: existingRec?.customerFeeShare ?? feeSplit.customerFeeShare,
+      sellerFeeShare: existingRec?.sellerFeeShare ?? feeSplit.sellerFeeShare,
+      checkoutAmount: expectedCheckout,
+      netSettlement: existingRec?.netSettlement ?? feeSplit.netSettlement,
+      subaccountCode: existingRec?.subaccountCode || settings.payments.subaccountCode || "",
+      reference: cleanRef,
+      paymentUrl: existingRec?.paymentUrl || pendingOrder?.paymentUrl || "",
+      ...(existingRec?.expiresAt ? { expiresAt: existingRec.expiresAt } : {}),
+      amountPaid: effectivePaid,
+      status: match.status,
+      paystackStatus: params.paystackStatus,
+      paystackChannel: params.paystackChannel || existingRec?.paystackChannel || "",
+      ...(paidAt ? { paidAt } : {}),
+      receiptSent: existingRec?.receiptSent ?? false,
+      ...(existingRec?.receiptSentAt ? { receiptSentAt: existingRec.receiptSentAt } : {}),
+      receiptMessage,
+      receiptChannel: existingRec?.receiptChannel || "",
+      nudgeDraft: existingRec?.nudgeDraft || "",
+      ...(existingRec?.lastNudgeAt ? { lastNudgeAt: existingRec.lastNudgeAt } : {}),
+      settlementStatus,
+      settlementBatchId: existingRec?.settlementBatchId || "",
+      ...(existingRec?.settledAt ? { settledAt: existingRec.settledAt } : {}),
+      refundStatus:
+        match.status === "overpaid" && (!existingRec || existingRec.refundStatus === "none")
+          ? "requested"
+          : (existingRec?.refundStatus ?? "none"),
+      refundAmount:
+        match.status === "overpaid" && (!existingRec || existingRec.refundAmount === 0)
+          ? match.overpaidBy
+          : (existingRec?.refundAmount ?? 0),
+      refundReference: existingRec?.refundReference || "",
+      refundReason:
+        match.status === "overpaid" && (!existingRec || !existingRec.refundReason)
+          ? `Overpaid by ₦${match.overpaidBy.toLocaleString("en-US")}`
+          : existingRec?.refundReason || "",
+      ...(existingRec?.refundedAt ? { refundedAt: existingRec.refundedAt } : {}),
+      createdAt: existingRec?.createdAt || pendingOrder?.createdAt || now,
+      updatedAt: now,
+    };
+
+    pws.transactions[baseKey] = updatedRec;
+    pws.updatedAt = now;
+    data.paymentWorkspaces[targetUserId] = pws;
+
+    if (pendingOrder && isSettlingStatus) {
+      pendingOrder.status = "paid";
+      pendingOrder.syncedToSupabase = false;
+    }
+
+    const ows: TenantOrdersWorkspace = data.ordersWorkspaces[targetUserId] ?? {
+      records: {},
+      updatedAt: now,
+    };
+    const matchedOrderEntry = Object.values(ows.records).find(
+      (r) =>
+        (updatedRec.orderId && r.orderId === updatedRec.orderId) ||
+        (updatedRec.orderNumber &&
+          r.orderNumber === updatedRec.orderNumber &&
+          r.customerName.trim().toLowerCase() === updatedRec.customerName.trim().toLowerCase()),
+    );
+    if (matchedOrderEntry) {
+      if (isSettlingStatus) {
+        matchedOrderEntry.autoStage = "paid";
+        matchedOrderEntry.paidAt = paidAt || now;
+      }
+      const tlLabel =
+        match.status === "confirmed"
+          ? `Paystack payment confirmed (${cleanRef} · ₦${effectivePaid.toLocaleString("en-US")})`
+          : match.status === "part-paid"
+            ? `Partial Paystack payment ₦${effectivePaid.toLocaleString("en-US")} received (${cleanRef})`
+            : match.status === "overpaid"
+              ? `Paystack overpayment ₦${effectivePaid.toLocaleString("en-US")} received (${cleanRef})`
+              : `Paystack status: ${match.status} (${cleanRef})`;
+      matchedOrderEntry.timeline = [
+        createTimelineEvent("payment", tlLabel, "payment", now),
+        ...matchedOrderEntry.timeline,
+      ].slice(0, 120);
+      matchedOrderEntry.updatedAt = now;
+      ows.records[matchedOrderEntry.key] = matchedOrderEntry;
+      ows.updatedAt = now;
+      data.ordersWorkspaces[targetUserId] = ows;
+    }
+
+    await writeStoreFile(data);
+    return {
+      userId: targetUserId,
+      paymentRecord: updatedRec,
+      pendingOrder,
+      autoSendReceipt: Boolean(settings.payments.autoSendReceipt && isSettlingStatus),
+    };
   });
 }
 
@@ -708,4 +962,324 @@ export async function readTenantInboxMedia(
   } catch {
     return null;
   }
+}
+
+export function createDefaultSettingsWorkspace(): TenantSettingsWorkspace {
+  const now = new Date().toISOString();
+  return {
+    businessProfile: {
+      logoUrl: "",
+      tagline: "",
+      city: "Lagos",
+      hours: [
+        { day: "Mon", open: true, from: "08:30", to: "18:30" },
+        { day: "Tue", open: true, from: "08:30", to: "18:30" },
+        { day: "Wed", open: true, from: "08:30", to: "18:30" },
+        { day: "Thu", open: true, from: "08:30", to: "18:30" },
+        { day: "Fri", open: true, from: "08:30", to: "18:30" },
+        { day: "Sat", open: true, from: "09:30", to: "17:00" },
+        { day: "Sun", open: false, from: "12:00", to: "16:00" },
+      ],
+      deliveryAreas: [
+        { id: "zone_lagos_mainland", zone: "Lagos Mainland", fee: 2500, eta: "Same day / 24h" },
+        { id: "zone_lagos_island", zone: "Lagos Island & Lekki", fee: 3500, eta: "Same day / 24h" },
+        { id: "zone_nationwide", zone: "Nationwide Waybill", fee: 5500, eta: "2–4 working days" },
+      ],
+    },
+    payments: {
+      provider: "paystack",
+      bankName: "",
+      accountNumber: "",
+      accountName: "",
+      payoutSchedule: "daily",
+      subaccountCode: "",
+      checkoutCurrency: "NGN",
+      autoSendReceipt: true,
+    },
+    templates: [
+      {
+        id: "tpl_order_confirm",
+        name: "order_confirmation_v1",
+        category: "UTILITY",
+        language: "en",
+        status: "approved",
+        body: "Hello {{1}}, we have received your order #{{2}} totaling {{3}}. We will notify you once dispatch starts.",
+        updatedAt: now,
+      },
+      {
+        id: "tpl_payment_reminder",
+        name: "payment_link_reminder",
+        category: "UTILITY",
+        language: "en",
+        status: "approved",
+        body: "Hi {{1}}, your order #{{2}} ({{3}}) is reserved. Complete payment securely here: {{4}}",
+        updatedAt: now,
+      },
+      {
+        id: "tpl_dispatch_update",
+        name: "delivery_dispatch_alert",
+        category: "UTILITY",
+        language: "en",
+        status: "link_mode",
+        body: "Good news {{1}}! Your order #{{2}} is out for delivery with {{3}}. Rider contact: {{4}}",
+        updatedAt: now,
+      },
+      {
+        id: "tpl_promo_restock",
+        name: "catalog_restock_notice",
+        category: "MARKETING",
+        language: "en",
+        status: "pending",
+        body: "Hi {{1}}, fresh stock just landed at {{2}}! Tap to shop before items sell out: {{3}}",
+        updatedAt: now,
+      },
+    ],
+    notifications: {
+      pushEnabled: false,
+      inAppSound: true,
+      newMessageAlert: true,
+      newOrderAlert: true,
+      paymentConfirmedAlert: true,
+      unpaidReminderDigest: true,
+      lowStockAlert: false,
+      dailySummaryHour: "18:00",
+    },
+    billing: {
+      planId: "starter",
+      messageCredits: 250,
+      monthlyIncludedCredits: 250,
+      creditsUsedThisMonth: 0,
+      autoTopUp: false,
+      invoices: [],
+    },
+    region: {
+      language: "en-NG",
+      country: "NG",
+      currency: "NGN",
+      timezone: "Africa/Lagos",
+      dateFormat: "DD/MM/YYYY",
+      timeFormat: "12h",
+      autoFormatPhones: true,
+    },
+    privacy: {
+      autoHonorOptOut: true,
+      optOutKeywords: "STOP, UNSUBSCRIBE, CANCEL, NO MORE",
+      optOutAutoReply:
+        "You have been opted out of promotional updates. Reply START anytime to resume.",
+      quietHoursEnabled: true,
+      quietHoursStart: "21:00",
+      quietHoursEnd: "08:00",
+      suppressedContacts: [],
+    },
+    updatedAt: now,
+  };
+}
+
+function mergeSettingsWorkspace(raw?: Partial<TenantSettingsWorkspace>): TenantSettingsWorkspace {
+  const def = createDefaultSettingsWorkspace();
+  if (!raw) return def;
+  return {
+    businessProfile: {
+      ...def.businessProfile,
+      ...(raw.businessProfile ?? {}),
+      hours:
+        Array.isArray(raw.businessProfile?.hours) && raw.businessProfile.hours.length === 7
+          ? raw.businessProfile.hours
+          : def.businessProfile.hours,
+      deliveryAreas: Array.isArray(raw.businessProfile?.deliveryAreas)
+        ? raw.businessProfile.deliveryAreas
+        : def.businessProfile.deliveryAreas,
+    },
+    payments: { ...def.payments, ...(raw.payments ?? {}) },
+    templates: Array.isArray(raw.templates) ? raw.templates : def.templates,
+    notifications: { ...def.notifications, ...(raw.notifications ?? {}) },
+    billing: {
+      ...def.billing,
+      ...(raw.billing ?? {}),
+      invoices: Array.isArray(raw.billing?.invoices) ? raw.billing.invoices : def.billing.invoices,
+    },
+    region: { ...def.region, ...(raw.region ?? {}) },
+    privacy: {
+      ...def.privacy,
+      ...(raw.privacy ?? {}),
+      suppressedContacts: Array.isArray(raw.privacy?.suppressedContacts)
+        ? raw.privacy.suppressedContacts
+        : def.privacy.suppressedContacts,
+    },
+    updatedAt: raw.updatedAt || def.updatedAt,
+  };
+}
+
+export async function getTenantSettingsWorkspace(userId: string): Promise<TenantSettingsWorkspace> {
+  const data = await readStoreFile();
+  return mergeSettingsWorkspace(data.settingsWorkspaces[userId]);
+}
+
+export function updateTenantSettingsWorkspace(
+  userId: string,
+  updater: (current: TenantSettingsWorkspace) => TenantSettingsWorkspace,
+): Promise<TenantSettingsWorkspace> {
+  return serialized(async () => {
+    const data = await readStoreFile();
+    const current = mergeSettingsWorkspace(data.settingsWorkspaces[userId]);
+    const next: TenantSettingsWorkspace = {
+      ...updater(current),
+      updatedAt: new Date().toISOString(),
+    };
+    data.settingsWorkspaces[userId] = next;
+    await writeStoreFile(data);
+    return next;
+  });
+}
+
+export async function getTenantOrdersWorkspace(userId: string): Promise<TenantOrdersWorkspace> {
+  const data = await readStoreFile();
+  const ws = data.ordersWorkspaces[userId];
+  if (!ws || typeof ws !== "object") {
+    return { records: {}, updatedAt: new Date().toISOString() };
+  }
+  return {
+    records: ws.records && typeof ws.records === "object" ? ws.records : {},
+    updatedAt: ws.updatedAt || new Date().toISOString(),
+  };
+}
+
+export function updateTenantOrdersWorkspace(
+  userId: string,
+  updater: (current: TenantOrdersWorkspace) => TenantOrdersWorkspace,
+): Promise<TenantOrdersWorkspace> {
+  return serialized(async () => {
+    const data = await readStoreFile();
+    const raw = data.ordersWorkspaces[userId];
+    const current: TenantOrdersWorkspace = {
+      records: raw?.records && typeof raw.records === "object" ? raw.records : {},
+      updatedAt: raw?.updatedAt || new Date().toISOString(),
+    };
+    const next: TenantOrdersWorkspace = {
+      ...updater(current),
+      updatedAt: new Date().toISOString(),
+    };
+    data.ordersWorkspaces[userId] = next;
+    await writeStoreFile(data);
+    return next;
+  });
+}
+
+export async function getTenantPaymentsWorkspace(userId: string): Promise<TenantPaymentsWorkspace> {
+  const data = await readStoreFile();
+  const ws = data.paymentWorkspaces[userId];
+  if (!ws || typeof ws !== "object") {
+    return { transactions: {}, updatedAt: new Date().toISOString() };
+  }
+  return {
+    transactions: ws.transactions && typeof ws.transactions === "object" ? ws.transactions : {},
+    updatedAt: ws.updatedAt || new Date().toISOString(),
+  };
+}
+
+export function updateTenantPaymentsWorkspace(
+  userId: string,
+  updater: (current: TenantPaymentsWorkspace) => TenantPaymentsWorkspace,
+): Promise<TenantPaymentsWorkspace> {
+  return serialized(async () => {
+    const data = await readStoreFile();
+    const raw = data.paymentWorkspaces[userId];
+    const current: TenantPaymentsWorkspace = {
+      transactions:
+        raw?.transactions && typeof raw.transactions === "object" ? raw.transactions : {},
+      updatedAt: raw?.updatedAt || new Date().toISOString(),
+    };
+    const next: TenantPaymentsWorkspace = {
+      ...updater(current),
+      updatedAt: new Date().toISOString(),
+    };
+    data.paymentWorkspaces[userId] = next;
+    await writeStoreFile(data);
+    return next;
+  });
+}
+
+export async function getTenantFullExportData(userId: string): Promise<{
+  storefront: StorefrontSnapshot | null;
+  channels: Record<string, unknown>;
+  inboxWorkspace: TenantInboxWorkspacePublic;
+  settings: TenantSettingsWorkspace;
+  ordersWorkspace: TenantOrdersWorkspace;
+  paymentWorkspace: TenantPaymentsWorkspace;
+  pendingOrders: PendingStorefrontOrder[];
+  pendingInquiries: PendingStorefrontInquiry[];
+}> {
+  const data = await readStoreFile();
+  const storefront = Object.values(data.storefronts).find((s) => s.userId === userId) ?? null;
+  const ch = data.channels[userId];
+  const safeChannels = {
+    whatsapp: ch?.whatsapp
+      ? {
+          connected: ch.whatsapp.connected,
+          connectionMode: ch.whatsapp.connectionMode,
+          displayPhone: ch.whatsapp.displayPhone,
+          phoneNumberId: ch.whatsapp.phoneNumberId,
+          updatedAt: ch.whatsapp.updatedAt,
+        }
+      : null,
+    instagram: ch?.instagram
+      ? {
+          connected: ch.instagram.connected,
+          connectionMode: ch.instagram.connectionMode,
+          handle: ch.instagram.handle,
+          accountId: ch.instagram.accountId,
+          updatedAt: ch.instagram.updatedAt,
+        }
+      : null,
+    facebook: ch?.facebook
+      ? {
+          connected: ch.facebook.connected,
+          connectionMode: ch.facebook.connectionMode,
+          pageName: ch.facebook.pageName,
+          pageId: ch.facebook.pageId,
+          updatedAt: ch.facebook.updatedAt,
+        }
+      : null,
+  };
+
+  return {
+    storefront,
+    channels: safeChannels,
+    inboxWorkspace: ensureWorkspace(data.inboxWorkspaces[userId]),
+    settings: mergeSettingsWorkspace(data.settingsWorkspaces[userId]),
+    ordersWorkspace: data.ordersWorkspaces[userId] ?? {
+      records: {},
+      updatedAt: new Date().toISOString(),
+    },
+    paymentWorkspace: data.paymentWorkspaces[userId] ?? {
+      transactions: {},
+      updatedAt: new Date().toISOString(),
+    },
+    pendingOrders: data.orders.filter((o) => o.userId === userId),
+    pendingInquiries: data.inquiries.filter((i) => i.userId === userId),
+  };
+}
+
+export function deleteAllTenantData(userId: string): Promise<void> {
+  return serialized(async () => {
+    const data = await readStoreFile();
+    for (const [slug, sf] of Object.entries(data.storefronts)) {
+      if (sf.userId === userId) {
+        delete data.storefronts[slug];
+      }
+    }
+    data.orders = data.orders.filter((o) => o.userId !== userId);
+    data.inquiries = data.inquiries.filter((i) => i.userId !== userId);
+    delete data.channels[userId];
+    delete data.inboxWorkspaces[userId];
+    delete data.settingsWorkspaces[userId];
+    delete data.ordersWorkspaces[userId];
+    delete data.paymentWorkspaces[userId];
+    for (const [mediaId, meta] of Object.entries(data.mediaIndex)) {
+      if (meta.userId === userId) {
+        delete data.mediaIndex[mediaId];
+      }
+    }
+    await writeStoreFile(data);
+  });
 }

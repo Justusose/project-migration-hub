@@ -2,17 +2,40 @@ import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import type {
+  BillingWorkspaceState,
+  BusinessProfileSettings,
+  DeliveryAreaItem,
   InboxQuickReply,
   InboxStaffMember,
   InboxSuggestedReply,
   InboxThreadMeta,
+  NotificationPreferences,
+  OrderDeliveryMethod,
+  OrderLineItem,
+  OrderPipelineRecord,
+  OrderPipelineStage,
+  OrderRefundFlag,
+  PaymentRecord,
+  PaymentsSetupConfig,
   PendingStorefrontInquiry,
   PendingStorefrontOrder,
+  PrivacyGovernanceConfig,
+  RegionPreferences,
   StorefrontSnapshot,
   TenantChannelsPublicStatus,
   TenantInboxWorkspacePublic,
+  TenantSettingsWorkspace,
   ThreadStatusLabel,
+  WhatsAppTemplateItem,
 } from "@/lib/storefront-types";
+import type { HydratedPipelineOrder } from "@/lib/orders-pipeline";
+import type {
+  HydratedPaymentRow,
+  PaymentsWorkspaceSummary,
+  PaystackBankOption,
+  PaystackSettlementItem,
+  PublicOrderDocument,
+} from "@/lib/payments-ledger";
 
 export interface MineStorefrontResponse {
   storefront: StorefrontSnapshot | null;
@@ -338,6 +361,217 @@ export async function fetchAuthenticatedMediaBlobUrl(url: string): Promise<strin
   return URL.createObjectURL(blob);
 }
 
+export interface SettingsWorkspaceResponse {
+  settings: TenantSettingsWorkspace;
+  channels: TenantChannelsPublicStatus;
+  envStatus: {
+    paystackConfigured: boolean;
+    geminiConfigured: boolean;
+    metaOAuthConfigured: boolean;
+    storagePersistent: boolean;
+  };
+  sessionContext: {
+    email: string;
+    userAgent: string;
+    ipHint: string;
+    serverTime: string;
+  };
+}
+
+export async function fetchSettingsWorkspace(): Promise<SettingsWorkspaceResponse | null> {
+  const token = await getAccessToken();
+  if (!token) return null;
+  const res = await fetch("/api/settings/workspace", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as SettingsWorkspaceResponse;
+}
+
+export async function saveSettingsSection(
+  payload:
+    | { section: "businessProfile"; data: BusinessProfileSettings }
+    | { section: "payments"; data: PaymentsSetupConfig }
+    | { section: "templates"; data: WhatsAppTemplateItem[] }
+    | { section: "notifications"; data: NotificationPreferences }
+    | { section: "region"; data: RegionPreferences }
+    | { section: "privacy"; data: PrivacyGovernanceConfig }
+    | { section: "billingPrefs"; data: { autoTopUp: boolean } },
+): Promise<{ settings?: TenantSettingsWorkspace | undefined; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to save settings." };
+  const res = await fetch("/api/settings/section", {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as { settings?: TenantSettingsWorkspace; error?: string };
+  if (!res.ok) return { error: json.error || "Could not save settings." };
+  return { settings: json.settings };
+}
+
+export async function runChannelsHealthCheck(): Promise<{
+  channels?: TenantChannelsPublicStatus | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to check channel health." };
+  const res = await fetch("/api/channels/health", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const json = (await res.json()) as { channels?: TenantChannelsPublicStatus; error?: string };
+  if (!res.ok) return { error: json.error || "Could not run health check." };
+  return { channels: json.channels };
+}
+
+export async function startMetaOAuth(
+  channel: "whatsapp" | "instagram" | "facebook" | "all",
+): Promise<{
+  configured: boolean;
+  url?: string | undefined;
+  callbackUrl?: string | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { configured: false, error: "Sign in to connect channels." };
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  const params = new URLSearchParams({ channel, origin });
+  const res = await fetch(`/api/oauth/meta/start?${params.toString()}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return (await res.json()) as {
+    configured: boolean;
+    url?: string;
+    callbackUrl?: string;
+    error?: string;
+  };
+}
+
+export async function syncWhatsAppTemplates(): Promise<{
+  templates?: WhatsAppTemplateItem[] | undefined;
+  syncedFromMeta?: boolean | undefined;
+  message?: string | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to sync templates." };
+  const res = await fetch("/api/settings/templates/sync", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const json = (await res.json()) as {
+    templates?: WhatsAppTemplateItem[];
+    syncedFromMeta?: boolean;
+    message?: string;
+    error?: string;
+  };
+  if (!res.ok) return { error: json.error || "Could not sync templates." };
+  return json;
+}
+
+export async function startBillingCheckout(
+  payload:
+    | { kind: "plan"; planId: "starter" | "growth" | "business" }
+    | { kind: "topup"; packId: "pack_500" | "pack_2000" | "pack_5000" },
+): Promise<{
+  requiresPayment?: boolean | undefined;
+  paymentUrl?: string | undefined;
+  reference?: string | undefined;
+  billing?: BillingWorkspaceState | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to manage billing." };
+  const res = await fetch("/api/settings/billing/checkout", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as {
+    requiresPayment?: boolean;
+    paymentUrl?: string;
+    reference?: string;
+    billing?: BillingWorkspaceState;
+    error?: string;
+  };
+  if (!res.ok) return { error: json.error || "Could not start checkout." };
+  return json;
+}
+
+export async function verifyBillingPayment(reference: string): Promise<{
+  status?: string | undefined;
+  billing?: BillingWorkspaceState | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to verify payment." };
+  const res = await fetch("/api/settings/billing/verify", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ reference }),
+  });
+  const json = (await res.json()) as {
+    status?: string;
+    billing?: BillingWorkspaceState;
+    error?: string;
+  };
+  if (!res.ok) return { error: json.error || "Could not verify payment." };
+  return json;
+}
+
+export async function downloadBusinessExport(): Promise<{
+  ok: boolean;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, error: "Sign in to export data." };
+  const res = await fetch("/api/settings/export", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    return { ok: false, error: err.error || "Could not prepare export." };
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `oja-business-export-${new Date().toISOString().slice(0, 10)}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  return { ok: true };
+}
+
+export async function deleteMyAccount(
+  confirmation: string,
+): Promise<{ deleted?: boolean | undefined; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to delete account." };
+  const res = await fetch("/api/settings/account/delete", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ confirmation }),
+  });
+  const json = (await res.json()) as { deleted?: boolean; error?: string };
+  if (!res.ok) return { error: json.error || "Could not delete account." };
+  return json;
+}
+
 export async function appendMessageToCustomerInbox(params: {
   customerName: string;
   body: string;
@@ -540,6 +774,8 @@ export function useStorefrontSyncOnMount() {
         .then((count) => {
           if (!active || count <= 0) return;
           qc.invalidateQueries({ queryKey: ["orders"] });
+          qc.invalidateQueries({ queryKey: ["ordersWorkspace"] });
+          qc.invalidateQueries({ queryKey: ["paymentsWorkspace"] });
           qc.invalidateQueries({ queryKey: ["customers"] });
           qc.invalidateQueries({ queryKey: ["customerPhones"] });
           qc.invalidateQueries({ queryKey: ["conversations"] });
@@ -571,4 +807,314 @@ export function useStorefrontSyncOnMount() {
       window.clearInterval(intervalId);
     };
   }, [qc]);
+}
+
+export interface OrdersWorkspaceResponse {
+  cards: HydratedPipelineOrder[];
+  deliveryAreas: DeliveryAreaItem[];
+  products: Array<{ id: string; name: string; price: number }>;
+  currency: string;
+}
+
+export async function fetchOrdersWorkspace(): Promise<OrdersWorkspaceResponse> {
+  const token = await getAccessToken();
+  if (!token) throw new Error("Please sign in again.");
+  const res = await fetch("/api/orders/workspace", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const json = (await res.json()) as OrdersWorkspaceResponse & { error?: string };
+  if (!res.ok) throw new Error(json.error || "Could not load orders pipeline.");
+  return json;
+}
+
+export async function createPipelineOrder(payload: {
+  initialStage: "enquiry" | "quoted" | "awaiting_payment";
+  customerName: string;
+  customerPhone: string;
+  channel: string;
+  items: OrderLineItem[];
+  deliveryMethod: OrderDeliveryMethod;
+  deliveryArea: string;
+  deliveryAddress: string;
+  deliveryFee: number;
+  discount: number;
+  notes: string;
+  enquiryMessage?: string;
+}): Promise<{ data: { key: string; record: OrderPipelineRecord } | null; error: string | null }> {
+  const token = await getAccessToken();
+  if (!token) return { data: null, error: "Please sign in again." };
+  const res = await fetch("/api/orders/create", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as {
+    key?: string;
+    record?: OrderPipelineRecord;
+    error?: string;
+  };
+  if (!res.ok || !json.key || !json.record) {
+    return { data: null, error: json.error || "Could not create order." };
+  }
+  return { data: { key: json.key, record: json.record }, error: null };
+}
+
+export type OrderPipelineAction =
+  | "save_details"
+  | "convert_to_quote"
+  | "convert_to_awaiting"
+  | "mark_paid"
+  | "mark_delivered"
+  | "mark_delivery_transit"
+  | "set_override"
+  | "clear_override"
+  | "set_cancel"
+  | "set_refund"
+  | "save_notes"
+  | "log_reminder"
+  | "log_followup";
+
+export async function updatePipelineOrder(payload: {
+  key: string;
+  action?: OrderPipelineAction;
+  items?: OrderLineItem[];
+  deliveryMethod?: OrderDeliveryMethod;
+  deliveryArea?: string;
+  deliveryAddress?: string;
+  deliveryFee?: number;
+  discount?: number;
+  customerPhone?: string;
+  notes?: string;
+  manualStage?: OrderPipelineStage;
+  useManualOverride?: boolean;
+  cancelled?: boolean;
+  cancelledReason?: string;
+  refundFlag?: OrderRefundFlag;
+  refundAmount?: number;
+  refundNote?: string;
+  reminderLabel?: string;
+}): Promise<{ data: OrderPipelineRecord | null; error: string | null }> {
+  const token = await getAccessToken();
+  if (!token) return { data: null, error: "Please sign in again." };
+  const res = await fetch("/api/orders/pipeline", {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as { record?: OrderPipelineRecord; error?: string };
+  if (!res.ok || !json.record) {
+    return { data: null, error: json.error || "Could not update order." };
+  }
+  return { data: json.record, error: null };
+}
+
+export interface PaymentsWorkspaceResponse {
+  rows: HydratedPaymentRow[];
+  settlements: PaystackSettlementItem[];
+  summary: PaymentsWorkspaceSummary;
+  settingsPayments: PaymentsSetupConfig;
+  subaccountConfigured: boolean;
+  paystackConfigured: boolean;
+  businessName: string;
+}
+
+export async function fetchPaymentsWorkspace(): Promise<PaymentsWorkspaceResponse> {
+  const token = await getAccessToken();
+  if (!token) throw new Error("Please sign in again.");
+  const res = await fetch("/api/payments/workspace", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const json = (await res.json()) as PaymentsWorkspaceResponse & { error?: string };
+  if (!res.ok) throw new Error(json.error || "Could not load payments ledger.");
+  return json;
+}
+
+export async function generateOrderPaymentLink(payload: {
+  key: string;
+  balanceOnly?: boolean | undefined;
+}): Promise<{
+  record?: PaymentRecord | undefined;
+  paymentUrl?: string | undefined;
+  reference?: string | undefined;
+  documentToken?: string | undefined;
+  invoicePath?: string | undefined;
+  receiptPath?: string | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to generate payment links." };
+  const res = await fetch("/api/payments/link", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as {
+    record?: PaymentRecord;
+    paymentUrl?: string;
+    reference?: string;
+    documentToken?: string;
+    invoicePath?: string;
+    receiptPath?: string;
+    error?: string;
+  };
+  if (!res.ok) return { error: json.error || "Could not generate payment link." };
+  return json;
+}
+
+export async function fetchPublicOrderDocument(token: string): Promise<PublicOrderDocument> {
+  const res = await fetch(`/api/documents/${encodeURIComponent(token)}`);
+  const json = (await res.json()) as PublicOrderDocument & { error?: string };
+  if (!res.ok) {
+    throw new Error(json.error || "Invoice or receipt link is invalid or unavailable.");
+  }
+  return json;
+}
+
+export async function verifyOrderPayment(payload: {
+  key: string;
+  reference?: string | undefined;
+}): Promise<{
+  record?: PaymentRecord | undefined;
+  paystackStatus?: string | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to verify payments." };
+  const res = await fetch("/api/payments/verify-order", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as {
+    record?: PaymentRecord;
+    paystackStatus?: string;
+    error?: string;
+  };
+  if (!res.ok) return { error: json.error || "Could not verify payment with Paystack." };
+  return json;
+}
+
+export async function sendPaymentNudgeOrReceipt(payload: {
+  key: string;
+  kind: "nudge" | "receipt";
+  message: string;
+}): Promise<{
+  ok?: boolean | undefined;
+  sentViaCloudApi?: boolean | undefined;
+  cloudApiConfigured?: boolean | undefined;
+  cloudApiError?: string | undefined;
+  whatsappUrl?: string | null | undefined;
+  record?: PaymentRecord | null | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to send WhatsApp messages." };
+  const res = await fetch("/api/payments/send-nudge", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as {
+    ok?: boolean;
+    sentViaCloudApi?: boolean;
+    cloudApiConfigured?: boolean;
+    cloudApiError?: string;
+    whatsappUrl?: string | null;
+    record?: PaymentRecord | null;
+    error?: string;
+  };
+  if (!res.ok) return { error: json.error || "Could not send message." };
+  return json;
+}
+
+export async function fetchPaystackBanks(): Promise<{
+  banks: PaystackBankOption[];
+  source: string;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { banks: [], source: "none" };
+  const res = await fetch("/api/payments/banks", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) return { banks: [], source: "error" };
+  return (await res.json()) as { banks: PaystackBankOption[]; source: string };
+}
+
+export async function connectPaystackSubaccount(payload: {
+  mode: "create" | "link";
+  businessName?: string | undefined;
+  bankCode?: string | undefined;
+  bankName?: string | undefined;
+  accountNumber?: string | undefined;
+  existingSubaccountCode?: string | undefined;
+  payoutSchedule?: "daily" | "weekly" | "manual" | undefined;
+  autoSendReceipt?: boolean | undefined;
+}): Promise<{
+  payments?: PaymentsSetupConfig | undefined;
+  subaccountCode?: string | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to connect your subaccount." };
+  const res = await fetch("/api/payments/subaccount", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as {
+    payments?: PaymentsSetupConfig;
+    subaccountCode?: string;
+    error?: string;
+  };
+  if (!res.ok) return { error: json.error || "Could not connect subaccount." };
+  return json;
+}
+
+export async function issuePaymentRefund(payload: {
+  key: string;
+  refundType: "partial" | "full";
+  amount: number;
+  reason: string;
+}): Promise<{
+  record?: PaymentRecord | undefined;
+  paystackSynced?: boolean | undefined;
+  refundReference?: string | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to issue refunds." };
+  const res = await fetch("/api/payments/refund", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as {
+    record?: PaymentRecord;
+    paystackSynced?: boolean;
+    refundReference?: string;
+    error?: string;
+  };
+  if (!res.ok) return { error: json.error || "Could not record refund." };
+  return json;
 }

@@ -208,34 +208,175 @@ export interface PendingStorefrontInquiry {
   syncedToSupabase: boolean;
 }
 
+export interface ChannelHealthStatus {
+  status: "healthy" | "warning" | "error" | "disconnected";
+  detail: string;
+  checkedAt?: string | undefined;
+}
+
 export interface TenantChannelsPublicStatus {
   slug: string;
+  metaOAuthAvailable?: boolean | undefined;
   whatsapp: {
     connected: boolean;
+    connectionMode?: "oauth" | "easy" | "manual" | undefined;
     phoneNumberId: string;
     displayPhone: string;
     hasAccessToken: boolean;
     hasCustomVerifyToken: boolean;
     webhookPath: string;
+    health?: ChannelHealthStatus | undefined;
   };
   instagram: {
     connected: boolean;
+    connectionMode?: "oauth" | "easy" | "manual" | undefined;
     accountId: string;
     handle: string;
     hasAccessToken: boolean;
     webhookPath: string;
+    health?: ChannelHealthStatus | undefined;
   };
   facebook: {
     connected: boolean;
+    connectionMode?: "oauth" | "easy" | "manual" | undefined;
     pageId: string;
     pageName: string;
     hasAccessToken: boolean;
     webhookPath: string;
+    health?: ChannelHealthStatus | undefined;
   };
   websiteChat: {
     connected: boolean;
     shopPath: string;
   };
+}
+
+export const BusinessHourDaySchema = z.object({
+  day: z.enum(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]),
+  open: z.boolean(),
+  from: z.string().max(10),
+  to: z.string().max(10),
+});
+
+export const DeliveryAreaItemSchema = z.object({
+  id: z.string().min(1).max(60),
+  zone: z.string().min(1).max(120),
+  fee: z.number().int().min(0).max(500000),
+  eta: z.string().max(80).default("Same day / 24h"),
+});
+
+export const BusinessProfileSettingsSchema = z.object({
+  logoUrl: z.string().max(300).default(""),
+  tagline: z.string().max(180).default(""),
+  city: z.string().max(100).default("Lagos"),
+  hours: z.array(BusinessHourDaySchema).length(7),
+  deliveryAreas: z.array(DeliveryAreaItemSchema).max(30),
+});
+
+export const PaymentsSetupSchema = z.object({
+  provider: z.enum(["paystack"]).default("paystack"),
+  bankName: z.string().max(120).default(""),
+  accountNumber: z.string().max(20).default(""),
+  accountName: z.string().max(140).default(""),
+  payoutSchedule: z.enum(["daily", "weekly", "manual"]).default("daily"),
+  subaccountCode: z.string().max(80).default(""),
+  checkoutCurrency: z.enum(["NGN", "GHS", "KES", "ZAR", "USD"]).default("NGN"),
+  autoSendReceipt: z.boolean().default(true),
+});
+
+export const WhatsAppTemplateItemSchema = z.object({
+  id: z.string().min(1).max(80),
+  name: z.string().min(1).max(100),
+  category: z.enum(["UTILITY", "MARKETING", "AUTHENTICATION"]),
+  language: z.string().min(2).max(16).default("en"),
+  status: z.enum(["approved", "pending", "rejected", "link_mode"]),
+  body: z.string().min(1).max(1024),
+  updatedAt: z.string(),
+});
+
+export const NotificationPreferencesSchema = z.object({
+  pushEnabled: z.boolean().default(false),
+  inAppSound: z.boolean().default(true),
+  newMessageAlert: z.boolean().default(true),
+  newOrderAlert: z.boolean().default(true),
+  paymentConfirmedAlert: z.boolean().default(true),
+  unpaidReminderDigest: z.boolean().default(true),
+  lowStockAlert: z.boolean().default(false),
+  dailySummaryHour: z.string().max(10).default("18:00"),
+});
+
+export const BillingInvoiceSchema = z.object({
+  id: z.string().min(1).max(80),
+  date: z.string(),
+  description: z.string().max(200),
+  amount: z.number().int().min(0),
+  status: z.enum(["paid", "pending"]),
+  reference: z.string().max(100).optional(),
+  kind: z.enum(["plan", "topup"]),
+  planId: z.enum(["starter", "growth", "business"]).optional(),
+  creditsAdded: z.number().int().min(0).optional(),
+});
+
+export const BillingWorkspaceSchema = z.object({
+  planId: z.enum(["starter", "growth", "business"]).default("starter"),
+  messageCredits: z.number().int().min(0).default(250),
+  monthlyIncludedCredits: z.number().int().min(0).default(250),
+  creditsUsedThisMonth: z.number().int().min(0).default(0),
+  autoTopUp: z.boolean().default(false),
+  invoices: z.array(BillingInvoiceSchema).max(50).default([]),
+});
+
+export const RegionPreferencesSchema = z.object({
+  language: z.enum(["en", "en-NG", "pcm"]).default("en-NG"),
+  country: z.enum(["NG", "GH", "KE", "ZA", "GB", "US"]).default("NG"),
+  currency: z.enum(["NGN", "GHS", "KES", "ZAR", "GBP", "USD"]).default("NGN"),
+  timezone: z.string().max(80).default("Africa/Lagos"),
+  dateFormat: z.enum(["DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD"]).default("DD/MM/YYYY"),
+  timeFormat: z.enum(["12h", "24h"]).default("12h"),
+  autoFormatPhones: z.boolean().default(true),
+});
+
+export const SuppressedContactSchema = z.object({
+  id: z.string().min(1).max(80),
+  contact: z.string().min(1).max(120),
+  reason: z.string().max(160).default("Customer requested opt-out"),
+  createdAt: z.string(),
+});
+
+export const PrivacyGovernanceSchema = z.object({
+  autoHonorOptOut: z.boolean().default(true),
+  optOutKeywords: z.string().max(240).default("STOP, UNSUBSCRIBE, CANCEL, NO MORE"),
+  optOutAutoReply: z
+    .string()
+    .max(300)
+    .default("You have been opted out of promotional updates. Reply START anytime to resume."),
+  quietHoursEnabled: z.boolean().default(true),
+  quietHoursStart: z.string().max(10).default("21:00"),
+  quietHoursEnd: z.string().max(10).default("08:00"),
+  suppressedContacts: z.array(SuppressedContactSchema).max(200).default([]),
+});
+
+export type BusinessHourDay = z.infer<typeof BusinessHourDaySchema>;
+export type DeliveryAreaItem = z.infer<typeof DeliveryAreaItemSchema>;
+export type BusinessProfileSettings = z.infer<typeof BusinessProfileSettingsSchema>;
+export type PaymentsSetupConfig = z.infer<typeof PaymentsSetupSchema>;
+export type WhatsAppTemplateItem = z.infer<typeof WhatsAppTemplateItemSchema>;
+export type NotificationPreferences = z.infer<typeof NotificationPreferencesSchema>;
+export type BillingInvoice = z.infer<typeof BillingInvoiceSchema>;
+export type BillingWorkspaceState = z.infer<typeof BillingWorkspaceSchema>;
+export type RegionPreferences = z.infer<typeof RegionPreferencesSchema>;
+export type SuppressedContact = z.infer<typeof SuppressedContactSchema>;
+export type PrivacyGovernanceConfig = z.infer<typeof PrivacyGovernanceSchema>;
+
+export interface TenantSettingsWorkspace {
+  businessProfile: BusinessProfileSettings;
+  payments: PaymentsSetupConfig;
+  templates: WhatsAppTemplateItem[];
+  notifications: NotificationPreferences;
+  billing: BillingWorkspaceState;
+  region: RegionPreferences;
+  privacy: PrivacyGovernanceConfig;
+  updatedAt: string;
 }
 
 export type ThreadStatusLabel = "needs_action" | "waiting_customer" | "handled";
@@ -354,4 +495,165 @@ export function isSafeHttpOrLocalUrl(url?: string): boolean {
 
 export function formatNaira(amount: number): string {
   return "₦" + (Math.round(amount) || 0).toLocaleString("en-US");
+}
+
+export const OrderPipelineStageSchema = z.enum([
+  "enquiry",
+  "quoted",
+  "awaiting_payment",
+  "paid",
+  "delivered",
+  "follow_up_due",
+  "repeat",
+]);
+
+export type OrderPipelineStage = z.infer<typeof OrderPipelineStageSchema>;
+
+export const OrderDeliveryMethodSchema = z.enum(["delivery", "pickup"]);
+export type OrderDeliveryMethod = z.infer<typeof OrderDeliveryMethodSchema>;
+
+export const OrderRefundFlagSchema = z.enum(["none", "requested", "partial", "refunded"]);
+export type OrderRefundFlag = z.infer<typeof OrderRefundFlagSchema>;
+
+export const OrderLineItemSchema = z.object({
+  id: z.string().min(1).max(80),
+  name: z.string().min(1).max(160),
+  size: z.string().max(60).default(""),
+  qty: z.number().int().min(1).max(999).default(1),
+  unitPrice: z.number().int().min(0).max(50000000).default(0),
+});
+
+export type OrderLineItem = z.infer<typeof OrderLineItemSchema>;
+
+export const OrderTimelineEventSchema = z.object({
+  id: z.string().min(1).max(80),
+  at: z.string(),
+  type: z.enum([
+    "enquiry",
+    "quoted",
+    "awaiting_payment",
+    "payment",
+    "delivered",
+    "follow_up",
+    "repeat",
+    "override",
+    "note",
+    "delivery_fee",
+    "cancelled",
+    "refund",
+    "system",
+  ]),
+  label: z.string().min(1).max(240),
+  actor: z.enum(["auto", "seller", "customer", "payment"]).default("auto"),
+});
+
+export type OrderTimelineEvent = z.infer<typeof OrderTimelineEventSchema>;
+
+export const OrderPipelineRecordSchema = z.object({
+  key: z.string().min(1).max(140),
+  orderId: z.string().max(100).optional(),
+  orderNumber: z.number().int().min(1).optional(),
+  conversationId: z.string().max(100).optional(),
+  customerName: z.string().min(1).max(160),
+  customerPhone: z.string().max(40).default(""),
+  channel: z.string().max(60).default("WhatsApp"),
+  items: z.array(OrderLineItemSchema).max(50).default([]),
+  deliveryMethod: OrderDeliveryMethodSchema.default("delivery"),
+  deliveryArea: z.string().max(120).default(""),
+  deliveryAddress: z.string().max(260).default(""),
+  deliveryFee: z.number().int().min(0).max(5000000).default(0),
+  subtotal: z.number().int().min(0).max(100000000).default(0),
+  discount: z.number().int().min(0).max(50000000).default(0),
+  total: z.number().int().min(0).max(100000000).default(0),
+  autoStage: OrderPipelineStageSchema.default("enquiry"),
+  manualStage: OrderPipelineStageSchema.optional(),
+  useManualOverride: z.boolean().default(false),
+  notes: z.string().max(2000).default(""),
+  cancelled: z.boolean().default(false),
+  cancelledReason: z.string().max(300).default(""),
+  cancelledAt: z.string().optional(),
+  refundFlag: OrderRefundFlagSchema.default("none"),
+  refundAmount: z.number().int().min(0).max(100000000).default(0),
+  refundNote: z.string().max(300).default(""),
+  quotedAt: z.string().optional(),
+  paidAt: z.string().optional(),
+  deliveredAt: z.string().optional(),
+  lastReminderAt: z.string().optional(),
+  timeline: z.array(OrderTimelineEventSchema).max(120).default([]),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+export type OrderPipelineRecord = z.infer<typeof OrderPipelineRecordSchema>;
+
+export interface TenantOrdersWorkspace {
+  records: Record<string, OrderPipelineRecord>;
+  updatedAt: string;
+}
+
+export function isPaidRevenueStatus(status: string | null | undefined): boolean {
+  const s = (status ?? "").trim().toLowerCase();
+  return s === "paid" || s === "delivery" || s === "delivered";
+}
+
+export const PaymentConfirmationStatusSchema = z.enum([
+  "awaiting",
+  "confirmed",
+  "part-paid",
+  "overpaid",
+  "expired",
+]);
+export type PaymentConfirmationStatus = z.infer<typeof PaymentConfirmationStatusSchema>;
+
+export const PaymentSettlementStatusSchema = z.enum(["pending", "processing", "settled"]);
+export type PaymentSettlementStatus = z.infer<typeof PaymentSettlementStatusSchema>;
+
+export const PaymentRecordSchema = z.object({
+  key: z.string().min(1).max(140),
+  orderId: z.string().max(100).optional(),
+  orderNumber: z.number().int().min(1).optional(),
+  customerName: z.string().min(1).max(160),
+  customerPhone: z.string().max(40).default(""),
+  customerEmail: z.string().max(160).default(""),
+  channel: z.string().max(60).default("WhatsApp"),
+  itemsSummary: z.string().max(500).default(""),
+  orderAmount: z.number().int().min(0).default(0),
+  platformFee: z.number().int().min(0).default(0),
+  providerFee: z.number().int().min(0).default(0),
+  customerFeeShare: z.number().int().min(0).default(0),
+  sellerFeeShare: z.number().int().min(0).default(0),
+  checkoutAmount: z.number().int().min(0).default(0),
+  netSettlement: z.number().int().min(0).default(0),
+  subaccountCode: z.string().max(80).default(""),
+  reference: z.string().max(120).default(""),
+  paymentUrl: z.string().max(600).default(""),
+  expiresAt: z.string().optional(),
+  amountPaid: z.number().int().min(0).default(0),
+  status: PaymentConfirmationStatusSchema.default("awaiting"),
+  paystackStatus: z.string().max(40).default("pending"),
+  paystackChannel: z.string().max(40).default(""),
+  paidAt: z.string().optional(),
+  receiptSent: z.boolean().default(false),
+  receiptSentAt: z.string().optional(),
+  receiptMessage: z.string().max(2000).default(""),
+  receiptChannel: z.string().max(40).default(""),
+  nudgeDraft: z.string().max(1500).default(""),
+  lastNudgeAt: z.string().optional(),
+  settlementStatus: PaymentSettlementStatusSchema.default("pending"),
+  settlementBatchId: z.string().max(80).default(""),
+  settledAt: z.string().optional(),
+  refundStatus: OrderRefundFlagSchema.default("none"),
+  refundAmount: z.number().int().min(0).default(0),
+  refundReference: z.string().max(120).default(""),
+  refundReason: z.string().max(300).default(""),
+  refundedAt: z.string().optional(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+export type PaymentRecord = z.infer<typeof PaymentRecordSchema>;
+
+export interface TenantPaymentsWorkspace {
+  transactions: Record<string, PaymentRecord>;
+  updatedAt: string;
 }

@@ -28,6 +28,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { AppShell, Empty, naira, useProfile } from "@/components/app-shell";
 import { AuthenticatedImage, VoiceNotePlayer } from "@/components/inbox-media";
 import {
+  isPaidRevenueStatus,
   normalizeNigerianWhatsApp,
   parseInboxMessageBody,
   type InboxQuickReply,
@@ -1797,7 +1798,7 @@ function InboxPage() {
                       <span className="font-mono font-bold text-sm text-[#0E1B16] tabular-nums">
                         {naira(
                           activeOrders
-                            .filter((o) => o.status !== "awaiting")
+                            .filter((o) => isPaidRevenueStatus(o.status))
                             .reduce((s, o) => s + o.total, 0),
                         )}
                       </span>

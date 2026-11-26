@@ -1,1191 +1,861 @@
-import { Fragment, useState } from "react";
-import type { ChangeEvent, CSSProperties, MouseEvent } from "react";
+import { useMemo, useState } from "react";
+import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  Columns3,
+  List,
+  MapPin,
+  PackageCheck,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  Store,
+  Truck,
+} from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
-import { BusinessName, useProfile } from "@/components/app-shell";
-import { normalizeNigerianWhatsApp } from "@/lib/storefront-types";
-import { appendMessageToCustomerInbox, sendWhatsAppOrBuildLink } from "@/lib/storefront-sync";
-
-function BusinessLabel() {
-  const { data } = useProfile();
-  return <>{data?.business_name || ""}</>;
-}
-
-const css =
-  "\nbody{margin:0;font-family:'Inter',system-ui,sans-serif;color:#0E1B16;background:#F4F7F5}\nh1,h2,h3{font-family:'Space Grotesk','Inter',system-ui,sans-serif;margin:0;letter-spacing:-0.01em}\np{margin:0}\na{color:#0B7A5A;text-decoration:none}\na:hover{color:#08392C}\nbutton,input,select,textarea{font-family:inherit}\n.side{flex:0 0 248px;box-sizing:border-box;background:#08392C;padding:22px 16px;display:flex;flex-direction:column;gap:6px}\n@media (max-width:860px){.side{flex:1 1 100%}}\n.nav{display:flex;align-items:center;gap:12px;padding:0 14px;min-height:44px;border-radius:10px;color:#D3E4DC;font-weight:500;font-size:15px}\n.nav:hover{background:rgba(255,255,255,0.09);color:#fff}\n.nav-on{background:rgba(255,255,255,0.16);color:#fff}\n.btn{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:48px;padding:0 22px;border-radius:10px;font-weight:600;font-size:15px;cursor:pointer;border:0;text-decoration:none}\n.btn-primary{background:#0B7A5A;color:#fff}\n.btn-primary:hover{background:#08614A;color:#fff}\n.btn-ghost{background:#fff;color:#0E1B16;border:1.5px solid #B7C6BE}\n.btn-ghost:hover{background:#EEF5F1;color:#0E1B16}\n.btn-sm{min-height:40px;padding:0 16px;font-size:14px;border-radius:9px}\n.card{background:#fff;border:1px solid #DCE6E0;border-radius:14px}\n.field{width:100%;box-sizing:border-box;min-height:46px;border:1.5px solid #7C8F86;border-radius:10px;padding:0 14px;font-size:16px;color:#0E1B16;background:#fff}\n.field:focus{border-color:#0B7A5A;outline:3px solid rgba(11,122,90,0.28);outline-offset:0}\n.field-bad{border-color:#B42318}\n.tag{display:inline-block;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;white-space:nowrap}\n.tabbtn{min-height:44px;padding:0 16px;border:1.5px solid #B7C6BE;background:#fff;border-radius:10px;font-weight:600;font-size:14px;cursor:pointer;color:#0E1B16}\ntable{border-collapse:collapse;width:100%;min-width:640px}\nth{text-align:left;font-size:13px;font-weight:600;color:#4B5B54;padding:12px 16px;border-bottom:1px solid #E5ECE8;background:#FAFCFB}\ntd{padding:14px 16px;border-bottom:1px solid #EEF3F0;font-size:15px;vertical-align:middle}\n:focus-visible{outline:3px solid #0B7A5A;outline-offset:3px}\n.dark :focus-visible{outline-color:#F4B63F}\n";
-
-function toStyle(value: string): CSSProperties {
-  return Object.fromEntries(
-    (value || "")
-      .split(";")
-      .filter(Boolean)
-      .map((part) => {
-        const colon = part.indexOf(":");
-        return [
-          part
-            .slice(0, colon)
-            .trim()
-            .replace(/-([a-z])/g, (_, c: string) => c.toUpperCase()),
-          part.slice(colon + 1).trim(),
-        ];
-      }),
-  ) as CSSProperties;
-}
+import { AppShell, Empty, naira, useProfile } from "@/components/app-shell";
+import { OrderCreateModal } from "@/components/order-create-modal";
+import { OrderDetailDrawer } from "@/components/order-detail-drawer";
+import { isPaidRevenueStatus, type OrderPipelineStage } from "@/lib/storefront-types";
+import { PIPELINE_STAGES, STAGE_META_MAP, type HydratedPipelineOrder } from "@/lib/orders-pipeline";
+import { fetchOrdersWorkspace, updatePipelineOrder } from "@/lib/storefront-sync";
 
 export const Route = createFileRoute("/_authenticated/orders")({
+  validateSearch: (search: Record<string, unknown>): { stage?: string; q?: string } => ({
+    ...(typeof search["stage"] === "string" ? { stage: search["stage"] } : {}),
+    ...(typeof search["q"] === "string" ? { q: search["q"] } : {}),
+  }),
   head: () => ({
     meta: [
-      { title: "Oja orders" },
-      { name: "description", content: "Track orders, payments, receipts and deliveries." },
-      { property: "og:title", content: "Oja orders" },
-      { property: "og:description", content: "Track orders, payments, receipts and deliveries." },
+      { title: "Oja orders pipeline" },
+      {
+        name: "description",
+        content:
+          "Track every enquiry, quote, payment, delivery fee and repeat buyer in one pipeline.",
+      },
+      { property: "og:title", content: "Oja orders pipeline" },
+      {
+        property: "og:description",
+        content:
+          "Track every enquiry, quote, payment, delivery fee and repeat buyer in one pipeline.",
+      },
     ],
   }),
-  component: Orders,
+  component: OrdersPage,
 });
 
-interface ReminderBoxState {
-  orderId: string;
-  phone: string;
-  finalMessage: string;
-  whatsappUrl: string | null;
-  paymentUrl: string | null;
-  sentViaCloudApi: boolean;
-  cloudApiError?: string | undefined;
+function formatRelativeTime(iso?: string): string {
+  if (!iso) return "";
+  const diffMin = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
+  if (Number.isNaN(diffMin)) return "";
+  if (diffMin < 1) return "Just now";
+  if (diffMin < 60) return `${diffMin}m`;
+  const hrs = Math.floor(diffMin / 60);
+  if (hrs < 24) return `${hrs}h`;
+  const days = Math.floor(hrs / 24);
+  return `${days}d`;
 }
 
-interface OrdersPageState {
-  toast?: string;
-  tab?: string;
-  sel?: string;
-  receipt?: boolean;
-  newOpen?: boolean;
-  nTried?: boolean;
-  nCust?: string;
-  nPhone?: string;
-  nItem?: string;
-  nQty?: string;
-  remSending?: boolean;
-  remPhone?: string;
-  remPhoneInput?: string;
-  reminderBox?: ReminderBoxState | null;
-}
-
-const STATUS_LABELS: Record<string, [string, string, string]> = {
-  awaiting: ["Awaiting payment", "#FFF1D6", "#7A4A00"],
-  paid: ["Paid", "#E5F2EC", "#0B6048"],
-  delivery: ["In delivery", "#E3EEFB", "#164A8A"],
-  delivered: ["Delivered", "#EEF2F0", "#33423B"],
-};
-
-const STATUS_RANK: Record<string, number> = {
-  awaiting: 0,
-  paid: 1,
-  delivery: 2,
-  delivered: 3,
-};
-
-function Orders() {
-  const [state, updateState] = useState<OrdersPageState>({});
-  const setState = (patch: Partial<OrdersPageState>) =>
-    updateState((previous) => ({ ...previous, ...patch }));
+function OrdersPage() {
+  const searchParams = Route.useSearch();
   const qc = useQueryClient();
-  const { data: dbOrders } = useQuery({
-    queryKey: ["orders"],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("orders")
-        .select("*")
-        .order("order_number", { ascending: false });
-      if (error) throw error;
-      return data;
-    },
+  const { data: profile } = useProfile();
+
+  const initialStageParam = PIPELINE_STAGES.some((s) => s.id === searchParams.stage)
+    ? (searchParams.stage as OrderPipelineStage)
+    : "all";
+
+  const [stageFilter, setStageFilter] = useState<"all" | OrderPipelineStage>(initialStageParam);
+  const [searchQuery, setSearchQuery] = useState(searchParams.q ?? "");
+  const [channelFilter, setChannelFilter] = useState("all");
+  const [flagFilter, setFlagFilter] = useState<"active" | "all" | "flagged">("active");
+  const [viewMode, setViewMode] = useState<"board" | "list">("board");
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [quickBusyKey, setQuickBusyKey] = useState<string | null>(null);
+  const [toast, setToast] = useState("");
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((cur) => (cur === msg ? "" : cur));
+    }, 3400);
+  };
+
+  const {
+    data: workspace,
+    isLoading,
+    error,
+    isFetching,
+    refetch,
+  } = useQuery({
+    queryKey: ["ordersWorkspace"],
+    queryFn: fetchOrdersWorkspace,
+    refetchInterval: 20000,
   });
 
-  const { data: dbProducts } = useQuery({
-    queryKey: ["products"],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("products").select("*").order("created_at");
-      if (error) throw error;
-      return data;
-    },
-  });
-
-  const { data: dbCustomers } = useQuery({
+  const { data: dbCustomers = [] } = useQuery({
     queryKey: ["customerPhones"],
     queryFn: async () => {
-      const { data, error } = await supabase.from("customers").select("id,name,phone");
-      if (error) throw error;
-      return data;
+      const { data, error: err } = await supabase
+        .from("customers")
+        .select("id,name,phone")
+        .order("name");
+      if (err) throw err;
+      return data ?? [];
     },
   });
 
-  const { data: needsCount = 0 } = useQuery({
-    queryKey: ["inboxNeedsCount"],
-    queryFn: async () => {
-      const { count, error } = await supabase
-        .from("conversations")
-        .select("id", { count: "exact", head: true })
-        .eq("mode", "you");
-      if (error) return 0;
-      return count ?? 0;
-    },
-  });
+  const cards = useMemo(() => workspace?.cards ?? [], [workspace?.cards]);
+  const deliveryAreas = workspace?.deliveryAreas ?? [];
+  const products = workspace?.products ?? [];
 
-  const fmt = (n: number) => "₦" + n.toLocaleString("en-US");
-  function say(msg: string) {
-    setState({ toast: msg });
-    setTimeout(() => setState({ toast: "" }), 3200);
-  }
-  function renderVals() {
-    const s = state;
-    const all = (dbOrders || []).map((o) => ({
-      dbId: o.id,
-      num: o.order_number,
-      id: "#" + o.order_number,
-      customer: o.customer_name,
-      items: o.items,
-      total: o.total,
-      status: o.status,
-      ch: o.channel,
-    }));
-    const tab = s.tab || "all";
-    const tabDefs = [
-      ["all", "All"],
-      ["awaiting", "Awaiting payment"],
-      ["paid", "Paid"],
-      ["delivery", "In delivery"],
-      ["delivered", "Delivered"],
-    ] as const;
-    const count = (k: string) =>
-      k === "all" ? all.length : all.filter((o) => o.status === k).length;
-    const tabs = tabDefs.map((d) => ({
-      label: d[1],
-      count: count(d[0]),
-      pressed: (tab === d[0] ? "true" : "false") as "true" | "false",
-      style: tab === d[0] ? "background:#0B7A5A;color:#fff;border-color:#0B7A5A" : "",
-      pick: () => setState({ tab: d[0] }),
-    }));
-    const shown = tab === "all" ? all : all.filter((o) => o.status === tab);
-    const rows = shown.map((o) => {
-      const badge = STATUS_LABELS[o.status] ?? ["Awaiting payment", "#FFF1D6", "#7A4A00"];
-      return {
-        id: o.id,
-        customer: o.customer,
-        items: o.items,
-        total: fmt(o.total),
-        label: badge[0],
-        bg: badge[1],
-        fg: badge[2],
-        open: () => setState({ sel: o.id, receipt: false, reminderBox: null, remPhone: "" }),
-      };
+  const filteredCards = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return cards.filter((card) => {
+      if (flagFilter === "active" && (card.cancelled || card.refundFlag === "refunded")) {
+        return false;
+      }
+      if (flagFilter === "flagged" && !card.cancelled && card.refundFlag === "none") {
+        return false;
+      }
+      if (channelFilter !== "all") {
+        if (!card.channel.toLowerCase().includes(channelFilter.toLowerCase())) {
+          return false;
+        }
+      }
+      if (q) {
+        const itemsText = card.items.map((i) => `${i.name} ${i.size}`).join(" ");
+        const haystack = [
+          card.customerName,
+          card.customerPhone,
+          card.orderNumber ? `#${card.orderNumber}` : "enquiry",
+          card.channel,
+          card.deliveryArea,
+          itemsText,
+          card.notes,
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
     });
-    const sel = all.find((o) => o.id === s.sel);
-    const matchedCustomer = sel
-      ? (dbCustomers || []).find(
-          (c) => c.name.trim().toLowerCase() === sel.customer.trim().toLowerCase(),
-        )
-      : null;
-    const customerPhone =
-      s.remPhone !== undefined && s.remPhone !== "" ? s.remPhone : matchedCustomer?.phone || "";
-    const st = sel ? sel.status : "";
-    const rank = STATUS_RANK[st] || 0;
-    const tl: Array<{ text: string }> = [];
-    if (sel) {
-      tl.push({ text: "Order created from " + sel.ch });
-      tl.push({ text: "Payment link sent" });
-      if (rank >= 1) tl.push({ text: "Payment received and matched" });
-      if (rank >= 2) tl.push({ text: "Delivery booked" });
-      if (rank >= 3) tl.push({ text: "Delivered to customer" });
+  }, [cards, channelFilter, flagFilter, searchQuery]);
+
+  const stageCounts = useMemo(() => {
+    const counts: Record<string, number> = { all: filteredCards.length };
+    for (const s of PIPELINE_STAGES) counts[s.id] = 0;
+    for (const c of filteredCards) {
+      counts[c.effectiveStage] = (counts[c.effectiveStage] ?? 0) + 1;
     }
-    const set = async (status: string, msg: string) => {
-      if (!sel) return;
-      const { error } = await supabase.from("orders").update({ status }).eq("id", sel.dbId);
-      if (error) {
-        say("Could not update order: " + error.message);
-        return;
-      }
-      await qc.invalidateQueries({ queryKey: ["orders"] });
-      setState({ receipt: false });
-      say(msg);
-    };
-    const sendReminder = async (overridePhone?: string) => {
-      if (!sel || s.remSending) return;
-      const activePhone = (overridePhone !== undefined ? overridePhone : customerPhone).trim();
-      setState({ remSending: true });
-      try {
-        const baseMsg =
-          "Hi " +
-          sel.customer +
-          ", a gentle reminder that order " +
-          sel.id +
-          " (" +
-          sel.items +
-          ") is awaiting payment of " +
-          fmt(sel.total) +
-          ".";
-        const { data, error } = await sendWhatsAppOrBuildLink({
-          customerName: sel.customer,
-          customerPhone: activePhone || undefined,
-          message: baseMsg,
-          orderNumber: sel.num,
-          itemsSummary: sel.items,
-          amount: sel.total,
-          attachPaystackLink: true,
-        });
-        if (error || !data) {
-          say(error || "Could not prepare reminder.");
-          setState({ remSending: false });
-          return;
-        }
-        await supabase.from("follow_ups").insert({
-          customer_name: sel.customer,
-          kind: "Payment reminder",
-          message: data.finalMessage,
-          status: data.sentViaCloudApi ? "sent" : "draft",
-          scheduled_for: data.sentViaCloudApi ? new Date().toISOString() : null,
-        });
-        await appendMessageToCustomerInbox({
-          customerName: sel.customer,
-          body: data.finalMessage,
-          sender: "you",
-          channel: "WhatsApp",
-          mode: "oja",
-        });
-        await qc.invalidateQueries({ queryKey: ["follow_ups"] });
-        await qc.invalidateQueries({ queryKey: ["conversations"] });
-        await qc.invalidateQueries({ queryKey: ["messages"] });
-        setState({
-          remSending: false,
-          reminderBox: {
-            orderId: sel.id,
-            phone: activePhone,
-            finalMessage: data.finalMessage,
-            whatsappUrl: data.whatsappUrl,
-            paymentUrl: data.paymentUrl,
-            sentViaCloudApi: data.sentViaCloudApi,
-            cloudApiError: data.cloudApiError,
-          },
-        });
-        say(
-          data.sentViaCloudApi
-            ? "Payment reminder sent on WhatsApp!"
-            : data.whatsappUrl
-              ? "Reminder ready — click Open in WhatsApp below."
-              : "Add customer WhatsApp phone below to send.",
-        );
-      } catch (err) {
-        setState({ remSending: false });
-        say(err instanceof Error ? err.message : "Could not send reminder.");
-      }
-    };
-    const saveCustomerPhoneAndRefresh = async () => {
-      if (!sel) return;
-      const phone = (s.remPhoneInput || "").trim();
-      if (!phone) {
-        say("Enter a WhatsApp number");
-        return;
-      }
-      if (matchedCustomer) {
-        await supabase.from("customers").update({ phone }).eq("id", matchedCustomer.id);
-      } else {
-        await supabase.from("customers").insert({ name: sel.customer, phone, channel: "WhatsApp" });
-      }
-      await qc.invalidateQueries({ queryKey: ["customerPhones"] });
-      await qc.invalidateQueries({ queryKey: ["customers"] });
-      setState({ remPhone: phone, remPhoneInput: "" });
-      await sendReminder(phone);
-    };
-    const prices = Object.fromEntries((dbProducts || []).map((p) => [p.name, p.price]));
-    const nItem = s.nItem || ((dbProducts || [])[0]?.name ?? "");
-    const nQty = parseInt(s.nQty || "1", 10) || 1;
-    const nCust = s.nCust || "";
-    const nPhone = s.nPhone || "";
-    const nBad = !!s.nTried && !nCust.trim();
-    const reminderBox =
-      s.reminderBox && sel && s.reminderBox.orderId === sel.id ? s.reminderBox : null;
-    const liveWaDigits = normalizeNigerianWhatsApp(reminderBox?.phone || customerPhone);
-    const reminderWaUrl =
-      reminderBox?.whatsappUrl ||
-      (liveWaDigits && reminderBox?.finalMessage
-        ? "https://wa.me/" + liveWaDigits + "?text=" + encodeURIComponent(reminderBox.finalMessage)
-        : null);
-    const selBadge = STATUS_LABELS[st] ?? ["Awaiting payment", "#FFF1D6", "#7A4A00"];
+    return counts;
+  }, [filteredCards]);
+
+  const visibleCards = useMemo(() => {
+    if (stageFilter === "all") return filteredCards;
+    return filteredCards.filter((c) => c.effectiveStage === stageFilter);
+  }, [filteredCards, stageFilter]);
+
+  const visibleColumns = useMemo(() => {
+    if (stageFilter === "all") return PIPELINE_STAGES;
+    return PIPELINE_STAGES.filter((s) => s.id === stageFilter);
+  }, [stageFilter]);
+
+  const selectedCard = useMemo(
+    () => cards.find((c) => c.key === selectedKey) ?? null,
+    [cards, selectedKey],
+  );
+
+  // Summary KPIs
+  const kpis = useMemo(() => {
+    const activeOrders = cards.filter((c) => !c.cancelled && c.refundFlag !== "refunded");
+    const paidValue = activeOrders
+      .filter((c) => c.orderId && isPaidRevenueStatus(c.supabaseStatus))
+      .reduce((sum, c) => sum + c.total, 0);
+    const awaitingList = activeOrders.filter((c) => c.supabaseStatus === "awaiting");
+    const awaitingTotal = awaitingList.reduce((sum, c) => sum + c.total, 0);
+    const readyDeliverCount = activeOrders.filter((c) => c.effectiveStage === "paid").length;
+    const followUpCount = activeOrders.filter((c) => c.effectiveStage === "follow_up_due").length;
+
     return {
-      toast: s.toast || "",
-      needsCount,
-      tabs,
-      rows,
-      empty: shown.length === 0,
-      drawerOpen: !!sel,
-      selId: sel ? sel.id : "",
-      selCustomer: sel ? sel.customer : "",
-      selPhone: customerPhone,
-      selItems: sel ? sel.items : "",
-      selChannel: sel ? sel.ch : "",
-      selTotal: sel ? fmt(sel.total) : "",
-      selFirst: sel ? (sel.customer.split(" ")[0] ?? sel.customer) : "",
-      selLabel: sel ? selBadge[0] : "",
-      selBg: sel ? selBadge[1] : "",
-      selFg: sel ? selBadge[2] : "",
-      timeline: tl,
-      showReceipt: !!s.receipt,
-      isAwaiting: st === "awaiting",
-      isPaid: st === "paid",
-      isDelivery: st === "delivery",
-      isDelivered: st === "delivered",
-      remSending: !!s.remSending,
-      reminderBox,
-      reminderWaUrl,
-      remPhoneInput: s.remPhoneInput || "",
-      onRemPhoneInput: (e: ChangeEvent<HTMLInputElement>) =>
-        setState({ remPhoneInput: e.target.value }),
-      saveCustomerPhoneAndRefresh,
-      copyReminder: () => {
-        if (reminderBox?.finalMessage && navigator.clipboard) {
-          void navigator.clipboard.writeText(reminderBox.finalMessage);
-          say("Reminder message copied");
-        }
-      },
-      remind: () => {
-        void sendReminder();
-      },
-      markPaid: () => {
-        void set("paid", "Payment matched. Receipt sent.");
-      },
-      bookDelivery: () => {
-        void set("delivery", "Delivery booked");
-      },
-      markDelivered: () => {
-        void set("delivered", "Marked as delivered");
-      },
-      toggleReceipt: () => setState({ receipt: !s.receipt }),
-      closeDrawer: () => setState({ sel: "", receipt: false, reminderBox: null }),
-      stop: (e: MouseEvent) => e.stopPropagation(),
-      newOpen: !!s.newOpen,
-      openNew: () => setState({ newOpen: true }),
-      closeNew: () => setState({ newOpen: false, nTried: false }),
-      nCust,
-      nPhone,
-      nQty: s.nQty || "1",
-      nItem,
-      nCustErr: nBad,
-      nCustCls: nBad ? "field field-bad" : "field",
-      nTotal: fmt((prices[nItem] || 0) * nQty),
-      onNCust: (e: ChangeEvent<HTMLInputElement>) => setState({ nCust: e.target.value }),
-      onNPhone: (e: ChangeEvent<HTMLInputElement>) => setState({ nPhone: e.target.value }),
-      onNItem: (e: ChangeEvent<HTMLSelectElement>) => setState({ nItem: e.target.value }),
-      onNQty: (e: ChangeEvent<HTMLInputElement>) => setState({ nQty: e.target.value }),
-      createOrder: () => {
-        if (!nCust.trim()) {
-          setState({ nTried: true });
-          return;
-        }
-        if (!nItem) {
-          say("Add a product on the Website page first");
-          return;
-        }
-        const num = all.reduce((m, o) => Math.max(m, o.num), 1000) + 1;
-        supabase
-          .from("orders")
-          .insert({
-            order_number: num,
-            customer_name: nCust.trim(),
-            items: nItem + " x" + nQty,
-            total: (prices[nItem] || 0) * nQty,
-            status: "awaiting",
-            channel: "Manual",
-          })
-          .then(async ({ error }) => {
-            if (error) {
-              say("Could not create order: " + error.message);
-              return;
-            }
-            if (nPhone.trim()) {
-              const existingC = (dbCustomers || []).find(
-                (c) => c.name.trim().toLowerCase() === nCust.trim().toLowerCase(),
-              );
-              if (existingC) {
-                await supabase
-                  .from("customers")
-                  .update({ phone: nPhone.trim() })
-                  .eq("id", existingC.id);
-              } else {
-                await supabase
-                  .from("customers")
-                  .insert({ name: nCust.trim(), phone: nPhone.trim(), channel: "Manual" });
-              }
-              await qc.invalidateQueries({ queryKey: ["customerPhones"] });
-            }
-            await qc.invalidateQueries({ queryKey: ["orders"] });
-            setState({
-              newOpen: false,
-              nCust: "",
-              nPhone: "",
-              nQty: "1",
-              nTried: false,
-              tab: "all",
-            });
-            say("Order #" + num + " created");
-          });
-      },
+      paidValue,
+      awaitingCount: awaitingList.length,
+      awaitingTotal,
+      readyDeliverCount,
+      followUpCount,
     };
-  }
-  const v = renderVals();
+  }, [cards]);
+
+  const handleQuickMarkDelivered = async (card: HydratedPipelineOrder) => {
+    setQuickBusyKey(card.key);
+    const { data, error: err } = await updatePipelineOrder({
+      key: card.key,
+      action: "mark_delivered",
+    });
+    setQuickBusyKey(null);
+    if (err || !data) {
+      showToast(err || "Could not mark delivered.");
+      return;
+    }
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ["ordersWorkspace"] }),
+      qc.invalidateQueries({ queryKey: ["orders"] }),
+      qc.invalidateQueries({ queryKey: ["dashboard"] }),
+    ]);
+    showToast(`Order #${card.orderNumber ?? ""} marked delivered`);
+  };
+
   return (
-    <>
-      <style>{css}</style>
-      <div
-        style={{
-          position: "relative",
-          display: "flex",
-          flexWrap: "wrap",
-          minHeight: "1200px",
-          background: "#F4F7F5",
-        }}
-      >
-        <aside className="side dark">
-          <Link
-            to="/"
-            aria-label="Oja home"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "10px",
-              color: "#fff",
-              padding: "4px 14px 18px",
-            }}
+    <AppShell
+      title="Orders pipeline"
+      intro="Every enquiry, price quote, payment, delivery fee and repeat buyer from first message to repeat order."
+      headerAction={
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#B7C6BE] bg-white px-3.5 text-sm font-semibold text-[#0E1B16] hover:bg-[#EEF5F1]"
+            aria-label="Refresh pipeline"
           >
-            <svg width="32" height="32" viewBox="0 0 34 34" aria-hidden="true">
-              <rect width="34" height="34" rx="9" fill="#0B7A5A"></rect>
-              <circle cx="17" cy="17" r="7" fill="none" stroke="#fff" strokeWidth="3"></circle>
-              <circle cx="25" cy="9" r="3" fill="#F4B63F"></circle>
-            </svg>
-            <span
-              style={{
-                fontFamily: "'Space Grotesk',system-ui,sans-serif",
-                fontWeight: "700",
-                fontSize: "22px",
-              }}
-            >
-              Oja
-            </span>
-          </Link>
-          <nav aria-label="App" style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-            <Link className="nav" to="/dashboard">
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <rect x="3.5" y="3.5" width="7" height="8" rx="1.5"></rect>
-                <rect x="13.5" y="3.5" width="7" height="5" rx="1.5"></rect>
-                <rect x="13.5" y="11.5" width="7" height="9" rx="1.5"></rect>
-                <rect x="3.5" y="14.5" width="7" height="6" rx="1.5"></rect>
-              </svg>
-              <span>Dashboard</span>
-            </Link>
-            <Link className="nav" to="/inbox">
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M4 5h16v11H9l-5 4z"></path>
-              </svg>
-              <span style={{ flex: "1" }}>Inbox</span>
-              {v.needsCount > 0 && (
-                <span
-                  style={{
-                    background: "#F4B63F",
-                    color: "#412402",
-                    borderRadius: "999px",
-                    fontSize: "12px",
-                    fontWeight: "700",
-                    padding: "2px 8px",
-                  }}
-                >
-                  {v.needsCount}
-                </span>
-              )}
-            </Link>
-            <Link className="nav nav-on" aria-current="page" to="/orders">
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M4 8l8-4 8 4v8l-8 4-8-4z"></path>
-                <path d="M4 8l8 4 8-4M12 12v8"></path>
-              </svg>
-              <span>Orders</span>
-            </Link>
-            <Link className="nav" to="/customers">
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <circle cx="9" cy="8.5" r="3.2"></circle>
-                <path d="M3.5 19c.5-3.2 2.7-5 5.5-5s5 1.8 5.5 5"></path>
-                <circle cx="17" cy="9.5" r="2.5"></circle>
-                <path d="M16.5 14.2c2.4.1 3.8 1.6 4.3 4.3"></path>
-              </svg>
-              <span>Customers</span>
-            </Link>
-            <Link className="nav" to="/website">
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <circle cx="12" cy="12" r="9"></circle>
-                <path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"></path>
-              </svg>
-              <span>Website</span>
-            </Link>
-            <Link className="nav" to="/follow-ups">
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M21 3L10 14"></path>
-                <path d="M21 3l-7 18-4-7-7-4z"></path>
-              </svg>
-              <span>Follow-ups</span>
-            </Link>
-            <Link className="nav" to="/insights">
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M5 20V11M12 20V5M19 20v-7"></path>
-              </svg>
-              <span>Insights</span>
-            </Link>
-            <Link className="nav" to="/settings">
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <circle cx="12" cy="12" r="3"></circle>
-                <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"></path>
-              </svg>
-              <span>Settings</span>
-            </Link>
-          </nav>
-          <div
-            style={{
-              marginTop: "28px",
-              borderTop: "1px solid rgba(255,255,255,0.16)",
-              padding: "18px 14px 0",
-            }}
+            <RefreshCw className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`} />
+            <span className="hidden sm:inline">Refresh</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#0B7A5A] px-4 text-sm font-semibold text-white hover:bg-[#08614A] whitespace-nowrap shrink-0"
           >
-            <BusinessName />
-            <Link
-              to="/signin"
-              style={{
-                display: "inline-block",
-                marginTop: "14px",
-                color: "#F4B63F",
-                fontWeight: "600",
-                fontSize: "14px",
-                textDecoration: "underline",
-              }}
-            >
-              Sign out
-            </Link>
-          </div>
-        </aside>
-
-        <main
-          style={{
-            flex: "999 1 560px",
-            minWidth: "0",
-            boxSizing: "border-box",
-            padding: "32px 36px 64px",
-          }}
+            <Plus className="h-4 w-4" />
+            New order / quote
+          </button>
+        </div>
+      }
+    >
+      {toast && (
+        <div
+          role="status"
+          className="fixed bottom-4 right-4 z-50 rounded-xl bg-[#08392C] px-4 py-3 text-sm font-semibold text-white shadow-lg"
         >
-          <header
-            style={{
-              display: "flex",
-              flexWrap: "wrap",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: "16px",
-              marginBottom: "22px",
-            }}
-          >
-            <div>
-              <h1 style={{ fontSize: "32px", lineHeight: "1.15", fontWeight: "700" }}>Orders</h1>
-              <p style={{ marginTop: "6px", fontSize: "16px", color: "#4B5B54" }}>
-                What it is for: follow every order from payment to delivery.
-              </p>
+          {toast}
+        </div>
+      )}
+
+      {error && (
+        <div
+          role="alert"
+          className="mb-4 rounded-xl border border-[#F2B8B5] bg-[#FEF2F2] px-4 py-3 text-sm text-[#B42318]"
+        >
+          Could not load pipeline: {error instanceof Error ? error.message : "Unknown error"}
+        </div>
+      )}
+
+      {/* KPI summary strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
+        <button
+          type="button"
+          onClick={() => setStageFilter("all")}
+          className="rounded-xl border border-[#DCE6E0] bg-white p-3.5 text-left hover:border-[#0B7A5A] transition-colors"
+        >
+          <span className="block text-xs font-medium text-[#4B5B54]">Paid & fulfilled</span>
+          <span className="mt-1 block font-display text-xl font-bold text-[#0E1B16] font-mono tabular-nums">
+            {naira(kpis.paidValue)}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setStageFilter("awaiting_payment")}
+          className="rounded-xl border border-[#DCE6E0] bg-white p-3.5 text-left hover:border-[#0B7A5A] transition-colors"
+        >
+          <span className="block text-xs font-medium text-[#4B5B54]">
+            Awaiting payment ({kpis.awaitingCount})
+          </span>
+          <span className="mt-1 block font-display text-xl font-bold text-[#92400E] font-mono tabular-nums">
+            {naira(kpis.awaitingTotal)}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setStageFilter("paid")}
+          className="rounded-xl border border-[#DCE6E0] bg-white p-3.5 text-left hover:border-[#0B7A5A] transition-colors"
+        >
+          <span className="block text-xs font-medium text-[#4B5B54]">Ready to deliver</span>
+          <span className="mt-1 block font-display text-xl font-bold text-[#0B7A5A] font-mono tabular-nums">
+            {kpis.readyDeliverCount}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setStageFilter("follow_up_due")}
+          className="rounded-xl border border-[#DCE6E0] bg-white p-3.5 text-left hover:border-[#0B7A5A] transition-colors"
+        >
+          <span className="block text-xs font-medium text-[#4B5B54]">Follow-up due</span>
+          <span className="mt-1 block font-display text-xl font-bold text-[#C2410C] font-mono tabular-nums">
+            {kpis.followUpCount}
+          </span>
+        </button>
+      </div>
+
+      {/* Compact Command Bar & Pipeline Stage Rail */}
+      <div className="rounded-xl border border-[#DCE6E0] bg-white mb-4 overflow-hidden">
+        <div className="p-2.5 sm:p-3 flex flex-col lg:flex-row lg:items-center gap-2">
+          {/* Search + View Switcher on one compact top row */}
+          <div className="flex items-center gap-2 flex-1 min-w-0">
+            <div className="relative flex-1 min-w-0">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#4B5B54]" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search customer, #order, item..."
+                className="w-full h-10 rounded-lg border border-transparent bg-[#F4F7F5] pl-9 pr-3 text-sm text-[#0E1B16] placeholder:text-[#64748B] focus:border-[#0B7A5A] focus:bg-white focus:outline-none transition-colors"
+              />
             </div>
-            <button type="button" className="btn btn-primary btn-sm" onClick={v.openNew}>
-              + New order
-            </button>
-          </header>
 
-          {Boolean(v.toast) && (
-            <>
-              <p
-                role="status"
-                style={{
-                  marginBottom: "18px",
-                  background: "#0E1B16",
-                  color: "#fff",
-                  borderRadius: "10px",
-                  padding: "12px 16px",
-                  fontSize: "15px",
-                }}
+            <div
+              className="inline-flex shrink-0 items-center rounded-lg bg-[#F4F7F5] p-1 border border-[#E5ECE8]"
+              role="group"
+              aria-label="Pipeline view mode"
+            >
+              <button
+                type="button"
+                onClick={() => setViewMode("board")}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition-all ${
+                  viewMode === "board"
+                    ? "bg-white text-[#08392C] shadow-xs"
+                    : "text-[#4B5B54] hover:text-[#0E1B16]"
+                }`}
               >
-                {v.toast}
-              </p>
-            </>
-          )}
-
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginBottom: "18px" }}>
-            {v.tabs.map((t, index) => (
-              <Fragment key={index}>
-                <button
-                  type="button"
-                  className="tabbtn"
-                  aria-pressed={t.pressed}
-                  onClick={t.pick}
-                  style={toStyle(t.style)}
-                >
-                  {t.label} ({t.count})
-                </button>
-              </Fragment>
-            ))}
+                <Columns3 className="h-3.5 w-3.5" />
+                <span>Board</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("list")}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition-all ${
+                  viewMode === "list"
+                    ? "bg-white text-[#08392C] shadow-xs"
+                    : "text-[#4B5B54] hover:text-[#0E1B16]"
+                }`}
+              >
+                <List className="h-3.5 w-3.5" />
+                <span>List</span>
+              </button>
+            </div>
           </div>
 
-          <div className="card" style={{ overflowX: "auto" }}>
-            <table>
+          {/* Balanced 2-column filters on mobile, inline on desktop */}
+          <div className="grid grid-cols-2 lg:flex items-center gap-2 shrink-0">
+            <div className="relative">
+              <select
+                aria-label="Filter by channel"
+                value={channelFilter}
+                onChange={(e) => setChannelFilter(e.target.value)}
+                className="w-full h-9 appearance-none rounded-lg border border-[#DCE6E0] bg-white pl-3 pr-8 text-xs font-semibold text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none"
+              >
+                <option value="all">All channels</option>
+                <option value="WhatsApp">WhatsApp</option>
+                <option value="Instagram">Instagram</option>
+                <option value="Facebook">Facebook</option>
+                <option value="Website">Website</option>
+                <option value="Walk-in">Walk-in</option>
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#4B5B54]" />
+            </div>
+
+            <div className="relative">
+              <select
+                aria-label="Filter cancelled or refunded"
+                value={flagFilter}
+                onChange={(e) => setFlagFilter(e.target.value as "active" | "all" | "flagged")}
+                className="w-full h-9 appearance-none rounded-lg border border-[#DCE6E0] bg-white pl-3 pr-8 text-xs font-semibold text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none"
+              >
+                <option value="active">Active pipeline</option>
+                <option value="all">All + archived</option>
+                <option value="flagged">Cancelled / refund</option>
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#4B5B54]" />
+            </div>
+          </div>
+        </div>
+
+        {/* Scrollbar-free underline stage rail with right swipe fade */}
+        <div className="relative border-t border-[#E5ECE8] bg-[#FAFCFB]">
+          <div
+            className="no-scrollbar flex items-center gap-1 overflow-x-auto px-2.5 sm:px-3 pr-8"
+            role="tablist"
+            aria-label="Pipeline stages"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={stageFilter === "all"}
+              onClick={() => setStageFilter("all")}
+              className={`inline-flex h-10 shrink-0 items-center gap-1.5 border-b-2 px-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+                stageFilter === "all"
+                  ? "border-[#0B7A5A] text-[#08392C]"
+                  : "border-transparent text-[#4B5B54] hover:text-[#0E1B16]"
+              }`}
+            >
+              <span>All stages</span>
+              <span
+                className={`rounded px-1.5 py-0.5 font-mono text-[11px] tabular-nums ${
+                  stageFilter === "all" ? "bg-[#0B7A5A] text-white" : "bg-[#EAEFED] text-[#4B5B54]"
+                }`}
+              >
+                {stageCounts["all"] ?? 0}
+              </span>
+            </button>
+
+            {PIPELINE_STAGES.map((stage) => {
+              const active = stageFilter === stage.id;
+              const count = stageCounts[stage.id] ?? 0;
+              return (
+                <button
+                  key={stage.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setStageFilter(stage.id)}
+                  className={`inline-flex h-10 shrink-0 items-center gap-1.5 border-b-2 px-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+                    active
+                      ? "border-[#0B7A5A] text-[#08392C]"
+                      : "border-transparent text-[#4B5B54] hover:text-[#0E1B16]"
+                  }`}
+                >
+                  <span className={`h-2 w-2 rounded-full ${stage.accentDot}`} />
+                  <span>{stage.label}</span>
+                  <span
+                    className={`rounded px-1.5 py-0.5 font-mono text-[11px] tabular-nums ${
+                      active ? "bg-[#E5F2EC] text-[#08392C]" : "bg-[#EAEFED] text-[#4B5B54]"
+                    }`}
+                  >
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute right-0 top-0 bottom-0 w-8 bg-gradient-to-l from-[#FAFCFB] to-transparent"
+          />
+        </div>
+      </div>
+
+      {isLoading ? (
+        <div className="rounded-xl border border-[#DCE6E0] bg-white p-8 text-sm text-[#4B5B54]">
+          Loading pipeline…
+        </div>
+      ) : visibleCards.length === 0 ? (
+        <div className="rounded-xl border border-[#DCE6E0] bg-white p-6">
+          <Empty>
+            No orders or enquiries match this filter. Tap{" "}
+            <button
+              type="button"
+              onClick={() => setCreateOpen(true)}
+              className="font-semibold text-[#0B7A5A] underline"
+            >
+              New order / quote
+            </button>{" "}
+            to add one.
+          </Empty>
+        </div>
+      ) : viewMode === "board" ? (
+        <div
+          className={`grid gap-3.5 ${
+            visibleColumns.length === 1
+              ? "grid-cols-1 md:grid-cols-2 lg:grid-cols-3"
+              : "no-scrollbar snap-x snap-mandatory grid-flow-col auto-cols-[minmax(285px,315px)] overflow-x-auto pb-4"
+          }`}
+        >
+          {visibleColumns.map((col) => {
+            const colCards = filteredCards.filter((c) => c.effectiveStage === col.id);
+            const colTotal = colCards.reduce((sum, c) => sum + c.total, 0);
+
+            if (stageFilter !== "all") {
+              // Single-stage grid renders cards directly across columns
+              return colCards.map((card) => (
+                <PipelineOrderCard
+                  key={card.key}
+                  card={card}
+                  busy={quickBusyKey === card.key}
+                  onOpen={() => setSelectedKey(card.key)}
+                  onQuickDeliver={() => void handleQuickMarkDelivered(card)}
+                />
+              ));
+            }
+
+            return (
+              <section
+                key={col.id}
+                aria-label={col.label}
+                className="snap-center flex flex-col rounded-2xl border border-[#DCE6E0] bg-[#FAFCFB] min-h-[380px] max-h-[75vh]"
+              >
+                <header className="flex items-center justify-between gap-2 border-b border-[#E5ECE8] bg-white rounded-t-2xl px-3.5 py-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${col.accentDot}`} />
+                      <h2 className="font-display text-sm font-bold text-[#0E1B16] truncate">
+                        {col.label}
+                      </h2>
+                      <span className="font-mono text-xs font-semibold text-[#4B5B54] tabular-nums">
+                        {colCards.length}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-[11px] font-mono text-[#4B5B54] tabular-nums">
+                      {colTotal > 0 ? naira(colTotal) : "—"}
+                    </p>
+                  </div>
+                </header>
+
+                <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5">
+                  {colCards.length === 0 ? (
+                    <p className="px-2 py-6 text-center text-xs text-[#64748B]">
+                      {col.description}
+                    </p>
+                  ) : (
+                    colCards.map((card) => (
+                      <PipelineOrderCard
+                        key={card.key}
+                        card={card}
+                        busy={quickBusyKey === card.key}
+                        onOpen={() => setSelectedKey(card.key)}
+                        onQuickDeliver={() => void handleQuickMarkDelivered(card)}
+                      />
+                    ))
+                  )}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      ) : (
+        /* Compact List / Table View */
+        <div className="rounded-2xl border border-[#DCE6E0] bg-white overflow-hidden">
+          <div className="hidden md:block overflow-x-auto">
+            <table className="w-full text-left border-collapse">
               <thead>
-                <tr>
-                  <th scope="col">Order</th>
-                  <th scope="col">Customer</th>
-                  <th scope="col">Items</th>
-                  <th scope="col">Total</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">
-                    <span style={{ position: "absolute", left: "-9999px" }}>Action</span>
-                  </th>
+                <tr className="border-b border-[#E5ECE8] bg-[#FAFCFB] text-xs font-semibold text-[#4B5B54]">
+                  <th className="px-4 py-3">Order / Customer</th>
+                  <th className="px-4 py-3">Items & sizes</th>
+                  <th className="px-4 py-3">Delivery & area</th>
+                  <th className="px-4 py-3">Stage</th>
+                  <th className="px-4 py-3 text-right">Totals</th>
+                  <th className="px-4 py-3 text-right">Action</th>
                 </tr>
               </thead>
-              <tbody>
-                {v.rows.map((r, index) => (
-                  <Fragment key={index}>
-                    <tr>
-                      <td style={{ fontWeight: "600" }}>{r.id}</td>
-                      <td>{r.customer}</td>
-                      <td style={{ color: "#33423B" }}>{r.items}</td>
-                      <td style={{ fontWeight: "600" }}>{r.total}</td>
-                      <td>
-                        <span className="tag" style={{ background: r.bg, color: r.fg }}>
-                          {r.label}
-                        </span>
-                      </td>
-                      <td style={{ textAlign: "right" }}>
-                        <button type="button" className="btn btn-ghost btn-sm" onClick={r.open}>
-                          Open
-                        </button>
-                      </td>
-                    </tr>
-                  </Fragment>
-                ))}
-              </tbody>
-            </table>
-            {Boolean(v.empty) && (
-              <>
-                <p style={{ padding: "24px 16px", fontSize: "15px", color: "#4B5B54" }}>
-                  No orders in this view.
-                </p>
-              </>
-            )}
-          </div>
-
-          {Boolean(v.drawerOpen) && (
-            <>
-              <div
-                style={{
-                  position: "absolute",
-                  left: "0",
-                  top: "0",
-                  right: "0",
-                  bottom: "0",
-                  zIndex: "50",
-                  background: "rgba(14,27,22,0.45)",
-                  display: "flex",
-                  justifyContent: "flex-end",
-                }}
-                onClick={v.closeDrawer}
-              >
-                <div
-                  role="dialog"
-                  aria-modal="true"
-                  aria-label="Order details"
-                  onClick={v.stop}
-                  style={{
-                    position: "sticky",
-                    top: "0",
-                    alignSelf: "flex-start",
-                    width: "480px",
-                    maxWidth: "100%",
-                    minHeight: "900px",
-                    boxSizing: "border-box",
-                    background: "#fff",
-                    padding: "28px",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "18px",
-                  }}
-                >
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: "12px",
-                    }}
-                  >
-                    <h2 style={{ fontSize: "24px", fontWeight: "700" }}>Order {v.selId}</h2>
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={v.closeDrawer}>
-                      Close
-                    </button>
-                  </div>
-                  <span
-                    className="tag"
-                    style={{ alignSelf: "flex-start", background: v.selBg, color: v.selFg }}
-                  >
-                    {v.selLabel}
-                  </span>
-                  <div
-                    style={{
-                      border: "1px solid #E5ECE8",
-                      borderRadius: "12px",
-                      padding: "16px",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: "10px",
-                      fontSize: "15px",
-                    }}
-                  >
-                    <div style={{ display: "flex", justifyContent: "space-between", gap: "10px" }}>
-                      <span style={{ color: "#4B5B54" }}>Customer</span>
-                      <span style={{ fontWeight: "600" }}>{v.selCustomer}</span>
-                    </div>
-                    {Boolean(v.selPhone) && (
-                      <div
-                        style={{ display: "flex", justifyContent: "space-between", gap: "10px" }}
-                      >
-                        <span style={{ color: "#4B5B54" }}>WhatsApp</span>
-                        <span style={{ fontWeight: "600" }}>{v.selPhone}</span>
-                      </div>
-                    )}
-                    <div style={{ display: "flex", justifyContent: "space-between", gap: "10px" }}>
-                      <span style={{ color: "#4B5B54" }}>Items</span>
-                      <span style={{ fontWeight: "600", textAlign: "right" }}>{v.selItems}</span>
-                    </div>
-                    <div style={{ display: "flex", justifyContent: "space-between", gap: "10px" }}>
-                      <span style={{ color: "#4B5B54" }}>From</span>
-                      <span style={{ fontWeight: "600" }}>{v.selChannel}</span>
-                    </div>
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        gap: "10px",
-                        borderTop: "1px solid #E5ECE8",
-                        paddingTop: "10px",
-                      }}
+              <tbody className="divide-y divide-[#EEF3F0] text-sm">
+                {visibleCards.map((card) => {
+                  const meta = STAGE_META_MAP[card.effectiveStage];
+                  return (
+                    <tr
+                      key={card.key}
+                      onClick={() => setSelectedKey(card.key)}
+                      className="cursor-pointer hover:bg-[#FAFCFB] transition-colors"
                     >
-                      <span style={{ color: "#4B5B54" }}>Total</span>
-                      <span style={{ fontWeight: "700" }}>{v.selTotal}</span>
-                    </div>
-                  </div>
-                  <div>
-                    <h3 style={{ fontSize: "17px", fontWeight: "700" }}>Timeline</h3>
-                    <div
-                      style={{
-                        marginTop: "10px",
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: "10px",
-                      }}
-                    >
-                      {v.timeline.map((e, index) => (
-                        <Fragment key={index}>
-                          <div
-                            style={{
-                              display: "flex",
-                              gap: "12px",
-                              alignItems: "baseline",
-                              fontSize: "15px",
-                              lineHeight: "1.4",
-                            }}
-                          >
-                            <span
-                              aria-hidden="true"
-                              style={{
-                                flex: "0 0 10px",
-                                width: "10px",
-                                height: "10px",
-                                borderRadius: "50%",
-                                background: "#0B7A5A",
-                              }}
-                            ></span>
-                            <span>{e.text}</span>
-                          </div>
-                        </Fragment>
-                      ))}
-                    </div>
-                  </div>
-                  {Boolean(v.showReceipt) && (
-                    <>
-                      <div
-                        style={{
-                          border: "1.5px dashed #9FD0BD",
-                          background: "#F6FBF8",
-                          borderRadius: "12px",
-                          padding: "16px",
-                          fontSize: "15px",
-                          lineHeight: "1.6",
-                        }}
-                      >
-                        <p style={{ fontWeight: "700" }}>Receipt (preview)</p>
-                        <p>
-                          <BusinessLabel /> · Order {v.selId}
-                        </p>
-                        <p>{v.selItems}</p>
-                        <p style={{ fontWeight: "600" }}>
-                          Paid {v.selTotal}. Thank you, {v.selFirst}!
-                        </p>
-                      </div>
-                    </>
-                  )}
-                  {v.reminderBox && (
-                    <>
-                      <div
-                        style={{
-                          border: "1px solid #B7D8C9",
-                          background: "#F4FAF7",
-                          borderRadius: "12px",
-                          padding: "14px",
-                          display: "flex",
-                          flexDirection: "column",
-                          gap: "10px",
-                        }}
-                      >
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            gap: "8px",
-                            flexWrap: "wrap",
-                          }}
-                        >
-                          <strong style={{ fontSize: "14px", color: "#08392C" }}>
-                            {v.reminderBox.sentViaCloudApi
-                              ? "Sent automatically on WhatsApp"
-                              : v.reminderWaUrl
-                                ? "WhatsApp payment reminder ready"
-                                : "Customer phone needed for WhatsApp"}
-                          </strong>
-                          {Boolean(v.reminderBox.paymentUrl) && (
-                            <span
-                              className="tag"
-                              style={{ background: "#E5F2EC", color: "#0B6048" }}
-                            >
-                              Paystack link included
-                            </span>
-                          )}
+                      <td className="px-4 py-3.5 align-top">
+                        <div className="font-semibold text-[#0E1B16]">
+                          {card.orderNumber ? `#${card.orderNumber} · ` : ""}
+                          {card.customerName}
                         </div>
-                        {Boolean(v.reminderBox.cloudApiError) && (
-                          <p style={{ fontSize: "13px", color: "#7A4A00" }}>
-                            {v.reminderBox.cloudApiError} Use the WhatsApp link below instead.
-                          </p>
+                        <div className="mt-0.5 text-xs text-[#4B5B54]">
+                          {card.channel} · {formatRelativeTime(card.updatedAt)}
+                        </div>
+                      </td>
+
+                      <td className="px-4 py-3.5 align-top max-w-[260px]">
+                        {card.items.length > 0 ? (
+                          <div className="space-y-0.5 text-xs text-[#0E1B16]">
+                            {card.items.slice(0, 3).map((it) => (
+                              <div key={it.id} className="truncate">
+                                {it.name}
+                                {it.size ? (
+                                  <span className="text-[#4B5B54]"> ({it.size})</span>
+                                ) : null}{" "}
+                                <span className="font-mono text-[#4B5B54]">×{it.qty}</span>
+                              </div>
+                            ))}
+                            {card.items.length > 3 && (
+                              <div className="text-[#4B5B54]">+{card.items.length - 3} more</div>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-xs text-[#4B5B54]">
+                            {card.latestMessagePreview || "Service / product inquiry"}
+                          </span>
                         )}
-                        <p
-                          style={{
-                            fontSize: "13px",
-                            lineHeight: "1.5",
-                            color: "#0E1B16",
-                            whiteSpace: "pre-wrap",
-                            background: "#fff",
-                            border: "1px solid #DCE6E0",
-                            borderRadius: "8px",
-                            padding: "10px",
-                          }}
+                      </td>
+
+                      <td className="px-4 py-3.5 align-top text-xs text-[#0E1B16]">
+                        <div>
+                          {card.deliveryMethod === "pickup" ? "Store pickup" : "Delivery"}
+                          {card.deliveryArea ? ` · ${card.deliveryArea}` : ""}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[#4B5B54] tabular-nums">
+                          Fee: {naira(card.deliveryFee)}
+                        </div>
+                      </td>
+
+                      <td className="px-4 py-3.5 align-top">
+                        <span
+                          className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-semibold ${meta.badgeBg} ${meta.badgeText}`}
                         >
-                          {v.reminderBox.finalMessage}
-                        </p>
-                        {!v.reminderWaUrl && (
-                          <>
-                            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                              <input
-                                className="field"
-                                style={{ flex: "1 1 180px", minHeight: "40px", fontSize: "14px" }}
-                                type="tel"
-                                placeholder="e.g. 0803 123 4567"
-                                value={v.remPhoneInput}
-                                onChange={v.onRemPhoneInput}
-                              />
-                              <button
-                                type="button"
-                                className="btn btn-primary btn-sm"
-                                onClick={() => {
-                                  void v.saveCustomerPhoneAndRefresh();
-                                }}
-                              >
-                                Save & build link
-                              </button>
-                            </div>
-                          </>
+                          <span className={`h-1.5 w-1.5 rounded-full ${meta.accentDot}`} />
+                          {meta.label}
+                        </span>
+                        {(card.cancelled || card.refundFlag !== "none") && (
+                          <div className="mt-1 text-[11px] font-semibold text-[#B42318]">
+                            {card.cancelled ? "Cancelled" : `Refund: ${card.refundFlag}`}
+                          </div>
                         )}
-                        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                          {v.reminderWaUrl && (
-                            <a
-                              href={v.reminderWaUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="btn btn-primary btn-sm"
-                            >
-                              Open in WhatsApp
-                            </a>
-                          )}
+                      </td>
+
+                      <td className="px-4 py-3.5 align-top text-right font-mono tabular-nums">
+                        <div className="font-bold text-[#0E1B16]">
+                          {card.total > 0 ? naira(card.total) : "Quote"}
+                        </div>
+                        {card.deliveryFee > 0 && (
+                          <div className="text-[11px] text-[#4B5B54]">
+                            incl. {naira(card.deliveryFee)} deliv
+                          </div>
+                        )}
+                      </td>
+
+                      <td
+                        className="px-4 py-3.5 align-top text-right whitespace-nowrap"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {card.effectiveStage === "paid" ? (
                           <button
                             type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={v.copyReminder}
+                            disabled={quickBusyKey === card.key}
+                            onClick={() => void handleQuickMarkDelivered(card)}
+                            className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-[#0B7A5A] px-3 text-xs font-semibold text-white hover:bg-[#08614A]"
                           >
-                            Copy message
+                            <Check className="h-3.5 w-3.5" /> Mark delivered
                           </button>
-                        </div>
-                      </div>
-                    </>
-                  )}
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", marginTop: "6px" }}>
-                    {Boolean(v.isAwaiting) && (
-                      <>
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          disabled={v.remSending}
-                          onClick={v.remind}
-                        >
-                          {v.remSending ? "Preparing reminder..." : "Send payment reminder"}
-                        </button>
-                        <button type="button" className="btn btn-ghost" onClick={v.markPaid}>
-                          Match a payment manually
-                        </button>
-                      </>
-                    )}
-                    {Boolean(v.isPaid) && (
-                      <>
-                        <button type="button" className="btn btn-primary" onClick={v.bookDelivery}>
-                          Book delivery
-                        </button>
-                        <button type="button" className="btn btn-ghost" onClick={v.toggleReceipt}>
-                          Preview receipt
-                        </button>
-                      </>
-                    )}
-                    {Boolean(v.isDelivery) && (
-                      <>
-                        <button type="button" className="btn btn-primary" onClick={v.markDelivered}>
-                          Mark as delivered
-                        </button>
-                      </>
-                    )}
-                    {Boolean(v.isDelivered) && (
-                      <>
-                        <button type="button" className="btn btn-ghost" onClick={v.toggleReceipt}>
-                          Preview receipt
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </>
-          )}
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedKey(card.key)}
+                            className="inline-flex min-h-[36px] items-center rounded-lg border border-[#C6D5CD] bg-white px-3 text-xs font-semibold text-[#0E1B16] hover:bg-[#EEF5F1]"
+                          >
+                            Manage
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
 
-          {Boolean(v.newOpen) && (
-            <>
-              <div
-                style={{
-                  position: "absolute",
-                  left: "0",
-                  top: "0",
-                  right: "0",
-                  bottom: "0",
-                  zIndex: "50",
-                  background: "rgba(14,27,22,0.45)",
-                  display: "flex",
-                  justifyContent: "center",
-                  alignItems: "flex-start",
-                  padding: "0 16px",
-                  boxSizing: "border-box",
-                }}
-                onClick={v.closeNew}
-              >
-                <div
-                  role="dialog"
-                  aria-modal="true"
-                  aria-label="New order"
-                  onClick={v.stop}
-                  style={{
-                    position: "sticky",
-                    top: "60px",
-                    marginTop: "60px",
-                    width: "500px",
-                    maxWidth: "100%",
-                    boxSizing: "border-box",
-                    background: "#fff",
-                    borderRadius: "16px",
-                    padding: "28px",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "18px",
-                  }}
-                >
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: "12px",
-                    }}
-                  >
-                    <h2 style={{ fontSize: "24px", fontWeight: "700" }}>New order</h2>
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={v.closeNew}>
-                      Close
-                    </button>
-                  </div>
-                  <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                    <label htmlFor="n-cust" style={{ fontWeight: "600", fontSize: "15px" }}>
-                      Customer name
-                    </label>
-                    <input
-                      id="n-cust"
-                      className={v.nCustCls}
-                      type="text"
-                      placeholder="e.g. Amaka Obi"
-                      value={v.nCust}
-                      onChange={v.onNCust}
-                    />
-                    {Boolean(v.nCustErr) && (
-                      <>
-                        <p role="alert" style={{ fontSize: "14px", color: "#B42318" }}>
-                          Enter the customer's name.
-                        </p>
-                      </>
-                    )}
-                  </div>
-                  <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                    <label htmlFor="n-phone" style={{ fontWeight: "600", fontSize: "15px" }}>
-                      Customer WhatsApp / phone (optional)
-                    </label>
-                    <input
-                      id="n-phone"
-                      className="field"
-                      type="tel"
-                      placeholder="e.g. 0803 123 4567"
-                      value={v.nPhone}
-                      onChange={v.onNPhone}
-                    />
-                  </div>
-                  <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                    <label htmlFor="n-item" style={{ fontWeight: "600", fontSize: "15px" }}>
-                      Product
-                    </label>
-                    <select id="n-item" className="field" value={v.nItem} onChange={v.onNItem}>
-                      {(dbProducts || []).map((p) => (
-                        <option key={p.id} value={p.name}>
-                          {p.name} ({fmt(p.price)})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                    <label htmlFor="n-qty" style={{ fontWeight: "600", fontSize: "15px" }}>
-                      Quantity
-                    </label>
-                    <input
-                      id="n-qty"
-                      className="field"
-                      type="text"
-                      inputMode="numeric"
-                      value={v.nQty}
-                      onChange={v.onNQty}
-                    />
-                  </div>
-                  <p style={{ fontSize: "16px", fontWeight: "600" }}>Total: {v.nTotal}</p>
-                  <button type="button" className="btn btn-primary" onClick={v.createOrder}>
-                    Create order and send payment link
-                  </button>
-                </div>
+          {/* Mobile Stacked Cards */}
+          <div className="md:hidden divide-y divide-[#EEF3F0] p-3 space-y-2.5">
+            {visibleCards.map((card) => (
+              <PipelineOrderCard
+                key={card.key}
+                card={card}
+                busy={quickBusyKey === card.key}
+                onOpen={() => setSelectedKey(card.key)}
+                onQuickDeliver={() => void handleQuickMarkDelivered(card)}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+
+      <OrderDetailDrawer
+        card={selectedCard}
+        onClose={() => setSelectedKey(null)}
+        products={products}
+        deliveryAreas={deliveryAreas}
+        businessName={profile?.business_name || ""}
+        onToast={showToast}
+        onKeyChanged={(newKey) => setSelectedKey(newKey)}
+      />
+
+      <OrderCreateModal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        products={products}
+        deliveryAreas={deliveryAreas}
+        customers={dbCustomers}
+        onCreated={(key, label) => {
+          void Promise.all([
+            qc.invalidateQueries({ queryKey: ["ordersWorkspace"] }),
+            qc.invalidateQueries({ queryKey: ["orders"] }),
+            qc.invalidateQueries({ queryKey: ["dashboard"] }),
+            qc.invalidateQueries({ queryKey: ["customers"] }),
+            qc.invalidateQueries({ queryKey: ["conversations"] }),
+          ]);
+          setSelectedKey(key);
+          showToast(label);
+        }}
+      />
+    </AppShell>
+  );
+}
+
+interface PipelineOrderCardProps {
+  card: HydratedPipelineOrder;
+  busy: boolean;
+  onOpen: () => void;
+  onQuickDeliver: () => void;
+}
+
+function PipelineOrderCard({ card, busy, onOpen, onQuickDeliver }: PipelineOrderCardProps) {
+  const stageMeta = STAGE_META_MAP[card.effectiveStage];
+
+  return (
+    <article className="rounded-xl border border-[#DCE6E0] bg-white p-3.5 transition-colors hover:border-[#0B7A5A]">
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={onOpen}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onOpen();
+          }
+        }}
+        className="cursor-pointer focus:outline-none"
+      >
+        {/* Top Row: ID + Time */}
+        <div className="flex items-center justify-between gap-2 text-xs text-[#4B5B54]">
+          <div className="flex items-center gap-1.5 min-w-0 truncate">
+            <span className="font-mono font-bold text-[#0E1B16] tabular-nums">
+              {card.orderNumber ? `#${card.orderNumber}` : "ENQUIRY"}
+            </span>
+            <span>·</span>
+            <span className="truncate">{card.channel}</span>
+          </div>
+          <span className="font-mono text-[11px] shrink-0 tabular-nums">
+            {formatRelativeTime(card.updatedAt)}
+          </span>
+        </div>
+
+        {/* Customer Name & Stage */}
+        <div className="mt-1.5 flex items-start justify-between gap-2">
+          <h3 className="font-display text-sm font-bold text-[#0E1B16] truncate">
+            {card.customerName}
+          </h3>
+          <span
+            className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold ${stageMeta.badgeBg} ${stageMeta.badgeText}`}
+          >
+            <span className={`h-1.5 w-1.5 rounded-full ${stageMeta.accentDot}`} />
+            {stageMeta.shortLabel}
+          </span>
+        </div>
+
+        {/* Flags / Override line */}
+        {(card.cancelled ||
+          card.refundFlag !== "none" ||
+          card.useManualOverride ||
+          card.isRepeatBuyer) && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+            {card.cancelled && (
+              <span className="inline-flex items-center gap-1 text-[#B42318]">
+                <AlertTriangle className="h-3 w-3" /> Cancelled
+              </span>
+            )}
+            {card.refundFlag !== "none" && (
+              <span className="inline-flex items-center gap-1 text-[#B45309]">
+                <ShieldAlert className="h-3 w-3" /> Refund: {card.refundFlag}
+              </span>
+            )}
+            {card.useManualOverride && <span className="text-[#6D28D9]">Manual override</span>}
+            {card.isRepeatBuyer && (
+              <span className="text-[#0F766E]">Repeat ({card.customerOrderCount}×)</span>
+            )}
+          </div>
+        )}
+
+        {/* Items & Sizes */}
+        <div className="mt-2.5 space-y-1 text-xs text-[#0E1B16]">
+          {card.items.length > 0 ? (
+            card.items.slice(0, 2).map((item) => (
+              <div key={item.id} className="flex items-baseline justify-between gap-2">
+                <span className="truncate">
+                  {item.name}
+                  {item.size ? <span className="text-[#4B5B54]"> · {item.size}</span> : null}
+                </span>
+                <span className="font-mono text-[#4B5B54] shrink-0 tabular-nums">×{item.qty}</span>
               </div>
-            </>
+            ))
+          ) : (
+            <p className="line-clamp-2 text-[#4B5B54]">
+              {card.latestMessagePreview || "Customer enquiry — tap to quote items"}
+            </p>
           )}
-        </main>
+          {card.items.length > 2 && (
+            <p className="text-[11px] text-[#4B5B54]">+{card.items.length - 2} more item(s)</p>
+          )}
+        </div>
+
+        {/* Delivery method, area & cost breakdown */}
+        <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[#EEF3F0] pt-2 text-xs">
+          <div className="flex items-center gap-1.5 min-w-0 text-[#4B5B54] truncate">
+            {card.deliveryMethod === "pickup" ? (
+              <Store className="h-3.5 w-3.5 shrink-0 text-[#0B7A5A]" />
+            ) : (
+              <MapPin className="h-3.5 w-3.5 shrink-0 text-[#0B7A5A]" />
+            )}
+            <span className="truncate">
+              {card.deliveryMethod === "pickup" ? "Pickup" : card.deliveryArea || "Delivery"}
+            </span>
+          </div>
+
+          <div className="text-right shrink-0">
+            <span className="font-mono text-sm font-bold text-[#0E1B16] tabular-nums">
+              {card.total > 0 ? naira(card.total) : "No quote"}
+            </span>
+            {card.deliveryFee > 0 && (
+              <span className="block font-mono text-[10px] text-[#4B5B54] tabular-nums">
+                +{naira(card.deliveryFee)} fee
+              </span>
+            )}
+          </div>
+        </div>
       </div>
-    </>
+
+      {/* Quick Action Footer */}
+      {card.effectiveStage === "paid" && !card.cancelled && (
+        <div className="mt-2.5 pt-2 border-t border-[#EEF3F0] flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0B6048]">
+            {card.supabaseStatus === "delivery" ? (
+              <>
+                <Truck className="h-3 w-3" /> In delivery
+              </>
+            ) : (
+              <>
+                <PackageCheck className="h-3 w-3" /> Paid
+              </>
+            )}
+          </span>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={(e) => {
+              e.stopPropagation();
+              onQuickDeliver();
+            }}
+            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#0B7A5A] px-3 text-xs font-semibold text-white hover:bg-[#08614A] disabled:opacity-60"
+          >
+            <Check className="h-3.5 w-3.5" />
+            {busy ? "Updating…" : "Mark delivered"}
+          </button>
+        </div>
+      )}
+    </article>
   );
 }

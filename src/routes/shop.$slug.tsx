@@ -3,10 +3,12 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
   CheckCircle2,
+  FileText,
   MessageCircle,
   Minus,
   PackageCheck,
   Plus,
+  ReceiptText,
   Search,
   ShoppingBag,
   Trash2,
@@ -37,6 +39,9 @@ interface CartLine {
 
 interface VerifiedReceipt {
   status: string;
+  documentToken?: string;
+  invoicePath?: string;
+  receiptPath?: string;
   order?: {
     orderNumber: number;
     customerName: string;
@@ -119,6 +124,7 @@ function PublicStorefrontPage() {
     total: number;
     reference: string;
     whatsappUrl: string | null;
+    documentToken?: string;
   } | null>(null);
 
   // Paystack callback verification state
@@ -276,6 +282,7 @@ function PublicStorefrontPage() {
         error?: string;
         paymentUrl?: string | null;
         whatsappUrl?: string | null;
+        documentToken?: string;
         order?: {
           orderNumber: number;
           itemsSummary: string;
@@ -299,6 +306,7 @@ function PublicStorefrontPage() {
         setPlacedOrder({
           ...json.order,
           whatsappUrl: json.whatsappUrl ?? null,
+          ...(json.documentToken ? { documentToken: json.documentToken } : {}),
         });
       }
     } catch {
@@ -440,13 +448,26 @@ function PublicStorefrontPage() {
                     </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setVerifiedReceipt(null)}
-                  className="inline-flex min-h-[40px] shrink-0 items-center rounded-[10px] border border-[#B7C6BE] bg-white px-4 text-sm font-semibold text-[#0E1B16]"
-                >
-                  Dismiss
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {verifiedReceipt.documentToken && (
+                    <Link
+                      to="/doc/$token"
+                      params={{ token: verifiedReceipt.documentToken }}
+                      search={{ type: "receipt" }}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[10px] bg-[#0B7A5A] px-4 text-sm font-semibold text-white hover:bg-[#08614A]"
+                    >
+                      <ReceiptText className="h-4 w-4" aria-hidden="true" />
+                      <span>View official receipt</span>
+                    </Link>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setVerifiedReceipt(null)}
+                    className="inline-flex min-h-[40px] shrink-0 items-center rounded-[10px] border border-[#B7C6BE] bg-white px-4 text-sm font-semibold text-[#0E1B16]"
+                  >
+                    Dismiss
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="flex items-center justify-between gap-4">
@@ -721,6 +742,17 @@ function PublicStorefrontPage() {
                       </p>
                     </div>
                   </div>
+                  {placedOrder.documentToken && (
+                    <Link
+                      to="/doc/$token"
+                      params={{ token: placedOrder.documentToken }}
+                      search={{ type: "invoice" }}
+                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-[10px] border border-[#0B7A5A] bg-white px-4 text-sm font-semibold text-[#0B7A5A] hover:bg-[#EEF5F1]"
+                    >
+                      <FileText className="h-4 w-4" aria-hidden="true" />
+                      <span>View invoice</span>
+                    </Link>
+                  )}
                   {placedOrder.whatsappUrl && (
                     <a
                       href={placedOrder.whatsappUrl}

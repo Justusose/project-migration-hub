@@ -45,6 +45,7 @@ const links = [
   ["/dashboard", "Dashboard"],
   ["/inbox", "Inbox"],
   ["/orders", "Orders"],
+  ["/payments", "Payments"],
   ["/customers", "Customers"],
   ["/website", "Website"],
   ["/follow-ups", "Follow-ups"],
@@ -271,14 +272,16 @@ export function AppShell({
           }
         >
           {!fullBleed && (
-            <header className="mb-5 flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0E1B16]">
+            <header className="mb-5 space-y-1.5">
+              <div className="flex items-start justify-between gap-3">
+                <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0E1B16] min-w-0">
                   {title}
                 </h1>
-                {intro && <p className="muted mt-1 text-sm sm:text-base">{intro}</p>}
+                {headerAction && (
+                  <div className="shrink-0 flex items-center justify-end gap-2">{headerAction}</div>
+                )}
               </div>
-              {headerAction}
+              {intro && <p className="muted max-w-3xl text-sm sm:text-base">{intro}</p>}
             </header>
           )}
           {children}

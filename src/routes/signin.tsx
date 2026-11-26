@@ -49,13 +49,25 @@ function SignInPage() {
   const [errorMsg, setErrorMsg] = useState("");
   const [resetMsg, setResetMsg] = useState("");
   const [resetBusy, setResetBusy] = useState(false);
+  const [mfaFactorId, setMfaFactorId] = useState<string | null>(null);
+  const [mfaCode, setMfaCode] = useState("");
+  const [mfaBusy, setMfaBusy] = useState(false);
 
   useEffect(() => {
     let active = true;
-    supabase.auth.getUser().then(({ data }) => {
-      if (active && data.user) {
-        void navigate({ to: targetRoute, replace: true });
+    supabase.auth.getUser().then(async ({ data }) => {
+      if (!active || !data.user) return;
+      const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (!active) return;
+      if (aal?.nextLevel === "aal2" && aal.currentLevel !== "aal2") {
+        const { data: factors } = await supabase.auth.mfa.listFactors();
+        const totp = factors?.totp?.find((f) => f.status === "verified");
+        if (totp && active) {
+          setMfaFactorId(totp.id);
+          return;
+        }
       }
+      void navigate({ to: targetRoute, replace: true });
     });
     return () => {
       active = false;
@@ -93,11 +105,47 @@ function SignInPage() {
         return;
       }
 
+      const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (aal?.nextLevel === "aal2" && aal.currentLevel !== "aal2") {
+        const { data: factors } = await supabase.auth.mfa.listFactors();
+        const totp = factors?.totp?.find((f) => f.status === "verified");
+        if (totp) {
+          setMfaFactorId(totp.id);
+          setMfaCode("");
+          return;
+        }
+      }
+
       void navigate({ to: targetRoute, replace: true });
     } catch {
       setErrorMsg("Unable to sign in right now. Check your connection and try again.");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleVerifyMfa(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!mfaFactorId) return;
+    const clean = mfaCode.replace(/\D/g, "");
+    if (clean.length !== 6) {
+      setErrorMsg("Enter the 6-digit code from your authenticator app.");
+      return;
+    }
+    setErrorMsg("");
+    setMfaBusy(true);
+    try {
+      const { error } = await supabase.auth.mfa.challengeAndVerify({
+        factorId: mfaFactorId,
+        code: clean,
+      });
+      if (error) {
+        setErrorMsg("That 6-digit code was incorrect or expired. Try the newest code.");
+        return;
+      }
+      void navigate({ to: targetRoute, replace: true });
+    } finally {
+      setMfaBusy(false);
     }
   }
 
@@ -195,114 +243,170 @@ function SignInPage() {
               Enter your email and password to open your Inbox and orders.
             </p>
 
-            <form onSubmit={handleSubmit} className="mt-6 space-y-5" noValidate>
-              <div>
-                <label htmlFor="si-email" className="block text-sm font-semibold text-[#0E1B16]">
-                  Email address
-                </label>
-                <input
-                  id="si-email"
-                  type="email"
-                  inputMode="email"
-                  autoComplete="email"
-                  placeholder="you@yourshop.ng"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  aria-invalid={Boolean(emailError)}
-                  aria-describedby={emailError ? "si-email-err" : undefined}
-                  className={`mt-1.5 w-full min-h-[46px] rounded-lg border px-3.5 text-base text-[#0E1B16] bg-white focus:outline-none focus:ring-2 focus:ring-[#0B7A5A]/30 ${
-                    emailError ? "border-[#B42318]" : "border-[#9DB0A6] focus:border-[#0B7A5A]"
-                  }`}
-                />
-                {emailError && (
-                  <p
-                    id="si-email-err"
-                    role="alert"
-                    className="mt-1.5 text-xs font-medium text-[#B42318]"
-                  >
-                    {emailError}
-                  </p>
-                )}
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between gap-3">
-                  <label htmlFor="si-pw" className="block text-sm font-semibold text-[#0E1B16]">
-                    Password
+            {mfaFactorId ? (
+              <form onSubmit={handleVerifyMfa} className="mt-6 space-y-5" noValidate>
+                <div>
+                  <label htmlFor="si-mfa" className="block text-sm font-semibold text-[#0E1B16]">
+                    Two-step verification code
                   </label>
-                  <button
-                    type="button"
-                    disabled={resetBusy}
-                    onClick={() => {
-                      void handleForgotPassword();
-                    }}
-                    className="text-xs font-semibold text-[#0B7A5A] hover:text-[#08392C] hover:underline py-1"
-                  >
-                    {resetBusy ? "Sending…" : "Forgot password?"}
-                  </button>
+                  <p className="mt-1 text-xs text-[#4B5B54]">
+                    Enter the 6-digit code shown in your authenticator app.
+                  </p>
+                  <input
+                    id="si-mfa"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    placeholder="000000"
+                    value={mfaCode}
+                    onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    className="mt-2 w-full min-h-[48px] rounded-lg border border-[#9DB0A6] bg-white px-3.5 text-center font-mono text-xl tracking-[0.35em] text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none focus:ring-2 focus:ring-[#0B7A5A]/30"
+                  />
                 </div>
 
-                <div className="relative mt-1.5">
+                {errorMsg && (
+                  <p
+                    role="alert"
+                    className="rounded-lg border border-[#F3C6C2] bg-[#FEF3F2] px-3.5 py-2.5 text-xs font-medium text-[#B42318]"
+                  >
+                    {errorMsg}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={mfaBusy}
+                  className="w-full min-h-[48px] rounded-lg bg-[#0B7A5A] px-5 text-sm font-semibold text-white transition-colors hover:bg-[#08614A] disabled:opacity-60"
+                >
+                  {mfaBusy ? "Verifying…" : "Verify and continue"}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await supabase.auth.signOut();
+                    setMfaFactorId(null);
+                    setMfaCode("");
+                    setErrorMsg("");
+                  }}
+                  className="w-full min-h-[40px] rounded-lg border border-[#DCE6E0] bg-white px-4 text-xs font-semibold text-[#33423B] hover:bg-[#F4F7F5]"
+                >
+                  Use another account
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleSubmit} className="mt-6 space-y-5" noValidate>
+                <div>
+                  <label htmlFor="si-email" className="block text-sm font-semibold text-[#0E1B16]">
+                    Email address
+                  </label>
                   <input
-                    id="si-pw"
-                    type={showPassword ? "text" : "password"}
-                    autoComplete="current-password"
-                    placeholder="Your password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    aria-invalid={Boolean(passwordError)}
-                    aria-describedby={passwordError ? "si-pw-err" : undefined}
-                    className={`w-full min-h-[46px] rounded-lg border pl-3.5 pr-12 text-base text-[#0E1B16] bg-white focus:outline-none focus:ring-2 focus:ring-[#0B7A5A]/30 ${
-                      passwordError ? "border-[#B42318]" : "border-[#9DB0A6] focus:border-[#0B7A5A]"
+                    id="si-email"
+                    type="email"
+                    inputMode="email"
+                    autoComplete="email"
+                    placeholder="you@yourshop.ng"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    aria-invalid={Boolean(emailError)}
+                    aria-describedby={emailError ? "si-email-err" : undefined}
+                    className={`mt-1.5 w-full min-h-[46px] rounded-lg border px-3.5 text-base text-[#0E1B16] bg-white focus:outline-none focus:ring-2 focus:ring-[#0B7A5A]/30 ${
+                      emailError ? "border-[#B42318]" : "border-[#9DB0A6] focus:border-[#0B7A5A]"
                     }`}
                   />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? "Hide password" : "Show password"}
-                    className="absolute inset-y-0 right-0 flex items-center px-3 text-[#4B5B54] hover:text-[#0E1B16]"
-                  >
-                    {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
-                  </button>
+                  {emailError && (
+                    <p
+                      id="si-email-err"
+                      role="alert"
+                      className="mt-1.5 text-xs font-medium text-[#B42318]"
+                    >
+                      {emailError}
+                    </p>
+                  )}
                 </div>
 
-                {passwordError && (
+                <div>
+                  <div className="flex items-center justify-between gap-3">
+                    <label htmlFor="si-pw" className="block text-sm font-semibold text-[#0E1B16]">
+                      Password
+                    </label>
+                    <button
+                      type="button"
+                      disabled={resetBusy}
+                      onClick={() => {
+                        void handleForgotPassword();
+                      }}
+                      className="text-xs font-semibold text-[#0B7A5A] hover:text-[#08392C] hover:underline py-1"
+                    >
+                      {resetBusy ? "Sending…" : "Forgot password?"}
+                    </button>
+                  </div>
+
+                  <div className="relative mt-1.5">
+                    <input
+                      id="si-pw"
+                      type={showPassword ? "text" : "password"}
+                      autoComplete="current-password"
+                      placeholder="Your password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      aria-invalid={Boolean(passwordError)}
+                      aria-describedby={passwordError ? "si-pw-err" : undefined}
+                      className={`w-full min-h-[46px] rounded-lg border pl-3.5 pr-12 text-base text-[#0E1B16] bg-white focus:outline-none focus:ring-2 focus:ring-[#0B7A5A]/30 ${
+                        passwordError
+                          ? "border-[#B42318]"
+                          : "border-[#9DB0A6] focus:border-[#0B7A5A]"
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? "Hide password" : "Show password"}
+                      className="absolute inset-y-0 right-0 flex items-center px-3 text-[#4B5B54] hover:text-[#0E1B16]"
+                    >
+                      {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
+                  </div>
+
+                  {passwordError && (
+                    <p
+                      id="si-pw-err"
+                      role="alert"
+                      className="mt-1.5 text-xs font-medium text-[#B42318]"
+                    >
+                      {passwordError}
+                    </p>
+                  )}
+                </div>
+
+                {resetMsg && (
                   <p
-                    id="si-pw-err"
-                    role="alert"
-                    className="mt-1.5 text-xs font-medium text-[#B42318]"
+                    role="status"
+                    className="rounded-lg border border-[#CFE0D8] bg-[#F1F7F4] px-3.5 py-2.5 text-xs leading-relaxed text-[#253B32]"
                   >
-                    {passwordError}
+                    {resetMsg}
                   </p>
                 )}
-              </div>
 
-              {resetMsg && (
-                <p
-                  role="status"
-                  className="rounded-lg border border-[#CFE0D8] bg-[#F1F7F4] px-3.5 py-2.5 text-xs leading-relaxed text-[#253B32]"
+                {errorMsg && (
+                  <p
+                    role="alert"
+                    className="rounded-lg border border-[#F3C6C2] bg-[#FEF3F2] px-3.5 py-2.5 text-xs font-medium text-[#B42318]"
+                  >
+                    {errorMsg}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="w-full min-h-[48px] rounded-lg bg-[#0B7A5A] px-5 text-sm font-semibold text-white transition-colors hover:bg-[#08614A] disabled:opacity-60"
                 >
-                  {resetMsg}
-                </p>
-              )}
-
-              {errorMsg && (
-                <p
-                  role="alert"
-                  className="rounded-lg border border-[#F3C6C2] bg-[#FEF3F2] px-3.5 py-2.5 text-xs font-medium text-[#B42318]"
-                >
-                  {errorMsg}
-                </p>
-              )}
-
-              <button
-                type="submit"
-                disabled={busy}
-                className="w-full min-h-[48px] rounded-lg bg-[#0B7A5A] px-5 text-sm font-semibold text-white transition-colors hover:bg-[#08614A] disabled:opacity-60"
-              >
-                {busy ? "Signing in…" : "Sign in"}
-              </button>
-            </form>
+                  {busy ? "Signing in…" : "Sign in"}
+                </button>
+              </form>
+            )}
 
             <p className="mt-5 text-center text-xs text-[#4B5B54] lg:hidden">
               New to Oja?{" "}

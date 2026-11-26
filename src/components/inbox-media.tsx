@@ -12,12 +12,14 @@ function formatDuration(sec: number): string {
 export function AuthenticatedImage({
   url,
   alt,
-  isSeller,
+  isSeller = false,
+  className,
   onZoom,
 }: {
   url: string;
   alt: string;
-  isSeller: boolean;
+  isSeller?: boolean;
+  className?: string;
   onZoom?: (resolvedUrl: string) => void;
 }) {
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
@@ -68,14 +70,29 @@ export function AuthenticatedImage({
 
   if (!resolvedUrl) {
     return (
-      <div className="h-36 w-52 animate-pulse rounded-lg bg-black/10" aria-label="Loading image" />
+      <div
+        className={className || "h-36 w-52 animate-pulse rounded-lg bg-black/10"}
+        aria-label="Loading image"
+      />
+    );
+  }
+
+  if (!onZoom) {
+    return (
+      <img
+        src={resolvedUrl}
+        alt={alt}
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
+        className={className || "max-h-60 w-auto max-w-full object-cover"}
+      />
     );
   }
 
   return (
     <button
       type="button"
-      onClick={() => onZoom?.(resolvedUrl)}
+      onClick={() => onZoom(resolvedUrl)}
       className="block overflow-hidden rounded-lg border border-black/10 focus:outline-none focus:ring-2 focus:ring-[#0B7A5A]"
     >
       <img
@@ -83,7 +100,7 @@ export function AuthenticatedImage({
         alt={alt}
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
-        className="max-h-60 w-auto max-w-full object-cover"
+        className={className || "max-h-60 w-auto max-w-full object-cover"}
       />
     </button>
   );
