@@ -1,915 +1,2223 @@
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Fragment, useState, type CSSProperties } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BusinessName } from "@/components/app-shell";
-import { supabase } from "@/integrations/supabase/client";
-import { isPaidRevenueStatus } from "@/lib/storefront-types";
-
-const css =
-  "\nbody{margin:0;font-family:'Inter',system-ui,sans-serif;color:#0E1B16;background:#F4F7F5}\nh1,h2,h3{font-family:'Space Grotesk','Inter',system-ui,sans-serif;margin:0;letter-spacing:-0.01em}\np{margin:0}\na{color:#0B7A5A;text-decoration:none}\na:hover{color:#08392C}\nbutton,input,select,textarea{font-family:inherit}\n.side{flex:0 0 248px;box-sizing:border-box;background:#08392C;padding:22px 16px;display:flex;flex-direction:column;gap:6px}\n@media (max-width:860px){.side{flex:1 1 100%}}\n.nav{display:flex;align-items:center;gap:12px;padding:0 14px;min-height:44px;border-radius:10px;color:#D3E4DC;font-weight:500;font-size:15px}\n.nav:hover{background:rgba(255,255,255,0.09);color:#fff}\n.nav-on{background:rgba(255,255,255,0.16);color:#fff}\n.btn{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:48px;padding:0 22px;border-radius:10px;font-weight:600;font-size:15px;cursor:pointer;border:0;text-decoration:none}\n.btn-primary{background:#0B7A5A;color:#fff}\n.btn-primary:hover{background:#08614A;color:#fff}\n.btn-ghost{background:#fff;color:#0E1B16;border:1.5px solid #B7C6BE}\n.btn-ghost:hover{background:#EEF5F1;color:#0E1B16}\n.btn-sm{min-height:40px;padding:0 16px;font-size:14px;border-radius:9px}\n.card{background:#fff;border:1px solid #DCE6E0;border-radius:14px}\n.field{width:100%;box-sizing:border-box;min-height:46px;border:1.5px solid #7C8F86;border-radius:10px;padding:0 14px;font-size:16px;color:#0E1B16;background:#fff}\ntextarea.field{padding:12px 14px;min-height:110px;line-height:1.5;resize:vertical}\n.field:focus{border-color:#0B7A5A;outline:3px solid rgba(11,122,90,0.28);outline-offset:0}\n.field-bad{border-color:#B42318}\n.tag{display:inline-block;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;white-space:nowrap;background:#E5F2EC;color:#0B6048}\n.tabbtn{min-height:44px;padding:0 16px;border:1.5px solid #B7C6BE;background:#fff;border-radius:10px;font-weight:600;font-size:14px;cursor:pointer;color:#0E1B16}\ntable{border-collapse:collapse;width:100%;min-width:640px}\nth{text-align:left;font-size:13px;font-weight:600;color:#4B5B54;padding:12px 16px;border-bottom:1px solid #E5ECE8;background:#FAFCFB}\ntd{padding:14px 16px;border-bottom:1px solid #EEF3F0;font-size:15px;vertical-align:middle}\n:focus-visible{outline:3px solid #0B7A5A;outline-offset:3px}\n.dark :focus-visible{outline-color:#F4B63F}\n";
-
-function parseStyle(value: string): CSSProperties {
-  return Object.fromEntries(
-    value
-      .split(";")
-      .filter(Boolean)
-      .map((part) => {
-        const colon = part.indexOf(":");
-        return [
-          part
-            .slice(0, colon)
-            .trim()
-            .replace(/-([a-z])/g, (_, char: string) => char.toUpperCase()),
-          part.slice(colon + 1).trim(),
-        ];
-      }),
-  ) as CSSProperties;
-}
+import {
+  AlertTriangle,
+  ArrowUpDown,
+  Ban,
+  Check,
+  ChevronRight,
+  Download,
+  GitMerge,
+  Mail,
+  MapPin,
+  MessageSquare,
+  MoreHorizontal,
+  Phone,
+  Plus,
+  RefreshCw,
+  Search,
+  Send,
+  ShoppingBag,
+  SlidersHorizontal,
+  Star,
+  Tag,
+  Upload,
+  UserPlus,
+  X,
+} from "lucide-react";
+import { AppShell, Empty, naira } from "@/components/app-shell";
+import {
+  parseCustomerImportCsv,
+  type CustomerPreferences,
+  type CustomerSegment,
+  type HydratedCustomer,
+} from "@/lib/customers-followups";
+import {
+  addCustomerFeedback,
+  createCustomerProfile,
+  createFollowUpDraft,
+  fetchCustomersWorkspace,
+  importCustomersBatch,
+  mergeDuplicateCustomers,
+  sendFollowUpDraft,
+  updateCustomerProfile,
+} from "@/lib/storefront-sync";
 
 export const Route = createFileRoute("/_authenticated/customers")({
+  validateSearch: (search: Record<string, unknown>): { segment?: string; q?: string } => ({
+    ...(typeof search["segment"] === "string" ? { segment: search["segment"] } : {}),
+    ...(typeof search["q"] === "string" ? { q: search["q"] } : {}),
+  }),
   head: () => ({
     meta: [
       { title: "Customers | Oja" },
       {
         name: "description",
-        content: "Remember every customer, manage tags, and bring shoppers back.",
+        content:
+          "Customer database with automatic profiles, orders, tags, preferences, opt-out protection, segments, CSV import, and duplicate merging.",
       },
       { property: "og:title", content: "Customers | Oja" },
       {
         property: "og:description",
-        content: "Remember every customer, manage tags, and bring shoppers back.",
+        content:
+          "Customer database with automatic profiles, orders, tags, preferences, opt-out protection, segments, CSV import, and duplicate merging.",
       },
     ],
   }),
-  component: Page,
+  component: CustomersPage,
 });
 
-function Page() {
-  const [state, updateState] = useState<any>({});
-  const setState = (patch: Record<string, any>) =>
-    updateState((previous: any) => ({ ...previous, ...patch }));
-  const say = (msg: string) => {
-    setState({ toast: msg });
-    setTimeout(() => setState({ toast: "" }), 2600);
-  };
+const SEGMENT_TABS: Array<{ id: CustomerSegment; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "vip", label: "VIP" },
+  { id: "repeat", label: "Repeat" },
+  { id: "lapsed", label: "Lapsed 30+d" },
+  { id: "unpaid", label: "Unpaid" },
+  { id: "new_leads", label: "New leads" },
+  { id: "opted_out", label: "Opted out" },
+];
+
+const QUICK_TAG_SUGGESTIONS = [
+  "VIP",
+  "Wholesale",
+  "Lagos Island",
+  "Lagos Mainland",
+  "Abuja",
+  "Fast-payer",
+];
+
+const SAMPLE_IMPORT_CSV = `name,phone,email,channel,tags,notes
+Bisi Adebayo,0803 119 4501,bisi@example.com,WhatsApp,VIP|Lagos Island,Prefers weekend dispatch
+Chukwuemeka Nwosu,0809 224 8810,,Instagram,Wholesale,Orders in packs of 5
+Zainab Musa,0701 445 9920,zainab@example.com,Website,Abuja,Requested neutral packaging`;
+
+function formatShortDate(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+}
+
+function orderStageLabel(stage: string): string {
+  switch (stage) {
+    case "paid":
+      return "Paid";
+    case "awaiting":
+      return "Awaiting payment";
+    case "packed":
+      return "Packed";
+    case "dispatched":
+      return "Dispatched";
+    case "delivered":
+      return "Delivered";
+    case "quoted":
+      return "Quoted";
+    case "enquiry":
+      return "Enquiry";
+    default:
+      return stage;
+  }
+}
+
+type CustomerSort = "recent" | "top_spend" | "most_orders" | "unpaid_first";
+
+function CustomersPage() {
+  const searchParams = Route.useSearch();
   const qc = useQueryClient();
-  const { data: db } = useQuery({
-    queryKey: ["customers"],
-    queryFn: async () => {
-      const [c, o] = await Promise.all([
-        supabase.from("customers").select("*").order("created_at", { ascending: false }),
-        supabase.from("orders").select("customer_name,total,status,created_at"),
-      ]);
-      if (c.error) throw c.error;
-      if (o.error) throw o.error;
-      return { customers: c.data, orders: o.data };
-    },
+
+  const initialSegment: CustomerSegment = SEGMENT_TABS.some((t) => t.id === searchParams.segment)
+    ? (searchParams.segment as CustomerSegment)
+    : "all";
+
+  const [segment, setSegment] = useState<CustomerSegment>(initialSegment);
+  const [channelFilter, setChannelFilter] = useState<string>("all");
+  const [sortBy, setSortBy] = useState<CustomerSort>("recent");
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState<string>(searchParams.q ?? "");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [toast, setToast] = useState("");
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((cur) => (cur === msg ? "" : cur));
+    }, 3600);
+  };
+
+  const {
+    data: workspace,
+    isLoading,
+    error,
+    isFetching,
+    refetch,
+  } = useQuery({
+    queryKey: ["customersWorkspace"],
+    queryFn: fetchCustomersWorkspace,
+    refetchInterval: 30000,
   });
-  const v = (() => {
-    const s = state;
-    const base = (db?.customers || []).map((c: any) => {
-      const mine = (db?.orders || []).filter(
-        (o: any) => o.customer_name.trim().toLowerCase() === c.name.trim().toLowerCase(),
-      );
-      const last = mine.reduce(
-        (m: number, o: any) => Math.max(m, new Date(o.created_at).getTime()),
-        new Date(c.created_at).getTime(),
-      );
-      return {
-        dbId: c.id,
-        name: c.name,
-        phone: c.phone,
-        ch: c.channel,
-        note: c.notes,
-        tags: c.tags || [],
-        orders: mine.length,
-        spent: mine
-          .filter((o: any) => isPaidRevenueStatus(o.status))
-          .reduce((t: number, o: any) => t + o.total, 0),
-        owes: mine
-          .filter((o: any) => o.status === "awaiting")
-          .reduce((t: number, o: any) => t + o.total, 0),
-        days: Math.floor((Date.now() - last) / 86400000),
-      };
+
+  const customers = useMemo(() => workspace?.customers ?? [], [workspace?.customers]);
+  const duplicateGroups = useMemo(
+    () => workspace?.duplicateGroups ?? [],
+    [workspace?.duplicateGroups],
+  );
+  const shopName = workspace?.shopName || "your shop";
+
+  const selectedCustomer = useMemo(
+    () => customers.find((c) => c.id === selectedId) ?? null,
+    [customers, selectedId],
+  );
+
+  const segmentCounts = useMemo(() => {
+    const counts: Record<CustomerSegment, number> = {
+      all: customers.length,
+      vip: 0,
+      repeat: 0,
+      lapsed: 0,
+      unpaid: 0,
+      new_leads: 0,
+      opted_out: 0,
+    };
+    for (const c of customers) {
+      if (c.segments.vip) counts.vip++;
+      if (c.segments.repeat) counts.repeat++;
+      if (c.segments.lapsed) counts.lapsed++;
+      if (c.segments.unpaid) counts.unpaid++;
+      if (c.segments.newLead) counts.new_leads++;
+      if (c.segments.optedOut) counts.opted_out++;
+    }
+    return counts;
+  }, [customers]);
+
+  const channelOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of customers) {
+      if (c.channel.trim()) set.add(c.channel.trim());
+    }
+    return Array.from(set).sort();
+  }, [customers]);
+
+  const filteredCustomers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const list = customers.filter((c) => {
+      if (segment === "vip" && !c.segments.vip) return false;
+      if (segment === "repeat" && !c.segments.repeat) return false;
+      if (segment === "lapsed" && !c.segments.lapsed) return false;
+      if (segment === "unpaid" && !c.segments.unpaid) return false;
+      if (segment === "new_leads" && !c.segments.newLead) return false;
+      if (segment === "opted_out" && !c.segments.optedOut) return false;
+
+      if (channelFilter !== "all" && c.channel.toLowerCase() !== channelFilter.toLowerCase()) {
+        return false;
+      }
+
+      if (q) {
+        const haystack = [
+          c.name,
+          c.phone,
+          c.email,
+          c.channel,
+          c.notes,
+          c.preferences.deliveryArea,
+          c.preferences.favoriteItems,
+          ...c.tags,
+          ...c.orders.map((o) => `#${o.orderNumber} ${o.items}`),
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
     });
-    const all = base;
-    const inSeg: Record<string, any> = {
-      all: () => true,
-      repeat: (c: any) => c.orders >= 2,
-      lapsed: (c: any) => c.days >= 60,
-      unpaid: (c: any) => c.owes > 0,
-    };
-    const defs = [
-      ["all", "All"],
-      ["repeat", "Repeat"],
-      ["lapsed", "Lapsed 60+ days"],
-      ["unpaid", "Unpaid"],
-    ];
-    const tab = s.tab || "all";
-    const tabs = defs.map((d: any) => ({
-      label: d[1],
-      count: all.filter(inSeg[d[0]]).length,
-      pressed: tab === d[0] ? "true" : "false",
-      style: tab === d[0] ? "background:#0B7A5A;color:#fff;border-color:#0B7A5A" : "",
-      pick: () => setState({ tab: d[0] }),
-    }));
-    const shown = all.filter(inSeg[tab]);
-    const fmt = (n: any) => "₦" + n.toLocaleString("en-US");
-    const lastTxt = (d: any, orders: any) =>
-      orders === 0 ? "No orders yet" : d === 0 ? "Today" : d === 1 ? "Yesterday" : d + " days ago";
-    const rows = shown.map((c: any) => ({
-      name: c.name,
-      orders: String(c.orders),
-      spent: fmt(c.spent),
-      last: lastTxt(c.days, c.orders),
-      tags: c.tags.map((t: any) => ({ t })),
-      open: () => setState({ sel: c.name, msgOpen: false, tagDraft: "" }),
-    }));
-    const sel = all.filter((c: any) => c.name === s.sel)[0];
-    const draftFor = (c: any) =>
-      c.owes > 0
-        ? "Hi " +
-          c.name.split(" ")[0] +
-          ", a quick reminder that your order is waiting. Here is the payment link whenever you are ready. Thank you!"
-        : c.days >= 60
-          ? "Hi " +
-            c.name.split(" ")[0] +
-            ", we have missed you! Our new green clutch just arrived. Want to see photos?"
-          : "Hi " +
-            c.name.split(" ")[0] +
-            ", thank you for shopping with us! Tell me if you need anything.";
-    const aName = s.aName || "";
-    const aPhone = s.aPhone || "";
-    const phoneOk = /^0?[789][01]\d{8}$/.test(aPhone.replace(/[\s-]/g, ""));
-    const tried = !!s.aTried;
+
+    if (sortBy === "top_spend") {
+      return [...list].sort((a, b) => b.totalSpent - a.totalSpent || b.orderCount - a.orderCount);
+    }
+    if (sortBy === "most_orders") {
+      return [...list].sort((a, b) => b.orderCount - a.orderCount || b.totalSpent - a.totalSpent);
+    }
+    if (sortBy === "unpaid_first") {
+      return [...list].sort((a, b) => b.owesAmount - a.owesAmount || b.totalSpent - a.totalSpent);
+    }
+    return list;
+  }, [customers, segment, channelFilter, searchQuery, sortBy]);
+
+  const activeFilterCount =
+    (channelFilter !== "all" ? 1 : 0) + (sortBy !== "recent" ? 1 : 0) + (segment !== "all" ? 1 : 0);
+
+  const kpis = useMemo(() => {
+    const vipCount = customers.filter((c) => c.segments.vip).length;
+    const repeatCount = customers.filter((c) => c.segments.repeat).length;
+    const lapsedCount = customers.filter((c) => c.segments.lapsed).length;
+    const unpaidCustomers = customers.filter((c) => c.owesAmount > 0);
+    const unpaidTotal = unpaidCustomers.reduce((sum, c) => sum + c.owesAmount, 0);
+    const optedOutCount = customers.filter((c) => c.optedOut).length;
     return {
-      toast: s.toast || "",
-      tabs,
-      rows,
-      empty: shown.length === 0,
-      importList: () => say("Importing from a spreadsheet is available in the live product"),
-      drawerOpen: !!sel,
-      selName: sel ? sel.name : "",
-      selPhone: sel ? sel.phone : "",
-      selChannel: sel ? sel.ch : "",
-      selOrders: sel ? String(sel.orders) : "",
-      selSpent: sel ? fmt(sel.spent) : "",
-      selNote: sel ? sel.note || "None yet" : "",
-      selTags: sel
-        ? sel.tags.length
-          ? sel.tags.map((t: any) => ({ t }))
-          : [{ t: "No tags" }]
-        : [],
-      tagDraft: s.tagDraft || "",
-      onTag: (e: any) => setState({ tagDraft: e.target.value }),
-      addTag: () => {
-        const t = (s.tagDraft || "").trim();
-        if (!t || !sel) return;
-        supabase
-          .from("customers")
-          .update({ tags: sel.tags.concat([t]) })
-          .eq("id", sel.dbId)
-          .then(async ({ error }) => {
-            if (error) {
-              say("Could not save tag: " + error.message);
-              return;
-            }
-            await qc.invalidateQueries({ queryKey: ["customers"] });
-            setState({ tagDraft: "" });
-          });
-      },
-      msgOpen: !!s.msgOpen,
-      msgClosed: !s.msgOpen,
-      msg: s.msg || "",
-      onMsg: (e: any) => setState({ msg: e.target.value }),
-      draftMsg: () => setState({ msgOpen: true, msg: sel ? draftFor(sel) : "" }),
-      cancelMsg: () => setState({ msgOpen: false }),
-      sendMsg: () => {
-        setState({ msgOpen: false });
-        say("Message sent to " + (sel ? sel.name : ""));
-      },
-      closeDrawer: () => setState({ sel: "", msgOpen: false }),
-      stop: (e: any) => e.stopPropagation(),
-      addOpen: !!s.addOpen,
-      openAdd: () => setState({ addOpen: true }),
-      closeAdd: () => setState({ addOpen: false, aTried: false }),
-      aName,
-      aPhone,
-      aNameErr: tried && !aName.trim(),
-      aNameCls: tried && !aName.trim() ? "field field-bad" : "field",
-      aPhoneErr: tried && !phoneOk,
-      aPhoneCls: tried && !phoneOk ? "field field-bad" : "field",
-      onAName: (e: any) => setState({ aName: e.target.value }),
-      onAPhone: (e: any) => setState({ aPhone: e.target.value }),
-      saveAdd: () => {
-        if (!aName.trim() || !phoneOk) {
-          setState({ aTried: true });
-          return;
-        }
-        const name = aName.trim();
-        supabase
-          .from("customers")
-          .insert({ name, phone: aPhone.trim(), channel: "Added by you", tags: ["New"] })
-          .then(async ({ error }) => {
-            if (error) {
-              say("Could not add customer: " + error.message);
-              return;
-            }
-            await qc.invalidateQueries({ queryKey: ["customers"] });
-            setState({ addOpen: false, aName: "", aPhone: "", aTried: false, tab: "all" });
-            say(name + " added");
-          });
-      },
+      total: customers.length,
+      vipCount,
+      repeatCount,
+      lapsedCount,
+      unpaidCustomersCount: unpaidCustomers.length,
+      unpaidTotal,
+      optedOutCount,
     };
-  })();
+  }, [customers]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (moreMenuOpen) setMoreMenuOpen(false);
+        else if (addOpen) setAddOpen(false);
+        else if (importOpen) setImportOpen(false);
+        else if (mergeOpen) setMergeOpen(false);
+        else if (selectedId) setSelectedId(null);
+      }
+    };
+    const onPointerDown = (e: MouseEvent) => {
+      if (moreMenuOpen && moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onPointerDown);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onPointerDown);
+    };
+  }, [moreMenuOpen, addOpen, importOpen, mergeOpen, selectedId]);
+
+  const refreshAll = async () => {
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ["customersWorkspace"] }),
+      qc.invalidateQueries({ queryKey: ["followUpsWorkspace"] }),
+      qc.invalidateQueries({ queryKey: ["customerPhones"] }),
+    ]);
+  };
+
   return (
-    <>
-      <style>{css}</style>
-
-      <div
-        style={{
-          position: "relative",
-          display: "flex",
-          flexWrap: "wrap",
-          minHeight: "1200px",
-          background: "#F4F7F5",
-        }}
-      >
-        <aside className="side dark">
-          <Link
-            aria-label="Oja home"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "10px",
-              color: "#fff",
-              padding: "4px 14px 18px",
-            }}
-            to="/"
-          >
-            <svg width="32" height="32" viewBox="0 0 34 34" aria-hidden="true">
-              <rect width="34" height="34" rx="9" fill="#0B7A5A"></rect>
-              <circle cx="17" cy="17" r="7" fill="none" stroke="#fff" strokeWidth="3"></circle>
-              <circle cx="25" cy="9" r="3" fill="#F4B63F"></circle>
-            </svg>
-            <span
-              style={{
-                fontFamily: "'Space Grotesk',system-ui,sans-serif",
-                fontWeight: 700,
-                fontSize: "22px",
-              }}
+    <AppShell
+      title="Customers"
+      intro="Remember every buyer with order history, preferences, opt-out status, and repeat segments."
+      headerAction={
+        <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end">
+          {/* Desktop secondary tools */}
+          <div className="hidden md:flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void refetch()}
+              className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap shrink-0"
+              disabled={isFetching}
             >
-              Oja
-            </span>
-          </Link>
-          <nav aria-label="App" style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-            <Link className="nav" to="/dashboard">
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
+              <RefreshCw
+                size={14}
+                className={isFetching ? "animate-spin" : ""}
                 aria-hidden="true"
-              >
-                <rect x="3.5" y="3.5" width="7" height="8" rx="1.5"></rect>
-                <rect x="13.5" y="3.5" width="7" height="5" rx="1.5"></rect>
-                <rect x="13.5" y="11.5" width="7" height="9" rx="1.5"></rect>
-                <rect x="3.5" y="14.5" width="7" height="6" rx="1.5"></rect>
-              </svg>
-              <span>Dashboard</span>
-            </Link>
-            <Link className="nav" to="/inbox">
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M4 5h16v11H9l-5 4z"></path>
-              </svg>
-              <span style={{ flex: 1 }}>Inbox</span>
-              <span
-                style={{
-                  background: "#F4B63F",
-                  color: "#412402",
-                  borderRadius: "999px",
-                  fontSize: "12px",
-                  fontWeight: 700,
-                  padding: "2px 8px",
-                }}
-              >
-                3
+              />
+              <span>Sync</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setImportOpen(true)}
+              className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <Upload size={14} aria-hidden="true" />
+              <span>Import CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMergeOpen(true)}
+              className={`btn btn-sm gap-1.5 whitespace-nowrap shrink-0 ${
+                duplicateGroups.length > 0
+                  ? "bg-[#FFF1D6] text-[#6B3F00] border border-[#E5B85C] hover:bg-[#FDE6BA]"
+                  : "btn-ghost"
+              }`}
+            >
+              <GitMerge size={14} aria-hidden="true" />
+              <span>
+                Duplicates{duplicateGroups.length > 0 ? ` (${duplicateGroups.length})` : ""}
               </span>
-            </Link>
-            <Link className="nav" to="/orders">
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M4 8l8-4 8 4v8l-8 4-8-4z"></path>
-                <path d="M4 8l8 4 8-4M12 12v8"></path>
-              </svg>
-              <span>Orders</span>
-            </Link>
-            <Link className="nav nav-on" aria-current="page" to="/customers">
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <circle cx="9" cy="8.5" r="3.2"></circle>
-                <path d="M3.5 19c.5-3.2 2.7-5 5.5-5s5 1.8 5.5 5"></path>
-                <circle cx="17" cy="9.5" r="2.5"></circle>
-                <path d="M16.5 14.2c2.4.1 3.8 1.6 4.3 4.3"></path>
-              </svg>
-              <span>Customers</span>
-            </Link>
-            <Link className="nav" to="/website">
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <circle cx="12" cy="12" r="9"></circle>
-                <path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"></path>
-              </svg>
-              <span>Website</span>
-            </Link>
-            <Link className="nav" to="/follow-ups">
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M21 3L10 14"></path>
-                <path d="M21 3l-7 18-4-7-7-4z"></path>
-              </svg>
-              <span>Follow-ups</span>
-            </Link>
-            <Link className="nav" to="/insights">
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M5 20V11M12 20V5M19 20v-7"></path>
-              </svg>
-              <span>Insights</span>
-            </Link>
-            <Link className="nav" to="/settings">
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <circle cx="12" cy="12" r="3"></circle>
-                <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"></path>
-              </svg>
-              <span>Settings</span>
-            </Link>
-          </nav>
-          <div
-            style={{
-              marginTop: "28px",
-              borderTop: "1px solid rgba(255,255,255,0.16)",
-              padding: "18px 14px 0",
-            }}
-          >
-            <BusinessName />
-            <Link
-              style={{
-                display: "inline-block",
-                marginTop: "14px",
-                color: "#F4B63F",
-                fontWeight: 600,
-                fontSize: "14px",
-                textDecoration: "underline",
-              }}
-              to="/signin"
-            >
-              Sign out
-            </Link>
+            </button>
           </div>
-        </aside>
 
-        <main
-          style={{
-            flex: "999 1 560px",
-            minWidth: 0,
-            boxSizing: "border-box",
-            padding: "32px 36px 64px",
-          }}
-        >
-          <header
-            style={{
-              display: "flex",
-              flexWrap: "wrap",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: "16px",
-              marginBottom: "22px",
-            }}
-          >
-            <div>
-              <h1 style={{ fontSize: "32px", lineHeight: 1.15, fontWeight: 700 }}>Customers</h1>
-              <p style={{ marginTop: "6px", fontSize: "16px", color: "#4B5B54" }}>
-                What it is for: remember every customer and bring them back.
-              </p>
-            </div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "10px" }}>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={v.importList}>
-                Import customers
-              </button>
-              <button type="button" className="btn btn-primary btn-sm" onClick={v.openAdd}>
-                + Add customer
-              </button>
-            </div>
-          </header>
-
-          {v.toast && (
-            <>
-              <p
-                role="status"
-                style={{
-                  marginBottom: "18px",
-                  background: "#0E1B16",
-                  color: "#fff",
-                  borderRadius: "10px",
-                  padding: "12px 16px",
-                  fontSize: "15px",
-                }}
-              >
-                {v.toast}
-              </p>
-            </>
-          )}
-
-          <div
-            style={{
-              display: "flex",
-              flexWrap: "wrap",
-              gap: "8px",
-              marginBottom: "18px",
-            }}
-          >
-            {v.tabs.map((t: any, index: number) => (
-              <Fragment key={index}>
+          {/* Mobile compact overflow options */}
+          <div className="relative md:hidden" ref={moreMenuRef}>
+            <button
+              type="button"
+              onClick={() => setMoreMenuOpen((o) => !o)}
+              aria-expanded={moreMenuOpen}
+              aria-label="Customer actions"
+              className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <MoreHorizontal size={16} aria-hidden="true" />
+              <span>Options</span>
+              {duplicateGroups.length > 0 && (
+                <span className="ml-0.5 text-xs font-bold text-[#8A5300] tabular-nums">
+                  ({duplicateGroups.length})
+                </span>
+              )}
+            </button>
+            {moreMenuOpen && (
+              <div className="absolute left-0 top-full z-30 mt-1.5 w-56 rounded-xl border border-[#DCE6E0] bg-white p-1.5 shadow-xl">
                 <button
                   type="button"
-                  className="tabbtn"
-                  aria-pressed={t.pressed}
-                  onClick={t.pick}
-                  style={parseStyle(t.style)}
-                >
-                  {t.label} ({t.count})
-                </button>
-              </Fragment>
-            ))}
-          </div>
-
-          <div className="card" style={{ overflowX: "auto" }}>
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Customer</th>
-                  <th scope="col">Orders</th>
-                  <th scope="col">Total spent</th>
-                  <th scope="col">Last order</th>
-                  <th scope="col">Tags</th>
-                  <th scope="col">
-                    <span style={{ position: "absolute", left: "-9999px" }}>Action</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {v.rows.map((r: any, index: number) => (
-                  <Fragment key={index}>
-                    <tr>
-                      <td style={{ fontWeight: 600 }}>{r.name}</td>
-                      <td>{r.orders}</td>
-                      <td>{r.spent}</td>
-                      <td style={{ color: "#33423B" }}>{r.last}</td>
-                      <td>
-                        <span
-                          style={{
-                            display: "flex",
-                            flexWrap: "wrap",
-                            gap: "6px",
-                          }}
-                        >
-                          {r.tags.map((g: any, index: number) => (
-                            <Fragment key={index}>
-                              <span className="tag">{g.t}</span>
-                            </Fragment>
-                          ))}
-                        </span>
-                      </td>
-                      <td style={{ textAlign: "right" }}>
-                        <button type="button" className="btn btn-ghost btn-sm" onClick={r.open}>
-                          Open
-                        </button>
-                      </td>
-                    </tr>
-                  </Fragment>
-                ))}
-              </tbody>
-            </table>
-            {v.empty && (
-              <>
-                <p
-                  style={{
-                    padding: "24px 16px",
-                    fontSize: "15px",
-                    color: "#4B5B54",
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    setImportOpen(true);
                   }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-[#0E1B16] hover:bg-[#F4F7F5]"
                 >
-                  No customers in this group.
-                </p>
-              </>
+                  <Upload size={15} className="text-[#4B5B54]" aria-hidden="true" />
+                  <span>Import CSV contacts</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    setMergeOpen(true);
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-[#0E1B16] hover:bg-[#F4F7F5]"
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    <GitMerge size={15} className="text-[#4B5B54]" aria-hidden="true" />
+                    <span>Merge duplicates</span>
+                  </span>
+                  {duplicateGroups.length > 0 && (
+                    <span className="text-xs font-bold text-[#8A5300] tabular-nums">
+                      {duplicateGroups.length}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    void refetch();
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-[#0E1B16] hover:bg-[#F4F7F5]"
+                >
+                  <RefreshCw
+                    size={15}
+                    className={`text-[#4B5B54] ${isFetching ? "animate-spin" : ""}`}
+                    aria-hidden="true"
+                  />
+                  <span>Sync directory</span>
+                </button>
+              </div>
             )}
           </div>
 
-          {v.drawerOpen && (
-            <>
-              <div
-                style={{
-                  position: "absolute",
-                  left: 0,
-                  top: 0,
-                  right: 0,
-                  bottom: 0,
-                  zIndex: 50,
-                  background: "rgba(14,27,22,0.45)",
-                  display: "flex",
-                  justifyContent: "flex-end",
-                }}
-                onClick={v.closeDrawer}
+          <button
+            type="button"
+            onClick={() => setAddOpen(true)}
+            className="btn btn-primary btn-sm gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <UserPlus size={14} aria-hidden="true" />
+            <span>Add customer</span>
+          </button>
+        </div>
+      }
+    >
+      {toast && (
+        <div
+          role="status"
+          className="mb-3 sm:mb-4 flex items-center justify-between gap-3 rounded-xl border border-[#0B7A5A]/30 bg-[#E5F2EC] px-4 py-2.5 text-xs sm:text-sm font-medium text-[#08392C]"
+        >
+          <span>{toast}</span>
+          <button
+            type="button"
+            onClick={() => setToast("")}
+            aria-label="Dismiss notification"
+            className="text-[#08392C]/70 hover:text-[#08392C]"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
+
+      {/* Compact 2x2 Mobile / 4-col Desktop KPI Strip */}
+      <section
+        aria-label="Customer overview"
+        className="mb-3.5 sm:mb-4 grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4"
+      >
+        <div className="rounded-xl border border-[#DCE6E0] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
+          <p className="text-[11px] sm:text-xs font-semibold text-[#4B5B54]">Customers</p>
+          <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#0E1B16] tabular-nums">
+            {kpis.total}
+          </p>
+          <p className="mt-0.5 hidden text-xs text-[#4B5B54] sm:block">
+            {(workspace?.autoCreatedCount ?? 0) > 0
+              ? `${workspace?.autoCreatedCount} auto-added this sync`
+              : "Synced from orders & chats"}
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-[#DCE6E0] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
+          <p className="text-[11px] sm:text-xs font-semibold text-[#4B5B54]">VIP & repeat</p>
+          <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#0B7A5A] tabular-nums">
+            {kpis.vipCount}{" "}
+            <span className="text-xs sm:text-sm font-semibold text-[#4B5B54]">
+              · {kpis.repeatCount} repeat
+            </span>
+          </p>
+          <p className="mt-0.5 hidden text-xs text-[#4B5B54] sm:block">High-value & 2+ orders</p>
+        </div>
+
+        <div className="rounded-xl border border-[#DCE6E0] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
+          <p className="text-[11px] sm:text-xs font-semibold text-[#4B5B54]">Unpaid balance</p>
+          <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#0E1B16] tabular-nums">
+            {naira(kpis.unpaidTotal)}
+          </p>
+          <p className="mt-0.5 hidden text-xs text-[#4B5B54] tabular-nums sm:block">
+            {kpis.unpaidCustomersCount} customer{kpis.unpaidCustomersCount === 1 ? "" : "s"} owing
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-[#DCE6E0] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
+          <p className="text-[11px] sm:text-xs font-semibold text-[#4B5B54]">Lapsed / Opted out</p>
+          <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#8A5300] tabular-nums">
+            {kpis.lapsedCount}{" "}
+            <span className="text-xs sm:text-sm font-semibold text-[#B42318]">
+              · {kpis.optedOutCount} opt-out
+            </span>
+          </p>
+          <p className="mt-0.5 hidden text-xs text-[#4B5B54] sm:block">
+            30+d inactive · suppressed
+          </p>
+        </div>
+      </section>
+
+      {/* Duplicate notice bar */}
+      {duplicateGroups.length > 0 && (
+        <div className="mb-3.5 flex items-center justify-between gap-2.5 rounded-xl border border-[#E5B85C] bg-[#FFF8EA] px-3.5 py-2.5 text-xs sm:text-sm text-[#6B3F00]">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle size={15} className="shrink-0 text-[#B4690E]" aria-hidden="true" />
+            <span className="truncate sm:whitespace-normal">
+              <strong>
+                {duplicateGroups.length} duplicate group{duplicateGroups.length === 1 ? "" : "s"}
+              </strong>{" "}
+              <span className="hidden sm:inline">
+                found with matching numbers or names. Merge to combine history.
+              </span>
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMergeOpen(true)}
+            className="rounded-lg bg-[#6B3F00] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#523000] whitespace-nowrap shrink-0"
+          >
+            Merge
+          </button>
+        </div>
+      )}
+
+      {/* Modern Unified Search, Filter & Options Toolbar */}
+      <div className="mb-4 overflow-hidden rounded-xl border border-[#DCE6E0] bg-white">
+        <div className="flex items-center gap-2 p-2.5 sm:px-3.5 sm:py-3">
+          <div className="relative flex-1 min-w-0">
+            <Search
+              size={15}
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#4B5B54]"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search name, phone, tag, or #order..."
+              className="w-full min-h-[40px] rounded-lg border border-[#DCE6E0] bg-[#F7FAF8] pl-9 pr-8 text-sm text-[#0E1B16] placeholder:text-[#6B7B74] focus:border-[#0B7A5A] focus:bg-white focus:outline-none"
+              aria-label="Search customers"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#4B5B54] hover:text-[#0E1B16]"
               >
-                <div
-                  role="dialog"
-                  aria-modal="true"
-                  aria-label="Customer profile"
-                  onClick={v.stop}
-                  style={{
-                    position: "sticky",
-                    top: 0,
-                    alignSelf: "flex-start",
-                    width: "500px",
-                    maxWidth: "100%",
-                    minHeight: "1000px",
-                    boxSizing: "border-box",
-                    background: "#fff",
-                    padding: "28px",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "18px",
-                  }}
-                >
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: "12px",
-                    }}
-                  >
-                    <h2 style={{ fontSize: "24px", fontWeight: 700 }}>{v.selName}</h2>
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={v.closeDrawer}>
-                      Close
-                    </button>
-                  </div>
-                  <div
-                    style={{
-                      border: "1px solid #E5ECE8",
-                      borderRadius: "12px",
-                      padding: "16px",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: "10px",
-                      fontSize: "15px",
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        gap: "10px",
-                      }}
-                    >
-                      <span style={{ color: "#4B5B54" }}>Phone</span>
-                      <span style={{ fontWeight: 600 }}>{v.selPhone}</span>
-                    </div>
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        gap: "10px",
-                      }}
-                    >
-                      <span style={{ color: "#4B5B54" }}>Found you on</span>
-                      <span style={{ fontWeight: 600 }}>{v.selChannel}</span>
-                    </div>
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        gap: "10px",
-                      }}
-                    >
-                      <span style={{ color: "#4B5B54" }}>Orders</span>
-                      <span style={{ fontWeight: 600 }}>{v.selOrders}</span>
-                    </div>
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        gap: "10px",
-                      }}
-                    >
-                      <span style={{ color: "#4B5B54" }}>Total spent</span>
-                      <span style={{ fontWeight: 600 }}>{v.selSpent}</span>
-                    </div>
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        gap: "10px",
-                      }}
-                    >
-                      <span style={{ color: "#4B5B54" }}>Notes</span>
-                      <span style={{ fontWeight: 600, textAlign: "right" }}>{v.selNote}</span>
-                    </div>
-                  </div>
-                  <div>
-                    <h3 style={{ fontSize: "17px", fontWeight: 700 }}>Tags</h3>
-                    <div
-                      style={{
-                        marginTop: "10px",
-                        display: "flex",
-                        flexWrap: "wrap",
-                        gap: "8px",
-                      }}
-                    >
-                      {v.selTags.map((g: any, index: number) => (
-                        <Fragment key={index}>
-                          <span className="tag">{g.t}</span>
-                        </Fragment>
-                      ))}
-                    </div>
-                    <div
-                      style={{
-                        marginTop: "12px",
-                        display: "flex",
-                        gap: "10px",
-                      }}
-                    >
-                      <label htmlFor="c-tag" style={{ position: "absolute", left: "-9999px" }}>
-                        New tag
-                      </label>
-                      <input
-                        id="c-tag"
-                        className="field"
-                        type="text"
-                        placeholder="Add a tag"
-                        value={v.tagDraft}
-                        onChange={v.onTag}
-                      />
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        style={{ minHeight: "46px" }}
-                        onClick={v.addTag}
+                <X size={14} />
+              </button>
+            )}
+          </div>
+
+          {/* Mobile filter drawer toggle */}
+          <button
+            type="button"
+            onClick={() => setFiltersOpen((v) => !v)}
+            aria-expanded={filtersOpen}
+            className={`inline-flex md:hidden min-h-[40px] items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              filtersOpen || channelFilter !== "all" || sortBy !== "recent"
+                ? "border-[#0B7A5A] bg-[#E5F2EC] text-[#08392C]"
+                : "border-[#DCE6E0] bg-white text-[#0E1B16]"
+            }`}
+          >
+            <SlidersHorizontal size={14} aria-hidden="true" />
+            <span>Filter</span>
+            {(channelFilter !== "all" || sortBy !== "recent") && (
+              <span className="tabular-nums">
+                ({(channelFilter !== "all" ? 1 : 0) + (sortBy !== "recent" ? 1 : 0)})
+              </span>
+            )}
+          </button>
+
+          {/* Desktop inline Channel & Sort controls */}
+          <div className="hidden md:flex items-center gap-2 shrink-0">
+            <select
+              id="channel-filter"
+              aria-label="Filter by channel"
+              value={channelFilter}
+              onChange={(e) => setChannelFilter(e.target.value)}
+              className="min-h-[40px] rounded-lg border border-[#DCE6E0] bg-[#F7FAF8] px-3 text-xs font-semibold text-[#0E1B16] focus:border-[#0B7A5A] focus:bg-white focus:outline-none"
+            >
+              <option value="all">All channels</option>
+              {channelOptions.map((ch) => (
+                <option key={ch} value={ch}>
+                  {ch}
+                </option>
+              ))}
+            </select>
+            <div className="relative flex items-center">
+              <ArrowUpDown
+                size={13}
+                className="pointer-events-none absolute left-2.5 text-[#4B5B54]"
+                aria-hidden="true"
+              />
+              <select
+                aria-label="Sort customers"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as CustomerSort)}
+                className="min-h-[40px] rounded-lg border border-[#DCE6E0] bg-[#F7FAF8] pl-8 pr-3 text-xs font-semibold text-[#0E1B16] focus:border-[#0B7A5A] focus:bg-white focus:outline-none"
+              >
+                <option value="recent">Recent activity</option>
+                <option value="top_spend">Highest spend</option>
+                <option value="most_orders">Most orders</option>
+                <option value="unpaid_first">Unpaid balance</option>
+              </select>
+            </div>
+            {activeFilterCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSegment("all");
+                  setChannelFilter("all");
+                  setSortBy("recent");
+                }}
+                className="px-2 py-1 text-xs font-semibold text-[#0B7A5A] hover:underline whitespace-nowrap"
+              >
+                Reset
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Mobile collapsible Channel & Sort options */}
+        {filtersOpen && (
+          <div className="grid grid-cols-2 gap-2 border-t border-[#EEF3F0] bg-[#FAFCFB] p-2.5 md:hidden">
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold text-[#4B5B54]">Channel</label>
+              <select
+                value={channelFilter}
+                onChange={(e) => setChannelFilter(e.target.value)}
+                className="min-h-[38px] w-full rounded-lg border border-[#DCE6E0] bg-white px-2.5 text-xs font-semibold text-[#0E1B16]"
+              >
+                <option value="all">All channels</option>
+                {channelOptions.map((ch) => (
+                  <option key={ch} value={ch}>
+                    {ch}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold text-[#4B5B54]">Sort by</label>
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as CustomerSort)}
+                className="min-h-[38px] w-full rounded-lg border border-[#DCE6E0] bg-white px-2.5 text-xs font-semibold text-[#0E1B16]"
+              >
+                <option value="recent">Recent activity</option>
+                <option value="top_spend">Highest spend</option>
+                <option value="most_orders">Most orders</option>
+                <option value="unpaid_first">Unpaid first</option>
+              </select>
+            </div>
+          </div>
+        )}
+
+        {/* Horizontal scrollable segment bar */}
+        <div
+          className="flex items-center gap-1 overflow-x-auto border-t border-[#EEF3F0] px-2.5 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:px-3.5"
+          role="tablist"
+          aria-label="Customer segments"
+        >
+          {SEGMENT_TABS.map((t) => {
+            const active = segment === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setSegment(t.id)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  active
+                    ? "bg-[#08392C] text-white"
+                    : "text-[#4B5B54] hover:bg-[#F4F7F5] hover:text-[#0E1B16]"
+                }`}
+              >
+                <span>{t.label}</span>
+                <span className={`tabular-nums ${active ? "text-[#B4C8BF]" : "text-[#6B7B74]"}`}>
+                  {segmentCounts[t.id]}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Directory Content */}
+      {isLoading ? (
+        <div className="rounded-xl border border-[#DCE6E0] bg-white p-8 text-sm text-[#4B5B54]">
+          Loading customer directory...
+        </div>
+      ) : error ? (
+        <div className="rounded-xl border border-[#F2C6C2] bg-[#FEF3F2] p-5 text-sm text-[#B42318]">
+          {error instanceof Error ? error.message : "Could not load customers."}
+        </div>
+      ) : filteredCustomers.length === 0 ? (
+        <div className="rounded-xl border border-[#DCE6E0] bg-white">
+          <Empty>
+            {customers.length === 0
+              ? "No customers yet. Profiles are created automatically whenever someone messages you or places an order, or you can import a CSV list."
+              : "No customers match the current search or segment filter."}
+          </Empty>
+        </div>
+      ) : (
+        <>
+          {/* Desktop table */}
+          <div className="hidden overflow-hidden rounded-xl border border-[#DCE6E0] bg-white lg:block">
+            <div className="overflow-x-auto">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Customer</th>
+                    <th>Channel & area</th>
+                    <th>Orders & spend</th>
+                    <th>Last purchase</th>
+                    <th>Reviews</th>
+                    <th>Tags & notes</th>
+                    <th className="text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredCustomers.map((c) => {
+                    const segLabels: string[] = [];
+                    if (c.segments.vip) segLabels.push("VIP");
+                    else if (c.segments.repeat) segLabels.push("Repeat");
+                    if (c.segments.lapsed) segLabels.push("Lapsed");
+                    if (c.segments.unpaid) segLabels.push("Unpaid");
+                    if (c.segments.newLead) segLabels.push("New lead");
+
+                    return (
+                      <tr
+                        key={c.id}
+                        className="cursor-pointer transition-colors hover:bg-[#F7FAF8]"
+                        onClick={() => setSelectedId(c.id)}
                       >
-                        Add
-                      </button>
-                    </div>
-                  </div>
-                  {v.msgOpen && (
-                    <>
-                      <div
-                        style={{
-                          display: "flex",
-                          flexDirection: "column",
-                          gap: "8px",
-                        }}
-                      >
-                        <label htmlFor="c-msg" style={{ fontWeight: 600, fontSize: "15px" }}>
-                          Message Oja drafted (you can edit it)
-                        </label>
-                        <textarea
-                          id="c-msg"
-                          className="field"
-                          value={v.msg}
-                          onChange={v.onMsg}
-                        ></textarea>
-                        <div
-                          style={{
-                            display: "flex",
-                            flexWrap: "wrap",
-                            gap: "10px",
-                          }}
-                        >
+                        <td>
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold text-[#0E1B16]">{c.name}</span>
+                            {c.optedOut && (
+                              <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#B42318]">
+                                <Ban size={12} aria-hidden="true" />
+                                Opted out
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 text-xs text-[#4B5B54] tabular-nums">
+                            {c.phone || "No phone"}
+                            {c.email ? ` · ${c.email}` : ""}
+                          </div>
+                          {segLabels.length > 0 && (
+                            <div className="mt-1 text-[11px] font-semibold text-[#0B7A5A]">
+                              {segLabels.join(" · ")}
+                            </div>
+                          )}
+                        </td>
+
+                        <td>
+                          <div className="text-sm font-medium text-[#0E1B16]">{c.channel}</div>
+                          <div className="mt-0.5 text-xs text-[#4B5B54]">
+                            {c.preferences.deliveryArea || "Area not set"}
+                          </div>
+                        </td>
+
+                        <td className="tabular-nums">
+                          <div className="font-semibold text-[#0E1B16]">{naira(c.totalSpent)}</div>
+                          <div className="mt-0.5 text-xs text-[#4B5B54]">
+                            {c.orderCount} order{c.orderCount === 1 ? "" : "s"}
+                            {c.owesAmount > 0 && (
+                              <span className="font-semibold text-[#B4690E]">
+                                {" "}
+                                · {naira(c.owesAmount)} unpaid
+                              </span>
+                            )}
+                          </div>
+                        </td>
+
+                        <td className="tabular-nums">
+                          <div className="text-sm text-[#0E1B16]">
+                            {formatShortDate(c.lastPurchaseAt)}
+                          </div>
+                          <div className="mt-0.5 text-xs text-[#4B5B54]">
+                            {c.daysSinceLastPurchase !== null
+                              ? c.daysSinceLastPurchase === 0
+                                ? "Today"
+                                : `${c.daysSinceLastPurchase}d ago`
+                              : `Contact ${c.daysSinceLastContact}d ago`}
+                          </div>
+                        </td>
+
+                        <td className="tabular-nums">
+                          {c.averageRating !== null ? (
+                            <div>
+                              <span className="inline-flex items-center gap-1 text-sm font-semibold text-[#0E1B16]">
+                                <Star
+                                  size={13}
+                                  className="fill-[#F4B63F] text-[#D99B1C]"
+                                  aria-hidden="true"
+                                />
+                                {c.averageRating}/5
+                              </span>
+                              <div className="mt-0.5 text-xs text-[#4B5B54]">
+                                {c.feedbacks.length} review{c.feedbacks.length === 1 ? "" : "s"}
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-xs text-[#4B5B54]">No reviews</span>
+                          )}
+                        </td>
+
+                        <td className="max-w-[240px]">
+                          {c.tags.length > 0 ? (
+                            <div className="text-xs font-medium text-[#08392C] truncate">
+                              {c.tags.map((t) => `#${t}`).join(" · ")}
+                            </div>
+                          ) : (
+                            <div className="text-xs text-[#4B5B54]">No tags</div>
+                          )}
+                          {c.notes && (
+                            <div className="mt-0.5 truncate text-xs text-[#4B5B54]">{c.notes}</div>
+                          )}
+                        </td>
+
+                        <td className="text-right">
                           <button
                             type="button"
-                            className="btn btn-primary btn-sm"
-                            onClick={v.sendMsg}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedId(c.id);
+                            }}
+                            className="btn btn-ghost btn-sm whitespace-nowrap shrink-0"
                           >
-                            Send message
+                            Open
                           </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={v.cancelMsg}
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      </div>
-                    </>
-                  )}
-                  {v.msgClosed && (
-                    <>
-                      <div
-                        style={{
-                          display: "flex",
-                          flexWrap: "wrap",
-                          gap: "12px",
-                        }}
-                      >
-                        <button type="button" className="btn btn-primary" onClick={v.draftMsg}>
-                          Send a message
-                        </button>
-                        <Link className="btn btn-ghost" to="/inbox">
-                          View chats
-                        </Link>
-                      </div>
-                    </>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Sleek Mobile Card List */}
+          <div className="divide-y divide-[#EEF3F0] overflow-hidden rounded-xl border border-[#DCE6E0] bg-white lg:hidden">
+            {filteredCustomers.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => setSelectedId(c.id)}
+                className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-[#F7FAF8] active:bg-[#EEF5F1]"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate text-[15px] font-semibold text-[#0E1B16]">
+                      {c.name}
+                    </span>
+                    {c.optedOut ? (
+                      <span className="text-[11px] font-semibold text-[#B42318] shrink-0">
+                        Opted out
+                      </span>
+                    ) : c.segments.vip ? (
+                      <span className="text-[11px] font-semibold text-[#0B7A5A] shrink-0">VIP</span>
+                    ) : null}
+                  </div>
+                  <p className="mt-0.5 truncate text-xs text-[#4B5B54] tabular-nums">
+                    {c.phone || c.channel} · {c.orderCount} order{c.orderCount === 1 ? "" : "s"}
+                    {c.lastPurchaseAt ? ` · ${formatShortDate(c.lastPurchaseAt)}` : ""}
+                  </p>
+                  {c.owesAmount > 0 && (
+                    <p className="mt-0.5 text-xs font-semibold text-[#B4690E] tabular-nums">
+                      {naira(c.owesAmount)} unpaid
+                    </p>
                   )}
                 </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="text-sm font-bold text-[#0E1B16] tabular-nums">
+                    {naira(c.totalSpent)}
+                  </span>
+                  <ChevronRight size={16} className="text-[#8DA197]" aria-hidden="true" />
+                </div>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+
+      {/* Customer Profile Drawer */}
+      {selectedCustomer && (
+        <CustomerProfileDrawer
+          customer={selectedCustomer}
+          shopName={shopName}
+          onClose={() => setSelectedId(null)}
+          onChanged={async (msg) => {
+            await refreshAll();
+            showToast(msg);
+          }}
+        />
+      )}
+
+      {/* Add Customer Modal */}
+      {addOpen && (
+        <AddCustomerModal
+          onClose={() => setAddOpen(false)}
+          onCreated={async (msg) => {
+            setAddOpen(false);
+            await refreshAll();
+            showToast(msg);
+          }}
+        />
+      )}
+
+      {/* Import Contacts Modal */}
+      {importOpen && (
+        <ImportContactsModal
+          onClose={() => setImportOpen(false)}
+          onImported={async (msg) => {
+            setImportOpen(false);
+            await refreshAll();
+            showToast(msg);
+          }}
+        />
+      )}
+
+      {/* Merge Duplicates Modal */}
+      {mergeOpen && (
+        <MergeDuplicatesModal
+          groups={duplicateGroups}
+          onClose={() => setMergeOpen(false)}
+          onMerged={async (msg) => {
+            await refreshAll();
+            showToast(msg);
+          }}
+        />
+      )}
+    </AppShell>
+  );
+}
+
+// ───────────────────────────── CUSTOMER PROFILE DRAWER ─────────────────────────────
+
+function CustomerProfileDrawer({
+  customer,
+  shopName,
+  onClose,
+  onChanged,
+}: {
+  customer: HydratedCustomer;
+  shopName: string;
+  onClose: () => void;
+  onChanged: (msg: string) => Promise<void>;
+}) {
+  const [name, setName] = useState(customer.name);
+  const [phone, setPhone] = useState(customer.phone);
+  const [email, setEmail] = useState(customer.email);
+  const [channel, setChannel] = useState(customer.channel);
+  const [notes, setNotes] = useState(customer.notes);
+  const [tags, setTags] = useState<string[]>(customer.tags);
+  const [newTag, setNewTag] = useState("");
+  const [prefs, setPrefs] = useState<CustomerPreferences>(customer.preferences);
+  const [optedOut, setOptedOut] = useState(customer.optedOut);
+  const [optOutReason, setOptOutReason] = useState(customer.optOutReason);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileErr, setProfileErr] = useState("");
+
+  // Feedback form
+  const [fbRating, setFbRating] = useState(5);
+  const [fbOrderNumber, setFbOrderNumber] = useState<string>(
+    customer.orders[0]?.orderNumber ? String(customer.orders[0].orderNumber) : "",
+  );
+  const [fbSource, setFbSource] = useState<"follow_up" | "storefront" | "manual">("manual");
+  const [fbComment, setFbComment] = useState("");
+  const [savingFeedback, setSavingFeedback] = useState(false);
+
+  // Quick follow-up composer
+  const [fuOpen, setFuOpen] = useState(false);
+  const [fuChannel, setFuChannel] = useState<"WhatsApp" | "Instagram" | "Facebook">(
+    customer.preferences.preferredChannel === "Instagram"
+      ? "Instagram"
+      : customer.preferences.preferredChannel === "Facebook"
+        ? "Facebook"
+        : "WhatsApp",
+  );
+  const [fuAttachPaystack, setFuAttachPaystack] = useState(customer.owesAmount > 0);
+  const [fuText, setFuText] = useState(() => {
+    const first = customer.name.split(" ")[0] || customer.name;
+    if (customer.owesAmount > 0 && customer.orders[0]) {
+      return `Hi ${first}, gentle reminder that order #${customer.orders[0].orderNumber} (${naira(customer.owesAmount)}) is still reserved at ${shopName}. Let us know if you would like the payment link.`;
+    }
+    return `Hi ${first}, thank you for shopping with ${shopName}! Let us know if you would like to see our latest arrivals.`;
+  });
+  const [sendingFu, setSendingFu] = useState(false);
+  const [pendingWaUrl, setPendingWaUrl] = useState<string | null>(null);
+  const [pendingDraftId, setPendingDraftId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setName(customer.name);
+    setPhone(customer.phone);
+    setEmail(customer.email);
+    setChannel(customer.channel);
+    setNotes(customer.notes);
+    setTags(customer.tags);
+    setPrefs(customer.preferences);
+    setOptedOut(customer.optedOut);
+    setOptOutReason(customer.optOutReason);
+    setProfileErr("");
+  }, [customer]);
+
+  const addTagValue = (raw: string) => {
+    const cleaned = raw.trim().replace(/^#/, "");
+    if (!cleaned) return;
+    if (!tags.some((t) => t.toLowerCase() === cleaned.toLowerCase())) {
+      setTags((prev) => [...prev, cleaned]);
+    }
+    setNewTag("");
+  };
+
+  const handleSaveProfile = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) {
+      setProfileErr("Customer name is required.");
+      return;
+    }
+    setSavingProfile(true);
+    setProfileErr("");
+    const res = await updateCustomerProfile({
+      customerId: customer.id,
+      name: name.trim(),
+      phone: phone.trim(),
+      email: email.trim(),
+      channel,
+      notes: notes.trim(),
+      tags,
+      preferences: prefs,
+      optedOut,
+      optOutReason: optedOut ? optOutReason.trim() || "Marked opted out by seller" : "",
+    });
+    setSavingProfile(false);
+    if (!res.ok) {
+      setProfileErr(res.error || "Could not save customer profile.");
+      return;
+    }
+    await onChanged(`${name.trim()} updated.`);
+  };
+
+  const handleAddFeedback = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!fbComment.trim()) return;
+    setSavingFeedback(true);
+    const parsedNum = fbOrderNumber ? Number(fbOrderNumber) : undefined;
+    const res = await addCustomerFeedback({
+      customerId: customer.id,
+      rating: fbRating,
+      comment: fbComment.trim(),
+      ...(parsedNum && Number.isFinite(parsedNum) ? { orderNumber: parsedNum } : {}),
+      source: fbSource,
+    });
+    setSavingFeedback(false);
+    if (res.error) {
+      setProfileErr(res.error);
+      return;
+    }
+    setFbComment("");
+    await onChanged(`Feedback saved for ${customer.name}.`);
+  };
+
+  const handleSendFollowUp = async (saveDraftOnly: boolean) => {
+    if (optedOut) {
+      setProfileErr("This customer is opted out. Turn off opt-out status before messaging.");
+      return;
+    }
+    if (!fuText.trim()) return;
+    setSendingFu(true);
+    setProfileErr("");
+    const unpaidOrd = customer.orders.find((o) => o.status === "awaiting") ?? customer.orders[0];
+    const created = await createFollowUpDraft({
+      customerId: customer.id,
+      customerName: customer.name,
+      customerPhone: phone.trim(),
+      channel: fuChannel,
+      category: customer.owesAmount > 0 ? "unpaid_nudge" : "promo_offer",
+      ...(unpaidOrd?.orderNumber ? { orderNumber: unpaidOrd.orderNumber } : {}),
+      ...(unpaidOrd?.total ? { orderAmount: unpaidOrd.total } : {}),
+      attachPaystackLink: fuAttachPaystack,
+      message: fuText.trim(),
+    });
+    if (created.error || !created.draft) {
+      setSendingFu(false);
+      setProfileErr(created.error || "Could not queue follow-up.");
+      return;
+    }
+    if (saveDraftOnly) {
+      setSendingFu(false);
+      setFuOpen(false);
+      await onChanged(`Saved follow-up draft for ${customer.name}.`);
+      return;
+    }
+
+    const sentRes = await sendFollowUpDraft(created.draft.id, { bypassCap: true });
+    setSendingFu(false);
+    if (sentRes.error && !sentRes.requiresLinkOpen) {
+      setProfileErr(sentRes.error);
+      return;
+    }
+    if (sentRes.requiresLinkOpen && sentRes.whatsappUrl) {
+      setPendingWaUrl(sentRes.whatsappUrl);
+      setPendingDraftId(created.draft.id);
+      return;
+    }
+    setFuOpen(false);
+    await onChanged(`Follow-up sent to ${customer.name} via ${fuChannel}.`);
+  };
+
+  const confirmWhatsAppLinkSent = async () => {
+    if (!pendingDraftId) return;
+    setSendingFu(true);
+    await sendFollowUpDraft(pendingDraftId, { confirmLinkSent: true, bypassCap: true });
+    setSendingFu(false);
+    setPendingWaUrl(null);
+    setPendingDraftId(null);
+    setFuOpen(false);
+    await onChanged(`Logged WhatsApp follow-up to ${customer.name}.`);
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-black/45"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${customer.name} profile`}
+      onClick={onClose}
+    >
+      <div
+        className="flex h-full w-full max-w-2xl flex-col bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="space-y-3 border-b border-[#DCE6E0] px-4 py-3.5 sm:px-6 sm:py-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-lg sm:text-xl font-bold text-[#0E1B16] truncate">
+                  {customer.name}
+                </h2>
+                {customer.segments.vip && (
+                  <span className="text-xs font-bold uppercase tracking-wide text-[#0B7A5A]">
+                    VIP
+                  </span>
+                )}
+                {optedOut && (
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#B42318]">
+                    <Ban size={12} aria-hidden="true" />
+                    Opted out
+                  </span>
+                )}
               </div>
-            </>
+              <p className="mt-0.5 text-xs text-[#4B5B54] tabular-nums">
+                {customer.orderCount} orders · {naira(customer.totalSpent)}
+                {customer.owesAmount > 0 ? ` · ${naira(customer.owesAmount)} unpaid` : ""}
+                {customer.averageRating !== null ? ` · ★ ${customer.averageRating}/5` : ""}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close profile"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#DCE6E0] text-[#4B5B54] hover:bg-[#F4F7F5]"
+            >
+              <X size={18} />
+            </button>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setFuOpen((v) => !v)}
+              disabled={optedOut}
+              className="btn btn-primary btn-sm flex-1 gap-1.5 whitespace-nowrap sm:flex-initial"
+              title={optedOut ? "Customer opted out of follow-ups" : "Send follow-up message"}
+            >
+              <Send size={13} aria-hidden="true" />
+              <span>Follow-up</span>
+            </button>
+            <Link
+              to="/inbox"
+              className="btn btn-ghost btn-sm flex-1 gap-1.5 whitespace-nowrap sm:flex-initial"
+            >
+              <MessageSquare size={13} aria-hidden="true" />
+              <span>Inbox</span>
+            </Link>
+          </div>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 space-y-6 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
+          {profileErr && (
+            <div className="rounded-lg border border-[#F2C6C2] bg-[#FEF3F2] px-3.5 py-2.5 text-xs font-medium text-[#B42318]">
+              {profileErr}
+            </div>
           )}
 
-          {v.addOpen && (
-            <>
-              <div
-                style={{
-                  position: "absolute",
-                  left: 0,
-                  top: 0,
-                  right: 0,
-                  bottom: 0,
-                  zIndex: 50,
-                  background: "rgba(14,27,22,0.45)",
-                  display: "flex",
-                  justifyContent: "center",
-                  alignItems: "flex-start",
-                  padding: "0 16px",
-                  boxSizing: "border-box",
-                }}
-                onClick={v.closeAdd}
-              >
-                <div
-                  role="dialog"
-                  aria-modal="true"
-                  aria-label="Add customer"
-                  onClick={v.stop}
-                  style={{
-                    position: "sticky",
-                    top: "60px",
-                    marginTop: "60px",
-                    width: "500px",
-                    maxWidth: "100%",
-                    boxSizing: "border-box",
-                    background: "#fff",
-                    borderRadius: "16px",
-                    padding: "28px",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "18px",
-                  }}
+          {/* Quick follow-up composer */}
+          {fuOpen && !optedOut && (
+            <div className="rounded-xl border border-[#0B7A5A]/30 bg-[#F4F9F6] p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-[#08392C]">Send quick follow-up</h3>
+                <select
+                  value={fuChannel}
+                  onChange={(e) =>
+                    setFuChannel(e.target.value as "WhatsApp" | "Instagram" | "Facebook")
+                  }
+                  className="field min-h-[36px] w-auto text-xs"
+                  aria-label="Follow-up channel"
                 >
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: "12px",
-                    }}
+                  <option value="WhatsApp">WhatsApp</option>
+                  <option value="Instagram">Instagram</option>
+                  <option value="Facebook">Facebook</option>
+                </select>
+              </div>
+              <textarea
+                rows={3}
+                value={fuText}
+                onChange={(e) => setFuText(e.target.value)}
+                className="field text-sm"
+              />
+              {customer.owesAmount > 0 && (
+                <label className="flex items-center gap-2 text-xs font-medium text-[#0E1B16]">
+                  <input
+                    type="checkbox"
+                    checked={fuAttachPaystack}
+                    onChange={(e) => setFuAttachPaystack(e.target.checked)}
+                    className="h-4 w-4 accent-[#0B7A5A]"
+                  />
+                  <span>Attach Paystack payment link ({naira(customer.owesAmount)})</span>
+                </label>
+              )}
+              {pendingWaUrl ? (
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[#DCE6E0] bg-white p-3 text-xs">
+                  <span className="flex-1 text-[#0E1B16]">
+                    WhatsApp Cloud API is in Easy Link mode. Open WhatsApp to send, then confirm:
+                  </span>
+                  <a
+                    href={pendingWaUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn btn-ghost btn-sm"
                   >
-                    <h2 style={{ fontSize: "24px", fontWeight: 700 }}>Add customer</h2>
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={v.closeAdd}>
-                      Close
+                    Open WhatsApp
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => void confirmWhatsAppLinkSent()}
+                    disabled={sendingFu}
+                    className="btn btn-primary btn-sm"
+                  >
+                    Mark as sent
+                  </button>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleSendFollowUp(true)}
+                    disabled={sendingFu}
+                    className="btn btn-ghost btn-sm"
+                  >
+                    Save to draft queue
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSendFollowUp(false)}
+                    disabled={sendingFu}
+                    className="btn btn-primary btn-sm gap-1.5"
+                  >
+                    <Send size={13} aria-hidden="true" />
+                    <span>{sendingFu ? "Sending..." : "Approve & send"}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Profile Form: Contact, Opt-out, Tags, Notes, Preferences */}
+          <form onSubmit={(e) => void handleSaveProfile(e)} className="space-y-5">
+            <div className="space-y-3">
+              <h3 className="text-sm font-bold text-[#0E1B16]">Contact & channel</h3>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                    Customer name
+                  </label>
+                  <input
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    className="field text-sm"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                    Primary channel
+                  </label>
+                  <select
+                    value={channel}
+                    onChange={(e) => setChannel(e.target.value)}
+                    className="field text-sm"
+                  >
+                    <option value="WhatsApp">WhatsApp</option>
+                    <option value="Instagram">Instagram</option>
+                    <option value="Facebook">Facebook</option>
+                    <option value="Website">Website</option>
+                    <option value="In-person">In-person</option>
+                    <option value="Imported list">Imported list</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 flex items-center gap-1 text-xs font-semibold text-[#4B5B54]">
+                    <Phone size={12} aria-hidden="true" /> WhatsApp / Phone
+                  </label>
+                  <input
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="e.g. 0803 451 2210"
+                    className="field text-sm tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 flex items-center gap-1 text-xs font-semibold text-[#4B5B54]">
+                    <Mail size={12} aria-hidden="true" /> Email
+                  </label>
+                  <input
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="customer@email.com"
+                    className="field text-sm"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Opt-out governance */}
+            <div className="rounded-xl border border-[#DCE6E0] bg-[#FAFCFB] p-4 space-y-2.5">
+              <label className="flex items-start gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={optedOut}
+                  onChange={(e) => setOptedOut(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 accent-[#B42318]"
+                />
+                <div>
+                  <span className="text-sm font-semibold text-[#0E1B16]">
+                    Opted out of automated follow-ups & promos
+                  </span>
+                  <p className="text-xs text-[#4B5B54]">
+                    Automatically triggered when a customer replies STOP / UNSUBSCRIBE in chat, and
+                    synced with Settings privacy suppression list.
+                  </p>
+                </div>
+              </label>
+              {optedOut && (
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                    Opt-out reason
+                  </label>
+                  <input
+                    value={optOutReason}
+                    onChange={(e) => setOptOutReason(e.target.value)}
+                    placeholder="e.g. Customer replied STOP"
+                    className="field min-h-[38px] text-xs"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Tags & Notes */}
+            <div className="space-y-3">
+              <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#0E1B16]">
+                <Tag size={14} aria-hidden="true" /> Tags & notes
+              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                {tags.map((t) => (
+                  <span
+                    key={t}
+                    className="inline-flex items-center gap-1 rounded-md border border-[#DCE6E0] bg-[#F4F7F5] px-2.5 py-1 text-xs font-semibold text-[#08392C]"
+                  >
+                    <span>#{t}</span>
+                    <button
+                      type="button"
+                      onClick={() => setTags((prev) => prev.filter((x) => x !== t))}
+                      aria-label={`Remove tag ${t}`}
+                      className="text-[#4B5B54] hover:text-[#B42318]"
+                    >
+                      <X size={12} />
                     </button>
-                  </div>
-                  <div
-                    style={{
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: "8px",
+                  </span>
+                ))}
+                <div className="flex items-center gap-1.5">
+                  <input
+                    value={newTag}
+                    onChange={(e) => setNewTag(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        addTagValue(newTag);
+                      }
                     }}
+                    placeholder="Add tag..."
+                    className="field min-h-[34px] w-32 px-2.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => addTagValue(newTag)}
+                    className="btn btn-ghost btn-sm min-h-[34px] px-2.5 text-xs"
                   >
-                    <label htmlFor="a-name" style={{ fontWeight: 600, fontSize: "15px" }}>
-                      Full name
-                    </label>
-                    <input
-                      id="a-name"
-                      className={v.aNameCls}
-                      type="text"
-                      placeholder="e.g. Amaka Obi"
-                      value={v.aName}
-                      onChange={v.onAName}
-                    />
-                    {v.aNameErr && (
-                      <>
-                        <p role="alert" style={{ fontSize: "14px", color: "#B42318" }}>
-                          Enter the customer's name.
-                        </p>
-                      </>
-                    )}
-                  </div>
-                  <div
-                    style={{
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: "8px",
-                    }}
-                  >
-                    <label htmlFor="a-phone" style={{ fontWeight: 600, fontSize: "15px" }}>
-                      WhatsApp number
-                    </label>
-                    <input
-                      id="a-phone"
-                      className={v.aPhoneCls}
-                      type="text"
-                      inputMode="tel"
-                      placeholder="0803 000 0000"
-                      value={v.aPhone}
-                      onChange={v.onAPhone}
-                    />
-                    {v.aPhoneErr && (
-                      <>
-                        <p role="alert" style={{ fontSize: "14px", color: "#B42318" }}>
-                          Enter a valid Nigerian number, for example 0803 000 0000.
-                        </p>
-                      </>
-                    )}
-                  </div>
-                  <button type="button" className="btn btn-primary" onClick={v.saveAdd}>
-                    Add customer
+                    Add
                   </button>
                 </div>
               </div>
-            </>
-          )}
-        </main>
+              <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#4B5B54]">
+                <span>Quick add:</span>
+                {QUICK_TAG_SUGGESTIONS.filter(
+                  (sug) => !tags.some((t) => t.toLowerCase() === sug.toLowerCase()),
+                ).map((sug) => (
+                  <button
+                    key={sug}
+                    type="button"
+                    onClick={() => addTagValue(sug)}
+                    className="rounded-md border border-[#DCE6E0] px-2 py-0.5 text-[11px] font-medium text-[#0E1B16] hover:bg-[#EEF5F1]"
+                  >
+                    + {sug}
+                  </button>
+                ))}
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                  Seller notes
+                </label>
+                <textarea
+                  rows={3}
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="Sizing details, delivery instructions, anniversary dates, gift notes..."
+                  className="field text-sm"
+                />
+              </div>
+            </div>
+
+            {/* Preferences */}
+            <div className="space-y-3">
+              <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#0E1B16]">
+                <MapPin size={14} aria-hidden="true" /> Customer preferences
+              </h3>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                    Preferred channel
+                  </label>
+                  <select
+                    value={prefs.preferredChannel}
+                    onChange={(e) =>
+                      setPrefs((p) => ({
+                        ...p,
+                        preferredChannel: e.target.value as CustomerPreferences["preferredChannel"],
+                      }))
+                    }
+                    className="field text-sm"
+                  >
+                    <option value="WhatsApp">WhatsApp</option>
+                    <option value="Instagram">Instagram</option>
+                    <option value="Facebook">Facebook</option>
+                    <option value="Website">Website</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                    Payment preference
+                  </label>
+                  <select
+                    value={prefs.paymentPreference}
+                    onChange={(e) =>
+                      setPrefs((p) => ({
+                        ...p,
+                        paymentPreference: e.target
+                          .value as CustomerPreferences["paymentPreference"],
+                      }))
+                    }
+                    className="field text-sm"
+                  >
+                    <option value="Paystack link">Paystack link</option>
+                    <option value="Bank transfer">Bank transfer</option>
+                    <option value="Pay on delivery">Pay on delivery</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                    Delivery area
+                  </label>
+                  <input
+                    value={prefs.deliveryArea}
+                    onChange={(e) => setPrefs((p) => ({ ...p, deliveryArea: e.target.value }))}
+                    placeholder="e.g. Lekki Phase 1, Ikeja"
+                    className="field text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                    Favorite items / sizes
+                  </label>
+                  <input
+                    value={prefs.favoriteItems}
+                    onChange={(e) => setPrefs((p) => ({ ...p, favoriteItems: e.target.value }))}
+                    placeholder="e.g. Size 12, Shea Body Butter"
+                    className="field text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                    Saved delivery address
+                  </label>
+                  <input
+                    value={prefs.deliveryAddress}
+                    onChange={(e) => setPrefs((p) => ({ ...p, deliveryAddress: e.target.value }))}
+                    placeholder="Street address & nearest landmark"
+                    className="field text-sm"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={savingProfile}
+                className="btn btn-primary btn-sm gap-1.5"
+              >
+                <Check size={14} aria-hidden="true" />
+                <span>{savingProfile ? "Saving..." : "Save profile"}</span>
+              </button>
+            </div>
+          </form>
+
+          {/* Orders with status */}
+          <section className="space-y-2.5 border-t border-[#DCE6E0] pt-5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#0E1B16]">
+                <ShoppingBag size={14} aria-hidden="true" /> Orders ({customer.orders.length})
+              </h3>
+              <Link
+                to="/orders"
+                search={{ q: customer.name }}
+                className="text-xs font-semibold text-[#0B7A5A] hover:underline"
+              >
+                Open in Orders pipeline
+              </Link>
+            </div>
+            {customer.orders.length === 0 ? (
+              <p className="text-xs text-[#4B5B54]">
+                No orders yet — profile was created from an inquiry or contact import.
+              </p>
+            ) : (
+              <div className="divide-y divide-[#EEF3F0] rounded-xl border border-[#DCE6E0]">
+                {customer.orders.map((ord) => (
+                  <div
+                    key={ord.id}
+                    className="flex items-start justify-between gap-3 px-4 py-3 text-sm"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-[#0E1B16] tabular-nums">
+                        #{ord.orderNumber} · {ord.items || "Order items"}
+                      </div>
+                      <div className="mt-0.5 text-xs text-[#4B5B54]">
+                        {orderStageLabel(ord.effectiveStage)} · {ord.channel} ·{" "}
+                        {formatShortDate(ord.createdAt)}
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-right font-semibold text-[#0E1B16] tabular-nums">
+                      {naira(ord.total)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Feedbacks & reviews */}
+          <section className="space-y-3 border-t border-[#DCE6E0] pt-5">
+            <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#0E1B16]">
+              <Star size={14} aria-hidden="true" /> Feedback & reviews ({customer.feedbacks.length})
+            </h3>
+            {customer.feedbacks.length > 0 ? (
+              <div className="space-y-2">
+                {customer.feedbacks.map((fb) => (
+                  <div
+                    key={fb.id}
+                    className="rounded-xl border border-[#DCE6E0] bg-[#FAFCFB] px-3.5 py-3 text-sm"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 text-xs font-bold text-[#8A5300] tabular-nums">
+                        {"★".repeat(fb.rating)}
+                        {"☆".repeat(5 - fb.rating)} ({fb.rating}/5)
+                      </span>
+                      <span className="text-xs text-[#4B5B54] tabular-nums">
+                        {fb.orderNumber ? `Order #${fb.orderNumber} · ` : ""}
+                        {fb.source.replace("_", " ")} · {formatShortDate(fb.createdAt)}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-sm text-[#0E1B16]">{fb.comment}</p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-[#4B5B54]">
+                No feedback logged yet. Record replies from thank-you follow-ups or storefront
+                reviews below.
+              </p>
+            )}
+
+            <form
+              onSubmit={(e) => void handleAddFeedback(e)}
+              className="rounded-xl border border-[#DCE6E0] bg-white p-3.5 space-y-2.5"
+            >
+              <p className="text-xs font-bold text-[#0E1B16]">Log feedback or review</p>
+              <div className="grid gap-2.5 sm:grid-cols-3">
+                <select
+                  value={fbRating}
+                  onChange={(e) => setFbRating(Number(e.target.value))}
+                  className="field min-h-[38px] text-xs"
+                  aria-label="Rating"
+                >
+                  <option value={5}>5 stars — Excellent</option>
+                  <option value={4}>4 stars — Good</option>
+                  <option value={3}>3 stars — Okay</option>
+                  <option value={2}>2 stars — Issue</option>
+                  <option value={1}>1 star — Unhappy</option>
+                </select>
+                <select
+                  value={fbSource}
+                  onChange={(e) =>
+                    setFbSource(e.target.value as "follow_up" | "storefront" | "manual")
+                  }
+                  className="field min-h-[38px] text-xs"
+                  aria-label="Feedback source"
+                >
+                  <option value="follow_up">Follow-up reply</option>
+                  <option value="storefront">Storefront review</option>
+                  <option value="manual">Direct chat / call</option>
+                </select>
+                <input
+                  value={fbOrderNumber}
+                  onChange={(e) => setFbOrderNumber(e.target.value.replace(/\D/g, ""))}
+                  placeholder="Order # (optional)"
+                  className="field min-h-[38px] text-xs tabular-nums"
+                />
+              </div>
+              <div className="flex gap-2">
+                <input
+                  value={fbComment}
+                  onChange={(e) => setFbComment(e.target.value)}
+                  placeholder="Write what the customer said about quality, fit, or delivery..."
+                  className="field min-h-[38px] flex-1 text-xs"
+                  required
+                />
+                <button
+                  type="submit"
+                  disabled={savingFeedback}
+                  className="btn btn-ghost btn-sm min-h-[38px] whitespace-nowrap shrink-0"
+                >
+                  {savingFeedback ? "Saving..." : "Log review"}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
       </div>
-    </>
+    </div>
+  );
+}
+
+// ───────────────────────────── ADD CUSTOMER MODAL ─────────────────────────────
+
+function AddCustomerModal({
+  onClose,
+  onCreated,
+}: {
+  onClose: () => void;
+  onCreated: (msg: string) => Promise<void>;
+}) {
+  const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
+  const [channel, setChannel] = useState("WhatsApp");
+  const [deliveryArea, setDeliveryArea] = useState("");
+  const [rawTags, setRawTags] = useState("");
+  const [notes, setNotes] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) {
+      setError("Enter the customer's name.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    const tags = rawTags
+      .split(",")
+      .map((t) => t.trim().replace(/^#/, ""))
+      .filter(Boolean);
+    const res = await createCustomerProfile({
+      name: name.trim(),
+      phone: phone.trim(),
+      email: email.trim(),
+      channel,
+      tags,
+      notes: notes.trim(),
+      preferences: {
+        preferredChannel:
+          channel === "Instagram"
+            ? "Instagram"
+            : channel === "Facebook"
+              ? "Facebook"
+              : channel === "Website"
+                ? "Website"
+                : "WhatsApp",
+        deliveryArea: deliveryArea.trim(),
+        deliveryAddress: "",
+        favoriteItems: "",
+        paymentPreference: "Paystack link",
+        language: "English",
+      },
+    });
+    setBusy(false);
+    if (!res.ok) {
+      setError(res.error || "Could not add customer.");
+      return;
+    }
+    await onCreated(`${name.trim()} added to Customers.`);
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Add customer"
+      onClick={onClose}
+    >
+      <form
+        onSubmit={(e) => void submit(e)}
+        onClick={(e) => e.stopPropagation()}
+        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-[#DCE6E0] bg-white p-4 sm:p-6 shadow-2xl space-y-4"
+      >
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg font-bold text-[#0E1B16]">Add customer</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close modal"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#4B5B54] hover:bg-[#F4F7F5]"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        {error && (
+          <p className="rounded-lg bg-[#FEF3F2] px-3 py-2 text-xs font-medium text-[#B42318]">
+            {error}
+          </p>
+        )}
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="sm:col-span-2">
+            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">Full name *</label>
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. Amaka Osei"
+              className="field text-sm"
+              required
+              autoFocus
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+              WhatsApp / Phone
+            </label>
+            <input
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="0803 123 4567"
+              className="field text-sm tabular-nums"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">Email</label>
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="amaka@email.com"
+              className="field text-sm"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">Channel</label>
+            <select
+              value={channel}
+              onChange={(e) => setChannel(e.target.value)}
+              className="field text-sm"
+            >
+              <option value="WhatsApp">WhatsApp</option>
+              <option value="Instagram">Instagram</option>
+              <option value="Facebook">Facebook</option>
+              <option value="Website">Website</option>
+              <option value="In-person">In-person</option>
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">Delivery area</label>
+            <input
+              value={deliveryArea}
+              onChange={(e) => setDeliveryArea(e.target.value)}
+              placeholder="e.g. Surulere, Lagos"
+              className="field text-sm"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+              Tags (comma separated)
+            </label>
+            <input
+              value={rawTags}
+              onChange={(e) => setRawTags(e.target.value)}
+              placeholder="VIP, Lagos Mainland, Wholesale"
+              className="field text-sm"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">Notes</label>
+            <textarea
+              rows={2}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Preferred size, colors, or dispatch preference"
+              className="field text-sm"
+            />
+          </div>
+        </div>
+
+        <div className="flex justify-end gap-2 pt-2">
+          <button type="button" onClick={onClose} className="btn btn-ghost btn-sm">
+            Cancel
+          </button>
+          <button type="submit" disabled={busy} className="btn btn-primary btn-sm gap-1.5">
+            <Plus size={14} aria-hidden="true" />
+            <span>{busy ? "Adding..." : "Add customer"}</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+// ───────────────────────────── IMPORT CONTACTS MODAL ─────────────────────────────
+
+function ImportContactsModal({
+  onClose,
+  onImported,
+}: {
+  onClose: () => void;
+  onImported: (msg: string) => Promise<void>;
+}) {
+  const [rawText, setRawText] = useState("");
+  const [updateExisting, setUpdateExisting] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const parsed = useMemo(() => {
+    if (!rawText.trim()) return { rows: [], errors: [] };
+    return parseCustomerImportCsv(rawText);
+  }, [rawText]);
+
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setRawText(reader.result);
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const downloadSample = () => {
+    const blob = new Blob([SAMPLE_IMPORT_CSV], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "oja-customers-sample.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImport = async () => {
+    if (parsed.rows.length === 0) {
+      setError("Paste CSV/spreadsheet rows or upload a CSV file first.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    const res = await importCustomersBatch({
+      rows: parsed.rows,
+      updateExisting,
+    });
+    setBusy(false);
+    if (res.error) {
+      setError(res.error);
+      return;
+    }
+    await onImported(
+      `Imported ${res.imported ?? 0} new contacts, updated ${res.updated ?? 0}, skipped ${res.skipped ?? 0}.`,
+    );
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Import contacts"
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-[#DCE6E0] bg-white p-4 sm:p-6 shadow-2xl space-y-4"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold text-[#0E1B16]">Import contacts (CSV or paste)</h2>
+            <p className="mt-0.5 text-xs text-[#4B5B54]">
+              Supports columns: name, phone, email, channel, tags (separated by |), notes.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close import modal"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#4B5B54] hover:bg-[#F4F7F5]"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        {error && (
+          <p className="rounded-lg bg-[#FEF3F2] px-3 py-2 text-xs font-medium text-[#B42318]">
+            {error}
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="btn btn-ghost btn-sm gap-1.5 cursor-pointer">
+            <Upload size={14} aria-hidden="true" />
+            <span>Upload CSV / TSV file</span>
+            <input
+              type="file"
+              accept=".csv,.tsv,.txt"
+              onChange={handleFileChange}
+              className="sr-only"
+            />
+          </label>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setRawText(SAMPLE_IMPORT_CSV)}
+              className="text-xs font-semibold text-[#0B7A5A] hover:underline"
+            >
+              Load sample rows
+            </button>
+            <button
+              type="button"
+              onClick={downloadSample}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[#4B5B54] hover:text-[#0E1B16]"
+            >
+              <Download size={13} aria-hidden="true" /> Sample CSV
+            </button>
+          </div>
+        </div>
+
+        <textarea
+          rows={6}
+          value={rawText}
+          onChange={(e) => setRawText(e.target.value)}
+          placeholder={`name,phone,email,channel,tags,notes\nBisi Adebayo,0803 119 4501,bisi@example.com,WhatsApp,VIP|Lagos,Weekend buyer`}
+          className="field font-mono text-xs"
+        />
+
+        {rawText.trim() && (
+          <div className="rounded-xl border border-[#DCE6E0] bg-[#FAFCFB] p-3.5 text-xs space-y-2">
+            <div className="flex items-center justify-between font-semibold text-[#0E1B16] tabular-nums">
+              <span>Ready to import: {parsed.rows.length} contacts</span>
+              {parsed.errors.length > 0 && (
+                <span className="text-[#B42318]">{parsed.errors.length} skipped lines</span>
+              )}
+            </div>
+            {parsed.rows.slice(0, 4).map((row, idx) => (
+              <div key={idx} className="truncate text-[#4B5B54]">
+                {row.name} · {row.phone || "No phone"} · {row.channel}
+                {row.tags.length > 0 ? ` · #${row.tags.join(" #")}` : ""}
+              </div>
+            ))}
+            {parsed.rows.length > 4 && (
+              <div className="text-[#4B5B54]">+ {parsed.rows.length - 4} more contacts</div>
+            )}
+          </div>
+        )}
+
+        <label className="flex items-center gap-2 text-xs font-medium text-[#0E1B16]">
+          <input
+            type="checkbox"
+            checked={updateExisting}
+            onChange={(e) => setUpdateExisting(e.target.checked)}
+            className="h-4 w-4 accent-[#0B7A5A]"
+          />
+          <span>Update existing customers when WhatsApp phone or name matches</span>
+        </label>
+
+        <div className="flex justify-end gap-2">
+          <button type="button" onClick={onClose} className="btn btn-ghost btn-sm">
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleImport()}
+            disabled={busy || parsed.rows.length === 0}
+            className="btn btn-primary btn-sm"
+          >
+            {busy ? "Importing..." : `Import ${parsed.rows.length || ""} contacts`}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ───────────────────────────── MERGE DUPLICATES MODAL ─────────────────────────────
+
+function MergeDuplicatesModal({
+  groups,
+  onClose,
+  onMerged,
+}: {
+  groups: Array<{ key: string; reason: string; customers: HydratedCustomer[] }>;
+  onClose: () => void;
+  onMerged: (msg: string) => Promise<void>;
+}) {
+  const [selectedPrimary, setSelectedPrimary] = useState<Record<string, string>>(() => {
+    const map: Record<string, string> = {};
+    for (const g of groups) {
+      if (g.customers[0]) map[g.key] = g.customers[0].id;
+    }
+    return map;
+  });
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    setSelectedPrimary((prev) => {
+      const next = { ...prev };
+      for (const g of groups) {
+        if (!next[g.key] && g.customers[0]) {
+          next[g.key] = g.customers[0].id;
+        }
+      }
+      return next;
+    });
+  }, [groups]);
+
+  const handleMergeGroup = async (group: {
+    key: string;
+    reason: string;
+    customers: HydratedCustomer[];
+  }) => {
+    const primaryId = selectedPrimary[group.key] || group.customers[0]?.id;
+    if (!primaryId) return;
+    const secondaryIds = group.customers.map((c) => c.id).filter((id) => id !== primaryId);
+    if (secondaryIds.length === 0) return;
+
+    setBusyKey(group.key);
+    setError("");
+    const res = await mergeDuplicateCustomers({ primaryId, secondaryIds });
+    setBusyKey(null);
+    if (res.error) {
+      setError(res.error);
+      return;
+    }
+    const primary = group.customers.find((c) => c.id === primaryId);
+    await onMerged(
+      `Merged ${secondaryIds.length} duplicate profile${secondaryIds.length === 1 ? "" : "s"} into ${primary?.name || "primary profile"}.`,
+    );
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Merge duplicate customers"
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-2xl border border-[#DCE6E0] bg-white shadow-2xl"
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-[#DCE6E0] px-4 py-3.5 sm:px-6 sm:py-4">
+          <div>
+            <h2 className="text-lg font-bold text-[#0E1B16]">Duplicate customer detection</h2>
+            <p className="mt-0.5 text-xs text-[#4B5B54]">
+              Choose the primary profile to keep. Tags, notes, preferences, orders, and inbox
+              history are combined automatically.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close duplicates modal"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#4B5B54] hover:bg-[#F4F7F5]"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-6">
+          {error && (
+            <p className="rounded-lg bg-[#FEF3F2] px-3 py-2 text-xs font-medium text-[#B42318]">
+              {error}
+            </p>
+          )}
+
+          {groups.length === 0 ? (
+            <div className="rounded-xl border border-[#DCE6E0] bg-[#FAFCFB] p-6 text-center text-sm text-[#4B5B54]">
+              No duplicate customer profiles detected. All phone numbers and names are unique.
+            </div>
+          ) : (
+            groups.map((group) => {
+              const primaryId = selectedPrimary[group.key] || group.customers[0]?.id || "";
+              return (
+                <div
+                  key={group.key}
+                  className="rounded-xl border border-[#DCE6E0] bg-[#FAFCFB] p-4 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wide text-[#8A5300]">
+                      {group.reason} · {group.customers.length} profiles
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleMergeGroup(group)}
+                      disabled={busyKey === group.key}
+                      className="btn btn-primary btn-sm gap-1.5"
+                    >
+                      <GitMerge size={13} aria-hidden="true" />
+                      <span>
+                        {busyKey === group.key ? "Merging..." : "Merge into selected primary"}
+                      </span>
+                    </button>
+                  </div>
+                  <div className="space-y-2">
+                    {group.customers.map((c) => (
+                      <label
+                        key={c.id}
+                        className={`flex cursor-pointer items-start justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-sm ${
+                          primaryId === c.id
+                            ? "border-[#0B7A5A] bg-white"
+                            : "border-[#DCE6E0] bg-white/70"
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5">
+                          <input
+                            type="radio"
+                            name={`primary-${group.key}`}
+                            checked={primaryId === c.id}
+                            onChange={() =>
+                              setSelectedPrimary((prev) => ({ ...prev, [group.key]: c.id }))
+                            }
+                            className="mt-1 accent-[#0B7A5A]"
+                          />
+                          <div>
+                            <div className="font-semibold text-[#0E1B16]">
+                              {c.name}{" "}
+                              {primaryId === c.id && (
+                                <span className="text-xs font-semibold text-[#0B7A5A]">
+                                  (Primary)
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs text-[#4B5B54] tabular-nums">
+                              {c.phone || "No phone"} · {c.channel}
+                              {c.tags.length > 0 ? ` · #${c.tags.join(" #")}` : ""}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="text-right text-xs tabular-nums">
+                          <div className="font-semibold text-[#0E1B16]">{naira(c.totalSpent)}</div>
+                          <div className="text-[#4B5B54]">
+                            {c.orderCount} order{c.orderCount === 1 ? "" : "s"}
+                          </div>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="flex justify-end border-t border-[#DCE6E0] px-6 py-3.5">
+          <button type="button" onClick={onClose} className="btn btn-ghost btn-sm">
+            Done
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }

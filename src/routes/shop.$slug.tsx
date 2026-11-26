@@ -62,6 +62,8 @@ function ProductImage({ product }: { product: StorefrontProduct }) {
         <img
           src={product.imageUrl}
           alt={product.name}
+          loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
           className="h-full w-full object-cover object-center transition-transform duration-200 group-hover:scale-[1.02]"

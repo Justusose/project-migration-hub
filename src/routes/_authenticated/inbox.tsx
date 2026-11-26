@@ -7,6 +7,7 @@ import {
   ChevronDown,
   Clock,
   CreditCard,
+  FileText,
   Image as ImageIcon,
   Lock,
   Mic,
@@ -36,6 +37,7 @@ import {
   type ThreadStatusLabel,
 } from "@/lib/storefront-types";
 import {
+  fetchCatalogWorkspace,
   fetchInboxWorkspace,
   reconcilePendingStorefrontItems,
   requestSuggestedReply,
@@ -47,6 +49,7 @@ import {
   sendWhatsAppOrBuildLink,
   uploadInboxMedia,
 } from "@/lib/storefront-sync";
+import { buildCatalogQuoteText, computePriceRange } from "@/lib/catalog";
 
 export const Route = createFileRoute("/_authenticated/inbox")({
   head: () => ({
@@ -183,6 +186,14 @@ function InboxPage() {
   const [qrTitle, setQrTitle] = useState("");
   const [qrBody, setQrBody] = useState("");
 
+  // Catalog Quote builder drawer
+  const [quotePanelOpen, setQuotePanelOpen] = useState(false);
+  const [quoteProdId, setQuoteProdId] = useState("");
+  const [quoteVariantId, setQuoteVariantId] = useState("");
+  const [quoteQty, setQuoteQty] = useState("1");
+  const [quoteDeliveryMethod, setQuoteDeliveryMethod] = useState<"delivery" | "pickup">("delivery");
+  const [quoteZoneId, setQuoteZoneId] = useState("");
+
   // New conversation modal
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [newName, setNewName] = useState("");
@@ -270,8 +281,22 @@ function InboxPage() {
     queryFn: fetchInboxWorkspace,
   });
 
+  const { data: catalogData } = useQuery({
+    queryKey: ["catalogWorkspace"],
+    refetchInterval: 30000,
+    queryFn: fetchCatalogWorkspace,
+  });
+
   const workspace = workspaceData?.workspace;
   const channelsStatus = workspaceData?.channels;
+  const catalogProducts = useMemo(
+    () => (catalogData?.products ?? []).filter((p) => p.available),
+    [catalogData?.products],
+  );
+  const catalogDeliveryAreas = useMemo(
+    () => catalogData?.deliveryAreas ?? [],
+    [catalogData?.deliveryAreas],
+  );
 
   // Derived message lookup per conversation
   const msgsByConvo = useMemo(() => {
@@ -1453,6 +1478,173 @@ function InboxPage() {
                     </div>
                   )}
 
+                  {/* Catalog Quote Picker Panel */}
+                  {quotePanelOpen && (
+                    <div className="mb-3 rounded-xl border border-[#DCE6E0] bg-[#F8FBF9] p-3">
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="text-xs font-bold uppercase tracking-wide text-[#08392C]">
+                          Insert catalog quote
+                        </span>
+                        <div className="flex items-center gap-3">
+                          <Link
+                            to="/catalog"
+                            className="text-[11px] font-semibold text-[#0B7A5A] hover:underline"
+                          >
+                            Manage Catalog
+                          </Link>
+                          <button
+                            type="button"
+                            onClick={() => setQuotePanelOpen(false)}
+                            aria-label="Close catalog quote picker"
+                            className="text-xs text-[#4B5B54] hover:text-[#0E1B16]"
+                          >
+                            <X size={14} />
+                          </button>
+                        </div>
+                      </div>
+                      {catalogProducts.length === 0 ? (
+                        <p className="text-xs text-[#4B5B54]">
+                          Add available items on the{" "}
+                          <Link to="/catalog" className="font-semibold text-[#0B7A5A] underline">
+                            Catalog page
+                          </Link>{" "}
+                          to insert accurate quotes.
+                        </p>
+                      ) : (
+                        <div className="space-y-2">
+                          <div className="grid gap-2 sm:grid-cols-2">
+                            <select
+                              aria-label="Catalog product"
+                              value={quoteProdId || catalogProducts[0]?.id || ""}
+                              onChange={(e) => {
+                                const nextId = e.target.value;
+                                setQuoteProdId(nextId);
+                                const nextP = catalogProducts.find((p) => p.id === nextId);
+                                setQuoteVariantId(
+                                  nextP?.variants.find((v) => v.available)?.id || "",
+                                );
+                              }}
+                              className="min-h-[34px] rounded-md border border-[#C6D5CD] bg-white px-2.5 text-xs"
+                            >
+                              {catalogProducts.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.name} ({computePriceRange(p).display})
+                                </option>
+                              ))}
+                            </select>
+                            {(() => {
+                              const picked =
+                                catalogProducts.find((p) => p.id === quoteProdId) ||
+                                catalogProducts[0];
+                              const activeVars = picked?.variants.filter((v) => v.available) ?? [];
+                              if (activeVars.length === 0) {
+                                return (
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    aria-label="Quote quantity"
+                                    value={quoteQty}
+                                    onChange={(e) => setQuoteQty(e.target.value)}
+                                    placeholder="Qty"
+                                    className="min-h-[34px] rounded-md border border-[#C6D5CD] bg-white px-2.5 text-xs tabular-nums"
+                                  />
+                                );
+                              }
+                              return (
+                                <select
+                                  aria-label="Product variant"
+                                  value={quoteVariantId || activeVars[0]?.id || ""}
+                                  onChange={(e) => setQuoteVariantId(e.target.value)}
+                                  className="min-h-[34px] rounded-md border border-[#C6D5CD] bg-white px-2.5 text-xs"
+                                >
+                                  {activeVars.map((v) => (
+                                    <option key={v.id} value={v.id}>
+                                      {v.title} — {naira(v.price)}
+                                    </option>
+                                  ))}
+                                </select>
+                              );
+                            })()}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="number"
+                              min={1}
+                              aria-label="Quantity"
+                              value={quoteQty}
+                              onChange={(e) => setQuoteQty(e.target.value)}
+                              className="w-16 min-h-[34px] rounded-md border border-[#C6D5CD] bg-white px-2 text-xs tabular-nums"
+                            />
+                            <select
+                              aria-label="Delivery method"
+                              value={quoteDeliveryMethod}
+                              onChange={(e) =>
+                                setQuoteDeliveryMethod(e.target.value as "delivery" | "pickup")
+                              }
+                              className="min-h-[34px] rounded-md border border-[#C6D5CD] bg-white px-2 text-xs"
+                            >
+                              <option value="delivery">Delivery</option>
+                              <option value="pickup">Store pickup (₦0)</option>
+                            </select>
+                            {quoteDeliveryMethod === "delivery" &&
+                              catalogDeliveryAreas.length > 0 && (
+                                <select
+                                  aria-label="Delivery area"
+                                  value={quoteZoneId || catalogDeliveryAreas[0]?.id || ""}
+                                  onChange={(e) => setQuoteZoneId(e.target.value)}
+                                  className="flex-1 min-w-[140px] min-h-[34px] rounded-md border border-[#C6D5CD] bg-white px-2 text-xs"
+                                >
+                                  {catalogDeliveryAreas.map((d) => (
+                                    <option key={d.id} value={d.id}>
+                                      {d.zone} ({naira(d.fee)})
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const picked =
+                                  catalogProducts.find((p) => p.id === quoteProdId) ||
+                                  catalogProducts[0];
+                                if (!picked) return;
+                                const activeVars = picked.variants.filter((v) => v.available);
+                                const pickedVar =
+                                  activeVars.find((v) => v.id === quoteVariantId) || activeVars[0];
+                                const pickedZone =
+                                  catalogDeliveryAreas.find((d) => d.id === quoteZoneId) ||
+                                  catalogDeliveryAreas[0] ||
+                                  null;
+                                const text = buildCatalogQuoteText({
+                                  businessName: profile?.business_name || "Our shop",
+                                  customerName: activeConvo.customer_name,
+                                  lines: [
+                                    {
+                                      name: picked.name,
+                                      ...(pickedVar ? { variantTitle: pickedVar.title } : {}),
+                                      qty: Math.max(1, parseInt(quoteQty, 10) || 1),
+                                      unitPrice: pickedVar ? pickedVar.price : picked.price,
+                                    },
+                                  ],
+                                  deliveryMethod: quoteDeliveryMethod,
+                                  deliveryArea: pickedZone,
+                                  note: picked.quoteNotes,
+                                });
+                                setDraft((d) => (d ? `${d}\n\n${text}` : text));
+                                setComposerMode("you");
+                                setQuotePanelOpen(false);
+                              }}
+                              className="min-h-[34px] rounded-md bg-[#0B7A5A] px-3 text-xs font-semibold text-white hover:bg-[#08614A] whitespace-nowrap"
+                            >
+                              Insert quote
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {/* Top Composer Toolbar */}
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
                     <div className="flex items-center gap-1 rounded-lg bg-[#EEF3F0] p-1">
@@ -1483,7 +1675,22 @@ function InboxPage() {
                     <div className="flex items-center flex-wrap gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setQuickPanelOpen((o) => !o)}
+                        onClick={() => {
+                          setQuotePanelOpen((o) => !o);
+                          setQuickPanelOpen(false);
+                        }}
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#C6D5CD] bg-white px-2.5 text-xs font-semibold text-[#0E1B16] hover:bg-[#F1F7F4]"
+                      >
+                        <FileText size={13} className="text-[#0B7A5A]" />
+                        <span>Quote</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQuickPanelOpen((o) => !o);
+                          setQuotePanelOpen(false);
+                        }}
                         className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#C6D5CD] bg-white px-2.5 text-xs font-semibold text-[#0E1B16] hover:bg-[#F1F7F4]"
                       >
                         <Zap size={13} className="text-[#0B7A5A]" />
@@ -1665,8 +1872,8 @@ function InboxPage() {
                       {products.length === 0 ? (
                         <p className="text-xs text-[#4B5B54]">
                           Add products on the{" "}
-                          <Link to="/website" className="font-semibold underline">
-                            Website page
+                          <Link to="/catalog" className="font-semibold underline">
+                            Catalog page
                           </Link>{" "}
                           first.
                         </p>

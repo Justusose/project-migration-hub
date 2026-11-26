@@ -24,6 +24,15 @@ import {
   computeSharedFeeSplit,
   matchPaymentStatus,
 } from "../lib/payments-ledger";
+import {
+  createStarterFollowUpRules,
+  createStarterSampleDrafts,
+  FollowUpSchedulePolicySchema,
+  type TenantCustomersWorkspace,
+  type TenantFollowUpsWorkspace,
+} from "../lib/customers-followups";
+import type { TenantCatalogWorkspace } from "../lib/catalog";
+import type { TenantInsightsWorkspace } from "../lib/insights";
 
 export interface TenantWhatsAppChannel {
   connected: boolean;
@@ -78,6 +87,16 @@ export interface StoredInboxMediaMeta {
   createdAt: string;
 }
 
+export interface StoredCatalogMediaMeta {
+  id: string;
+  userId: string;
+  kind: "image" | "video";
+  mimeType: string;
+  sizeBytes: number;
+  storageKey: string;
+  createdAt: string;
+}
+
 interface StoreDataFile {
   storefronts: Record<string, StorefrontSnapshot>;
   orders: PendingStorefrontOrder[];
@@ -87,7 +106,12 @@ interface StoreDataFile {
   settingsWorkspaces: Record<string, TenantSettingsWorkspace>;
   ordersWorkspaces: Record<string, TenantOrdersWorkspace>;
   paymentWorkspaces: Record<string, TenantPaymentsWorkspace>;
+  customerWorkspaces: Record<string, TenantCustomersWorkspace>;
+  followUpsWorkspaces: Record<string, TenantFollowUpsWorkspace>;
+  catalogWorkspaces: Record<string, TenantCatalogWorkspace>;
+  insightsWorkspaces: Record<string, TenantInsightsWorkspace>;
   mediaIndex: Record<string, StoredInboxMediaMeta>;
+  catalogMediaIndex: Record<string, StoredCatalogMediaMeta>;
 }
 
 const DEFAULT_SUPABASE_URL = "https://vjmftozvmglitnkeikiz.supabase.co";
@@ -171,7 +195,27 @@ function normalizeStoreData(parsed: Partial<StoreDataFile>): StoreDataFile {
       parsed.paymentWorkspaces && typeof parsed.paymentWorkspaces === "object"
         ? parsed.paymentWorkspaces
         : {},
+    customerWorkspaces:
+      parsed.customerWorkspaces && typeof parsed.customerWorkspaces === "object"
+        ? parsed.customerWorkspaces
+        : {},
+    followUpsWorkspaces:
+      parsed.followUpsWorkspaces && typeof parsed.followUpsWorkspaces === "object"
+        ? parsed.followUpsWorkspaces
+        : {},
+    catalogWorkspaces:
+      parsed.catalogWorkspaces && typeof parsed.catalogWorkspaces === "object"
+        ? parsed.catalogWorkspaces
+        : {},
+    insightsWorkspaces:
+      parsed.insightsWorkspaces && typeof parsed.insightsWorkspaces === "object"
+        ? parsed.insightsWorkspaces
+        : {},
     mediaIndex: parsed.mediaIndex && typeof parsed.mediaIndex === "object" ? parsed.mediaIndex : {},
+    catalogMediaIndex:
+      parsed.catalogMediaIndex && typeof parsed.catalogMediaIndex === "object"
+        ? parsed.catalogMediaIndex
+        : {},
   };
 }
 
@@ -964,6 +1008,82 @@ export async function readTenantInboxMedia(
   }
 }
 
+export function savePublicCatalogMedia(params: {
+  userId: string;
+  mediaId: string;
+  kind: "image" | "video";
+  mimeType: string;
+  bytes: Buffer;
+}): Promise<StoredCatalogMediaMeta> {
+  if (!SAFE_MEDIA_ID_REGEX.test(params.mediaId)) {
+    throw new Error("Invalid catalog media identifier");
+  }
+  const storageKey = `catalog-media/${params.userId}/${params.mediaId}`;
+  return serialized(async () => {
+    const admin = getSupabaseAdminClient();
+    if (admin) {
+      await ensureStorageBucket(admin);
+      const { error } = await admin.storage.from(STORAGE_BUCKET).upload(storageKey, params.bytes, {
+        contentType: params.mimeType,
+        upsert: true,
+      });
+      if (error) {
+        throw new Error(`Could not save catalog media: ${error.message}`);
+      }
+    } else {
+      const localPath = path.resolve(DATA_DIR, "catalog-media", params.userId, params.mediaId);
+      assertConfinedDataPath(localPath);
+      await mkdir(path.dirname(localPath), { recursive: true });
+      await writeFile(localPath, params.bytes);
+    }
+
+    const meta: StoredCatalogMediaMeta = {
+      id: params.mediaId,
+      userId: params.userId,
+      kind: params.kind,
+      mimeType: params.mimeType,
+      sizeBytes: params.bytes.byteLength,
+      storageKey,
+      createdAt: new Date().toISOString(),
+    };
+
+    const data = await readStoreFile();
+    data.catalogMediaIndex[params.mediaId] = meta;
+    await writeStoreFile(data);
+    return meta;
+  });
+}
+
+export async function readPublicCatalogMedia(
+  mediaId: string,
+): Promise<{ meta: StoredCatalogMediaMeta; bytes: Buffer } | null> {
+  if (!SAFE_MEDIA_ID_REGEX.test(mediaId)) return null;
+  const data = await readStoreFile();
+  const meta = data.catalogMediaIndex[mediaId];
+  if (!meta) return null;
+
+  const admin = getSupabaseAdminClient();
+  if (admin) {
+    const { data: blob, error } = await admin.storage
+      .from(STORAGE_BUCKET)
+      .download(meta.storageKey);
+    if (!error && blob) {
+      const ab = await blob.arrayBuffer();
+      return { meta, bytes: Buffer.from(ab) };
+    }
+    return null;
+  }
+
+  const localPath = path.resolve(DATA_DIR, "catalog-media", meta.userId, mediaId);
+  assertConfinedDataPath(localPath);
+  try {
+    const bytes = await readFile(localPath);
+    return { meta, bytes };
+  } catch {
+    return null;
+  }
+}
+
 export function createDefaultSettingsWorkspace(): TenantSettingsWorkspace {
   const now = new Date().toISOString();
   return {
@@ -1199,6 +1319,193 @@ export function updateTenantPaymentsWorkspace(
   });
 }
 
+export async function getTenantCustomersWorkspace(
+  userId: string,
+): Promise<TenantCustomersWorkspace> {
+  const data = await readStoreFile();
+  const ws = data.customerWorkspaces[userId];
+  if (!ws || typeof ws !== "object") {
+    return { profiles: {}, updatedAt: new Date().toISOString() };
+  }
+  return {
+    profiles: ws.profiles && typeof ws.profiles === "object" ? ws.profiles : {},
+    updatedAt: ws.updatedAt || new Date().toISOString(),
+  };
+}
+
+export function updateTenantCustomersWorkspace(
+  userId: string,
+  updater: (current: TenantCustomersWorkspace) => TenantCustomersWorkspace,
+): Promise<TenantCustomersWorkspace> {
+  return serialized(async () => {
+    const data = await readStoreFile();
+    const raw = data.customerWorkspaces[userId];
+    const current: TenantCustomersWorkspace = {
+      profiles: raw?.profiles && typeof raw.profiles === "object" ? raw.profiles : {},
+      updatedAt: raw?.updatedAt || new Date().toISOString(),
+    };
+    const next: TenantCustomersWorkspace = {
+      ...updater(current),
+      updatedAt: new Date().toISOString(),
+    };
+    data.customerWorkspaces[userId] = next;
+    await writeStoreFile(data);
+    return next;
+  });
+}
+
+function buildDefaultFollowUpsWorkspace(
+  shopName?: string,
+  raw?: Partial<TenantFollowUpsWorkspace>,
+): TenantFollowUpsWorkspace {
+  const now = new Date().toISOString();
+  const policyParsed = FollowUpSchedulePolicySchema.safeParse(raw?.policy ?? {});
+  const defaultPolicy = policyParsed.success
+    ? policyParsed.data
+    : {
+        globalCooldownDays: 3,
+        maxMessagesPer30Days: 4,
+        respectQuietHours: true,
+        quietHoursStart: "21:00",
+        quietHoursEnd: "08:00",
+        appendOptOutFooter: true,
+      };
+  const hasRules = Array.isArray(raw?.rules) && raw.rules.length > 0;
+  const samplesSeeded = raw?.samplesSeeded === true;
+  const rules = hasRules ? raw.rules! : createStarterFollowUpRules(now);
+  const drafts = Array.isArray(raw?.drafts)
+    ? raw.drafts
+    : samplesSeeded
+      ? []
+      : createStarterSampleDrafts(shopName, now);
+
+  return {
+    rules,
+    drafts,
+    policy: defaultPolicy,
+    samplesSeeded: raw?.samplesSeeded ?? true,
+    updatedAt: raw?.updatedAt || now,
+  };
+}
+
+export async function getTenantFollowUpsWorkspace(
+  userId: string,
+  shopName?: string,
+): Promise<TenantFollowUpsWorkspace> {
+  const data = await readStoreFile();
+  const existing = data.followUpsWorkspaces[userId];
+  const storefront = Object.values(data.storefronts).find((s) => s.userId === userId);
+  const effectiveShopName = shopName || storefront?.businessName || "Oja Shop";
+  if (
+    existing &&
+    existing.samplesSeeded &&
+    Array.isArray(existing.rules) &&
+    existing.rules.length > 0
+  ) {
+    return buildDefaultFollowUpsWorkspace(effectiveShopName, existing);
+  }
+  return serialized(async () => {
+    const latestData = await readStoreFile();
+    const cur = latestData.followUpsWorkspaces[userId];
+    const initialized = buildDefaultFollowUpsWorkspace(effectiveShopName, cur);
+    latestData.followUpsWorkspaces[userId] = initialized;
+    await writeStoreFile(latestData);
+    return initialized;
+  });
+}
+
+export function updateTenantFollowUpsWorkspace(
+  userId: string,
+  updater: (current: TenantFollowUpsWorkspace) => TenantFollowUpsWorkspace,
+  shopName?: string,
+): Promise<TenantFollowUpsWorkspace> {
+  return serialized(async () => {
+    const data = await readStoreFile();
+    const storefront = Object.values(data.storefronts).find((s) => s.userId === userId);
+    const effectiveShopName = shopName || storefront?.businessName || "Oja Shop";
+    const current = buildDefaultFollowUpsWorkspace(
+      effectiveShopName,
+      data.followUpsWorkspaces[userId],
+    );
+    const next: TenantFollowUpsWorkspace = {
+      ...updater(current),
+      samplesSeeded: true,
+      updatedAt: new Date().toISOString(),
+    };
+    data.followUpsWorkspaces[userId] = next;
+    await writeStoreFile(data);
+    return next;
+  });
+}
+
+export async function getTenantCatalogWorkspace(userId: string): Promise<TenantCatalogWorkspace> {
+  const data = await readStoreFile();
+  const ws = data.catalogWorkspaces[userId];
+  if (!ws || typeof ws !== "object") {
+    return { products: {}, importLogs: [], updatedAt: new Date().toISOString() };
+  }
+  return {
+    products: ws.products && typeof ws.products === "object" ? ws.products : {},
+    importLogs: Array.isArray(ws.importLogs) ? ws.importLogs : [],
+    updatedAt: ws.updatedAt || new Date().toISOString(),
+  };
+}
+
+export function updateTenantCatalogWorkspace(
+  userId: string,
+  updater: (current: TenantCatalogWorkspace) => TenantCatalogWorkspace,
+): Promise<TenantCatalogWorkspace> {
+  return serialized(async () => {
+    const data = await readStoreFile();
+    const raw = data.catalogWorkspaces[userId];
+    const current: TenantCatalogWorkspace = {
+      products: raw?.products && typeof raw.products === "object" ? raw.products : {},
+      importLogs: Array.isArray(raw?.importLogs) ? raw.importLogs : [],
+      updatedAt: raw?.updatedAt || new Date().toISOString(),
+    };
+    const next: TenantCatalogWorkspace = {
+      ...updater(current),
+      updatedAt: new Date().toISOString(),
+    };
+    data.catalogWorkspaces[userId] = next;
+    await writeStoreFile(data);
+    return next;
+  });
+}
+
+export async function getTenantInsightsWorkspace(userId: string): Promise<TenantInsightsWorkspace> {
+  const data = await readStoreFile();
+  const ws = data.insightsWorkspaces[userId];
+  if (!ws || typeof ws !== "object") {
+    return { updatedAt: new Date().toISOString() };
+  }
+  return {
+    ...(ws.lastAiBrief ? { lastAiBrief: ws.lastAiBrief } : {}),
+    updatedAt: ws.updatedAt || new Date().toISOString(),
+  };
+}
+
+export function updateTenantInsightsWorkspace(
+  userId: string,
+  updater: (current: TenantInsightsWorkspace) => TenantInsightsWorkspace,
+): Promise<TenantInsightsWorkspace> {
+  return serialized(async () => {
+    const data = await readStoreFile();
+    const raw = data.insightsWorkspaces[userId];
+    const current: TenantInsightsWorkspace = {
+      ...(raw?.lastAiBrief ? { lastAiBrief: raw.lastAiBrief } : {}),
+      updatedAt: raw?.updatedAt || new Date().toISOString(),
+    };
+    const next: TenantInsightsWorkspace = {
+      ...updater(current),
+      updatedAt: new Date().toISOString(),
+    };
+    data.insightsWorkspaces[userId] = next;
+    await writeStoreFile(data);
+    return next;
+  });
+}
+
 export async function getTenantFullExportData(userId: string): Promise<{
   storefront: StorefrontSnapshot | null;
   channels: Record<string, unknown>;
@@ -1206,6 +1513,10 @@ export async function getTenantFullExportData(userId: string): Promise<{
   settings: TenantSettingsWorkspace;
   ordersWorkspace: TenantOrdersWorkspace;
   paymentWorkspace: TenantPaymentsWorkspace;
+  customersWorkspace: TenantCustomersWorkspace;
+  followUpsWorkspace: TenantFollowUpsWorkspace;
+  catalogWorkspace: TenantCatalogWorkspace;
+  insightsWorkspace: TenantInsightsWorkspace;
   pendingOrders: PendingStorefrontOrder[];
   pendingInquiries: PendingStorefrontInquiry[];
 }> {
@@ -1255,6 +1566,22 @@ export async function getTenantFullExportData(userId: string): Promise<{
       transactions: {},
       updatedAt: new Date().toISOString(),
     },
+    customersWorkspace: data.customerWorkspaces[userId] ?? {
+      profiles: {},
+      updatedAt: new Date().toISOString(),
+    },
+    followUpsWorkspace: buildDefaultFollowUpsWorkspace(
+      storefront?.businessName,
+      data.followUpsWorkspaces[userId],
+    ),
+    catalogWorkspace: data.catalogWorkspaces[userId] ?? {
+      products: {},
+      importLogs: [],
+      updatedAt: new Date().toISOString(),
+    },
+    insightsWorkspace: data.insightsWorkspaces[userId] ?? {
+      updatedAt: new Date().toISOString(),
+    },
     pendingOrders: data.orders.filter((o) => o.userId === userId),
     pendingInquiries: data.inquiries.filter((i) => i.userId === userId),
   };
@@ -1275,9 +1602,18 @@ export function deleteAllTenantData(userId: string): Promise<void> {
     delete data.settingsWorkspaces[userId];
     delete data.ordersWorkspaces[userId];
     delete data.paymentWorkspaces[userId];
+    delete data.customerWorkspaces[userId];
+    delete data.followUpsWorkspaces[userId];
+    delete data.catalogWorkspaces[userId];
+    delete data.insightsWorkspaces[userId];
     for (const [mediaId, meta] of Object.entries(data.mediaIndex)) {
       if (meta.userId === userId) {
         delete data.mediaIndex[mediaId];
+      }
+    }
+    for (const [mediaId, meta] of Object.entries(data.catalogMediaIndex)) {
+      if (meta.userId === userId) {
+        delete data.catalogMediaIndex[mediaId];
       }
     }
     await writeStoreFile(data);

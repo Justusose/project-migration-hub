@@ -72,6 +72,7 @@ import {
   getStorefrontBySlug,
   getStorefrontByUserId,
   getSupabaseAdminConfig,
+  getTenantCatalogWorkspace,
   getTenantChannels,
   getTenantExternalContact,
   getTenantFullExportData,
@@ -97,6 +98,10 @@ import {
   upsertTenantChannels,
   type TenantSocialChannels,
 } from "./storefront-store.server";
+import { computePriceRange, formatCatalogContextForAi } from "../lib/catalog";
+import { handleCatalogRoute } from "./catalog.server";
+import { handleCustomersAndFollowUpsRoute } from "./customers-followups.server";
+import { handleInsightsRoute } from "./insights.server";
 
 const DEFAULT_SUPABASE_URL = "https://vjmftozvmglitnkeikiz.supabase.co";
 const DEFAULT_SUPABASE_KEY = "sb_publishable_m0T17Vd-N3l67Yb3LUwGWQ_6xbkOZcl";
@@ -2963,17 +2968,31 @@ async function handleSuggestReply(request: Request): Promise<Response> {
     );
   }
 
-  const [storefront, profile] = await Promise.all([
+  const [storefront, profile, catalogWs, settingsWs] = await Promise.all([
     getStorefrontByUserId(user.id),
     lookupProfileByUserIdFromSupabasePostgres(user.id),
+    getTenantCatalogWorkspace(user.id),
+    getTenantSettingsWorkspace(user.id),
   ]);
 
   const bizName = storefront?.businessName || profile?.businessName || "Oja Shop";
-  const catalogList = (storefront?.products ?? [])
-    .filter((p) => p.visible)
-    .slice(0, 12)
-    .map((p) => `${p.name} (${formatNaira(p.price)})`)
-    .join(", ");
+  const catalogProducts = Object.values(catalogWs.products);
+  const { catalogText, deliveryText } =
+    catalogProducts.length > 0
+      ? formatCatalogContextForAi(catalogProducts, settingsWs.businessProfile.deliveryAreas)
+      : {
+          catalogText:
+            (storefront?.products ?? [])
+              .filter((p) => p.visible)
+              .slice(0, 16)
+              .map((p) => `- ${p.name}: ${formatNaira(p.price)}`)
+              .join("\n") || "General retail products",
+          deliveryText:
+            settingsWs.businessProfile.deliveryAreas
+              .slice(0, 12)
+              .map((d) => `- ${d.zone}: ${formatNaira(d.fee)} (${d.eta})`)
+              .join("\n") || "No delivery fees configured yet.",
+        };
 
   const convoText = parsed.data.recentMessages
     .slice(-8)
@@ -2992,14 +3011,20 @@ async function handleSuggestReply(request: Request): Promise<Response> {
 Channel: ${parsed.data.channel}
 Customer: ${parsed.data.customerName}
 Active Order Context: ${parsed.data.orderSummary || "None yet"}
-Catalog Items: ${catalogList || "General retail products"}
+
+Catalog Items, Variants & Prices:
+${catalogText}
+
+Delivery Fees by Area:
+${deliveryText}
+
 Recent conversation:
 ${convoText || "(New customer conversation)"}
 
-Write ONE warm, concise reply from ${bizName} that answers the customer clearly and moves the order forward. Wait for seller approval — do not invent tracking numbers or bank accounts not listed.`,
+Write ONE warm, concise reply from ${bizName} using ONLY the exact item names, variant prices, stock status, and delivery area fees listed above. Wait for seller approval — do not invent prices, tracking numbers, or bank accounts not listed.`,
       config: {
         systemInstruction:
-          "You draft concise, polite customer replies for Nigerian SME sellers on WhatsApp and Instagram. Use natural Nigerian English, Naira (₦) formatting for any amounts, and keep replies under 65 words.",
+          "You draft concise, polite customer replies and accurate price quotes for Nigerian SME sellers on WhatsApp and Instagram. Use natural Nigerian English, Naira (₦) formatting for any amounts, quote exact Catalog prices and delivery fees when asked, and keep replies under 75 words.",
       },
     });
 
@@ -4638,9 +4663,19 @@ async function handleGetOrdersWorkspace(request: Request): Promise<Response> {
   // Sort most recently updated/created first
   cards.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
 
+  const catalogWs = await getTenantCatalogWorkspace(user.id);
+  const catalogMap = catalogWs.products;
   const mergedProducts =
     products.length > 0
-      ? products.map((p) => ({ id: p.id, name: p.name, price: p.price }))
+      ? products.map((p) => {
+          const cat = catalogMap[p.id];
+          const range = cat ? computePriceRange(cat) : null;
+          return {
+            id: p.id,
+            name: p.name,
+            price: range ? range.minPrice : p.price,
+          };
+        })
       : (storefront?.products ?? []).map((p) => ({ id: p.id, name: p.name, price: p.price }));
 
   return jsonResponse({
@@ -6923,6 +6958,151 @@ async function handleGetPublicDocument(token: string): Promise<Response> {
   return jsonResponse(doc);
 }
 
+async function createPaystackLinkForFollowUp(params: {
+  userId: string;
+  origin: string;
+  customerName: string;
+  customerPhone: string;
+  orderNumber?: number | undefined;
+  amount: number;
+  itemsSummary?: string | undefined;
+}): Promise<string | null> {
+  const orderAmount = Math.round(params.amount);
+  if (orderAmount <= 0) return null;
+
+  const existingOrder = params.orderNumber
+    ? await getPendingOrderByNumber(params.userId, params.orderNumber)
+    : null;
+  if (existingOrder?.paymentUrl && existingOrder.status === "awaiting") {
+    return existingOrder.paymentUrl;
+  }
+
+  const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
+  if (!paystackKey) return null;
+
+  const [storefront, settingsWs] = await Promise.all([
+    getStorefrontByUserId(params.userId),
+    getTenantSettingsWorkspace(params.userId),
+  ]);
+  const slug = storefront?.slug || "shop";
+  const orderNum = params.orderNumber ?? (await getNextOrderNumberForUser(params.userId));
+  const reference = `OJA-${orderNum}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+  const callbackUrl = storefront?.published
+    ? `${params.origin}/shop/${encodeURIComponent(slug)}?reference=${encodeURIComponent(reference)}`
+    : `${params.origin}/payments`;
+
+  const feeSplit = computeSharedFeeSplit(orderAmount);
+  const subaccountCode = settingsWs.payments.subaccountCode?.trim() || "";
+  const expiresAt = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
+
+  try {
+    const psBody: Record<string, unknown> = {
+      email: resolvePublicPayerEmail(undefined, slug, orderNum),
+      amount: feeSplit.checkoutAmount * 100,
+      currency: settingsWs.payments.checkoutCurrency || "NGN",
+      reference,
+      callback_url: callbackUrl,
+      metadata: {
+        slug,
+        orderNumber: orderNum,
+        customerName: params.customerName,
+        customerPhone: params.customerPhone || "",
+        orderAmount,
+        customerFeeShare: feeSplit.customerFeeShare,
+        sellerFeeShare: feeSplit.sellerFeeShare,
+      },
+      ...buildPaystackSubaccountFields({
+        subaccountCode,
+        chargeAmountNaira: feeSplit.checkoutAmount,
+        platformFeeNaira: feeSplit.platformFee,
+      }),
+    };
+
+    const psRes = await fetch("https://api.paystack.co/transaction/initialize", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${paystackKey}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(psBody),
+    });
+    const psJson = (await psRes.json()) as {
+      status?: boolean;
+      data?: { authorization_url?: string };
+    };
+    if (!psRes.ok || !psJson.status || !psJson.data?.authorization_url) {
+      return null;
+    }
+
+    const paymentUrl = psJson.data.authorization_url;
+    const nowIso = new Date().toISOString();
+    const pendingId = `rem_${crypto.randomUUID()}`;
+    await addPendingOrder({
+      id: pendingId,
+      slug,
+      userId: params.userId,
+      orderNumber: orderNum,
+      customerName: params.customerName,
+      customerPhone: params.customerPhone || "",
+      deliveryAddress: "",
+      itemsSummary: params.itemsSummary || `Order #${orderNum}`,
+      total: orderAmount,
+      status: "awaiting",
+      channel: "Follow-up · Paystack",
+      paymentReference: reference,
+      paymentUrl,
+      createdAt: nowIso,
+      syncedToSupabase: true,
+    });
+    await updateTenantPaymentsWorkspace(params.userId, (cur) => ({
+      ...cur,
+      transactions: {
+        ...cur.transactions,
+        [`ref:${pendingId}`]: {
+          key: `ref:${pendingId}`,
+          orderNumber: orderNum,
+          customerName: params.customerName,
+          customerPhone: params.customerPhone || "",
+          customerEmail: "",
+          channel: "Follow-up · Paystack",
+          itemsSummary: params.itemsSummary || `Order #${orderNum}`,
+          orderAmount,
+          platformFee: feeSplit.platformFee,
+          providerFee: feeSplit.providerFee,
+          customerFeeShare: feeSplit.customerFeeShare,
+          sellerFeeShare: feeSplit.sellerFeeShare,
+          checkoutAmount: feeSplit.checkoutAmount,
+          netSettlement: feeSplit.netSettlement,
+          subaccountCode,
+          reference,
+          paymentUrl,
+          expiresAt,
+          amountPaid: 0,
+          status: "awaiting",
+          paystackStatus: "pending",
+          paystackChannel: "",
+          receiptSent: false,
+          receiptMessage: "",
+          receiptChannel: "",
+          nudgeDraft: "",
+          settlementStatus: "pending",
+          settlementBatchId: "",
+          refundStatus: "none",
+          refundAmount: 0,
+          refundReference: "",
+          refundReason: "",
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+      },
+    }));
+
+    return paymentUrl;
+  } catch {
+    return null;
+  }
+}
+
 export async function handleApiRequest(request: Request): Promise<Response | null> {
   const url = new URL(request.url);
   const { pathname } = url;
@@ -7141,6 +7321,29 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
   if (inquiryMatch?.[1] && method === "POST") {
     return handlePublicInquiry(request, decodeURIComponent(inquiryMatch[1]));
   }
+
+  const catalogResponse = await handleCatalogRoute(request, {
+    verifySupabaseUser,
+    getUserScopedSupabaseClient,
+    jsonResponse,
+  });
+  if (catalogResponse) return catalogResponse;
+
+  const cfResponse = await handleCustomersAndFollowUpsRoute(request, {
+    verifySupabaseUser,
+    getUserScopedSupabaseClient,
+    jsonResponse,
+    sendWhatsAppCloudTextForUser,
+    createPaystackLinkForFollowUp,
+  });
+  if (cfResponse) return cfResponse;
+
+  const insightsResponse = await handleInsightsRoute(request, {
+    verifySupabaseUser,
+    getUserScopedSupabaseClient,
+    jsonResponse,
+  });
+  if (insightsResponse) return insightsResponse;
 
   return jsonResponse({ error: "API route not found." }, 404);
 }

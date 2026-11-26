@@ -36,6 +36,28 @@ import type {
   PaystackSettlementItem,
   PublicOrderDocument,
 } from "@/lib/payments-ledger";
+import type {
+  CustomerFeedback,
+  CustomerPreferences,
+  DuplicateCustomerGroup,
+  FollowUpDraftItem,
+  FollowUpRule,
+  FollowUpRuleAttribution,
+  FollowUpRuleCategory,
+  FollowUpSchedulePolicy,
+  FollowUpTemplateSample,
+  HydratedCustomer,
+} from "@/lib/customers-followups";
+import type {
+  CatalogImportLog,
+  CatalogMediaItem,
+  CatalogProduct,
+  CatalogSourceChannel,
+  CatalogVariant,
+  CatalogVariantOption,
+  ImportedCatalogDraft,
+} from "@/lib/catalog";
+import type { InsightsAiBrief, InsightsRangeDays, InsightsWorkspaceResponse } from "@/lib/insights";
 
 export interface MineStorefrontResponse {
   storefront: StorefrontSnapshot | null;
@@ -1117,4 +1139,723 @@ export async function issuePaymentRefund(payload: {
   };
   if (!res.ok) return { error: json.error || "Could not record refund." };
   return json;
+}
+
+// ───────────────────────────── CUSTOMERS CRM SYNC ─────────────────────────────
+
+export interface CustomersWorkspaceResponse {
+  customers: HydratedCustomer[];
+  duplicateGroups: DuplicateCustomerGroup[];
+  autoCreatedCount: number;
+  shopName: string;
+  currency: string;
+}
+
+export async function fetchCustomersWorkspace(): Promise<CustomersWorkspaceResponse> {
+  const token = await getAccessToken();
+  if (!token) throw new Error("Please sign in again.");
+  const res = await fetch("/api/customers/workspace", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const json = (await res.json()) as CustomersWorkspaceResponse & { error?: string };
+  if (!res.ok) throw new Error(json.error || "Could not load customers.");
+  return json;
+}
+
+export async function createCustomerProfile(payload: {
+  name: string;
+  phone?: string | undefined;
+  email?: string | undefined;
+  channel?: string | undefined;
+  notes?: string | undefined;
+  tags?: string[] | undefined;
+  preferences?: CustomerPreferences | undefined;
+}): Promise<{ ok: boolean; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, error: "Please sign in again." };
+  const res = await fetch("/api/customers/create", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as { error?: string };
+  if (!res.ok) return { ok: false, error: json.error || "Could not add customer." };
+  return { ok: true };
+}
+
+export async function updateCustomerProfile(payload: {
+  customerId: string;
+  name?: string | undefined;
+  phone?: string | undefined;
+  email?: string | undefined;
+  channel?: string | undefined;
+  notes?: string | undefined;
+  tags?: string[] | undefined;
+  preferences?: CustomerPreferences | undefined;
+  optedOut?: boolean | undefined;
+  optOutReason?: string | undefined;
+}): Promise<{ ok: boolean; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, error: "Please sign in again." };
+  const res = await fetch("/api/customers/profile", {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as { error?: string };
+  if (!res.ok) return { ok: false, error: json.error || "Could not update customer profile." };
+  return { ok: true };
+}
+
+export async function addCustomerFeedback(payload: {
+  customerId: string;
+  rating: number;
+  comment: string;
+  orderNumber?: number | undefined;
+  source?: "follow_up" | "storefront" | "manual" | undefined;
+}): Promise<{ feedback?: CustomerFeedback | undefined; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Please sign in again." };
+  const res = await fetch("/api/customers/feedback", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as { feedback?: CustomerFeedback; error?: string };
+  if (!res.ok) return { error: json.error || "Could not save feedback." };
+  return { feedback: json.feedback };
+}
+
+export async function importCustomersBatch(payload: {
+  rows: Array<{
+    name: string;
+    phone: string;
+    email: string;
+    channel: string;
+    tags: string[];
+    notes: string;
+  }>;
+  updateExisting: boolean;
+}): Promise<{
+  imported?: number | undefined;
+  updated?: number | undefined;
+  skipped?: number | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Please sign in again." };
+  const res = await fetch("/api/customers/import", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as {
+    imported?: number;
+    updated?: number;
+    skipped?: number;
+    error?: string;
+  };
+  if (!res.ok) return { error: json.error || "Could not import contacts." };
+  return json;
+}
+
+export async function mergeDuplicateCustomers(payload: {
+  primaryId: string;
+  secondaryIds: string[];
+}): Promise<{
+  ok?: boolean | undefined;
+  mergedCount?: number | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Please sign in again." };
+  const res = await fetch("/api/customers/merge", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as {
+    ok?: boolean;
+    mergedCount?: number;
+    error?: string;
+  };
+  if (!res.ok) return { error: json.error || "Could not merge duplicate profiles." };
+  return json;
+}
+
+// ───────────────────────────── FOLLOW-UPS SYNC ─────────────────────────────
+
+export interface HydratedFollowUpDraft extends FollowUpDraftItem {
+  optedOut?: boolean | undefined;
+  optOutReason?: string | undefined;
+}
+
+export interface FollowUpCustomerSummary {
+  id: string;
+  name: string;
+  phone: string;
+  channel: string;
+  optedOut: boolean;
+  optOutReason: string;
+  orderCount: number;
+  totalSpent: number;
+  owesAmount: number;
+  lastPurchaseAt: string | null;
+  segments: HydratedCustomer["segments"];
+  orders: HydratedCustomer["orders"];
+}
+
+export interface FollowUpsWorkspaceResponse {
+  rules: FollowUpRule[];
+  drafts: HydratedFollowUpDraft[];
+  policy: FollowUpSchedulePolicy;
+  ruleStats: FollowUpRuleAttribution[];
+  starterTemplates: FollowUpTemplateSample[];
+  whatsappTemplates: WhatsAppTemplateItem[];
+  customers: FollowUpCustomerSummary[];
+  optOutCount: number;
+  shopName: string;
+  quietHoursActiveNow: boolean;
+  providerStatus: {
+    whatsappCloudApi: boolean;
+    whatsappDisplayPhone: string;
+    instagramConnected: boolean;
+    facebookConnected: boolean;
+  };
+}
+
+export async function fetchFollowUpsWorkspace(): Promise<FollowUpsWorkspaceResponse> {
+  const token = await getAccessToken();
+  if (!token) throw new Error("Please sign in again.");
+  const res = await fetch("/api/follow-ups/workspace", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const json = (await res.json()) as FollowUpsWorkspaceResponse & { error?: string };
+  if (!res.ok) throw new Error(json.error || "Could not load follow-ups.");
+  return json;
+}
+
+export async function saveFollowUpRule(payload: {
+  id?: string | undefined;
+  name: string;
+  category: FollowUpRuleCategory;
+  enabled: boolean;
+  triggerLabel?: string | undefined;
+  delayValue: number;
+  delayUnit: "hours" | "days";
+  targetSegment: "all" | "vip" | "repeat" | "lapsed" | "unpaid" | "recent_buyers";
+  channel: "auto" | "WhatsApp" | "Instagram" | "Facebook";
+  templateBody: string;
+  attachPaystackLink: boolean;
+  cooldownDays: number;
+  maxSendsPerCustomer: number;
+}): Promise<{ rule?: FollowUpRule | undefined; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Please sign in again." };
+  const res = await fetch("/api/follow-ups/rules", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as { rule?: FollowUpRule; error?: string };
+  if (!res.ok) return { error: json.error || "Could not save rule." };
+  return { rule: json.rule };
+}
+
+export async function deleteFollowUpRule(
+  ruleId: string,
+): Promise<{ ok: boolean; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, error: "Please sign in again." };
+  const res = await fetch(`/api/follow-ups/rules/${encodeURIComponent(ruleId)}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const json = (await res.json()) as { error?: string };
+  if (!res.ok) return { ok: false, error: json.error || "Could not delete rule." };
+  return { ok: true };
+}
+
+export async function runFollowUpRule(ruleId: string): Promise<{
+  createdCount?: number | undefined;
+  skippedOptOut?: number | undefined;
+  skippedFrequencyCap?: number | undefined;
+  skippedAlreadyQueued?: number | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Please sign in again." };
+  const res = await fetch(`/api/follow-ups/rules/${encodeURIComponent(ruleId)}/run`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const json = (await res.json()) as {
+    createdCount?: number;
+    skippedOptOut?: number;
+    skippedFrequencyCap?: number;
+    skippedAlreadyQueued?: number;
+    error?: string;
+  };
+  if (!res.ok) return { error: json.error || "Could not run rule." };
+  return json;
+}
+
+export async function saveFollowUpPolicy(
+  policy: FollowUpSchedulePolicy,
+): Promise<{ policy?: FollowUpSchedulePolicy | undefined; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Please sign in again." };
+  const res = await fetch("/api/follow-ups/policy", {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(policy),
+  });
+  const json = (await res.json()) as { policy?: FollowUpSchedulePolicy; error?: string };
+  if (!res.ok) return { error: json.error || "Could not save scheduling policy." };
+  return { policy: json.policy };
+}
+
+export async function createFollowUpDraft(payload: {
+  customerId?: string | undefined;
+  customerName: string;
+  customerPhone?: string | undefined;
+  channel?: "WhatsApp" | "Instagram" | "Facebook" | undefined;
+  category?: FollowUpRuleCategory | undefined;
+  ruleId?: string | undefined;
+  ruleName?: string | undefined;
+  orderNumber?: number | undefined;
+  orderAmount?: number | undefined;
+  attachPaystackLink?: boolean | undefined;
+  message: string;
+  scheduledFor?: string | undefined;
+}): Promise<{ draft?: FollowUpDraftItem | undefined; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Please sign in again." };
+  const res = await fetch("/api/follow-ups/drafts", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as { draft?: FollowUpDraftItem; error?: string };
+  if (!res.ok) return { error: json.error || "Could not create follow-up draft." };
+  return { draft: json.draft };
+}
+
+export async function loadStarterFollowUpSamples(): Promise<{
+  ok?: boolean | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Please sign in again." };
+  const res = await fetch("/api/follow-ups/drafts", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ loadSamples: true }),
+  });
+  const json = (await res.json()) as { ok?: boolean; error?: string };
+  if (!res.ok) return { error: json.error || "Could not load sample drafts." };
+  return { ok: true };
+}
+
+export async function updateFollowUpDraft(
+  draftId: string,
+  payload: {
+    customerName?: string | undefined;
+    customerPhone?: string | undefined;
+    channel?: "WhatsApp" | "Instagram" | "Facebook" | undefined;
+    category?: FollowUpRuleCategory | undefined;
+    message?: string | undefined;
+    attachPaystackLink?: boolean | undefined;
+    status?: "draft" | "scheduled" | "dismissed" | undefined;
+    scheduledFor?: string | null | undefined;
+  },
+): Promise<{ draft?: FollowUpDraftItem | undefined; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Please sign in again." };
+  const res = await fetch(`/api/follow-ups/drafts/${encodeURIComponent(draftId)}`, {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as { draft?: FollowUpDraftItem; error?: string };
+  if (!res.ok) return { error: json.error || "Could not update draft." };
+  return { draft: json.draft };
+}
+
+export async function deleteFollowUpDraft(
+  draftId: string,
+): Promise<{ ok: boolean; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, error: "Please sign in again." };
+  const res = await fetch(`/api/follow-ups/drafts/${encodeURIComponent(draftId)}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const json = (await res.json()) as { error?: string };
+  if (!res.ok) return { ok: false, error: json.error || "Could not remove draft." };
+  return { ok: true };
+}
+
+export async function sendFollowUpDraft(
+  draftId: string,
+  payload: {
+    messageOverride?: string | undefined;
+    bypassCap?: boolean | undefined;
+    confirmLinkSent?: boolean | undefined;
+  } = {},
+): Promise<{
+  ok?: boolean | undefined;
+  sent?: boolean | undefined;
+  requiresLinkOpen?: boolean | undefined;
+  capBlocked?: boolean | undefined;
+  providerUsed?: string | undefined;
+  whatsappUrl?: string | null | undefined;
+  paymentUrl?: string | null | undefined;
+  finalMessage?: string | undefined;
+  draft?: FollowUpDraftItem | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Please sign in again." };
+  const res = await fetch(`/api/follow-ups/drafts/${encodeURIComponent(draftId)}/send`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as {
+    ok?: boolean;
+    sent?: boolean;
+    requiresLinkOpen?: boolean;
+    capBlocked?: boolean;
+    providerUsed?: string;
+    whatsappUrl?: string | null;
+    paymentUrl?: string | null;
+    finalMessage?: string;
+    draft?: FollowUpDraftItem;
+    error?: string;
+  };
+  if (!res.ok) return { ...json, ok: false };
+  return json;
+}
+
+export async function bulkSendFollowUpDrafts(draftIds: string[]): Promise<{
+  sentApiCount?: number | undefined;
+  linkPendingCount?: number | undefined;
+  skippedOptOut?: number | undefined;
+  skippedCap?: number | undefined;
+  whatsappLinks?: Array<{ id: string; customerName: string; whatsappUrl: string }> | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Please sign in again." };
+  const res = await fetch("/api/follow-ups/drafts/bulk-send", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ draftIds }),
+  });
+  const json = (await res.json()) as {
+    sentApiCount?: number;
+    linkPendingCount?: number;
+    skippedOptOut?: number;
+    skippedCap?: number;
+    whatsappLinks?: Array<{ id: string; customerName: string; whatsappUrl: string }>;
+    error?: string;
+  };
+  if (!res.ok) return { error: json.error || "Could not send selected follow-ups." };
+  return json;
+}
+
+// ───────────────────────────── CATALOG & DELIVERY FEES API ─────────────────────────────
+
+export interface CatalogWorkspaceResponse {
+  products: CatalogProduct[];
+  deliveryAreas: DeliveryAreaItem[];
+  importLogs: CatalogImportLog[];
+  currency: string;
+  businessName: string;
+  shopSlug: string;
+  channels: {
+    whatsappConnected: boolean;
+    whatsappHasApi: boolean;
+    whatsappPhone: string;
+    instagramConnected: boolean;
+    instagramHasApi: boolean;
+    instagramHandle: string;
+  };
+}
+
+export interface CatalogProductPayload {
+  name: string;
+  sku: string;
+  category: string;
+  description: string;
+  price: number;
+  compareAtPrice?: number | null | undefined;
+  available: boolean;
+  trackStock: boolean;
+  stockCount: number | null;
+  lowStockThreshold: number;
+  variantOptions: CatalogVariantOption[];
+  variants: CatalogVariant[];
+  photos: CatalogMediaItem[];
+  videos: CatalogMediaItem[];
+  sourceChannel?: CatalogSourceChannel | undefined;
+  quoteNotes: string;
+}
+
+export async function fetchCatalogWorkspace(): Promise<CatalogWorkspaceResponse | null> {
+  const token = await getAccessToken();
+  if (!token) return null;
+  const res = await fetch("/api/catalog/workspace", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as CatalogWorkspaceResponse;
+}
+
+export async function createCatalogProduct(
+  payload: CatalogProductPayload,
+): Promise<{ product?: CatalogProduct | undefined; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Please sign in again." };
+  const res = await fetch("/api/catalog/products", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as { product?: CatalogProduct; error?: string };
+  if (!res.ok) return { error: json.error || "Could not create product." };
+  return { product: json.product };
+}
+
+export async function updateCatalogProduct(
+  productId: string,
+  payload: CatalogProductPayload,
+): Promise<{ product?: CatalogProduct | undefined; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Please sign in again." };
+  const res = await fetch(`/api/catalog/products/${encodeURIComponent(productId)}`, {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as { product?: CatalogProduct; error?: string };
+  if (!res.ok) return { error: json.error || "Could not update product." };
+  return { product: json.product };
+}
+
+export async function patchCatalogProductQuick(
+  productId: string,
+  payload: {
+    available?: boolean | undefined;
+    stockCount?: number | null | undefined;
+    stockDelta?: number | undefined;
+  },
+): Promise<{ product?: CatalogProduct | undefined; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Please sign in again." };
+  const res = await fetch(`/api/catalog/products/${encodeURIComponent(productId)}/quick`, {
+    method: "PATCH",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as { product?: CatalogProduct; error?: string };
+  if (!res.ok) return { error: json.error || "Could not update product." };
+  return { product: json.product };
+}
+
+export async function deleteCatalogProduct(
+  productId: string,
+): Promise<{ ok: boolean; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, error: "Please sign in again." };
+  const res = await fetch(`/api/catalog/products/${encodeURIComponent(productId)}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const json = (await res.json()) as { ok?: boolean; error?: string };
+  if (!res.ok) return { ok: false, error: json.error || "Could not delete product." };
+  return { ok: true };
+}
+
+export async function saveCatalogDeliveryAreas(
+  deliveryAreas: DeliveryAreaItem[],
+): Promise<{ deliveryAreas?: DeliveryAreaItem[] | undefined; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Please sign in again." };
+  const res = await fetch("/api/catalog/delivery-areas", {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ deliveryAreas }),
+  });
+  const json = (await res.json()) as { deliveryAreas?: DeliveryAreaItem[]; error?: string };
+  if (!res.ok) return { error: json.error || "Could not save delivery fees." };
+  return { deliveryAreas: json.deliveryAreas };
+}
+
+export async function uploadCatalogMedia(payload: {
+  kind: "image" | "video";
+  mimeType: string;
+  base64Data: string;
+  label?: string | undefined;
+}): Promise<{ item?: CatalogMediaItem | undefined; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Please sign in again." };
+  const res = await fetch("/api/catalog/media", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as {
+    id?: string;
+    kind?: "image" | "video";
+    url?: string;
+    mimeType?: string;
+    label?: string;
+    sizeBytes?: number;
+    error?: string;
+  };
+  if (!res.ok || !json.id || !json.url) {
+    return { error: json.error || "Could not upload media." };
+  }
+  return {
+    item: {
+      id: json.id,
+      kind: json.kind || payload.kind,
+      url: json.url,
+      mimeType: json.mimeType || payload.mimeType,
+      label: json.label || payload.label || "",
+      ...(typeof json.sizeBytes === "number" ? { sizeBytes: json.sizeBytes } : {}),
+    },
+  };
+}
+
+export async function importSocialCatalog(
+  payload:
+    | {
+        mode: "meta_api";
+        source: "whatsapp" | "instagram";
+        updateExisting: boolean;
+      }
+    | {
+        mode: "parsed";
+        source: "whatsapp" | "instagram";
+        updateExisting: boolean;
+        items: ImportedCatalogDraft[];
+      },
+): Promise<{
+  ok?: boolean | undefined;
+  connectedApi?: boolean | undefined;
+  reason?: string | undefined;
+  importedCount?: number | undefined;
+  updatedCount?: number | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Please sign in again." };
+  const res = await fetch("/api/catalog/import/social", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as {
+    ok?: boolean;
+    connectedApi?: boolean;
+    reason?: string;
+    importedCount?: number;
+    updatedCount?: number;
+    error?: string;
+  };
+  if (!res.ok) return { error: json.error || "Catalog import failed." };
+  return json;
+}
+
+// ───────────────────────────── INSIGHTS & AI GROWTH ADVISOR API ─────────────────────────────
+
+export async function fetchInsightsWorkspace(
+  days: InsightsRangeDays,
+): Promise<InsightsWorkspaceResponse> {
+  const token = await getAccessToken();
+  if (!token) throw new Error("Please sign in again.");
+  const res = await fetch(`/api/insights/workspace?days=${days}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const json = (await res.json()) as InsightsWorkspaceResponse & { error?: string };
+  if (!res.ok) throw new Error(json.error || "Could not load insights workspace.");
+  return json;
+}
+
+export async function generateInsightsAiAdvisor(days: InsightsRangeDays): Promise<{
+  aiBrief?: InsightsAiBrief | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Please sign in again." };
+  const res = await fetch("/api/insights/ai-advisor", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ days }),
+  });
+  const json = (await res.json()) as { aiBrief?: InsightsAiBrief; error?: string };
+  if (!res.ok || !json.aiBrief) {
+    return { error: json.error || "Could not generate AI growth recommendations." };
+  }
+  return { aiBrief: json.aiBrief };
 }
