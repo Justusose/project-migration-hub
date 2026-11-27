@@ -94,7 +94,7 @@ export function PlanCards() {
     {PLANS.map(p => <div key={p.id} className="card" style={{ display: 'flex', flexDirection: 'column', gap: 16, borderColor: p.highlight ? '#0B7A5A' : undefined, borderWidth: p.highlight ? 2 : undefined, position: 'relative' }}>
       {p.highlight && <span style={{ position: 'absolute', top: -13, left: 24, background: '#F4B63F', color: '#08392C', fontWeight: 700, fontSize: 13, borderRadius: 999, padding: '4px 12px' }}>Most popular</span>}
       <div><h3 style={{ fontSize: 22 }}>{p.name}</h3><p style={{ marginTop: 6, color: '#4B5B54', fontSize: 15 }}>{p.tagline}</p></div>
-      <p><span style={{ fontFamily: "'Space Grotesk',system-ui,sans-serif", fontSize: 38, fontWeight: 700 }}>{p.price === 0 ? '₦0' : naira(p.price)}</span><span style={{ color: '#4B5B54' }}> /month</span></p>
+      <p><span style={{ fontFamily: "'Space Grotesk',system-ui,sans-serif", fontSize: 34, fontWeight: 700 }}>{p.price === 0 ? '₦0' : naira(p.price)}</span><span style={{ color: '#4B5B54', whiteSpace: 'nowrap' }}> /month</span></p>
       <div style={{ borderRadius: 10, padding: '12px 14px', background: p.adDays ? '#FFF4DA' : '#F1F7F4', fontSize: 15, lineHeight: 1.4 }}>
         {p.adDays ? <><b>{p.adDays} days</b> of Facebook and Instagram ads run for you, every month</> : <>No ads package. Upgrade any time to get ads.</>}
       </div>
