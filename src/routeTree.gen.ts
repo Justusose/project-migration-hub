@@ -29,6 +29,8 @@ import { Route as AuthenticatedSettingsRouteImport } from './routes/_authenticat
 import { Route as AuthenticatedWebsiteRouteImport } from './routes/_authenticated/website'
 import { Route as DocTokenRouteImport } from './routes/doc/$token'
 import { Route as ShopSlugRouteImport } from './routes/shop.$slug'
+import { Route as ShopSlugProductsRouteImport } from './routes/shop.$slug_.products'
+import { Route as ShopSlugProductsProductIdRouteImport } from './routes/shop.$slug_.products_.$productId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -129,6 +131,17 @@ const ShopSlugRoute = ShopSlugRouteImport.update({
   path: '/shop/$slug',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ShopSlugProductsRoute = ShopSlugProductsRouteImport.update({
+  id: '/shop/$slug_/products',
+  path: '/shop/$slug/products',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ShopSlugProductsProductIdRoute =
+  ShopSlugProductsProductIdRouteImport.update({
+    id: '/shop/$slug_/products_/$productId',
+    path: '/shop/$slug/products/$productId',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -150,6 +163,8 @@ export interface FileRoutesByFullPath {
   '/website': typeof AuthenticatedWebsiteRoute
   '/doc/$token': typeof DocTokenRoute
   '/shop/$slug': typeof ShopSlugRoute
+  '/shop/$slug/products': typeof ShopSlugProductsRoute
+  '/shop/$slug/products/$productId': typeof ShopSlugProductsProductIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -171,6 +186,8 @@ export interface FileRoutesByTo {
   '/website': typeof AuthenticatedWebsiteRoute
   '/doc/$token': typeof DocTokenRoute
   '/shop/$slug': typeof ShopSlugRoute
+  '/shop/$slug/products': typeof ShopSlugProductsRoute
+  '/shop/$slug/products/$productId': typeof ShopSlugProductsProductIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -194,6 +211,8 @@ export interface FileRoutesById {
   '/_authenticated/website': typeof AuthenticatedWebsiteRoute
   '/doc/$token': typeof DocTokenRoute
   '/shop/$slug': typeof ShopSlugRoute
+  '/shop/$slug_/products': typeof ShopSlugProductsRoute
+  '/shop/$slug_/products_/$productId': typeof ShopSlugProductsProductIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -217,6 +236,8 @@ export interface FileRouteTypes {
     | '/website'
     | '/doc/$token'
     | '/shop/$slug'
+    | '/shop/$slug/products'
+    | '/shop/$slug/products/$productId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -238,6 +259,8 @@ export interface FileRouteTypes {
     | '/website'
     | '/doc/$token'
     | '/shop/$slug'
+    | '/shop/$slug/products'
+    | '/shop/$slug/products/$productId'
   id:
     | '__root__'
     | '/'
@@ -260,6 +283,8 @@ export interface FileRouteTypes {
     | '/_authenticated/website'
     | '/doc/$token'
     | '/shop/$slug'
+    | '/shop/$slug_/products'
+    | '/shop/$slug_/products_/$productId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -273,6 +298,8 @@ export interface RootRouteChildren {
   SignupRoute: typeof SignupRoute
   DocTokenRoute: typeof DocTokenRoute
   ShopSlugRoute: typeof ShopSlugRoute
+  ShopSlugProductsRoute: typeof ShopSlugProductsRoute
+  ShopSlugProductsProductIdRoute: typeof ShopSlugProductsProductIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -417,6 +444,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ShopSlugRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/shop/$slug_/products': {
+      id: '/shop/$slug_/products'
+      path: '/shop/$slug/products'
+      fullPath: '/shop/$slug/products'
+      preLoaderRoute: typeof ShopSlugProductsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/shop/$slug_/products_/$productId': {
+      id: '/shop/$slug_/products_/$productId'
+      path: '/shop/$slug/products/$productId'
+      fullPath: '/shop/$slug/products/$productId'
+      preLoaderRoute: typeof ShopSlugProductsProductIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -460,6 +501,8 @@ const rootRouteChildren: RootRouteChildren = {
   SignupRoute: SignupRoute,
   DocTokenRoute: DocTokenRoute,
   ShopSlugRoute: ShopSlugRoute,
+  ShopSlugProductsRoute: ShopSlugProductsRoute,
+  ShopSlugProductsProductIdRoute: ShopSlugProductsProductIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

@@ -2,17 +2,21 @@ import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
+  BadgeCheck,
   Check,
   CheckCircle2,
   Clock,
   FileText,
   Film,
+  Mail,
   MapPin,
   MessageCircle,
   Minus,
   PackageCheck,
+  Phone,
   Plus,
   ReceiptText,
+  ShieldCheck,
   ShoppingBag,
   Trash2,
   X,
@@ -25,6 +29,7 @@ import {
   type StorefrontCartLine,
 } from "@/lib/storefront-cart";
 import {
+  buildSafeSocialProfileUrl,
   formatNaira,
   isSafeHttpOrLocalUrl,
   type PublicStorefrontPayload,
@@ -48,6 +53,7 @@ export interface VerifiedReceiptState {
   error?: string | undefined;
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function usePublicStorefrontQuery(slug: string) {
   return useQuery({
     queryKey: ["publicStorefront", slug.toLowerCase().trim()],
@@ -66,13 +72,16 @@ export function usePublicStorefrontQuery(slug: string) {
 
 export function StorefrontLoadingScreen() {
   return (
-    <div className="min-h-screen bg-[#FAFDFB] px-4 py-8 text-[#0E1B16]">
-      <div className="mx-auto max-w-6xl space-y-6">
-        <div className="h-14 animate-pulse rounded-xl bg-[#E8F0EC]" />
-        <div className="h-64 animate-pulse rounded-2xl bg-[#E8F0EC]" />
-        <div className="grid grid-cols-2 gap-4 md:grid-cols-3">
-          {[1, 2, 3, 4, 5, 6].map((n) => (
-            <div key={n} className="h-72 animate-pulse rounded-xl bg-[#E8F0EC]" />
+    <div className="min-h-screen bg-[#FAFAF9] px-4 py-8 text-[#111815]">
+      <div className="mx-auto max-w-6xl space-y-8">
+        <div className="h-14 animate-pulse rounded-lg bg-[#ECEEED]" />
+        <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
+          <div className="h-72 animate-pulse rounded-xl bg-[#ECEEED] lg:col-span-6" />
+          <div className="h-96 animate-pulse rounded-2xl bg-[#ECEEED] lg:col-span-6" />
+        </div>
+        <div className="grid grid-cols-2 gap-6 md:grid-cols-3">
+          {[1, 2, 3].map((n) => (
+            <div key={n} className="h-72 animate-pulse rounded-xl bg-[#ECEEED]" />
           ))}
         </div>
       </div>
@@ -82,21 +91,18 @@ export function StorefrontLoadingScreen() {
 
 export function StorefrontNotFoundScreen({ message }: { message?: string | undefined }) {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[#FAFDFB] px-4 text-[#0E1B16]">
-      <div className="w-full max-w-md rounded-2xl border border-[#DCE6E0] bg-white p-8 text-center">
-        <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-[#E5F2EC] font-['Space_Grotesk',sans-serif] text-xl font-bold text-[#08392C]">
-          O
-        </div>
-        <h1 className="font-['Space_Grotesk',sans-serif] text-2xl font-bold tracking-tight">
+    <div className="flex min-h-screen items-center justify-center bg-[#FAFAF9] px-4 text-[#111815]">
+      <div className="w-full max-w-md rounded-2xl border border-[#E5E8E6] bg-white p-8 text-center">
+        <p className="font-['Fraunces',serif] text-2xl font-semibold tracking-tight text-[#111815]">
           Shop not live yet
-        </h1>
-        <p className="mt-2 text-sm leading-relaxed text-[#4B5B54]">
+        </p>
+        <p className="mt-2.5 text-sm leading-relaxed text-[#53605A]">
           {message || "This storefront has not been published yet or the address may have changed."}
         </p>
-        <div className="mt-6 flex flex-wrap justify-center gap-3">
+        <div className="mt-6 flex justify-center">
           <Link
             to="/"
-            className="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-[#0B7A5A] px-5 text-sm font-semibold text-white hover:bg-[#08614A]"
+            className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-[#0B5D46] px-6 text-sm font-medium text-white transition-colors hover:bg-[#084735]"
           >
             Back to Oja
           </Link>
@@ -143,11 +149,11 @@ export function StorefrontProductCard({
   }
 
   return (
-    <article className="group flex flex-col overflow-hidden rounded-xl border border-[#DCE6E0] bg-white transition-colors hover:border-[#9CC3B2]">
+    <article className="group flex flex-col transition-transform duration-200 hover:-translate-y-0.5">
       <Link
         to="/shop/$slug/products/$productId"
         params={{ slug, productId: product.id }}
-        className="relative block aspect-[4/3] w-full overflow-hidden bg-[#F2F7F4]"
+        className="relative block aspect-[4/3] w-full cursor-pointer overflow-hidden rounded-xl bg-[#F2F3F2]"
       >
         {hasValidCover ? (
           <img
@@ -158,35 +164,33 @@ export function StorefrontProductCard({
             referrerPolicy="no-referrer"
             onError={() => setImgFailed(true)}
             className={`h-full w-full object-cover object-center transition-transform duration-300 group-hover:scale-[1.03] ${
-              outOfStock ? "opacity-60" : ""
+              outOfStock ? "opacity-55 grayscale-[30%]" : ""
             }`}
           />
         ) : (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#F1F7F4] p-4 text-center">
-            <ShoppingBag className="h-8 w-8 text-[#0B7A5A]/50" aria-hidden="true" />
-            <span className="text-xs font-medium text-[#4B5B54]">
+          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#EFF2F0] p-4 text-center">
+            <ShoppingBag className="h-7 w-7 text-[#53605A]/45" aria-hidden="true" />
+            <span className="text-xs font-medium text-[#53605A]">
               {product.category || "In catalog"}
             </span>
           </div>
         )}
 
-        {hasVideo && (
-          <span className="absolute left-2.5 top-2.5 inline-flex items-center gap-1 rounded-md bg-[#0E1B16]/85 px-2 py-1 text-[11px] font-semibold text-white">
+        {outOfStock ? (
+          <span className="absolute left-2.5 top-2.5 rounded-md bg-white/95 px-2 py-0.5 text-[11px] font-semibold text-[#B42318]">
+            Sold out
+          </span>
+        ) : hasVideo ? (
+          <span className="absolute left-2.5 top-2.5 inline-flex items-center gap-1 rounded-md bg-[#111815]/80 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur-[2px]">
             <Film className="h-3 w-3" aria-hidden="true" />
             <span>Video</span>
           </span>
-        )}
-
-        {outOfStock && (
-          <span className="absolute right-2.5 top-2.5 rounded-md bg-[#FEF3F2] px-2 py-1 text-[11px] font-semibold text-[#B42318]">
-            Out of stock
-          </span>
-        )}
+        ) : null}
       </Link>
 
-      <div className="flex flex-1 flex-col p-3.5 sm:p-4">
+      <div className="flex flex-1 flex-col pt-3.5">
         {product.category && (
-          <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#4B5B54] truncate">
+          <p className="truncate text-[11px] font-medium uppercase tracking-[0.08em] text-[#64706A]">
             {product.category}
           </p>
         )}
@@ -194,89 +198,81 @@ export function StorefrontProductCard({
         <Link
           to="/shop/$slug/products/$productId"
           params={{ slug, productId: product.id }}
-          className="mt-1 block"
+          className="mt-1 block cursor-pointer"
         >
-          <h3 className="font-['Space_Grotesk',sans-serif] text-sm sm:text-base font-bold leading-snug text-[#0E1B16] line-clamp-2 group-hover:text-[#0B7A5A]">
+          <h3 className="line-clamp-1 font-['Plus_Jakarta_Sans',sans-serif] text-[15px] font-semibold leading-snug text-[#111815] transition-colors group-hover:text-[#0B5D46] sm:text-base">
             {product.name}
           </h3>
         </Link>
 
-        {product.description && (
-          <p className="mt-1 text-xs leading-relaxed text-[#4B5B54] line-clamp-2">
-            {product.description}
-          </p>
+        <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[15px] tabular-nums">
+          <span className="font-semibold text-[#111815]">{priceText}</span>
+          {compareAt !== null && (
+            <span className="text-xs text-[#79847E] line-through">{formatNaira(compareAt)}</span>
+          )}
+          {hasVariants && (
+            <span className="text-xs font-normal text-[#64706A]">
+              · {product.variants?.length} options
+            </span>
+          )}
+          {!hasVariants &&
+            typeof product.stockCount === "number" &&
+            !outOfStock &&
+            product.stockCount <= 5 && (
+              <span className="text-xs font-medium text-[#8A5300]">
+                · {product.stockCount} left
+              </span>
+            )}
+        </div>
+
+        {addWarning && (
+          <p className="mt-1.5 text-[11px] font-medium text-[#B42318]">{addWarning}</p>
         )}
 
         <div className="mt-auto pt-3">
-          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
-            <div className="flex flex-wrap items-baseline gap-1.5 tabular-nums">
-              <span className="text-base sm:text-lg font-bold text-[#0E1B16]">{priceText}</span>
-              {compareAt !== null && (
-                <span className="text-xs text-[#6B7B74] line-through">
-                  {formatNaira(compareAt)}
-                </span>
-              )}
-            </div>
-            {hasVariants ? (
-              <span className="text-[11px] font-medium text-[#4B5B54] tabular-nums">
-                {product.variants?.length} options
-              </span>
-            ) : typeof product.stockCount === "number" && !outOfStock && product.stockCount <= 5 ? (
-              <span className="text-[11px] font-semibold text-[#8A5300] tabular-nums">
-                Only {product.stockCount} left
-              </span>
-            ) : null}
-          </div>
-
-          {addWarning && (
-            <p className="mt-1.5 text-[11px] font-medium text-[#B42318]">{addWarning}</p>
-          )}
-
-          <div className="mt-3 flex items-center gap-2">
-            {hasVariants ? (
+          {hasVariants ? (
+            <Link
+              to="/shop/$slug/products/$productId"
+              params={{ slug, productId: product.id }}
+              className="inline-flex min-h-[40px] w-full cursor-pointer items-center justify-center rounded-lg border border-[#D8DFDB] bg-white px-3 text-xs font-semibold text-[#111815] transition-colors hover:border-[#0B5D46] hover:text-[#0B5D46] sm:text-sm"
+            >
+              {outOfStock ? "View details" : "Choose options"}
+            </Link>
+          ) : (
+            <div className="flex items-center gap-2">
               <Link
                 to="/shop/$slug/products/$productId"
                 params={{ slug, productId: product.id }}
-                className="inline-flex min-h-[40px] w-full items-center justify-center rounded-lg border border-[#0B7A5A] bg-white px-3 text-xs sm:text-sm font-semibold text-[#0B7A5A] transition-colors hover:bg-[#F1F7F4]"
+                className="inline-flex min-h-[40px] flex-1 cursor-pointer items-center justify-center rounded-lg border border-[#D8DFDB] bg-white px-3 text-xs font-semibold text-[#111815] transition-colors hover:border-[#111815]"
               >
-                {outOfStock ? "View item" : "Choose options"}
+                View
               </Link>
-            ) : (
-              <>
-                <Link
-                  to="/shop/$slug/products/$productId"
-                  params={{ slug, productId: product.id }}
-                  className="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-lg border border-[#DCE6E0] bg-white px-2.5 text-xs font-semibold text-[#0E1B16] transition-colors hover:bg-[#F6FAF8]"
-                >
-                  Details
-                </Link>
-                <button
-                  type="button"
-                  disabled={outOfStock}
-                  onClick={handleAddClick}
-                  className={`inline-flex min-h-[40px] flex-1 items-center justify-center gap-1 rounded-lg px-3 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:bg-[#E2E8E5] disabled:text-[#6B7B74] ${
-                    justAdded
-                      ? "bg-[#08392C] text-white"
-                      : "bg-[#0B7A5A] text-white hover:bg-[#08614A]"
-                  }`}
-                >
-                  {justAdded ? (
-                    <>
-                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Added</span>
-                    </>
-                  ) : outOfStock ? (
-                    <span>Sold out</span>
-                  ) : (
-                    <>
-                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Add</span>
-                    </>
-                  )}
-                </button>
-              </>
-            )}
-          </div>
+              <button
+                type="button"
+                disabled={outOfStock}
+                onClick={handleAddClick}
+                className={`inline-flex min-h-[40px] flex-1 cursor-pointer items-center justify-center gap-1 rounded-lg px-3 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:bg-[#E5E8E6] disabled:text-[#79847E] ${
+                  justAdded
+                    ? "bg-[#111815] text-white"
+                    : "bg-[#0B5D46] text-white hover:bg-[#084735]"
+                }`}
+              >
+                {justAdded ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Added</span>
+                  </>
+                ) : outOfStock ? (
+                  <span>Sold out</span>
+                ) : (
+                  <>
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Add to bag</span>
+                  </>
+                )}
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </article>
@@ -382,6 +378,24 @@ export function StorefrontShell({
 
   const todayHours = getTodayStoreStatus(store.hours);
   const hasLogo = Boolean(store.logoUrl && isSafeHttpOrLocalUrl(store.logoUrl));
+  const identityTrust = store.trust?.identity;
+  const paymentTrust = store.trust?.paymentTrust;
+  const socialLinks = identityTrust
+    ? ([
+        {
+          label: "Instagram",
+          url: buildSafeSocialProfileUrl("instagram", identityTrust.instagramHandle),
+        },
+        {
+          label: "Facebook",
+          url: buildSafeSocialProfileUrl("facebook", identityTrust.facebookHandle),
+        },
+        {
+          label: "TikTok",
+          url: buildSafeSocialProfileUrl("tiktok", identityTrust.tiktokHandle),
+        },
+      ].filter((s): s is { label: string; url: string } => Boolean(s.url)))
+    : [];
 
   async function submitCheckout(paymentMethod: "paystack" | "whatsapp") {
     if (cartItems.length === 0) return;
@@ -470,42 +484,40 @@ export function StorefrontShell({
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#FAFDFB] text-[#0E1B16]">
-      {/* Sticky Minimal Storefront Header */}
-      <header className="sticky top-0 z-30 border-b border-[#DCE6E0] bg-white/95 backdrop-blur-sm">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
-          <div className="flex min-w-0 items-center gap-3">
-            <Link to="/shop/$slug" params={{ slug }} className="flex min-w-0 items-center gap-2.5">
-              {hasLogo ? (
-                <img
-                  src={store.logoUrl}
-                  alt={store.businessName}
-                  className="h-9 w-9 shrink-0 rounded-lg border border-[#DCE6E0] object-cover"
-                />
-              ) : (
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#08392C] font-['Space_Grotesk',sans-serif] text-base font-bold text-white">
-                  {store.businessName.charAt(0).toUpperCase()}
-                </div>
-              )}
-              <div className="min-w-0">
-                <span className="block truncate font-['Space_Grotesk',sans-serif] text-base font-bold tracking-tight text-[#0E1B16] sm:text-lg">
-                  {store.businessName}
-                </span>
-                <span className="hidden truncate text-[11px] font-medium text-[#4B5B54] sm:block">
-                  {store.officialDomain}
-                </span>
-              </div>
-            </Link>
-          </div>
+    <div className="flex min-h-screen flex-col bg-[#FAFAF9] font-['Plus_Jakarta_Sans',system-ui,sans-serif] text-[#111815]">
+      {/* Architectural 3-Zone Top Navigation */}
+      <header className="sticky top-0 z-30 border-b border-[#E5E8E6] bg-white/95 backdrop-blur-sm">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-8 px-4 sm:h-[72px] sm:px-6">
+          {/* Zone 1: Clean single-line brand wordmark */}
+          <Link
+            to="/shop/$slug"
+            params={{ slug }}
+            className="flex min-w-0 shrink-0 items-center gap-2.5 whitespace-nowrap"
+          >
+            {hasLogo && (
+              <img
+                src={store.logoUrl}
+                alt={store.businessName}
+                className="h-8 w-8 shrink-0 rounded-full border border-[#E5E8E6] object-cover"
+              />
+            )}
+            <span className="truncate font-['Fraunces',serif] text-xl font-semibold tracking-tight text-[#111815] sm:text-[22px]">
+              {store.businessName}
+            </span>
+          </Link>
 
-          <nav aria-label="Storefront pages" className="flex items-center gap-1 sm:gap-2">
+          {/* Zone 2: Clean typographic navigation links */}
+          <nav
+            aria-label="Storefront pages"
+            className="flex items-center gap-5 text-sm font-medium text-[#53605A] sm:gap-7"
+          >
             <Link
               to="/shop/$slug"
               params={{ slug }}
-              className={`inline-flex min-h-[38px] items-center rounded-lg px-2.5 text-xs sm:px-3 sm:text-sm font-semibold transition-colors ${
+              className={`shrink-0 whitespace-nowrap border-b-2 py-1 transition-colors ${
                 activeNav === "home"
-                  ? "bg-[#E5F2EC] text-[#08392C]"
-                  : "text-[#4B5B54] hover:bg-[#F4F8F6] hover:text-[#0E1B16]"
+                  ? "border-[#0B5D46] font-semibold text-[#111815]"
+                  : "border-transparent hover:text-[#111815]"
               }`}
             >
               Home
@@ -513,39 +525,36 @@ export function StorefrontShell({
             <Link
               to="/shop/$slug/products"
               params={{ slug }}
-              className={`inline-flex min-h-[38px] items-center rounded-lg px-2.5 text-xs sm:px-3 sm:text-sm font-semibold transition-colors ${
+              className={`shrink-0 whitespace-nowrap border-b-2 py-1 transition-colors ${
                 activeNav === "products" || activeNav === "detail"
-                  ? "bg-[#E5F2EC] text-[#08392C]"
-                  : "text-[#4B5B54] hover:bg-[#F4F8F6] hover:text-[#0E1B16]"
+                  ? "border-[#0B5D46] font-semibold text-[#111815]"
+                  : "border-transparent hover:text-[#111815]"
               }`}
             >
               Products
             </Link>
-          </nav>
-
-          <div className="flex shrink-0 items-center gap-2">
             {waBaseUrl && (
               <a
                 href={waBaseUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="hidden sm:inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#DCE6E0] bg-white px-3 text-xs font-semibold text-[#0E1B16] hover:bg-[#F4F8F6]"
+                className="hidden shrink-0 whitespace-nowrap border-b-2 border-transparent py-1 transition-colors hover:text-[#111815] sm:inline-block"
               >
-                <MessageCircle className="h-3.5 w-3.5 text-[#0B7A5A]" aria-hidden="true" />
-                <span>Chat</span>
+                WhatsApp
               </a>
             )}
+          </nav>
+
+          {/* Zone 3: Single primary Bag action */}
+          <div className="flex shrink-0 items-center">
             <button
               type="button"
               onClick={() => setBagOpen(true)}
-              className="inline-flex min-h-[38px] items-center gap-2 rounded-lg bg-[#0B7A5A] px-3.5 text-xs sm:text-sm font-semibold text-white transition-colors hover:bg-[#08614A] tabular-nums"
+              className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 whitespace-nowrap rounded-lg bg-[#111815] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#0B5D46] tabular-nums sm:text-sm"
               aria-label={`Open shopping bag, ${bagCount} items`}
             >
-              <ShoppingBag className="h-4 w-4" aria-hidden="true" />
-              <span>Bag</span>
-              <span className="rounded bg-[#08392C] px-1.5 py-0.5 text-[11px] font-bold">
-                {bagCount}
-              </span>
+              <ShoppingBag className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Bag ({bagCount})</span>
             </button>
           </div>
         </div>
@@ -558,7 +567,7 @@ export function StorefrontShell({
             role="status"
             className={`rounded-xl border p-4 sm:p-5 ${
               verifiedReceipt.status === "paid"
-                ? "border-[#9FD0BD] bg-[#E5F2EC] text-[#08392C]"
+                ? "border-[#B6D9CC] bg-[#EEF7F3] text-[#08392C]"
                 : "border-[#F4B63F] bg-[#FFF8E6] text-[#664100]"
             }`}
           >
@@ -566,7 +575,7 @@ export function StorefrontShell({
               <div className="flex items-start gap-3">
                 <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
                 <div>
-                  <p className="font-['Space_Grotesk',sans-serif] text-base font-bold">
+                  <p className="text-base font-semibold">
                     {verifiedReceipt.status === "paid"
                       ? `Payment confirmed${verifiedReceipt.order ? ` for Order #${verifiedReceipt.order.orderNumber}` : ""}`
                       : verifiedReceipt.error || "Payment is awaiting confirmation from Paystack."}
@@ -584,7 +593,7 @@ export function StorefrontShell({
                         href={verifiedReceipt.receiptPath}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#08392C] px-3.5 text-xs font-semibold text-white hover:bg-[#0B7A5A]"
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#08392C] px-3.5 text-xs font-semibold text-white hover:bg-[#0B5D46]"
                       >
                         <ReceiptText className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>View official receipt</span>
@@ -607,7 +616,7 @@ export function StorefrontShell({
               <button
                 type="button"
                 onClick={() => setVerifiedReceipt(null)}
-                className="inline-flex min-h-[36px] items-center rounded-lg border border-current/20 px-3 text-xs font-semibold"
+                className="inline-flex min-h-[36px] cursor-pointer items-center rounded-lg border border-current/20 px-3 text-xs font-semibold"
               >
                 Dismiss
               </button>
@@ -619,60 +628,120 @@ export function StorefrontShell({
       {/* Main Content */}
       <div className="flex-1">{children}</div>
 
-      {/* Storefront Footer */}
-      <footer className="mt-14 border-t border-[#DCE6E0] bg-white">
-        <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-          <div className="grid grid-cols-1 gap-6 sm:grid-cols-3">
+      {/* Quiet Architectural Footer */}
+      <footer className="mt-20 border-t border-[#E5E8E6] bg-white">
+        <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6 sm:py-12">
+          <div className="grid grid-cols-1 gap-8 sm:grid-cols-3">
             <div>
-              <p className="font-['Space_Grotesk',sans-serif] text-base font-bold text-[#0E1B16]">
+              <p className="font-['Fraunces',serif] text-xl font-semibold text-[#111815]">
                 {store.businessName}
               </p>
               {store.tagline && (
-                <p className="mt-1 text-xs leading-relaxed text-[#4B5B54]">{store.tagline}</p>
-              )}
-              <p className="mt-2 text-xs font-semibold text-[#0B7A5A]">{store.officialDomain}</p>
-            </div>
-
-            <div className="space-y-1.5 text-xs text-[#4B5B54]">
-              {store.city && (
-                <p className="flex items-center gap-1.5">
-                  <MapPin className="h-3.5 w-3.5 text-[#0B7A5A]" aria-hidden="true" />
-                  <span>{store.city} · Ships across Nigeria</span>
+                <p className="mt-1.5 max-w-xs text-sm leading-relaxed text-[#53605A]">
+                  {store.tagline}
                 </p>
               )}
-              {todayHours && (
-                <p className="flex items-center gap-1.5">
-                  <Clock className="h-3.5 w-3.5 text-[#0B7A5A]" aria-hidden="true" />
-                  <span>{todayHours.label}</span>
+              <p className="mt-2.5 text-xs font-semibold text-[#0B5D46]">{store.officialDomain}</p>
+              {(identityTrust?.registrationLabel || identityTrust?.operatingSince) && (
+                <p className="mt-2 flex items-center gap-1.5 text-xs text-[#53605A]">
+                  <BadgeCheck className="h-3.5 w-3.5 shrink-0 text-[#0B5D46]" aria-hidden="true" />
+                  <span>
+                    {[identityTrust.registrationLabel, identityTrust.operatingSince]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
                 </p>
               )}
-              {store.deliveryNote && <p className="text-[#4B5B54]">{store.deliveryNote}</p>}
             </div>
 
-            <div className="flex flex-col items-start gap-2 sm:items-end">
-              <div className="flex flex-wrap gap-2">
+            <div className="space-y-2 text-xs text-[#53605A]">
+              {(identityTrust?.physicalAddress || store.city) && (
+                <p className="flex items-start gap-2">
+                  <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0B5D46]" aria-hidden="true" />
+                  <span>
+                    {identityTrust?.physicalAddress || `${store.city} · Ships across Nigeria`}
+                  </span>
+                </p>
+              )}
+              {(identityTrust?.pickupHours || todayHours) && (
+                <p className="flex items-start gap-2">
+                  <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0B5D46]" aria-hidden="true" />
+                  <span>{identityTrust?.pickupHours || todayHours?.label}</span>
+                </p>
+              )}
+              {identityTrust?.supportPhone && (
+                <p className="flex items-center gap-2 tabular-nums">
+                  <Phone className="h-3.5 w-3.5 shrink-0 text-[#0B5D46]" aria-hidden="true" />
+                  <span>{identityTrust.supportPhone}</span>
+                </p>
+              )}
+              {identityTrust?.supportEmail && (
+                <p className="flex items-center gap-2">
+                  <Mail className="h-3.5 w-3.5 shrink-0 text-[#0B5D46]" aria-hidden="true" />
+                  <span>{identityTrust.supportEmail}</span>
+                </p>
+              )}
+              {identityTrust?.responseTime && (
+                <p className="text-[#4A5550]">{identityTrust.responseTime}</p>
+              )}
+              {store.deliveryNote && <p>{store.deliveryNote}</p>}
+            </div>
+
+            <div className="flex flex-col items-start gap-3 sm:items-end">
+              <div className="flex flex-wrap gap-3 text-sm font-medium text-[#111815]">
+                <Link
+                  to="/shop/$slug"
+                  params={{ slug }}
+                  className="hover:text-[#0B5D46] hover:underline"
+                >
+                  Home
+                </Link>
+                <span className="text-[#D8DFDB]" aria-hidden="true">
+                  ·
+                </span>
                 <Link
                   to="/shop/$slug/products"
                   params={{ slug }}
-                  className="inline-flex min-h-[36px] items-center rounded-lg border border-[#DCE6E0] px-3 text-xs font-semibold text-[#0E1B16] hover:bg-[#F4F8F6]"
+                  className="hover:text-[#0B5D46] hover:underline"
                 >
-                  All products
+                  Products
                 </Link>
                 {waBaseUrl && (
-                  <a
-                    href={waBaseUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#E5F2EC] px-3 text-xs font-semibold text-[#08392C] hover:bg-[#D5EBE0]"
-                  >
-                    <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>WhatsApp</span>
-                  </a>
+                  <>
+                    <span className="text-[#D8DFDB]" aria-hidden="true">
+                      ·
+                    </span>
+                    <a
+                      href={waBaseUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[#0B5D46] hover:underline"
+                    >
+                      WhatsApp
+                    </a>
+                  </>
                 )}
               </div>
-              <p className="text-[11px] text-[#6B7B74]">
+
+              {socialLinks.length > 0 && (
+                <div className="flex flex-wrap gap-3 text-xs font-medium text-[#53605A]">
+                  {socialLinks.map((soc) => (
+                    <a
+                      key={soc.label}
+                      href={soc.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="hover:text-[#0B5D46] hover:underline"
+                    >
+                      {soc.label}
+                    </a>
+                  ))}
+                </div>
+              )}
+
+              <p className="text-xs text-[#79847E]">
                 Storefront powered by{" "}
-                <Link to="/" className="font-semibold text-[#0B7A5A] hover:underline">
+                <Link to="/" className="font-semibold text-[#111815] hover:underline">
                   Oja
                 </Link>
               </p>
@@ -684,7 +753,7 @@ export function StorefrontShell({
       {/* Slide-Over Bag & Checkout Drawer */}
       {bagOpen && (
         <div
-          className="fixed inset-0 z-50 flex justify-end bg-[#0E1B16]/45 backdrop-blur-[1px]"
+          className="fixed inset-0 z-50 flex justify-end bg-[#111815]/45 backdrop-blur-[1px]"
           onClick={() => setBagOpen(false)}
         >
           <aside
@@ -694,15 +763,15 @@ export function StorefrontShell({
             onClick={(e) => e.stopPropagation()}
             className="flex h-full w-full max-w-md flex-col bg-white shadow-2xl"
           >
-            <div className="flex items-center justify-between border-b border-[#E5ECE8] px-5 py-4">
-              <h2 className="font-['Space_Grotesk',sans-serif] text-lg font-bold">
+            <div className="flex items-center justify-between border-b border-[#E5E8E6] px-5 py-4">
+              <h2 className="font-['Fraunces',serif] text-xl font-semibold text-[#111815]">
                 {placedOrder ? `Order #${placedOrder.orderNumber}` : `Your bag (${bagCount})`}
               </h2>
               <button
                 type="button"
                 aria-label="Close bag"
                 onClick={() => setBagOpen(false)}
-                className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-[#4B5B54] hover:bg-[#F1F7F4]"
+                className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg text-[#53605A] hover:bg-[#F3F5F4]"
               >
                 <X className="h-5 w-5" aria-hidden="true" />
               </button>
@@ -711,8 +780,8 @@ export function StorefrontShell({
             <div className="flex-1 overflow-y-auto px-5 py-5">
               {placedOrder ? (
                 <div className="space-y-4">
-                  <div className="rounded-xl border border-[#9FD0BD] bg-[#E5F2EC] p-4 text-[#08392C]">
-                    <div className="flex items-center gap-2 font-['Space_Grotesk',sans-serif] text-base font-bold">
+                  <div className="rounded-xl border border-[#B6D9CC] bg-[#EEF7F3] p-4 text-[#08392C]">
+                    <div className="flex items-center gap-2 text-base font-semibold">
                       <PackageCheck className="h-5 w-5" aria-hidden="true" />
                       <span>Order #{placedOrder.orderNumber} saved</span>
                     </div>
@@ -728,7 +797,7 @@ export function StorefrontShell({
                       href={`/doc/${encodeURIComponent(placedOrder.documentToken)}?type=invoice`}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#0B7A5A] bg-white px-4 text-sm font-semibold text-[#0B7A5A] hover:bg-[#F1F7F4]"
+                      className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg border border-[#0B5D46] bg-white px-4 text-sm font-semibold text-[#0B5D46] hover:bg-[#F4F8F6]"
                     >
                       <FileText className="h-4 w-4" aria-hidden="true" />
                       <span>Open invoice</span>
@@ -740,7 +809,7 @@ export function StorefrontShell({
                       href={placedOrder.whatsappUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#0B7A5A] px-4 text-sm font-semibold text-white hover:bg-[#08614A]"
+                      className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#0B5D46] px-4 text-sm font-semibold text-white hover:bg-[#084735]"
                     >
                       <MessageCircle className="h-4 w-4" aria-hidden="true" />
                       <span>Send order on WhatsApp</span>
@@ -753,25 +822,25 @@ export function StorefrontShell({
                       setPlacedOrder(null);
                       setBagOpen(false);
                     }}
-                    className="flex min-h-[44px] w-full items-center justify-center rounded-xl border border-[#DCE6E0] px-4 text-sm font-semibold text-[#0E1B16] hover:bg-[#F6FAF8]"
+                    className="flex min-h-[44px] w-full cursor-pointer items-center justify-center rounded-lg border border-[#D8DFDB] px-4 text-sm font-semibold text-[#111815] hover:bg-[#FAFAF9]"
                   >
                     Continue shopping
                   </button>
                 </div>
               ) : cartItems.length === 0 ? (
                 <div className="py-12 text-center">
-                  <ShoppingBag className="mx-auto h-10 w-10 text-[#9FB3AA]" aria-hidden="true" />
-                  <p className="mt-3 font-['Space_Grotesk',sans-serif] text-base font-bold text-[#0E1B16]">
+                  <ShoppingBag className="mx-auto h-10 w-10 text-[#9DA9A3]" aria-hidden="true" />
+                  <p className="mt-3 font-['Fraunces',serif] text-lg font-semibold text-[#111815]">
                     Your bag is empty
                   </p>
-                  <p className="mt-1 text-sm text-[#4B5B54]">
-                    Browse our products and add what you want to buy.
+                  <p className="mt-1 text-sm text-[#53605A]">
+                    Browse products and add items you want to order.
                   </p>
                   <Link
                     to="/shop/$slug/products"
                     params={{ slug }}
                     onClick={() => setBagOpen(false)}
-                    className="mt-5 inline-flex min-h-[42px] items-center justify-center rounded-xl bg-[#0B7A5A] px-5 text-sm font-semibold text-white hover:bg-[#08614A]"
+                    className="mt-5 inline-flex min-h-[42px] items-center justify-center rounded-lg bg-[#0B5D46] px-5 text-sm font-semibold text-white hover:bg-[#084735]"
                   >
                     Browse products
                   </Link>
@@ -779,32 +848,32 @@ export function StorefrontShell({
               ) : (
                 <div className="space-y-5">
                   {/* Bag Line Items */}
-                  <div className="divide-y divide-[#EEF3F0] rounded-xl border border-[#DCE6E0]">
+                  <div className="divide-y divide-[#EBEEEC] rounded-xl border border-[#E5E8E6]">
                     {cartItems.map((line) => (
                       <div key={line.lineKey} className="flex items-start gap-3 p-3.5">
                         {line.imageUrl && isSafeHttpOrLocalUrl(line.imageUrl) ? (
                           <img
                             src={line.imageUrl}
                             alt={line.name}
-                            className="h-14 w-14 shrink-0 rounded-lg border border-[#DCE6E0] object-cover"
+                            className="h-14 w-14 shrink-0 rounded-lg border border-[#E5E8E6] object-cover"
                           />
                         ) : (
-                          <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg border border-[#DCE6E0] bg-[#F4F8F6]">
-                            <ShoppingBag className="h-5 w-5 text-[#7C8F86]" aria-hidden="true" />
+                          <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg border border-[#E5E8E6] bg-[#F4F5F4]">
+                            <ShoppingBag className="h-5 w-5 text-[#79847E]" aria-hidden="true" />
                           </div>
                         )}
                         <div className="min-w-0 flex-1">
-                          <p className="text-sm font-semibold text-[#0E1B16] line-clamp-1">
+                          <p className="line-clamp-1 text-sm font-semibold text-[#111815]">
                             {line.name}
                           </p>
                           {line.variantTitle && (
-                            <p className="mt-0.5 text-xs font-medium text-[#0B7A5A]">
+                            <p className="mt-0.5 text-xs font-medium text-[#0B5D46]">
                               {line.variantTitle}
                             </p>
                           )}
-                          <p className="mt-0.5 text-xs text-[#4B5B54] tabular-nums">
+                          <p className="mt-0.5 text-xs text-[#53605A] tabular-nums">
                             {formatNaira(line.unitPrice)} × {line.quantity} ={" "}
-                            <b className="text-[#0E1B16]">
+                            <b className="text-[#111815]">
                               {formatNaira(line.unitPrice * line.quantity)}
                             </b>
                           </p>
@@ -813,7 +882,7 @@ export function StorefrontShell({
                               type="button"
                               aria-label={`Decrease quantity for ${line.name}`}
                               onClick={() => onUpdateQuantity(line.lineKey, -1)}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#DCE6E0] text-[#0E1B16] hover:bg-[#F6FAF8]"
+                              className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-[#D8DFDB] text-[#111815] hover:bg-[#F5F7F6]"
                             >
                               <Minus className="h-3.5 w-3.5" aria-hidden="true" />
                             </button>
@@ -824,7 +893,7 @@ export function StorefrontShell({
                               type="button"
                               aria-label={`Increase quantity for ${line.name}`}
                               onClick={() => onUpdateQuantity(line.lineKey, 1)}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#DCE6E0] text-[#0E1B16] hover:bg-[#F6FAF8]"
+                              className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-[#D8DFDB] text-[#111815] hover:bg-[#F5F7F6]"
                             >
                               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                             </button>
@@ -832,7 +901,7 @@ export function StorefrontShell({
                               type="button"
                               aria-label={`Remove ${line.name}`}
                               onClick={() => onRemoveLine(line.lineKey)}
-                              className="ml-auto inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#6B7B74] hover:bg-[#FEF3F2] hover:text-[#B42318]"
+                              className="ml-auto inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[#79847E] hover:bg-[#FEF3F2] hover:text-[#B42318]"
                             >
                               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                             </button>
@@ -843,18 +912,18 @@ export function StorefrontShell({
                   </div>
 
                   {/* Delivery Method & Zone Selector */}
-                  <div className="space-y-3 rounded-xl border border-[#DCE6E0] bg-[#FAFDFB] p-3.5">
-                    <p className="text-xs font-bold uppercase tracking-wider text-[#4B5B54]">
+                  <div className="space-y-3 rounded-xl border border-[#E5E8E6] bg-[#FAFAF9] p-3.5">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-[#53605A]">
                       Fulfillment &amp; Delivery
                     </p>
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
                         onClick={() => setDeliveryMethod("delivery")}
-                        className={`min-h-[40px] rounded-lg border px-3 text-xs font-semibold transition-colors ${
+                        className={`min-h-[40px] cursor-pointer rounded-lg border px-3 text-xs font-semibold transition-colors ${
                           deliveryMethod === "delivery"
-                            ? "border-[#0B7A5A] bg-[#E5F2EC] text-[#08392C]"
-                            : "border-[#DCE6E0] bg-white text-[#4B5B54]"
+                            ? "border-[#0B5D46] bg-[#EEF7F3] text-[#08392C]"
+                            : "border-[#D8DFDB] bg-white text-[#53605A]"
                         }`}
                       >
                         Delivery
@@ -862,10 +931,10 @@ export function StorefrontShell({
                       <button
                         type="button"
                         onClick={() => setDeliveryMethod("pickup")}
-                        className={`min-h-[40px] rounded-lg border px-3 text-xs font-semibold transition-colors ${
+                        className={`min-h-[40px] cursor-pointer rounded-lg border px-3 text-xs font-semibold transition-colors ${
                           deliveryMethod === "pickup"
-                            ? "border-[#0B7A5A] bg-[#E5F2EC] text-[#08392C]"
-                            : "border-[#DCE6E0] bg-white text-[#4B5B54]"
+                            ? "border-[#0B5D46] bg-[#EEF7F3] text-[#08392C]"
+                            : "border-[#D8DFDB] bg-white text-[#53605A]"
                         }`}
                       >
                         Store pickup (₦0)
@@ -873,12 +942,12 @@ export function StorefrontShell({
                     </div>
 
                     {deliveryMethod === "delivery" && deliveryAreas.length > 0 && (
-                      <label className="flex flex-col gap-1 text-xs font-semibold text-[#0E1B16]">
+                      <label className="flex flex-col gap-1 text-xs font-semibold text-[#111815]">
                         <span>Delivery zone</span>
                         <select
                           value={deliveryAreaId}
                           onChange={(e) => setDeliveryAreaId(e.target.value)}
-                          className="min-h-[42px] rounded-lg border border-[#7C8F86] bg-white px-3 text-xs sm:text-sm font-medium text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none"
+                          className="min-h-[42px] rounded-lg border border-[#B8C2BD] bg-white px-3 text-xs font-medium text-[#111815] focus:border-[#0B5D46] focus:outline-none sm:text-sm"
                         >
                           {deliveryAreas.map((area) => (
                             <option key={area.id} value={area.id}>
@@ -888,41 +957,53 @@ export function StorefrontShell({
                         </select>
                       </label>
                     )}
+
+                    {deliveryMethod === "pickup" &&
+                      (identityTrust?.physicalAddress || identityTrust?.pickupHours) && (
+                        <div className="space-y-1 border-t border-[#E5E8E6] pt-2.5 text-xs text-[#4A5550]">
+                          {identityTrust.physicalAddress && (
+                            <p className="font-semibold text-[#111815]">
+                              Pickup: {identityTrust.physicalAddress}
+                            </p>
+                          )}
+                          {identityTrust.pickupHours && <p>{identityTrust.pickupHours}</p>}
+                        </div>
+                      )}
                   </div>
 
                   {/* Customer Contact & Address Fields */}
-                  <div className="space-y-3 border-t border-[#E5ECE8] pt-4">
-                    <label className="flex flex-col gap-1 text-xs font-semibold text-[#0E1B16]">
+                  <div className="space-y-3 border-t border-[#E5E8E6] pt-4">
+                    <label className="flex flex-col gap-1 text-xs font-semibold text-[#111815]">
                       <span>Full name *</span>
                       <input
                         type="text"
                         value={customerName}
                         onChange={(e) => setCustomerName(e.target.value)}
                         placeholder="e.g. Amina Bello"
-                        className="min-h-[42px] rounded-lg border border-[#7C8F86] bg-white px-3 text-sm text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none"
+                        className="min-h-[42px] rounded-lg border border-[#B8C2BD] bg-white px-3 text-sm text-[#111815] focus:border-[#0B5D46] focus:outline-none"
                       />
                     </label>
-                    <label className="flex flex-col gap-1 text-xs font-semibold text-[#0E1B16]">
+                    <label className="flex flex-col gap-1 text-xs font-semibold text-[#111815]">
                       <span>Phone / WhatsApp *</span>
                       <input
                         type="tel"
                         value={customerPhone}
                         onChange={(e) => setCustomerPhone(e.target.value)}
                         placeholder="e.g. 0803 123 4567"
-                        className="min-h-[42px] rounded-lg border border-[#7C8F86] bg-white px-3 text-sm text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none"
+                        className="min-h-[42px] rounded-lg border border-[#B8C2BD] bg-white px-3 text-sm text-[#111815] focus:border-[#0B5D46] focus:outline-none"
                       />
                     </label>
-                    <label className="flex flex-col gap-1 text-xs font-semibold text-[#0E1B16]">
+                    <label className="flex flex-col gap-1 text-xs font-semibold text-[#111815]">
                       <span>Email (for Paystack receipt)</span>
                       <input
                         type="email"
                         value={customerEmail}
                         onChange={(e) => setCustomerEmail(e.target.value)}
                         placeholder="you@example.com"
-                        className="min-h-[42px] rounded-lg border border-[#7C8F86] bg-white px-3 text-sm text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none"
+                        className="min-h-[42px] rounded-lg border border-[#B8C2BD] bg-white px-3 text-sm text-[#111815] focus:border-[#0B5D46] focus:outline-none"
                       />
                     </label>
-                    <label className="flex flex-col gap-1 text-xs font-semibold text-[#0E1B16]">
+                    <label className="flex flex-col gap-1 text-xs font-semibold text-[#111815]">
                       <span>
                         {deliveryMethod === "pickup"
                           ? "Preferred pickup time (optional)"
@@ -937,17 +1018,17 @@ export function StorefrontShell({
                             ? "e.g. Tomorrow around 2pm"
                             : "e.g. 14 Admiralty Way, Lekki Phase 1"
                         }
-                        className="min-h-[42px] rounded-lg border border-[#7C8F86] bg-white px-3 text-sm text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none"
+                        className="min-h-[42px] rounded-lg border border-[#B8C2BD] bg-white px-3 text-sm text-[#111815] focus:border-[#0B5D46] focus:outline-none"
                       />
                     </label>
-                    <label className="flex flex-col gap-1 text-xs font-semibold text-[#0E1B16]">
+                    <label className="flex flex-col gap-1 text-xs font-semibold text-[#111815]">
                       <span>Note (optional)</span>
                       <input
                         type="text"
                         value={note}
                         onChange={(e) => setNote(e.target.value)}
                         placeholder="Color request, gate code, gift message..."
-                        className="min-h-[42px] rounded-lg border border-[#7C8F86] bg-white px-3 text-sm text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none"
+                        className="min-h-[42px] rounded-lg border border-[#B8C2BD] bg-white px-3 text-sm text-[#111815] focus:border-[#0B5D46] focus:outline-none"
                       />
                     </label>
                   </div>
@@ -959,14 +1040,14 @@ export function StorefrontShell({
                   )}
 
                   {/* Order Summary & Actions */}
-                  <div className="space-y-2.5 border-t border-[#E5ECE8] pt-4">
-                    <div className="flex items-center justify-between text-xs text-[#4B5B54] tabular-nums">
+                  <div className="space-y-2.5 border-t border-[#E5E8E6] pt-4">
+                    <div className="flex items-center justify-between text-xs text-[#53605A] tabular-nums">
                       <span>Items subtotal</span>
-                      <span className="font-semibold text-[#0E1B16]">
+                      <span className="font-semibold text-[#111815]">
                         {formatNaira(bagSubtotal)}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between text-xs text-[#4B5B54] tabular-nums">
+                    <div className="flex items-center justify-between text-xs text-[#53605A] tabular-nums">
                       <span>
                         {deliveryMethod === "pickup"
                           ? "Store pickup"
@@ -974,7 +1055,7 @@ export function StorefrontShell({
                             ? `Delivery (${selectedArea.zone})`
                             : "Delivery fee"}
                       </span>
-                      <span className="font-semibold text-[#0E1B16]">
+                      <span className="font-semibold text-[#111815]">
                         {deliveryMethod === "pickup"
                           ? "₦0"
                           : selectedArea
@@ -982,17 +1063,37 @@ export function StorefrontShell({
                             : "Confirmed at dispatch"}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between border-t border-[#EEF3F0] pt-2 text-base font-bold text-[#0E1B16] tabular-nums">
+                    <div className="flex items-center justify-between border-t border-[#EBEEEC] pt-2 text-base font-bold text-[#111815] tabular-nums">
                       <span>Total</span>
                       <span>{formatNaira(orderTotal)}</span>
                     </div>
+
+                    {paymentTrust && (
+                      <div className="space-y-1 rounded-lg border border-[#E5E8E6] bg-[#FAFAF9] p-3 text-xs text-[#4A5550]">
+                        {(paymentTrust.verifiedAccountName || paymentTrust.bankName) && (
+                          <p className="flex items-center gap-1.5 font-semibold text-[#111815]">
+                            <ShieldCheck
+                              className="h-3.5 w-3.5 shrink-0 text-[#0B5D46]"
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {[paymentTrust.verifiedAccountName, paymentTrust.bankName]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </span>
+                          </p>
+                        )}
+                        {paymentTrust.receiptGuarantee && <p>{paymentTrust.receiptGuarantee}</p>}
+                        {paymentTrust.noHiddenFeesNote && <p>{paymentTrust.noHiddenFeesNote}</p>}
+                      </div>
+                    )}
 
                     {store.paystackConfigured && orderTotal > 0 && (
                       <button
                         type="button"
                         disabled={submittingMethod !== null}
                         onClick={() => void submitCheckout("paystack")}
-                        className="mt-2 flex min-h-[46px] w-full items-center justify-center rounded-xl bg-[#0B7A5A] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#08614A] disabled:opacity-60"
+                        className="mt-2 flex min-h-[46px] w-full cursor-pointer items-center justify-center rounded-lg bg-[#0B5D46] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#084735] disabled:opacity-60"
                       >
                         {submittingMethod === "paystack"
                           ? "Starting Paystack…"
@@ -1004,11 +1105,17 @@ export function StorefrontShell({
                       type="button"
                       disabled={submittingMethod !== null}
                       onClick={() => void submitCheckout("whatsapp")}
-                      className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border border-[#0B7A5A] bg-white px-4 text-sm font-semibold text-[#0B7A5A] transition-colors hover:bg-[#F1F7F4] disabled:opacity-60"
+                      className={`flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold transition-colors disabled:opacity-60 ${
+                        store.paystackConfigured && orderTotal > 0
+                          ? "border border-[#D8DFDB] bg-white text-[#111815] hover:bg-[#FAFAF9]"
+                          : "bg-[#0B5D46] text-white hover:bg-[#084735]"
+                      }`}
                     >
                       <MessageCircle className="h-4 w-4" aria-hidden="true" />
                       <span>
-                        {submittingMethod === "whatsapp" ? "Sending order…" : "Order via WhatsApp"}
+                        {submittingMethod === "whatsapp"
+                          ? "Saving order…"
+                          : "Confirm & Send on WhatsApp"}
                       </span>
                     </button>
                   </div>

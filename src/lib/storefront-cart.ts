@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   buildStorefrontCanonicalUrl,
   formatNaira,
@@ -72,14 +72,18 @@ function writeStoredCart(slug: string, cart: Record<string, StorefrontCartLine>)
 
 export function useStorefrontCart(slug: string) {
   const [cart, setCart] = useState<Record<string, StorefrontCartLine>>({});
+  const cartRef = useRef<Record<string, StorefrontCartLine>>({});
   const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
-    setCart(readStoredCart(slug));
+    const initial = readStoredCart(slug);
+    cartRef.current = initial;
+    setCart(initial);
     setHydrated(true);
   }, [slug]);
 
   useEffect(() => {
+    cartRef.current = cart;
     if (!hydrated) return;
     writeStoredCart(slug, cart);
   }, [slug, cart, hydrated]);
@@ -110,35 +114,35 @@ export function useStorefrontCart(slug: string) {
         return { added: false, reason: "This item is currently out of stock." };
       }
 
-      let wasBlocked = false;
-      setCart((prev) => {
-        const existing = prev[lineKey];
-        const nextQty = (existing?.quantity ?? 0) + addQty;
-        if (typeof maxStock === "number" && nextQty > maxStock) {
-          wasBlocked = true;
-          return prev;
-        }
-        return {
-          ...prev,
-          [lineKey]: {
-            lineKey,
-            productId: product.id,
-            ...(variant ? { variantId: variant.id, variantTitle: variant.title } : {}),
-            name: product.name,
-            unitPrice,
-            ...(imageUrl ? { imageUrl } : {}),
-            maxStock,
-            quantity: Math.min(99, nextQty),
-          },
-        };
-      });
-
-      if (wasBlocked) {
+      const currentSnapshot = cartRef.current;
+      const existing = currentSnapshot[lineKey];
+      const nextQty = (existing?.quantity ?? 0) + addQty;
+      if (typeof maxStock === "number" && nextQty > maxStock) {
         return { added: false, reason: `Only ${maxStock} left in stock.` };
       }
+
+      const nextCart: Record<string, StorefrontCartLine> = {
+        ...currentSnapshot,
+        [lineKey]: {
+          lineKey,
+          productId: product.id,
+          ...(variant ? { variantId: variant.id, variantTitle: variant.title } : {}),
+          name: product.name,
+          unitPrice,
+          ...(imageUrl ? { imageUrl } : {}),
+          maxStock,
+          quantity: Math.min(99, nextQty),
+        },
+      };
+      cartRef.current = nextCart;
+      setCart(nextCart);
+      if (hydrated) {
+        writeStoredCart(slug, nextCart);
+      }
+
       return { added: true };
     },
-    [],
+    [hydrated, slug],
   );
 
   const updateQuantity = useCallback((lineKey: string, delta: number) => {
@@ -149,15 +153,18 @@ export function useStorefrontCart(slug: string) {
       if (nextQty <= 0) {
         const copy = { ...prev };
         delete copy[lineKey];
+        cartRef.current = copy;
         return copy;
       }
       if (typeof existing.maxStock === "number" && nextQty > existing.maxStock) {
         return prev;
       }
-      return {
+      const next = {
         ...prev,
         [lineKey]: { ...existing, quantity: Math.min(99, nextQty) },
       };
+      cartRef.current = next;
+      return next;
     });
   }, []);
 
@@ -165,11 +172,13 @@ export function useStorefrontCart(slug: string) {
     setCart((prev) => {
       const copy = { ...prev };
       delete copy[lineKey];
+      cartRef.current = copy;
       return copy;
     });
   }, []);
 
   const clearCart = useCallback(() => {
+    cartRef.current = {};
     setCart({});
   }, []);
 

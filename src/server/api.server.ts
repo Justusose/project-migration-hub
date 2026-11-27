@@ -9,8 +9,10 @@ import {
   extractStoreSlugFromHost,
   formatNaira,
   getStorefrontBaseDomain,
+  getTrustModuleCompletion,
   isSafeHttpOrLocalUrl,
   normalizeNigerianWhatsApp,
+  normalizeStorefrontTrustConfig,
   NotificationPreferencesSchema,
   OrderDeliveryMethodSchema,
   OrderLineItemSchema,
@@ -19,6 +21,7 @@ import {
   PaymentsSetupSchema,
   PrivacyGovernanceSchema,
   RegionPreferencesSchema,
+  sanitizeApprovedStorefrontTrust,
   serializeMediaToken,
   SLUG_REGEX,
   slugifyShopName,
@@ -1012,10 +1015,40 @@ async function handleSyncStorefront(request: Request): Promise<Response> {
         .replace(/^https?:\/\//, "")
         .replace(/\/.*$/, "")
     : undefined;
+  let normalizedTrust = parsed.data.trust
+    ? normalizeStorefrontTrustConfig(parsed.data.trust)
+    : undefined;
+  if (normalizedTrust) {
+    const completion = getTrustModuleCompletion(normalizedTrust);
+    normalizedTrust = {
+      identity: {
+        ...normalizedTrust.identity,
+        approved: completion.identity.isLive,
+      },
+      returnsPolicy: {
+        ...normalizedTrust.returnsPolicy,
+        approved: completion.returnsPolicy.isLive,
+      },
+      dispatchPolicy: {
+        ...normalizedTrust.dispatchPolicy,
+        approved: completion.dispatchPolicy.isLive,
+      },
+      paymentTrust: {
+        ...normalizedTrust.paymentTrust,
+        approved: completion.paymentTrust.isLive,
+      },
+      trackRecordAndFaq: {
+        ...normalizedTrust.trackRecordAndFaq,
+        approved: completion.trackRecordAndFaq.isLive,
+      },
+    };
+  }
+
   const sanitizedSnapshot = {
     ...parsed.data,
     slug: parsed.data.slug.toLowerCase().trim(),
     ...(cleanCustomDomain ? { customDomain: cleanCustomDomain } : {}),
+    ...(normalizedTrust ? { trust: normalizedTrust } : {}),
     products: parsed.data.products.map((p) => ({
       ...p,
       imageUrl: p.imageUrl && isSafeHttpOrLocalUrl(p.imageUrl) ? p.imageUrl.trim() : undefined,
@@ -1272,6 +1305,7 @@ async function handlePublicGetStorefront(slug: string): Promise<Response> {
   }
   verifiedReviews.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
+  const approvedTrust = sanitizeApprovedStorefrontTrust(snapshot.trust);
   const baseDomain = getStorefrontBaseDomain();
   const payload: PublicStorefrontPayload = {
     slug: snapshot.slug,
@@ -1295,6 +1329,7 @@ async function handlePublicGetStorefront(slug: string): Promise<Response> {
     deliveryNote: snapshot.deliveryNote,
     products: publicProducts,
     sections: [...snapshot.sections].filter((s) => s.visible).sort((a, b) => a.order - b.order),
+    ...(approvedTrust ? { trust: approvedTrust } : {}),
     paystackConfigured: Boolean(process.env["PAYSTACK_SECRET_KEY"]),
   };
 

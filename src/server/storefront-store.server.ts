@@ -464,13 +464,17 @@ export function upsertStorefront(
         conflict: `The shop link "${snapshot.slug}" is already taken.`,
       };
     }
+    let previousTrust = existingSlugOwner?.trust;
     for (const [key, val] of Object.entries(data.storefronts)) {
       if (val.userId === snapshot.userId && key !== snapshot.slug) {
+        if (!previousTrust && val.trust) previousTrust = val.trust;
         delete data.storefronts[key];
       }
     }
+    const resolvedTrust = snapshot.trust ?? previousTrust;
     const saved: StorefrontSnapshot = {
       ...snapshot,
+      ...(resolvedTrust ? { trust: resolvedTrust } : {}),
       updatedAt: new Date().toISOString(),
     };
     data.storefronts[snapshot.slug] = saved;

@@ -2,12 +2,14 @@ import { useEffect, useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   ArrowLeft,
+  BadgeCheck,
   Check,
   Film,
   MapPin,
   MessageCircle,
   Minus,
   Plus,
+  RotateCcw,
   ShieldCheck,
   ShoppingBag,
   Truck,
@@ -26,7 +28,7 @@ import {
 } from "@/lib/storefront-cart";
 import { formatNaira, isSafeHttpOrLocalUrl } from "@/lib/storefront-types";
 
-export const Route = createFileRoute("/shop/$slug_/products/$productId")({
+export const Route = createFileRoute("/shop/$slug_/products_/$productId")({
   head: () => ({
     meta: [
       { title: "Product details · Oja Shop" },
@@ -104,6 +106,10 @@ function StorefrontProductDetailPage() {
   // Resolve matching variant from selected option values or direct variant selection
   const activeVariant = useMemo(() => {
     if (!product || !product.variants || product.variants.length === 0) return null;
+    if (selectedVariantId) {
+      const byId = product.variants.find((v) => v.id === selectedVariantId);
+      if (byId) return byId;
+    }
     if (product.variantOptions && product.variantOptions.length > 0) {
       const exact = product.variants.find((v) =>
         product.variantOptions!.every(
@@ -112,7 +118,7 @@ function StorefrontProductDetailPage() {
       );
       if (exact) return exact;
     }
-    return product.variants.find((v) => v.id === selectedVariantId) ?? product.variants[0] ?? null;
+    return product.variants[0] ?? null;
   }, [product, selectedOptions, selectedVariantId]);
 
   const mediaSlides = useMemo<UnifiedMediaSlide[]>(() => {
@@ -208,16 +214,16 @@ function StorefrontProductDetailPage() {
         setBagOpen={setBagOpen}
       >
         <main className="mx-auto max-w-3xl px-4 py-14 text-center">
-          <h1 className="font-['Space_Grotesk',sans-serif] text-2xl font-bold text-[#0E1B16]">
+          <h1 className="font-['Fraunces',serif] text-2xl font-semibold text-[#111815]">
             Product not found
           </h1>
-          <p className="mt-2 text-sm text-[#4B5B54]">
+          <p className="mt-2 text-sm text-[#53605A]">
             This item may have been removed or marked unavailable.
           </p>
           <Link
             to="/shop/$slug/products"
             params={{ slug }}
-            className="mt-5 inline-flex min-h-[44px] items-center justify-center rounded-xl bg-[#0B7A5A] px-5 text-sm font-semibold text-white hover:bg-[#08614A]"
+            className="mt-5 inline-flex min-h-[44px] items-center justify-center rounded-lg bg-[#0B5D46] px-5 text-sm font-semibold text-white hover:bg-[#084735]"
           >
             Back to all products
           </Link>
@@ -279,16 +285,35 @@ function StorefrontProductDetailPage() {
 
   function handleOptionSelect(optName: string, value: string) {
     const next = { ...selectedOptions, [optName]: value };
-    setSelectedOptions(next);
-    const matched = product?.variants?.find((v) =>
+    const exactMatch = product?.variants?.find((v) =>
       Object.entries(next).every(([k, val]) => v.options[k] === val),
     );
+    const fallbackMatch =
+      exactMatch ?? product?.variants?.find((v) => v.options[optName] === value) ?? null;
+
+    if (fallbackMatch) {
+      setSelectedOptions(fallbackMatch.options || next);
+      setSelectedVariantId(fallbackMatch.id);
+      if (fallbackMatch.imageUrl) {
+        setActiveSlideIndex(0);
+      }
+    } else {
+      setSelectedOptions(next);
+    }
+    setQuantity(1);
+    setActionError("");
+  }
+
+  function handleVariantButtonClick(variantId: string) {
+    const matched = product?.variants?.find((v) => v.id === variantId) ?? null;
+    setSelectedVariantId(variantId);
     if (matched) {
-      setSelectedVariantId(matched.id);
+      setSelectedOptions(matched.options || {});
       if (matched.imageUrl) {
         setActiveSlideIndex(0);
       }
     }
+    setQuantity(1);
     setActionError("");
   }
 
@@ -324,25 +349,25 @@ function StorefrontProductDetailPage() {
       bagOpen={bagOpen}
       setBagOpen={setBagOpen}
     >
-      <main className="mx-auto max-w-6xl px-4 py-6 pb-24 sm:px-6 sm:py-8 md:pb-10">
+      <main className="mx-auto max-w-6xl px-4 py-7 pb-24 sm:px-6 sm:py-10 md:pb-12">
         {/* Breadcrumb */}
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-          <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-[#4B5B54]">
-            <Link to="/shop/$slug" params={{ slug }} className="hover:text-[#0B7A5A]">
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+          <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-[#53605A]">
+            <Link to="/shop/$slug" params={{ slug }} className="hover:text-[#0B5D46]">
               {store.businessName}
             </Link>
             <span>/</span>
-            <Link to="/shop/$slug/products" params={{ slug }} className="hover:text-[#0B7A5A]">
+            <Link to="/shop/$slug/products" params={{ slug }} className="hover:text-[#0B5D46]">
               Products
             </Link>
             <span>/</span>
-            <span className="font-semibold text-[#0E1B16] line-clamp-1">{product.name}</span>
+            <span className="line-clamp-1 font-semibold text-[#111815]">{product.name}</span>
           </nav>
 
           <Link
             to="/shop/$slug/products"
             params={{ slug }}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0B7A5A] hover:underline"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0B5D46] hover:underline"
           >
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Back to catalog</span>
@@ -352,8 +377,8 @@ function StorefrontProductDetailPage() {
         {/* 2-Column Sticky PDP Layout */}
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
           {/* Left Column: Media Gallery (Photos + Video) */}
-          <div className="space-y-3 lg:sticky lg:top-20 lg:col-span-7 lg:self-start">
-            <div className="overflow-hidden rounded-2xl border border-[#DCE6E0] bg-[#F2F7F4]">
+          <div className="space-y-3 lg:sticky lg:top-24 lg:col-span-7 lg:self-start">
+            <div className="overflow-hidden rounded-2xl border border-[#E5E8E6] bg-[#F2F3F2]">
               <div className="aspect-[4/3] w-full">
                 {currentSlide ? (
                   currentSlide.kind === "video" ? (
@@ -369,13 +394,14 @@ function StorefrontProductDetailPage() {
                     <img
                       src={currentSlide.url}
                       alt={currentSlide.label || product.name}
+                      referrerPolicy="no-referrer"
                       className="h-full w-full object-cover object-center"
                     />
                   )
                 ) : (
                   <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-8 text-center">
-                    <ShoppingBag className="h-12 w-12 text-[#0B7A5A]/45" aria-hidden="true" />
-                    <span className="text-sm font-medium text-[#4B5B54]">
+                    <ShoppingBag className="h-12 w-12 text-[#53605A]/45" aria-hidden="true" />
+                    <span className="text-sm font-medium text-[#53605A]">
                       {product.category || store.businessName}
                     </span>
                   </div>
@@ -394,14 +420,14 @@ function StorefrontProductDetailPage() {
                       type="button"
                       onClick={() => setActiveSlideIndex(idx)}
                       aria-label={`View ${slide.kind === "video" ? "product video" : `photo ${idx + 1}`}`}
-                      className={`relative h-16 w-20 shrink-0 overflow-hidden rounded-lg border-2 transition-colors ${
+                      className={`relative h-16 w-20 shrink-0 cursor-pointer overflow-hidden rounded-lg border-2 transition-colors ${
                         active
-                          ? "border-[#0B7A5A]"
-                          : "border-[#DCE6E0] opacity-80 hover:opacity-100"
+                          ? "border-[#0B5D46]"
+                          : "border-[#E5E8E6] opacity-75 hover:opacity-100"
                       }`}
                     >
                       {slide.kind === "video" ? (
-                        <div className="flex h-full w-full flex-col items-center justify-center bg-[#08392C] text-white">
+                        <div className="flex h-full w-full flex-col items-center justify-center bg-[#111815] text-white">
                           <Film className="h-4 w-4 text-[#F4B63F]" aria-hidden="true" />
                           <span className="mt-0.5 text-[10px] font-semibold">Video</span>
                         </div>
@@ -409,6 +435,7 @@ function StorefrontProductDetailPage() {
                         <img
                           src={slide.url}
                           alt={slide.label}
+                          referrerPolicy="no-referrer"
                           className="h-full w-full object-cover"
                         />
                       )}
@@ -420,27 +447,27 @@ function StorefrontProductDetailPage() {
           </div>
 
           {/* Right Column: Contiguous Purchase Module */}
-          <div className="space-y-5 rounded-2xl border border-[#DCE6E0] bg-white p-5 sm:p-6 lg:sticky lg:top-20 lg:col-span-5 lg:self-start">
+          <div className="space-y-5 rounded-2xl border border-[#E5E8E6] bg-white p-5 sm:p-7 lg:sticky lg:top-24 lg:col-span-5 lg:self-start">
             <div>
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold uppercase tracking-[0.06em] text-[#4B5B54]">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold uppercase tracking-[0.08em] text-[#53605A]">
                 <span>{product.category || store.businessType}</span>
                 {(activeVariant?.sku || product.sku) && (
-                  <span className="tabular-nums text-[#6B7B74]">
+                  <span className="tabular-nums text-[#79847E]">
                     SKU: {activeVariant?.sku || product.sku}
                   </span>
                 )}
               </div>
 
-              <h1 className="mt-1.5 font-['Space_Grotesk',sans-serif] text-2xl font-bold leading-tight tracking-tight text-[#0E1B16] sm:text-3xl">
+              <h1 className="mt-2 font-['Fraunces',serif] text-2xl font-semibold leading-tight tracking-tight text-[#111815] sm:text-3xl">
                 {product.name}
               </h1>
 
               <div className="mt-3 flex flex-wrap items-baseline gap-2.5 tabular-nums">
-                <span className="font-['Space_Grotesk',sans-serif] text-2xl font-bold text-[#08392C] sm:text-3xl">
+                <span className="text-2xl font-bold text-[#111815] sm:text-3xl">
                   {formatNaira(effectivePrice)}
                 </span>
                 {effectiveCompareAt !== null && (
-                  <span className="text-base text-[#6B7B74] line-through">
+                  <span className="text-base text-[#79847E] line-through">
                     {formatNaira(effectiveCompareAt)}
                   </span>
                 )}
@@ -452,25 +479,25 @@ function StorefrontProductDetailPage() {
                     ? "text-[#B42318]"
                     : typeof effectiveStock === "number" && effectiveStock <= 5
                       ? "text-[#8A5300]"
-                      : "text-[#0B7A5A]"
+                      : "text-[#0B5D46]"
                 }`}
               >
                 {isUnavailable
                   ? "Currently out of stock"
                   : typeof effectiveStock === "number"
                     ? `${effectiveStock} in stock · Ready for dispatch`
-                    : "Available · Made / packed to order"}
+                    : "In stock · Made / packed to order"}
               </p>
             </div>
 
             {/* Interactive Variant Selectors */}
             {product.variantOptions && product.variantOptions.length > 0 ? (
-              <div className="space-y-3.5 border-t border-[#EEF3F0] pt-4">
+              <div className="space-y-3.5 border-t border-[#EBEEEC] pt-4">
                 {product.variantOptions.map((opt) => (
                   <div key={opt.id}>
-                    <p className="mb-2 text-xs font-bold uppercase tracking-wider text-[#4B5B54]">
+                    <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-[#53605A]">
                       {opt.name}:{" "}
-                      <span className="text-[#0E1B16]">{selectedOptions[opt.name]}</span>
+                      <span className="text-[#111815]">{selectedOptions[opt.name]}</span>
                     </p>
                     <div className="flex flex-wrap gap-2">
                       {opt.values.map((val) => {
@@ -480,10 +507,10 @@ function StorefrontProductDetailPage() {
                             key={val}
                             type="button"
                             onClick={() => handleOptionSelect(opt.name, val)}
-                            className={`min-h-[40px] rounded-lg border px-3.5 text-xs sm:text-sm font-semibold transition-colors ${
+                            className={`min-h-[40px] cursor-pointer rounded-lg border px-3.5 text-xs font-semibold transition-colors sm:text-sm ${
                               isSelected
-                                ? "border-[#08392C] bg-[#08392C] text-white"
-                                : "border-[#DCE6E0] bg-white text-[#0E1B16] hover:border-[#0B7A5A]"
+                                ? "border-[#111815] bg-[#111815] text-white"
+                                : "border-[#D8DFDB] bg-white text-[#111815] hover:border-[#0B5D46]"
                             }`}
                           >
                             {val}
@@ -495,8 +522,8 @@ function StorefrontProductDetailPage() {
                 ))}
               </div>
             ) : product.variants && product.variants.length > 0 ? (
-              <div className="space-y-2 border-t border-[#EEF3F0] pt-4">
-                <p className="text-xs font-bold uppercase tracking-wider text-[#4B5B54]">
+              <div className="space-y-2 border-t border-[#EBEEEC] pt-4">
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#53605A]">
                   Select option
                 </p>
                 <div className="grid grid-cols-1 gap-2">
@@ -506,11 +533,11 @@ function StorefrontProductDetailPage() {
                       <button
                         key={v.id}
                         type="button"
-                        onClick={() => setSelectedVariantId(v.id)}
-                        className={`flex min-h-[44px] items-center justify-between rounded-lg border px-3.5 text-sm font-semibold transition-colors tabular-nums ${
+                        onClick={() => handleVariantButtonClick(v.id)}
+                        className={`flex min-h-[44px] cursor-pointer items-center justify-between rounded-lg border px-3.5 text-sm font-semibold transition-colors tabular-nums ${
                           active
-                            ? "border-[#08392C] bg-[#E5F2EC] text-[#08392C]"
-                            : "border-[#DCE6E0] bg-white text-[#0E1B16]"
+                            ? "border-[#0B5D46] bg-[#EEF7F3] text-[#08392C]"
+                            : "border-[#D8DFDB] bg-white text-[#111815] hover:border-[#0B5D46]"
                         }`}
                       >
                         <span>{v.title}</span>
@@ -522,39 +549,59 @@ function StorefrontProductDetailPage() {
               </div>
             ) : null}
 
-            {/* Delivery Fee Estimator */}
-            {deliveryAreas.length > 0 && (
-              <div className="space-y-2 rounded-xl border border-[#E5ECE8] bg-[#FAFDFB] p-3.5">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-[#0E1B16]">
-                  <MapPin className="h-3.5 w-3.5 text-[#0B7A5A]" aria-hidden="true" />
-                  <span>Estimate delivery fee</span>
-                </div>
-                <select
-                  aria-label="Estimate delivery fee by area"
-                  value={selectedEstimatorAreaId}
-                  onChange={(e) => setSelectedEstimatorAreaId(e.target.value)}
-                  className="min-h-[40px] w-full rounded-lg border border-[#DCE6E0] bg-white px-3 text-xs sm:text-sm font-medium text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none"
-                >
-                  {deliveryAreas.map((area) => (
-                    <option key={area.id} value={area.id}>
-                      {area.zone} — {area.fee === 0 ? "Free" : formatNaira(area.fee)} ({area.eta})
-                    </option>
-                  ))}
-                  <option value="pickup">Store Pickup — ₦0</option>
-                </select>
-                <div className="flex items-center justify-between text-xs text-[#4B5B54] tabular-nums">
-                  <span>Estimated item + delivery</span>
-                  <span className="font-bold text-[#0E1B16]">
-                    {formatNaira(effectivePrice * quantity + estimatorDeliveryFee)}
-                  </span>
-                </div>
+            {/* Delivery Fee Estimator & Approved Dispatch Standards */}
+            {(deliveryAreas.length > 0 || store.trust?.dispatchPolicy) && (
+              <div className="space-y-2 rounded-xl border border-[#E5E8E6] bg-[#FAFAF9] p-3.5">
+                {deliveryAreas.length > 0 && (
+                  <>
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[#111815]">
+                      <MapPin className="h-3.5 w-3.5 text-[#0B5D46]" aria-hidden="true" />
+                      <span>Estimate delivery fee</span>
+                    </div>
+                    <select
+                      aria-label="Estimate delivery fee by area"
+                      value={selectedEstimatorAreaId}
+                      onChange={(e) => setSelectedEstimatorAreaId(e.target.value)}
+                      className="min-h-[40px] w-full cursor-pointer rounded-lg border border-[#D8DFDB] bg-white px-3 text-xs font-medium text-[#111815] focus:border-[#0B5D46] focus:outline-none sm:text-sm"
+                    >
+                      {deliveryAreas.map((area) => (
+                        <option key={area.id} value={area.id}>
+                          {area.zone} — {area.fee === 0 ? "Free" : formatNaira(area.fee)} ({area.eta})
+                        </option>
+                      ))}
+                      <option value="pickup">Store Pickup — ₦0</option>
+                    </select>
+                    <div className="flex items-center justify-between text-xs text-[#53605A] tabular-nums">
+                      <span>Estimated item + delivery</span>
+                      <span className="font-bold text-[#111815]">
+                        {formatNaira(effectivePrice * quantity + estimatorDeliveryFee)}
+                      </span>
+                    </div>
+                  </>
+                )}
+                {store.trust?.dispatchPolicy && (
+                  <div
+                    className={`space-y-1 text-xs text-[#4A5550] ${
+                      deliveryAreas.length > 0 ? "border-t border-[#E5E8E6] pt-2" : ""
+                    }`}
+                  >
+                    {store.trust.dispatchPolicy.orderCutoff && (
+                      <p className="font-medium text-[#111815]">
+                        {store.trust.dispatchPolicy.orderCutoff}
+                      </p>
+                    )}
+                    {store.trust.dispatchPolicy.dispatchPartners && (
+                      <p>{store.trust.dispatchPolicy.dispatchPartners}</p>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
             {/* Quantity + Primary Actions */}
-            <div className="space-y-3 border-t border-[#EEF3F0] pt-4">
+            <div className="space-y-3 border-t border-[#EBEEEC] pt-4">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold uppercase tracking-wider text-[#4B5B54]">
+                <span className="text-xs font-semibold uppercase tracking-wider text-[#53605A]">
                   Quantity
                 </span>
                 <div className="inline-flex items-center gap-2">
@@ -563,7 +610,7 @@ function StorefrontProductDetailPage() {
                     aria-label="Decrease quantity"
                     disabled={quantity <= 1}
                     onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-                    className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-[#DCE6E0] text-[#0E1B16] hover:bg-[#F4F8F6] disabled:opacity-40"
+                    className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg border border-[#D8DFDB] text-[#111815] hover:bg-[#F3F5F4] disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <Minus className="h-4 w-4" aria-hidden="true" />
                   </button>
@@ -575,7 +622,7 @@ function StorefrontProductDetailPage() {
                     aria-label="Increase quantity"
                     disabled={quantity >= maxOrderQty || isUnavailable}
                     onClick={() => setQuantity((q) => Math.min(maxOrderQty, q + 1))}
-                    className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-[#DCE6E0] text-[#0E1B16] hover:bg-[#F4F8F6] disabled:opacity-40"
+                    className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg border border-[#D8DFDB] text-[#111815] hover:bg-[#F3F5F4] disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <Plus className="h-4 w-4" aria-hidden="true" />
                   </button>
@@ -589,29 +636,27 @@ function StorefrontProductDetailPage() {
               )}
 
               <div className="space-y-2.5 pt-1">
-                {store.paystackConfigured && effectivePrice > 0 && (
-                  <button
-                    type="button"
-                    disabled={isUnavailable}
-                    onClick={() => handleAddToBag(true)}
-                    className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#0B7A5A] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#08614A] disabled:cursor-not-allowed disabled:bg-[#DCE6E0] disabled:text-[#6B7B74]"
-                  >
-                    <span>
-                      {isUnavailable
-                        ? "Out of stock"
-                        : `Buy now · ${formatNaira(effectivePrice * quantity)}`}
-                    </span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={isUnavailable}
+                  onClick={() => handleAddToBag(true)}
+                  className="flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#0B5D46] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#084735] disabled:cursor-not-allowed disabled:bg-[#E5E8E6] disabled:text-[#79847E]"
+                >
+                  <span>
+                    {isUnavailable
+                      ? "Out of stock"
+                      : `Buy now · ${formatNaira(effectivePrice * quantity)}`}
+                  </span>
+                </button>
 
                 <button
                   type="button"
                   disabled={isUnavailable}
                   onClick={() => handleAddToBag(false)}
-                  className={`flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border px-4 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                  className={`flex min-h-[46px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg border px-4 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                     addedFeedback
-                      ? "border-[#08392C] bg-[#08392C] text-white"
-                      : "border-[#0B7A5A] bg-white text-[#0B7A5A] hover:bg-[#F1F7F4]"
+                      ? "border-[#111815] bg-[#111815] text-white"
+                      : "border-[#D8DFDB] bg-white text-[#111815] hover:border-[#111815]"
                   }`}
                 >
                   {addedFeedback ? (
@@ -631,7 +676,7 @@ function StorefrontProductDetailPage() {
                   <button
                     type="button"
                     onClick={() => setBagOpen(true)}
-                    className="flex min-h-[40px] w-full items-center justify-center rounded-lg bg-[#E5F2EC] text-xs font-bold text-[#08392C] hover:bg-[#D5EBE0]"
+                    className="flex min-h-[40px] w-full cursor-pointer items-center justify-center rounded-lg bg-[#EEF7F3] text-xs font-semibold text-[#08392C] hover:bg-[#DFEFE8]"
                   >
                     Open bag &amp; checkout →
                   </button>
@@ -642,36 +687,96 @@ function StorefrontProductDetailPage() {
                     href={whatsappProductUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border border-[#DCE6E0] bg-[#FAFDFB] px-4 text-sm font-semibold text-[#0E1B16] hover:bg-[#EEF5F1]"
+                    className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg border border-[#E5E8E6] bg-[#FAFAF9] px-4 text-sm font-semibold text-[#111815] hover:bg-[#F2F3F2]"
                   >
-                    <MessageCircle className="h-4 w-4 text-[#0B7A5A]" aria-hidden="true" />
+                    <MessageCircle className="h-4 w-4 text-[#0B5D46]" aria-hidden="true" />
                     <span>Order / Ask on WhatsApp</span>
                   </a>
                 )}
               </div>
             </div>
 
-            {/* Description & Trust Footer */}
-            {(product.description || product.quoteNotes) && (
-              <div className="space-y-3 border-t border-[#EEF3F0] pt-4 text-sm leading-relaxed text-[#33423B]">
+            {/* Description, Sizing/Care & Approved Buyer Protection */}
+            {(product.description ||
+              product.quoteNotes ||
+              store.trust?.trackRecordAndFaq?.careAndSizingNote) && (
+              <div className="space-y-3 border-t border-[#EBEEEC] pt-4 text-sm leading-relaxed text-[#4A5550]">
                 {product.description && <p>{product.description}</p>}
                 {product.quoteNotes && (
-                  <div className="rounded-lg border border-[#E5ECE8] bg-[#FAFDFB] px-3.5 py-2.5 text-xs text-[#4B5B54]">
+                  <div className="rounded-lg border border-[#E5E8E6] bg-[#FAFAF9] px-3.5 py-2.5 text-xs text-[#53605A]">
                     {product.quoteNotes}
                   </div>
+                )}
+                {store.trust?.trackRecordAndFaq?.careAndSizingNote && (
+                  <p className="text-xs leading-relaxed text-[#53605A]">
+                    {store.trust.trackRecordAndFaq.careAndSizingNote}
+                  </p>
                 )}
               </div>
             )}
 
-            <div className="space-y-1.5 border-t border-[#EEF3F0] pt-4 text-xs text-[#4B5B54]">
-              <p className="flex items-center gap-2">
-                <ShieldCheck className="h-4 w-4 text-[#0B7A5A]" aria-hidden="true" />
-                <span>Verified store: {store.officialDomain}</span>
+            <div className="space-y-2 border-t border-[#EBEEEC] pt-4 text-xs text-[#53605A]">
+              <p className="flex items-start gap-2">
+                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#0B5D46]" aria-hidden="true" />
+                <span>
+                  Verified store: {store.officialDomain}
+                  {store.trust?.identity?.registrationLabel
+                    ? ` · ${store.trust.identity.registrationLabel}`
+                    : ""}
+                </span>
               </p>
-              {store.deliveryNote && (
-                <p className="flex items-center gap-2">
-                  <Truck className="h-4 w-4 text-[#0B7A5A]" aria-hidden="true" />
-                  <span>{store.deliveryNote}</span>
+
+              {store.trust?.trackRecordAndFaq?.authenticityGuarantee && (
+                <p className="flex items-start gap-2">
+                  <BadgeCheck
+                    className="mt-0.5 h-4 w-4 shrink-0 text-[#0B5D46]"
+                    aria-hidden="true"
+                  />
+                  <span>{store.trust.trackRecordAndFaq.authenticityGuarantee}</span>
+                </p>
+              )}
+
+              {store.trust?.returnsPolicy &&
+                (store.trust.returnsPolicy.returnWindow ||
+                  store.trust.returnsPolicy.damagedItemGuarantee) && (
+                  <p className="flex items-start gap-2">
+                    <RotateCcw
+                      className="mt-0.5 h-4 w-4 shrink-0 text-[#0B5D46]"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {store.trust.returnsPolicy.returnWindow ||
+                        store.trust.returnsPolicy.damagedItemGuarantee}
+                      {store.trust.returnsPolicy.returnWindow &&
+                      store.trust.returnsPolicy.refundTimeline
+                        ? ` · ${store.trust.returnsPolicy.refundTimeline}`
+                        : ""}
+                    </span>
+                  </p>
+                )}
+
+              {(store.trust?.dispatchPolicy?.packagingStandard || store.deliveryNote) && (
+                <p className="flex items-start gap-2">
+                  <Truck className="mt-0.5 h-4 w-4 shrink-0 text-[#0B5D46]" aria-hidden="true" />
+                  <span>
+                    {store.trust?.dispatchPolicy?.packagingStandard || store.deliveryNote}
+                  </span>
+                </p>
+              )}
+
+              {store.trust?.paymentTrust?.receiptGuarantee && (
+                <p className="pl-6 text-[#4A5550]">{store.trust.paymentTrust.receiptGuarantee}</p>
+              )}
+
+              {store.trust?.identity?.physicalAddress && (
+                <p className="flex items-start gap-2">
+                  <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#0B5D46]" aria-hidden="true" />
+                  <span>
+                    {store.trust.identity.physicalAddress}
+                    {store.trust.identity.responseTime
+                      ? ` · ${store.trust.identity.responseTime}`
+                      : ""}
+                  </span>
                 </p>
               )}
             </div>
@@ -682,24 +787,24 @@ function StorefrontProductDetailPage() {
         {relatedProducts.length > 0 && (
           <section
             aria-labelledby="related-heading"
-            className="mt-12 border-t border-[#E5ECE8] pt-8"
+            className="mt-16 border-t border-[#E5E8E6] pt-10"
           >
-            <div className="mb-5 flex items-center justify-between gap-3">
+            <div className="mb-6 flex items-center justify-between gap-3">
               <h2
                 id="related-heading"
-                className="font-['Space_Grotesk',sans-serif] text-xl font-bold text-[#0E1B16]"
+                className="font-['Fraunces',serif] text-2xl font-semibold text-[#111815]"
               >
                 You might also like
               </h2>
               <Link
                 to="/shop/$slug/products"
                 params={{ slug }}
-                className="text-xs sm:text-sm font-semibold text-[#0B7A5A] hover:underline"
+                className="text-xs font-semibold text-[#0B5D46] hover:underline sm:text-sm"
               >
                 See all →
               </Link>
             </div>
-            <div className="grid grid-cols-2 gap-3.5 sm:gap-5 md:grid-cols-3">
+            <div className="grid grid-cols-2 gap-x-4 gap-y-8 sm:gap-x-6 md:grid-cols-3">
               {relatedProducts.map((rel) => (
                 <StorefrontProductCard
                   key={rel.id}
@@ -713,13 +818,13 @@ function StorefrontProductDetailPage() {
         )}
       </main>
 
-      {/* Sticky Mobile Bottom Buy Bar */}
+      {/* Compact Sticky Mobile Bottom Buy Bar */}
       {!bagOpen && (
-        <div className="fixed bottom-0 left-0 right-0 z-20 border-t border-[#DCE6E0] bg-white/95 px-4 py-3 backdrop-blur-sm md:hidden">
+        <div className="fixed bottom-0 left-0 right-0 z-20 border-t border-[#E5E8E6] bg-white/95 px-4 py-2.5 backdrop-blur-sm md:hidden">
           <div className="mx-auto flex max-w-md items-center gap-3">
             <div className="min-w-0 shrink-0 tabular-nums">
-              <p className="text-[11px] font-medium text-[#4B5B54]">Total</p>
-              <p className="text-base font-bold text-[#0E1B16]">
+              <p className="text-[11px] font-medium text-[#53605A]">Total</p>
+              <p className="text-base font-bold text-[#111815]">
                 {formatNaira(effectivePrice * quantity)}
               </p>
             </div>
@@ -727,29 +832,18 @@ function StorefrontProductDetailPage() {
               type="button"
               disabled={isUnavailable}
               onClick={() => handleAddToBag(false)}
-              className="min-h-[44px] flex-1 rounded-xl border border-[#0B7A5A] bg-white px-3 text-xs font-semibold text-[#0B7A5A] disabled:opacity-50"
+              className="min-h-[42px] flex-1 cursor-pointer rounded-lg border border-[#D8DFDB] bg-white px-3 text-xs font-semibold text-[#111815] disabled:opacity-50"
             >
               {addedFeedback ? "Added ✓" : "Add to bag"}
             </button>
-            {store.paystackConfigured && effectivePrice > 0 ? (
-              <button
-                type="button"
-                disabled={isUnavailable}
-                onClick={() => handleAddToBag(true)}
-                className="min-h-[44px] flex-1 rounded-xl bg-[#0B7A5A] px-3 text-xs font-semibold text-white disabled:opacity-50"
-              >
-                Buy now
-              </button>
-            ) : whatsappProductUrl ? (
-              <a
-                href={whatsappProductUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl bg-[#0B7A5A] px-3 text-xs font-semibold text-white"
-              >
-                WhatsApp
-              </a>
-            ) : null}
+            <button
+              type="button"
+              disabled={isUnavailable}
+              onClick={() => handleAddToBag(true)}
+              className="min-h-[42px] flex-1 cursor-pointer rounded-lg bg-[#0B5D46] px-3 text-xs font-semibold text-white disabled:opacity-50"
+            >
+              Buy now
+            </button>
           </div>
         </div>
       )}

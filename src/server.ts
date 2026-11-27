@@ -46,7 +46,7 @@ function isH3SwallowedErrorBody(body: string): boolean {
   }
 }
 
-async function rewriteSubdomainStorefrontRequest(request: Request): Promise<Request> {
+async function attachSubdomainStorefrontHeader(request: Request): Promise<Request> {
   const hostHeader = request.headers.get("x-forwarded-host") || request.headers.get("host") || "";
   if (!hostHeader) return request;
 
@@ -66,12 +66,14 @@ async function rewriteSubdomainStorefrontRequest(request: Request): Promise<Requ
 
   const cleanPath = url.pathname.replace(/\/+$/, "") || "/";
   if (cleanPath === "/" || cleanPath === "/products" || cleanPath.startsWith("/products/")) {
-    const rewritten = new URL(request.url);
-    rewritten.pathname =
-      cleanPath === "/"
-        ? `/shop/${encodeURIComponent(storeSlug)}`
-        : `/shop/${encodeURIComponent(storeSlug)}${cleanPath}`;
-    return new Request(rewritten.toString(), request);
+    const headers = new Headers(request.headers);
+    headers.set("x-oja-store-slug", storeSlug);
+    const hasBody = request.method !== "GET" && request.method !== "HEAD" && request.body !== null;
+    return new Request(request.url, {
+      method: request.method,
+      headers,
+      ...(hasBody ? { body: request.body, duplex: "half" } : {}),
+    } as RequestInit);
   }
 
   return request;
@@ -86,7 +88,7 @@ export default {
       const apiResponse = await handleApiRequest(request);
       if (apiResponse) return apiResponse;
 
-      const routedRequest = await rewriteSubdomainStorefrontRequest(request);
+      const routedRequest = await attachSubdomainStorefrontHeader(request);
       const handler = await getServerEntry();
       const response = await handler.fetch(routedRequest, env, ctx);
       return await normalizeCatastrophicSsrResponse(response);

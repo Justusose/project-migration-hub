@@ -521,7 +521,7 @@ export function ChannelsSubPage({
               <p className="mt-1 text-sm text-[#4B5B54]">
                 {channelsStatus?.websiteChat.connected
                   ? `Receiving orders and inquiry forms at ${channelsStatus.websiteChat.shopPath}`
-                  : "Publish your storefront in Website Builder to accept online orders."}
+                  : "Publish your storefront in Storefront Setup to accept online orders."}
               </p>
             </div>
           </div>
@@ -530,7 +530,7 @@ export function ChannelsSubPage({
             to="/website"
             className="inline-flex min-h-[42px] items-center justify-center rounded-lg border border-[#C6D5CD] bg-white px-4 text-sm font-semibold text-[#0E1B16] hover:bg-[#F4F7F5] whitespace-nowrap shrink-0"
           >
-            Open Website builder
+            Open Storefront Setup
           </Link>
         </div>
       </div>

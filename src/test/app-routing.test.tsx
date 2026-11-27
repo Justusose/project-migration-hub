@@ -4,11 +4,15 @@ import { describe, expect, it } from "vitest";
 
 import { routeTree } from "@/routeTree.gen";
 import {
+  buildSafeSocialProfileUrl,
   buildStorefrontCanonicalUrl,
   buildStorefrontHostname,
+  createEmptyStorefrontTrustConfig,
   extractStoreSlugFromHost,
+  getTrustModuleCompletion,
   isSafeHttpOrLocalUrl,
   normalizeNigerianWhatsApp,
+  sanitizeApprovedStorefrontTrust,
   slugifyShopName,
   StoreSectionSchema,
 } from "@/lib/storefront-types";
@@ -40,7 +44,7 @@ describe("App routing", () => {
     expect(productsMatches.at(-1)?.routeId).toBe("/shop/$slug_/products");
 
     const detailMatches = router.matchRoutes("/shop/zuri-essentials/products/prod_123");
-    expect(detailMatches.at(-1)?.routeId).toBe("/shop/$slug_/products/$productId");
+    expect(detailMatches.at(-1)?.routeId).toBe("/shop/$slug_/products_/$productId");
   });
 
   it("matches /payments route", () => {
@@ -119,5 +123,84 @@ describe("Storefront helpers & validation", () => {
       },
     });
     expect(parsed.success).toBe(true);
+  });
+
+  it("excludes unapproved or incomplete trust sections from public storefront payload", () => {
+    const empty = createEmptyStorefrontTrustConfig();
+    expect(sanitizeApprovedStorefrontTrust(empty)).toBeUndefined();
+
+    // Approved=true but blank fields must still be excluded
+    const approvedButBlank = {
+      ...empty,
+      returnsPolicy: {
+        ...empty.returnsPolicy,
+        approved: true,
+      },
+      trackRecordAndFaq: {
+        ...empty.trackRecordAndFaq,
+        faqs: [{ id: "f1", question: "Only a question", answer: "" }],
+        approved: true,
+      },
+    };
+    expect(sanitizeApprovedStorefrontTrust(approvedButBlank)).toBeUndefined();
+
+    // Filled but approved=false must also be excluded
+    const filledNotApproved = {
+      ...empty,
+      identity: {
+        ...empty.identity,
+        physicalAddress: "14 Admiralty Way, Lekki",
+        approved: false,
+      },
+    };
+    expect(sanitizeApprovedStorefrontTrust(filledNotApproved)).toBeUndefined();
+
+    // Completed AND approved modules pass through cleanly while unapproved siblings stay hidden
+    const mixed = {
+      ...empty,
+      identity: {
+        ...empty.identity,
+        physicalAddress: "14 Admiralty Way, Lekki",
+        instagramHandle: "@zuriessentials",
+        approved: true,
+      },
+      returnsPolicy: {
+        ...empty.returnsPolicy,
+        returnWindow: "48 hours",
+        approved: false,
+      },
+      trackRecordAndFaq: {
+        ...empty.trackRecordAndFaq,
+        faqs: [
+          { id: "f1", question: "Do you deliver nationwide?", answer: "Yes, 2-4 days." },
+          { id: "f2", question: "Unfinished question", answer: "" },
+        ],
+        approved: true,
+      },
+    };
+
+    const completion = getTrustModuleCompletion(mixed);
+    expect(completion.identity.isLive).toBe(true);
+    expect(completion.returnsPolicy.isLive).toBe(false);
+    expect(completion.trackRecordAndFaq.isLive).toBe(true);
+    expect(completion.liveCount).toBe(2);
+
+    const publicTrust = sanitizeApprovedStorefrontTrust(mixed);
+    expect(publicTrust?.identity?.physicalAddress).toBe("14 Admiralty Way, Lekki");
+    expect(publicTrust?.returnsPolicy).toBeUndefined();
+    expect(publicTrust?.trackRecordAndFaq?.faqs).toHaveLength(1);
+    expect(publicTrust?.trackRecordAndFaq?.faqs[0]?.question).toBe("Do you deliver nationwide?");
+  });
+
+  it("builds safe social profile URLs and rejects unsafe schemes", () => {
+    expect(buildSafeSocialProfileUrl("instagram", "@zuri.ng")).toBe(
+      "https://instagram.com/zuri.ng",
+    );
+    expect(buildSafeSocialProfileUrl("tiktok", "zurishop")).toBe("https://tiktok.com/@zurishop");
+    expect(buildSafeSocialProfileUrl("facebook", "https://facebook.com/zurishop")).toBe(
+      "https://facebook.com/zurishop",
+    );
+    expect(buildSafeSocialProfileUrl("instagram", "javascript:alert(1)")).toBeNull();
+    expect(buildSafeSocialProfileUrl("facebook", "//evil.example")).toBeNull();
   });
 });

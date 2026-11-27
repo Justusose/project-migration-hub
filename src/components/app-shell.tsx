@@ -47,7 +47,7 @@ const links = [
   ["/orders", "Orders"],
   ["/payments", "Payments"],
   ["/customers", "Customers"],
-  ["/website", "Website"],
+  ["/website", "Storefront Setup"],
   ["/catalog", "Catalog"],
   ["/follow-ups", "Follow-ups"],
   ["/insights", "Insights"],

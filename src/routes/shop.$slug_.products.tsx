@@ -128,41 +128,41 @@ function StorefrontProductsPage() {
       bagOpen={bagOpen}
       setBagOpen={setBagOpen}
     >
-      <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
+      <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-10">
         {/* Breadcrumb + Heading */}
         <nav
           aria-label="Breadcrumb"
-          className="mb-3 flex items-center gap-2 text-xs text-[#4B5B54]"
+          className="mb-3 flex items-center gap-2 text-xs text-[#53605A]"
         >
-          <Link to="/shop/$slug" params={{ slug }} className="font-medium hover:text-[#0B7A5A]">
+          <Link to="/shop/$slug" params={{ slug }} className="font-medium hover:text-[#0B5D46]">
             {store.businessName}
           </Link>
           <span>/</span>
-          <span className="font-semibold text-[#0E1B16]">Products</span>
+          <span className="font-semibold text-[#111815]">Products</span>
         </nav>
 
-        <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+        <div className="mb-7 flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h1 className="font-['Space_Grotesk',sans-serif] text-2xl font-bold tracking-tight text-[#0E1B16] sm:text-3xl">
+            <h1 className="font-['Fraunces',serif] text-3xl font-semibold tracking-tight text-[#111815] sm:text-4xl">
               All products
             </h1>
-            <p className="mt-1 text-sm text-[#4B5B54] tabular-nums">
+            <p className="mt-1.5 text-sm text-[#53605A] tabular-nums">
               {filteredProducts.length} of {store.products.length} item
               {store.products.length === 1 ? "" : "s"} available
             </p>
           </div>
-          <p className="text-xs font-medium text-[#4B5B54]">{store.officialDomain}</p>
+          <p className="text-xs font-medium text-[#53605A]">{store.officialDomain}</p>
         </div>
 
         {/* Search, Filter & Sort Toolbar */}
         <section
           aria-label="Catalog filters"
-          className="mb-6 overflow-hidden rounded-xl border border-[#DCE6E0] bg-white"
+          className="mb-8 overflow-hidden rounded-xl border border-[#E5E8E6] bg-white"
         >
-          <div className="flex flex-col gap-3 p-3 sm:flex-row sm:items-center sm:justify-between sm:p-4">
+          <div className="flex flex-col gap-3 p-3.5 sm:flex-row sm:items-center sm:justify-between sm:p-4">
             <div className="relative flex-1">
               <Search
-                className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#4B5B54]"
+                className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#53605A]"
                 aria-hidden="true"
               />
               <input
@@ -171,14 +171,14 @@ function StorefrontProductsPage() {
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={`Search ${store.businessName} products...`}
                 aria-label="Search store products"
-                className="min-h-[42px] w-full rounded-lg border border-[#DCE6E0] bg-[#FAFDFB] pl-10 pr-9 text-sm text-[#0E1B16] placeholder:text-[#6B7B74] focus:border-[#0B7A5A] focus:bg-white focus:outline-none"
+                className="min-h-[42px] w-full rounded-lg border border-[#DCE2DF] bg-[#FAFAF9] pl-10 pr-9 text-sm text-[#111815] placeholder:text-[#79847E] focus:border-[#0B5D46] focus:bg-white focus:outline-none"
               />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={() => setSearchQuery("")}
                   aria-label="Clear product search"
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[#4B5B54] hover:text-[#0E1B16]"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 cursor-pointer text-[#53605A] hover:text-[#111815]"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -186,26 +186,26 @@ function StorefrontProductsPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
-              <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-lg border border-[#DCE6E0] bg-[#FAFDFB] px-3 text-xs font-semibold text-[#0E1B16]">
+              <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-lg border border-[#DCE2DF] bg-[#FAFAF9] px-3 text-xs font-semibold text-[#111815]">
                 <input
                   type="checkbox"
                   checked={inStockOnly}
                   onChange={(e) => setInStockOnly(e.target.checked)}
-                  className="h-4 w-4 accent-[#0B7A5A]"
+                  className="h-4 w-4 accent-[#0B5D46]"
                 />
                 <span>In stock only</span>
               </label>
 
               <div className="relative flex items-center">
                 <ArrowUpDown
-                  className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-[#4B5B54]"
+                  className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-[#53605A]"
                   aria-hidden="true"
                 />
                 <select
                   aria-label="Sort products"
                   value={sortBy}
                   onChange={(e) => setSortBy(e.target.value as ProductsSort)}
-                  className="min-h-[40px] rounded-lg border border-[#DCE6E0] bg-[#FAFDFB] pl-8 pr-3 text-xs font-semibold text-[#0E1B16] focus:border-[#0B7A5A] focus:bg-white focus:outline-none"
+                  className="min-h-[40px] cursor-pointer rounded-lg border border-[#DCE2DF] bg-[#FAFAF9] pl-8 pr-3 text-xs font-semibold text-[#111815] focus:border-[#0B5D46] focus:bg-white focus:outline-none"
                 >
                   <option value="featured">Featured</option>
                   <option value="price_asc">Price: Low to high</option>
@@ -217,16 +217,16 @@ function StorefrontProductsPage() {
           </div>
 
           {categories.length > 0 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto border-t border-[#EEF3F0] px-3 py-2.5 sm:px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <div className="flex items-center gap-1.5 overflow-x-auto border-t border-[#EBEEEC] px-3.5 py-2.5 sm:px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               {categories.map((cat) => (
                 <button
                   key={cat.name}
                   type="button"
                   onClick={() => setSelectedCategory(cat.name)}
-                  className={`min-h-[34px] shrink-0 whitespace-nowrap rounded-lg px-3 text-xs font-semibold transition-colors tabular-nums ${
+                  className={`min-h-[34px] shrink-0 cursor-pointer whitespace-nowrap rounded-lg px-3 text-xs font-semibold transition-colors tabular-nums ${
                     selectedCategory === cat.name
-                      ? "bg-[#08392C] text-white"
-                      : "text-[#4B5B54] hover:bg-[#F1F7F4] hover:text-[#0E1B16]"
+                      ? "bg-[#111815] text-white"
+                      : "text-[#53605A] hover:bg-[#F2F3F2] hover:text-[#111815]"
                   }`}
                 >
                   {cat.name} ({cat.count})
@@ -238,11 +238,11 @@ function StorefrontProductsPage() {
 
         {/* Product Grid */}
         {filteredProducts.length === 0 ? (
-          <div className="rounded-2xl border border-[#DCE6E0] bg-white p-8 text-center">
-            <p className="font-['Space_Grotesk',sans-serif] text-base font-bold text-[#0E1B16]">
+          <div className="rounded-2xl border border-[#E5E8E6] bg-white p-10 text-center">
+            <p className="font-['Fraunces',serif] text-lg font-semibold text-[#111815]">
               No matching products found
             </p>
-            <p className="mt-1 text-sm text-[#4B5B54]">
+            <p className="mt-1 text-sm text-[#53605A]">
               Try adjusting your search keywords or selected category.
             </p>
             {hasActiveFilters && (
@@ -254,14 +254,14 @@ function StorefrontProductsPage() {
                   setInStockOnly(false);
                   setSortBy("featured");
                 }}
-                className="mt-4 inline-flex min-h-[42px] items-center justify-center rounded-xl bg-[#0B7A5A] px-5 text-sm font-semibold text-white hover:bg-[#08614A]"
+                className="mt-4 inline-flex min-h-[42px] cursor-pointer items-center justify-center rounded-lg bg-[#0B5D46] px-5 text-sm font-semibold text-white hover:bg-[#084735]"
               >
                 Clear filters
               </button>
             )}
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-3.5 sm:gap-5 md:grid-cols-3">
+          <div className="grid grid-cols-2 gap-x-4 gap-y-8 sm:gap-x-6 sm:gap-y-10 md:grid-cols-3">
             {filteredProducts.map((product) => (
               <StorefrontProductCard
                 key={product.id}
@@ -280,13 +280,13 @@ function StorefrontProductsPage() {
           <button
             type="button"
             onClick={() => setBagOpen(true)}
-            className="flex min-h-[48px] w-full items-center justify-between rounded-xl bg-[#08392C] px-4 text-sm font-semibold text-white shadow-lg"
+            className="flex min-h-[46px] w-full cursor-pointer items-center justify-between rounded-xl bg-[#111815] px-4 text-sm font-semibold text-white shadow-lg"
           >
             <span className="inline-flex items-center gap-2 tabular-nums">
               <ShoppingBag className="h-4 w-4 text-[#F4B63F]" aria-hidden="true" />
               <span>View bag ({cart.totalCount})</span>
             </span>
-            <span className="tabular-nums font-bold">{formatNaira(cart.subtotal)}</span>
+            <span className="font-bold tabular-nums">{formatNaira(cart.subtotal)}</span>
           </button>
         </div>
       )}
