@@ -3,6 +3,7 @@ import "./lib/error-capture";
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 import { handleApiRequest } from "./server/api.server";
+import { findStorefrontSlugByHost } from "./server/storefront-store.server";
 
 type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
@@ -45,6 +46,37 @@ function isH3SwallowedErrorBody(body: string): boolean {
   }
 }
 
+async function rewriteSubdomainStorefrontRequest(request: Request): Promise<Request> {
+  const hostHeader = request.headers.get("x-forwarded-host") || request.headers.get("host") || "";
+  if (!hostHeader) return request;
+
+  const url = new URL(request.url);
+  if (
+    url.pathname.startsWith("/api/") ||
+    url.pathname.startsWith("/shop/") ||
+    url.pathname.startsWith("/doc/") ||
+    url.pathname.startsWith("/assets/") ||
+    url.pathname.startsWith("/_build/")
+  ) {
+    return request;
+  }
+
+  const storeSlug = await findStorefrontSlugByHost(hostHeader);
+  if (!storeSlug) return request;
+
+  const cleanPath = url.pathname.replace(/\/+$/, "") || "/";
+  if (cleanPath === "/" || cleanPath === "/products" || cleanPath.startsWith("/products/")) {
+    const rewritten = new URL(request.url);
+    rewritten.pathname =
+      cleanPath === "/"
+        ? `/shop/${encodeURIComponent(storeSlug)}`
+        : `/shop/${encodeURIComponent(storeSlug)}${cleanPath}`;
+    return new Request(rewritten.toString(), request);
+  }
+
+  return request;
+}
+
 // Hosting compresses every response at the edge. Never compress a body (gzip, brotli,
 // CompressionStream) or set content-encoding here or in a server route: the body gets encoded
 // twice and renders garbled.
@@ -54,8 +86,9 @@ export default {
       const apiResponse = await handleApiRequest(request);
       if (apiResponse) return apiResponse;
 
+      const routedRequest = await rewriteSubdomainStorefrontRequest(request);
       const handler = await getServerEntry();
-      const response = await handler.fetch(request, env, ctx);
+      const response = await handler.fetch(routedRequest, env, ctx);
       return await normalizeCatastrophicSsrResponse(response);
     } catch (error) {
       console.error(error);

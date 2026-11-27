@@ -50,7 +50,11 @@ import {
   uploadCatalogMedia,
   type CatalogProductPayload,
 } from "@/lib/storefront-sync";
-import { isSafeHttpOrLocalUrl, type DeliveryAreaItem } from "@/lib/storefront-types";
+import {
+  buildStorefrontCanonicalUrl,
+  isSafeHttpOrLocalUrl,
+  type DeliveryAreaItem,
+} from "@/lib/storefront-types";
 
 export const Route = createFileRoute("/_authenticated/catalog")({
   head: () => ({
@@ -329,6 +333,14 @@ function CatalogPage() {
     }
     await refreshCatalog();
     showToast(`Removed "${product.name}" from catalog.`);
+  };
+
+  const handleCopyProductLink = (product: CatalogProduct) => {
+    const slug = workspace?.shopSlug || "my-oja-shop";
+    const officialUrl = buildStorefrontCanonicalUrl(slug, `/products/${product.id}`);
+    navigator.clipboard.writeText(officialUrl).then(() => {
+      showToast(`Copied product link: ${officialUrl}`);
+    });
   };
 
   return (
@@ -944,6 +956,15 @@ function CatalogPage() {
                             <div className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"
+                                onClick={() => handleCopyProductLink(product)}
+                                className="btn btn-ghost btn-sm min-h-[34px] px-2.5 text-xs gap-1"
+                                title="Copy shareable product page link"
+                              >
+                                <Copy size={12} aria-hidden="true" />
+                                <span>Link</span>
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => setQuoteModalProduct(product)}
                                 className="btn btn-ghost btn-sm min-h-[34px] px-2.5 text-xs"
                                 title="Build quote with this item"
@@ -1090,7 +1111,7 @@ function CatalogPage() {
                           )}
                         </div>
 
-                        <div className="flex items-center gap-2.5 shrink-0">
+                        <div className="flex items-center gap-2 shrink-0">
                           <div className="flex items-center gap-1.5">
                             <AvailabilitySwitch
                               checked={product.available}
@@ -1099,6 +1120,14 @@ function CatalogPage() {
                               onToggle={() => void handleQuickToggleAvailable(product)}
                             />
                           </div>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyProductLink(product)}
+                            aria-label={`Copy link for ${product.name}`}
+                            className="inline-flex h-[34px] w-[34px] items-center justify-center rounded-lg border border-[#DCE6E0] bg-white text-[#4B5B54] hover:text-[#0B7A5A]"
+                          >
+                            <Copy size={13} />
+                          </button>
                           <button
                             type="button"
                             onClick={() => setEditingProduct(product)}

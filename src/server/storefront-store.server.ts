@@ -2,20 +2,21 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
-import type {
-  ChannelHealthStatus,
-  InboxQuickReply,
-  InboxStaffMember,
-  InboxSuggestedReply,
-  InboxThreadMeta,
-  PaymentRecord,
-  PendingStorefrontInquiry,
-  PendingStorefrontOrder,
-  StorefrontSnapshot,
-  TenantInboxWorkspacePublic,
-  TenantOrdersWorkspace,
-  TenantPaymentsWorkspace,
-  TenantSettingsWorkspace,
+import {
+  extractStoreSlugFromHost,
+  type ChannelHealthStatus,
+  type InboxQuickReply,
+  type InboxStaffMember,
+  type InboxSuggestedReply,
+  type InboxThreadMeta,
+  type PaymentRecord,
+  type PendingStorefrontInquiry,
+  type PendingStorefrontOrder,
+  type StorefrontSnapshot,
+  type TenantInboxWorkspacePublic,
+  type TenantOrdersWorkspace,
+  type TenantPaymentsWorkspace,
+  type TenantSettingsWorkspace,
 } from "../lib/storefront-types";
 import { createTimelineEvent } from "../lib/orders-pipeline";
 import {
@@ -284,6 +285,21 @@ export function isPersistentStorageConfigured(): boolean {
 export async function getStorefrontBySlug(slug: string): Promise<StorefrontSnapshot | null> {
   const data = await readStoreFile();
   return data.storefronts[slug] ?? null;
+}
+
+export async function findStorefrontSlugByHost(hostHeader: string): Promise<string | null> {
+  const subSlug = extractStoreSlugFromHost(hostHeader);
+  if (subSlug) return subSlug;
+
+  const cleanHost =
+    (hostHeader || "").split(",")[0]?.trim().toLowerCase().replace(/:\d+$/, "") ?? "";
+  if (!cleanHost) return null;
+
+  const data = await readStoreFile();
+  const matched = Object.values(data.storefronts).find(
+    (s) => s.published && s.customDomain && s.customDomain.trim().toLowerCase() === cleanHost,
+  );
+  return matched ? matched.slug : null;
 }
 
 export async function getStorefrontByUserId(userId: string): Promise<StorefrontSnapshot | null> {

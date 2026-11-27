@@ -3,12 +3,16 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDown,
+  ArrowRight,
   ArrowUp,
   Check,
   Copy,
   ExternalLink,
   Eye,
   EyeOff,
+  Globe,
+  Layers,
+  Package,
   Pencil,
   Plus,
   Sparkles,
@@ -17,12 +21,17 @@ import {
 import { supabase } from "@/integrations/supabase/client";
 import { AppShell, Empty, naira, useProfile } from "@/components/app-shell";
 import { StorefrontSections } from "@/components/storefront-sections";
+import { computeEffectiveStock, computePriceRange } from "@/lib/catalog";
 import {
+  fetchCatalogWorkspace,
   fetchMyStorefrontState,
   requestAiSection,
   syncStorefrontSnapshotToServer,
 } from "@/lib/storefront-sync";
 import {
+  buildStorefrontCanonicalUrl,
+  buildStorefrontHostname,
+  getStorefrontBaseDomain,
   isSafeHttpOrLocalUrl,
   SLUG_REGEX,
   slugifyShopName,
@@ -34,11 +43,14 @@ export const Route = createFileRoute("/_authenticated/website")({
   head: () => ({
     meta: [
       { title: "Oja website" },
-      { name: "description", content: "Manage your products, public storefront, and AI sections." },
+      {
+        name: "description",
+        content: "Manage your 3-page storefront, official store domain, and custom AI sections.",
+      },
       { property: "og:title", content: "Oja website" },
       {
         property: "og:description",
-        content: "Manage your products, public storefront, and AI sections.",
+        content: "Manage your 3-page storefront, official store domain, and custom AI sections.",
       },
     ],
   }),
@@ -51,17 +63,6 @@ interface ProductMetaMap {
     stockCount?: number | null | undefined;
     imageUrl?: string | undefined;
   };
-}
-
-interface ProductEditState {
-  id?: string;
-  name: string;
-  price: string;
-  description: string;
-  visible: boolean;
-  category: string;
-  stockCount: string;
-  imageUrl: string;
 }
 
 const STARTER_PROMPTS = [
@@ -118,9 +119,8 @@ function Website() {
   const [deliveryNote, setDeliveryNote] = useState("");
   const [sections, setSections] = useState<StoreSection[]>([]);
   const [productMeta, setProductMeta] = useState<ProductMetaMap>({});
-  const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string>("");
 
-  const [edit, setEdit] = useState<ProductEditState | null>(null);
   const [savingSite, setSavingSite] = useState(false);
 
   // AI Custom Section Builder state
@@ -137,6 +137,12 @@ function Website() {
       if (error) throw error;
       return data;
     },
+  });
+
+  const { data: catalogWs, isLoading: catalogLoading } = useQuery({
+    queryKey: ["catalogWorkspace"],
+    enabled: Boolean(profile?.id),
+    queryFn: fetchCatalogWorkspace,
   });
 
   const { data: mineData } = useQuery({
@@ -161,6 +167,9 @@ function Website() {
     setSlug(sf.slug);
     setDeliveryNote(sf.deliveryNote || "");
     setSections(sf.sections || []);
+    if (sf.customDomain && !domain) {
+      setDomain(sf.customDomain);
+    }
     const meta: ProductMetaMap = {};
     for (const p of sf.products) {
       meta[p.id] = {
@@ -170,7 +179,7 @@ function Website() {
       };
     }
     setProductMeta(meta);
-  }, [mineData]);
+  }, [mineData, domain]);
 
   const effectiveSlug = useMemo(() => {
     const clean = slug.trim().toLowerCase();
@@ -179,12 +188,21 @@ function Website() {
       : slugifyShopName(profile?.business_name || "my-oja-shop");
   }, [slug, profile?.business_name]);
 
+  const baseDomain = mineData?.baseDomain || getStorefrontBaseDomain();
+  const officialHost = buildStorefrontHostname(effectiveSlug, baseDomain);
+  const officialHomeUrl = buildStorefrontCanonicalUrl(effectiveSlug, "/", baseDomain);
+  const officialProductsUrl = buildStorefrontCanonicalUrl(effectiveSlug, "/products", baseDomain);
+
+  const catalogProducts = catalogWs?.products ?? [];
+  const activeCatalogCount = catalogProducts.filter((p) => p.available).length;
+
   async function syncSnapshot(overrides?: {
     published?: boolean;
     nextSlug?: string;
     nextHeadline?: string;
     nextAbout?: string;
     nextDeliveryNote?: string;
+    nextDomain?: string;
     nextSections?: StoreSection[];
     nextMeta?: ProductMetaMap;
     nextProducts?: typeof products;
@@ -207,9 +225,15 @@ function Website() {
     const targetSlug = (overrides?.nextSlug ?? effectiveSlug).trim().toLowerCase();
     if (!SLUG_REGEX.test(targetSlug)) {
       return {
-        error: "Shop link must be 3-50 lowercase letters, numbers, or hyphens.",
+        error: "Store subdomain must be 3-50 lowercase letters, numbers, or hyphens.",
       };
     }
+
+    const cleanCustomDomain = (overrides?.nextDomain ?? domain)
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, "")
+      .replace(/\/.*$/, "");
 
     const res = await syncStorefrontSnapshotToServer({
       slug: targetSlug,
@@ -220,13 +244,15 @@ function Website() {
       about: (overrides?.nextAbout ?? about).trim(),
       whatsappPhone: profile.phone || "",
       deliveryNote: (overrides?.nextDeliveryNote ?? deliveryNote).trim(),
+      ...(cleanCustomDomain ? { customDomain: cleanCustomDomain } : {}),
       published: overrides?.published ?? Boolean(profile.site_published),
       products: mergedProducts,
       sections: overrides?.nextSections ?? sections,
     });
 
     if (!res.error) {
-      qc.invalidateQueries({ queryKey: ["storefrontMine"] });
+      await qc.invalidateQueries({ queryKey: ["storefrontMine"] });
+      await qc.invalidateQueries({ queryKey: ["catalogWorkspace"] });
     }
     return res;
   }
@@ -243,7 +269,7 @@ function Website() {
     if (!profile) return;
     const cleanSlug = slug.trim().toLowerCase();
     if (!SLUG_REGEX.test(cleanSlug)) {
-      say("Shop link must be 3-50 lowercase letters, numbers, or hyphens (e.g. zuri-essentials).");
+      say("Subdomain must be 3-50 lowercase letters, numbers, or hyphens (e.g. zuri-essentials).");
       return;
     }
 
@@ -261,6 +287,7 @@ function Website() {
         nextHeadline: patch.site_headline ?? headline,
         nextAbout: patch.site_about ?? about,
         nextDeliveryNote: deliveryNote,
+        nextDomain: patch.site_domain ?? domain,
       });
 
       if (syncRes.error) {
@@ -273,90 +300,6 @@ function Website() {
     } finally {
       setSavingSite(false);
     }
-  }
-
-  async function saveProduct() {
-    if (!edit) return;
-    if (!edit.name.trim()) {
-      say("Enter a product name");
-      return;
-    }
-    if (edit.imageUrl.trim() && !isSafeHttpOrLocalUrl(edit.imageUrl.trim())) {
-      say("Image URL must start with https://, http://, or /");
-      return;
-    }
-
-    const row = {
-      name: edit.name.trim(),
-      price: Math.max(0, parseInt(edit.price.replace(/\D/g, ""), 10) || 0),
-      description: edit.description.trim(),
-      visible: edit.visible,
-    };
-
-    let savedId = edit.id;
-    if (edit.id) {
-      const { error } = await supabase.from("products").update(row).eq("id", edit.id);
-      if (error) {
-        say(error.message);
-        return;
-      }
-    } else {
-      const { data, error } = await supabase.from("products").insert(row).select("id").single();
-      if (error) {
-        say(error.message);
-        return;
-      }
-      savedId = data.id;
-    }
-
-    const parsedStock =
-      edit.stockCount.trim() === ""
-        ? null
-        : Math.max(0, parseInt(edit.stockCount.replace(/\D/g, ""), 10) || 0);
-
-    const nextMeta: ProductMetaMap = {
-      ...productMeta,
-      ...(savedId
-        ? {
-            [savedId]: {
-              category: edit.category.trim() || undefined,
-              stockCount: parsedStock,
-              imageUrl: edit.imageUrl.trim() || undefined,
-            },
-          }
-        : {}),
-    };
-    setProductMeta(nextMeta);
-
-    const { data: latestProducts } = await supabase
-      .from("products")
-      .select("*")
-      .order("created_at");
-
-    setEdit(null);
-    qc.invalidateQueries({ queryKey: ["products"] });
-    qc.invalidateQueries({ queryKey: ["dashboard"] });
-
-    await syncSnapshot({
-      nextMeta,
-      nextProducts: latestProducts ?? products,
-    });
-    say("Product saved");
-  }
-
-  async function del(id: string) {
-    const { error } = await supabase.from("products").delete().eq("id", id);
-    if (error) {
-      say(error.message);
-      return;
-    }
-    const nextMeta = { ...productMeta };
-    delete nextMeta[id];
-    setProductMeta(nextMeta);
-    const remaining = products.filter((p) => p.id !== id);
-    qc.invalidateQueries({ queryKey: ["products"] });
-    await syncSnapshot({ nextMeta, nextProducts: remaining });
-    say("Product removed");
   }
 
   async function handleGenerateSection() {
@@ -424,320 +367,375 @@ function Website() {
     void persistSections(next, "Section removed");
   }
 
-  function copyShopLink() {
-    const url = `${window.location.origin}/shop/${effectiveSlug}`;
+  function copyUrl(key: string, url: string, label: string) {
     navigator.clipboard.writeText(url).then(() => {
-      setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 2000);
+      setCopiedKey(key);
+      say(`Copied ${label}: ${url}`);
+      setTimeout(() => setCopiedKey(""), 2200);
     });
   }
 
   return (
     <AppShell
       title="Website"
-      intro="Manage your product catalog, publish your public storefront link, and build custom storefront sections with AI."
-    >
-      {toast && (
-        <p
-          role="status"
-          style={{
-            marginBottom: 18,
-            background: "#0E1B16",
-            color: "#fff",
-            borderRadius: 10,
-            padding: "12px 16px",
-          }}
-        >
-          {toast}
-        </p>
-      )}
-
-      {mineData?.envStatus?.storagePersistent === false && (
-        <p
-          role="alert"
-          style={{
-            marginBottom: 18,
-            background: "#FFF1D6",
-            color: "#7A4A00",
-            border: "1px solid #F4B63F",
-            borderRadius: 10,
-            padding: "12px 16px",
-            fontSize: 14,
-            fontWeight: 500,
-          }}
-        >
-          Add <code>SUPABASE_SERVICE_ROLE_KEY</code> in your Vercel Environment Variables and
-          redeploy so your published storefront and products persist publicly.
-        </p>
-      )}
-
-      {/* Storefront Live Bar */}
-      <section
-        className="card"
-        style={{
-          padding: "18px 20px",
-          marginBottom: 18,
-          display: "flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 14,
-        }}
-      >
-        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-            <h2 style={{ fontSize: 18 }}>Public storefront</h2>
-            <span className={profile?.site_published ? "tag" : "tag tag-warn"}>
-              {profile?.site_published ? "Live" : "Draft"}
-            </span>
-          </div>
-          <p className="muted" style={{ fontSize: 14 }}>
-            Shareable link:{" "}
-            <span style={{ color: "#0E1B16", fontWeight: 600 }}>/shop/{effectiveSlug}</span>
-          </p>
-        </div>
-
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
+      intro="Publish your 3-page storefront on your official subdomain, connect Catalog products & delivery fees, and add custom sections."
+      headerAction={
+        <div className="flex items-center gap-2">
           <button
             type="button"
-            className="btn btn-ghost btn-sm"
-            onClick={copyShopLink}
-            style={{ gap: 8 }}
+            onClick={() => copyUrl("hero_official", officialHomeUrl, "official storefront link")}
+            className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap"
           >
-            {copiedLink ? <Check size={16} /> : <Copy size={16} />}
-            <span>{copiedLink ? "Copied link" : "Copy link"}</span>
+            {copiedKey === "hero_official" ? <Check size={14} /> : <Copy size={14} />}
+            <span>{copiedKey === "hero_official" ? "Copied" : "Copy URL"}</span>
           </button>
           <Link
             to="/shop/$slug"
             params={{ slug: effectiveSlug }}
-            className="btn btn-primary btn-sm"
-            style={{ gap: 8 }}
+            className="btn btn-primary btn-sm gap-1.5 whitespace-nowrap"
           >
             <span>Open live shop</span>
-            <ExternalLink size={16} />
+            <ExternalLink size={14} />
           </Link>
+        </div>
+      }
+    >
+      {toast && (
+        <div
+          role="status"
+          className="mb-4 rounded-xl border border-[#0B7A5A]/30 bg-[#E5F2EC] px-4 py-3 text-xs sm:text-sm font-medium text-[#08392C]"
+        >
+          {toast}
+        </div>
+      )}
+
+      {mineData?.envStatus?.storagePersistent === false && (
+        <div
+          role="alert"
+          className="mb-4 rounded-xl border border-[#F4B63F] bg-[#FFF8E6] px-4 py-3 text-xs sm:text-sm font-medium text-[#7A4A00]"
+        >
+          Add <code>SUPABASE_SERVICE_ROLE_KEY</code> in your environment variables and redeploy so
+          your published storefront persists publicly.
+        </div>
+      )}
+
+      {/* Official Store Domain & 3-Page Architecture Bar */}
+      <section className="mb-5 rounded-xl border border-[#DCE6E0] bg-white p-4 sm:p-5">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Globe className="h-4 w-4 text-[#0B7A5A]" aria-hidden="true" />
+              <h2 className="font-['Space_Grotesk',sans-serif] text-base sm:text-lg font-bold text-[#0E1B16]">
+                Official store address
+              </h2>
+              <span
+                className={`rounded-md px-2 py-0.5 text-xs font-semibold ${
+                  profile?.site_published
+                    ? "bg-[#E5F2EC] text-[#08392C]"
+                    : "bg-[#FFF4DB] text-[#7A4A00]"
+                }`}
+              >
+                {profile?.site_published ? "Live" : "Draft"}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <span className="font-['Space_Grotesk',sans-serif] text-lg sm:text-xl font-bold text-[#0B7A5A]">
+                {officialHost}
+              </span>
+              <span className="text-xs text-[#4B5B54]">
+                Preview path:{" "}
+                <code className="font-semibold text-[#0E1B16]">/shop/{effectiveSlug}</code>
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => copyUrl("home", officialHomeUrl, "official storefront link")}
+              className="btn btn-ghost btn-sm gap-1.5 text-xs"
+            >
+              {copiedKey === "home" ? <Check size={14} /> : <Copy size={14} />}
+              <span>Copy store link</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => copyUrl("products", officialProductsUrl, "products page link")}
+              className="btn btn-ghost btn-sm gap-1.5 text-xs"
+            >
+              {copiedKey === "products" ? <Check size={14} /> : <Copy size={14} />}
+              <span>Copy catalog link</span>
+            </button>
+            <Link
+              to="/shop/$slug/products"
+              params={{ slug: effectiveSlug }}
+              className="btn btn-ghost btn-sm gap-1.5 text-xs"
+            >
+              <span>Preview products page</span>
+              <ArrowRight size={13} />
+            </Link>
+          </div>
+        </div>
+
+        {/* 3-Page Structure Strip */}
+        <div className="mt-4 grid grid-cols-1 gap-2.5 border-t border-[#EEF3F0] pt-4 sm:grid-cols-3">
+          <Link
+            to="/shop/$slug"
+            params={{ slug: effectiveSlug }}
+            className="rounded-lg border border-[#DCE6E0] bg-[#FAFDFB] p-3 transition-colors hover:border-[#0B7A5A]"
+          >
+            <p className="text-[11px] font-bold uppercase tracking-wider text-[#0B7A5A]">
+              Page 1 · Landing Page
+            </p>
+            <p className="mt-0.5 text-sm font-bold text-[#0E1B16]">{officialHost}/</p>
+            <p className="mt-0.5 text-xs text-[#4B5B54]">
+              Store hero, featured items, categories, reviews &amp; delivery rates.
+            </p>
+          </Link>
+
+          <Link
+            to="/shop/$slug/products"
+            params={{ slug: effectiveSlug }}
+            className="rounded-lg border border-[#DCE6E0] bg-[#FAFDFB] p-3 transition-colors hover:border-[#0B7A5A]"
+          >
+            <p className="text-[11px] font-bold uppercase tracking-wider text-[#0B7A5A]">
+              Page 2 · Products Page
+            </p>
+            <p className="mt-0.5 text-sm font-bold text-[#0E1B16]">{officialHost}/products</p>
+            <p className="mt-0.5 text-xs text-[#4B5B54]">
+              Searchable, category-filterable, sortable catalog with sticky bag bar.
+            </p>
+          </Link>
+
+          <div className="rounded-lg border border-[#DCE6E0] bg-[#FAFDFB] p-3">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-[#0B7A5A]">
+              Page 3 · Product Details
+            </p>
+            <p className="mt-0.5 text-sm font-bold text-[#0E1B16]">{officialHost}/products/…</p>
+            <p className="mt-0.5 text-xs text-[#4B5B54]">
+              Compressed photos &amp; videos, interactive variants, delivery estimator &amp;
+              Paystack.
+            </p>
+          </div>
         </div>
       </section>
 
-      {/* Products + Shop Page Details */}
-      <div className="row" style={{ alignItems: "flex-start", gap: 18 }}>
-        <section className="card" style={{ flex: "2 1 460px", overflow: "hidden" }}>
-          <div
-            style={{
-              padding: "16px 18px",
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              gap: 12,
-              flexWrap: "wrap",
-            }}
-          >
-            <h2 style={{ fontSize: 18 }}>Products ({products.length})</h2>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() =>
-                setEdit({
-                  name: "",
-                  price: "",
-                  description: "",
-                  visible: true,
-                  category: "",
-                  stockCount: "",
-                  imageUrl: "",
-                })
-              }
+      {/* Main 2-Column Workspace: Catalog Bridge + Storefront Settings */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        {/* Left: Synced Catalog Products Overview */}
+        <section className="overflow-hidden rounded-xl border border-[#DCE6E0] bg-white lg:col-span-7">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EEF3F0] px-4 py-3.5 sm:px-5">
+            <div>
+              <h2 className="font-['Space_Grotesk',sans-serif] text-base sm:text-lg font-bold text-[#0E1B16]">
+                Products shown on storefront (
+                {catalogProducts.length > 0 ? activeCatalogCount : products.length})
+              </h2>
+              <p className="mt-0.5 text-xs text-[#4B5B54]">
+                Managed automatically from your Catalog (photos, videos, variants &amp; stock).
+              </p>
+            </div>
+            <Link
+              to="/catalog"
+              className="btn btn-primary btn-sm gap-1.5 text-xs whitespace-nowrap"
             >
-              Add product
-            </button>
+              <Package size={14} aria-hidden="true" />
+              <span>Manage in Catalog</span>
+            </Link>
           </div>
-          {productsLoading ? (
-            <Empty>Loading…</Empty>
+
+          {catalogLoading || productsLoading ? (
+            <div className="p-5">
+              <Empty>Loading products…</Empty>
+            </div>
+          ) : catalogProducts.length > 0 ? (
+            <div className="divide-y divide-[#EEF3F0]">
+              {catalogProducts.slice(0, 8).map((p) => {
+                const range = computePriceRange(p);
+                const stock = computeEffectiveStock(p);
+                const cover = p.photos[0]?.url;
+                const pdpUrl = buildStorefrontCanonicalUrl(
+                  effectiveSlug,
+                  `/products/${p.id}`,
+                  baseDomain,
+                );
+                return (
+                  <div
+                    key={p.id}
+                    className={`flex items-center justify-between gap-3 px-4 py-3 sm:px-5 ${
+                      !p.available ? "bg-[#FAFDFB] opacity-75" : ""
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[#DCE6E0] bg-[#F4F7F5]">
+                        {cover && isSafeHttpOrLocalUrl(cover) ? (
+                          <img src={cover} alt={p.name} className="h-full w-full object-cover" />
+                        ) : (
+                          <Package size={16} className="text-[#7C8F86]" aria-hidden="true" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-bold text-[#0E1B16]">{p.name}</p>
+                        <p className="truncate text-xs text-[#4B5B54] tabular-nums">
+                          {range.display}
+                          {p.variants.length > 0 ? ` · ${p.variants.length} variants` : ""}
+                          {p.videos.length > 0 ? ` · ${p.videos.length} video` : ""}
+                          {typeof stock.totalStock === "number"
+                            ? ` · ${stock.totalStock} left`
+                            : ""}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span
+                        className={`text-xs font-semibold ${
+                          p.available ? "text-[#0B7A5A]" : "text-[#6B7B74]"
+                        }`}
+                      >
+                        {p.available ? "Live" : "Hidden"}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => copyUrl(`pdp_${p.id}`, pdpUrl, "product link")}
+                        className="btn btn-ghost btn-sm min-h-[34px] px-2.5 text-xs gap-1"
+                        title="Copy product page link"
+                      >
+                        {copiedKey === `pdp_${p.id}` ? <Check size={12} /> : <Copy size={12} />}
+                        <span className="hidden sm:inline">Copy link</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+              {catalogProducts.length > 8 && (
+                <div className="bg-[#FAFDFB] px-4 py-3 text-center sm:px-5">
+                  <Link
+                    to="/catalog"
+                    className="text-xs font-semibold text-[#0B7A5A] hover:underline"
+                  >
+                    View all {catalogProducts.length} products in Catalog →
+                  </Link>
+                </div>
+              )}
+            </div>
           ) : products.length === 0 ? (
-            <Empty>No products yet. Add your first one so shoppers can order online.</Empty>
+            <div className="p-6 text-center">
+              <Empty>
+                No products added yet. Head to Catalog to add items with compressed photos, videos,
+                and variants.
+              </Empty>
+              <Link to="/catalog" className="btn btn-primary btn-sm mt-3 inline-flex gap-1.5">
+                <Plus size={14} />
+                <span>Add your first product</span>
+              </Link>
+            </div>
           ) : (
-            <div style={{ overflowX: "auto" }}>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Price</th>
-                    <th>Stock</th>
-                    <th>On site</th>
-                    <th></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {products.map((p) => {
-                    const meta = productMeta[p.id];
-                    return (
-                      <tr key={p.id}>
-                        <td>
-                          <b>{p.name}</b>
-                          {meta?.category && (
-                            <span className="muted" style={{ fontSize: 12, marginLeft: 8 }}>
-                              · {meta.category}
-                            </span>
-                          )}
-                          {p.description && (
-                            <p className="muted" style={{ fontSize: 13, marginTop: 2 }}>
-                              {p.description}
-                            </p>
-                          )}
-                        </td>
-                        <td style={{ fontVariantNumeric: "tabular-nums" }}>{naira(p.price)}</td>
-                        <td style={{ fontVariantNumeric: "tabular-nums" }}>
-                          {typeof meta?.stockCount === "number" ? meta.stockCount : "—"}
-                        </td>
-                        <td>{p.visible ? "Shown" : "Hidden"}</td>
-                        <td style={{ whiteSpace: "nowrap", textAlign: "right" }}>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={() =>
-                              setEdit({
-                                id: p.id,
-                                name: p.name,
-                                price: String(p.price),
-                                description: p.description,
-                                visible: p.visible,
-                                category: meta?.category || "",
-                                stockCount:
-                                  typeof meta?.stockCount === "number"
-                                    ? String(meta.stockCount)
-                                    : "",
-                                imageUrl: meta?.imageUrl || "",
-                              })
-                            }
-                          >
-                            Edit
-                          </button>{" "}
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={() => del(p.id)}
-                          >
-                            Remove
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+            <div className="divide-y divide-[#EEF3F0]">
+              {products.map((p) => {
+                const meta = productMeta[p.id];
+                return (
+                  <div
+                    key={p.id}
+                    className="flex items-center justify-between gap-3 px-4 py-3 sm:px-5"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-bold text-[#0E1B16]">{p.name}</p>
+                      <p className="text-xs text-[#4B5B54] tabular-nums">
+                        {naira(p.price)}
+                        {meta?.category ? ` · ${meta.category}` : ""}
+                      </p>
+                    </div>
+                    <span className="text-xs font-semibold text-[#0B7A5A]">
+                      {p.visible ? "Shown" : "Hidden"}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           )}
         </section>
 
-        <section
-          className="card"
-          style={{
-            flex: "1 1 320px",
-            padding: 20,
-            display: "flex",
-            flexDirection: "column",
-            gap: 12,
-          }}
-        >
-          <h2 style={{ fontSize: 18 }}>Shop page</h2>
-          <label
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              gap: 6,
-              fontSize: 14,
-              fontWeight: 500,
-            }}
-          >
-            <span>Shop link slug (/shop/…)</span>
-            <input
-              className="field"
-              value={slug}
-              onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))}
-              placeholder="zuri-essentials"
-            />
+        {/* Right: Storefront Identity, Domain Slug & Publishing */}
+        <section className="space-y-4 rounded-xl border border-[#DCE6E0] bg-white p-4 sm:p-5 lg:col-span-5">
+          <div>
+            <h2 className="font-['Space_Grotesk',sans-serif] text-base sm:text-lg font-bold text-[#0E1B16]">
+              Storefront details &amp; domain
+            </h2>
+            <p className="mt-0.5 text-xs text-[#4B5B54]">
+              Configure your official subdomain address and homepage hero copy.
+            </p>
+          </div>
+
+          <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
+            <span>Official subdomain (storename.{baseDomain})</span>
+            <div className="flex items-center overflow-hidden rounded-lg border border-[#7C8F86] bg-white focus-within:border-[#0B7A5A]">
+              <input
+                value={slug}
+                onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))}
+                placeholder="zuri-essentials"
+                className="min-h-[42px] min-w-0 flex-1 px-3 text-sm font-semibold text-[#0E1B16] focus:outline-none"
+              />
+              <span className="shrink-0 border-l border-[#DCE6E0] bg-[#F4F7F5] px-3 py-2.5 text-xs font-bold text-[#08392C]">
+                .{baseDomain}
+              </span>
+            </div>
           </label>
-          <label
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              gap: 6,
-              fontSize: 14,
-              fontWeight: 500,
-            }}
-          >
-            <span>Headline</span>
+
+          <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
+            <span>Storefront headline</span>
             <input
-              className="field"
               value={headline}
               onChange={(e) => setHeadline(e.target.value)}
-              placeholder={profile?.business_name || ""}
+              placeholder={profile?.business_name || "Your Store Headline"}
+              className="min-h-[42px] w-full rounded-lg border border-[#7C8F86] bg-white px-3 text-sm text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none"
             />
           </label>
-          <label
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              gap: 6,
-              fontSize: 14,
-              fontWeight: 500,
-            }}
-          >
+
+          <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
             <span>About your business</span>
             <textarea
-              className="field"
+              rows={3}
               value={about}
               onChange={(e) => setAbout(e.target.value)}
               placeholder="Tell shoppers what you sell, where you deliver, and why they can trust you."
+              className="w-full rounded-lg border border-[#7C8F86] bg-white p-3 text-sm text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none"
             />
           </label>
-          <label
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              gap: 6,
-              fontSize: 14,
-              fontWeight: 500,
-            }}
-          >
-            <span>Delivery & pickup note (optional)</span>
+
+          <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
+            <span>Delivery &amp; pickup note (optional)</span>
             <input
-              className="field"
               value={deliveryNote}
               onChange={(e) => setDeliveryNote(e.target.value)}
-              placeholder="e.g. Same-day Lagos delivery on orders before 2pm"
+              placeholder="e.g. Same-day Lagos dispatch before 2pm"
+              className="min-h-[42px] w-full rounded-lg border border-[#7C8F86] bg-white px-3 text-sm text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none"
             />
           </label>
-          <label
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              gap: 6,
-              fontSize: 14,
-              fontWeight: 500,
-            }}
-          >
-            <span>Custom domain (optional)</span>
+
+          <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
+            <span>Custom domain CNAME (optional)</span>
             <input
-              className="field"
               value={domain}
               onChange={(e) => setDomain(e.target.value)}
-              placeholder="myshop.com"
+              placeholder="shop.mybrand.com"
+              className="min-h-[42px] w-full rounded-lg border border-[#7C8F86] bg-white px-3 text-sm text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none"
             />
           </label>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginTop: 4 }}>
+
+          <div className="flex flex-wrap gap-2.5 pt-2">
             <button
               type="button"
               disabled={savingSite}
-              className="btn btn-primary btn-sm"
+              className="btn btn-primary btn-sm flex-1"
               onClick={() =>
-                saveSite(
+                void saveSite(
                   {
                     site_headline: headline,
                     site_about: about,
                     site_domain: domain.trim().toLowerCase(),
                   },
-                  "Shop details saved & synced",
+                  "Storefront details saved & synced",
                 )
               }
             >
@@ -746,9 +744,9 @@ function Website() {
             <button
               type="button"
               disabled={savingSite}
-              className="btn btn-ghost btn-sm"
+              className="btn btn-ghost btn-sm flex-1"
               onClick={() =>
-                saveSite(
+                void saveSite(
                   {
                     site_headline: headline,
                     site_about: about,
@@ -766,72 +764,61 @@ function Website() {
       </div>
 
       {/* AI Custom Section Builder Studio */}
-      <section className="card" style={{ marginTop: 22, padding: 22 }}>
-        <div
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            justifyContent: "space-between",
-            alignItems: "flex-start",
-            gap: 12,
-            marginBottom: 16,
-          }}
-        >
-          <div>
-            <h2 style={{ fontSize: 20, display: "flex", alignItems: "center", gap: 8 }}>
-              <Sparkles size={20} color="#0B7A5A" aria-hidden="true" />
-              <span>AI Custom Section Builder</span>
-            </h2>
-            <p className="muted" style={{ fontSize: 14, marginTop: 4 }}>
-              Describe any storefront section in plain English — delivery rates, promo banners,
-              FAQs, or custom order forms — and publish it straight to your shop page.
-            </p>
-          </div>
+      <section className="mt-5 rounded-xl border border-[#DCE6E0] bg-white p-4 sm:p-6">
+        <div className="mb-4">
+          <h2 className="flex items-center gap-2 font-['Space_Grotesk',sans-serif] text-lg font-bold text-[#0E1B16]">
+            <Sparkles size={18} className="text-[#0B7A5A]" aria-hidden="true" />
+            <span>Landing Page Section Builder (AI)</span>
+          </h2>
+          <p className="mt-1 text-xs sm:text-sm text-[#4B5B54]">
+            Add custom promo banners, FAQs, trust guarantees, or custom bulk order inquiry forms to
+            your Landing Page.
+          </p>
         </div>
 
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+        <div className="mb-3 flex flex-wrap gap-2">
           {STARTER_PROMPTS.map((starter) => (
             <button
               key={starter.label}
               type="button"
-              className="tabbtn"
               onClick={() => {
                 setAiPrompt(starter.prompt);
                 setAiError("");
               }}
+              className="rounded-lg border border-[#DCE6E0] bg-[#FAFDFB] px-3 py-1.5 text-xs font-semibold text-[#0E1B16] hover:border-[#0B7A5A] hover:bg-[#E5F2EC]"
             >
               {starter.label}
             </button>
           ))}
         </div>
 
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <div className="space-y-3">
           <textarea
-            className="field"
+            rows={3}
             aria-label="Describe the storefront section you want to build"
             value={aiPrompt}
             onChange={(e) => setAiPrompt(e.target.value)}
-            placeholder="Example: Add a Lagos and Nationwide delivery fee table with dispatch cut-off times..."
+            placeholder="Example: Add a wholesale/bulk order inquiry form with item, quantity, and preferred delivery date..."
+            className="w-full rounded-lg border border-[#7C8F86] bg-white p-3 text-sm text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none"
           />
           {aiError && (
-            <p role="alert" style={{ color: "#B42318", fontSize: 14, fontWeight: 500 }}>
+            <p role="alert" className="text-xs sm:text-sm font-medium text-[#B42318]">
               {aiError}
             </p>
           )}
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
               disabled={generating}
-              className="btn btn-primary btn-sm"
-              onClick={handleGenerateSection}
-              style={{ gap: 8 }}
+              onClick={() => void handleGenerateSection()}
+              className="btn btn-primary btn-sm gap-1.5"
             >
-              <Sparkles size={16} />
+              <Sparkles size={15} />
               <span>{generating ? "Generating section…" : "Generate section"}</span>
             </button>
             <button
               type="button"
-              className="btn btn-ghost btn-sm"
+              className="btn btn-ghost btn-sm gap-1.5"
               onClick={() => {
                 const blank: StoreSection = {
                   id: `sec_${Math.random().toString(36).slice(2, 10)}`,
@@ -849,45 +836,22 @@ function Website() {
                 setDraftSection(blank);
               }}
             >
-              Add blank section
+              <Layers size={14} />
+              <span>Add blank table section</span>
             </button>
           </div>
         </div>
 
         {draftSection && (
-          <div
-            style={{
-              marginTop: 20,
-              padding: 18,
-              borderRadius: 12,
-              border: "1.5px solid #0B7A5A",
-              background: "#F7FBF9",
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                flexWrap: "wrap",
-                justifyContent: "space-between",
-                alignItems: "center",
-                gap: 12,
-                marginBottom: 14,
-              }}
-            >
+          <div className="mt-5 rounded-xl border border-[#0B7A5A] bg-[#F7FBF9] p-4 sm:p-5">
+            <div className="mb-3.5 flex flex-wrap items-center justify-between gap-3">
               <div>
-                <p
-                  style={{
-                    fontSize: 12,
-                    fontWeight: 700,
-                    color: "#0B7A5A",
-                    textTransform: "uppercase",
-                  }}
-                >
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#0B7A5A]">
                   AI Draft · {SECTION_TYPE_LABELS[draftSection.type]}
                 </p>
-                <p style={{ fontSize: 15, fontWeight: 600 }}>{draftSection.title}</p>
+                <p className="text-sm font-bold text-[#0E1B16]">{draftSection.title}</p>
               </div>
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
@@ -904,11 +868,10 @@ function Website() {
                 </button>
                 <button
                   type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={addDraftToStorefront}
-                  style={{ gap: 6 }}
+                  className="btn btn-primary btn-sm gap-1.5"
+                  onClick={() => void addDraftToStorefront()}
                 >
-                  <Plus size={16} />
+                  <Plus size={14} />
                   <span>Add to Storefront</span>
                 </button>
               </div>
@@ -917,88 +880,78 @@ function Website() {
           </div>
         )}
 
-        {/* Saved Sections List & Live Preview */}
-        <div style={{ marginTop: 24, borderTop: "1px solid #E5ECE8", paddingTop: 20 }}>
-          <h3 style={{ fontSize: 17, marginBottom: 12 }}>
-            Active storefront sections ({sections.length})
+        {/* Active Storefront Sections */}
+        <div className="mt-6 border-t border-[#E5ECE8] pt-5">
+          <h3 className="mb-3 font-['Space_Grotesk',sans-serif] text-base font-bold text-[#0E1B16]">
+            Active custom sections ({sections.length})
           </h3>
           {sections.length === 0 ? (
-            <p className="muted" style={{ fontSize: 14 }}>
-              No custom sections added yet. Use the AI prompt builder above to add delivery guides,
-              promo banners, FAQs, or custom order forms.
+            <p className="text-xs sm:text-sm text-[#4B5B54]">
+              No custom sections added yet. Use the AI prompt builder above to add promo banners,
+              FAQs, or custom order forms.
             </p>
           ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            <div className="space-y-4">
               {sections.map((sec, idx) => (
                 <div
                   key={sec.id}
-                  style={{
-                    border: "1px solid #DCE6E0",
-                    borderRadius: 12,
-                    padding: 16,
-                    background: sec.visible ? "#fff" : "#F8FAF9",
-                  }}
+                  className={`rounded-xl border border-[#DCE6E0] p-4 ${
+                    sec.visible ? "bg-white" : "bg-[#FAFDFB]"
+                  }`}
                 >
                   <div
-                    style={{
-                      display: "flex",
-                      flexWrap: "wrap",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      gap: 10,
-                      marginBottom: sec.visible ? 14 : 0,
-                    }}
+                    className={`flex flex-wrap items-center justify-between gap-3 ${
+                      sec.visible ? "mb-3.5" : ""
+                    }`}
                   >
                     <div>
-                      <span className="muted" style={{ fontSize: 12, fontWeight: 600 }}>
+                      <span className="text-xs font-semibold text-[#4B5B54]">
                         {SECTION_TYPE_LABELS[sec.type]} · {sec.visible ? "Visible" : "Hidden"}
                       </span>
-                      <p style={{ fontWeight: 700, fontSize: 16 }}>{sec.title}</p>
+                      <p className="text-sm font-bold text-[#0E1B16]">{sec.title}</p>
                     </div>
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                    <div className="flex flex-wrap gap-1.5">
                       <button
                         type="button"
-                        className="btn btn-ghost btn-sm"
+                        className="btn btn-ghost btn-sm px-2.5"
                         aria-label="Move section up"
                         disabled={idx === 0}
                         onClick={() => moveSection(idx, -1)}
                       >
-                        <ArrowUp size={15} />
+                        <ArrowUp size={14} />
                       </button>
                       <button
                         type="button"
-                        className="btn btn-ghost btn-sm"
+                        className="btn btn-ghost btn-sm px-2.5"
                         aria-label="Move section down"
                         disabled={idx === sections.length - 1}
                         onClick={() => moveSection(idx, 1)}
                       >
-                        <ArrowDown size={15} />
+                        <ArrowDown size={14} />
                       </button>
                       <button
                         type="button"
-                        className="btn btn-ghost btn-sm"
+                        className="btn btn-ghost btn-sm gap-1 text-xs"
                         onClick={() => setEditingSection(sec)}
-                        style={{ gap: 6 }}
                       >
-                        <Pencil size={14} />
+                        <Pencil size={13} />
                         <span>Edit</span>
                       </button>
                       <button
                         type="button"
-                        className="btn btn-ghost btn-sm"
+                        className="btn btn-ghost btn-sm gap-1 text-xs"
                         onClick={() => toggleSectionVisibility(sec.id)}
-                        style={{ gap: 6 }}
                       >
-                        {sec.visible ? <EyeOff size={14} /> : <Eye size={14} />}
+                        {sec.visible ? <EyeOff size={13} /> : <Eye size={13} />}
                         <span>{sec.visible ? "Hide" : "Show"}</span>
                       </button>
                       <button
                         type="button"
-                        className="btn btn-ghost btn-sm"
+                        className="btn btn-ghost btn-sm px-2.5 text-[#B42318]"
                         aria-label="Delete section"
                         onClick={() => deleteSection(sec.id)}
                       >
-                        <Trash2 size={14} />
+                        <Trash2 size={13} />
                       </button>
                     </div>
                   </div>
@@ -1010,117 +963,7 @@ function Website() {
         </div>
       </section>
 
-      {/* Product Modal */}
-      {edit && (
-        <div
-          style={{
-            position: "fixed",
-            inset: 0,
-            zIndex: 50,
-            background: "rgba(14,27,22,0.45)",
-            display: "flex",
-            justifyContent: "center",
-            alignItems: "flex-start",
-            padding: "40px 16px",
-            overflowY: "auto",
-          }}
-          onClick={() => setEdit(null)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={edit.id ? "Edit product" : "New product"}
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              width: 500,
-              maxWidth: "100%",
-              background: "#fff",
-              borderRadius: 16,
-              padding: 28,
-              display: "flex",
-              flexDirection: "column",
-              gap: 14,
-            }}
-          >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <h2 style={{ fontSize: 22 }}>{edit.id ? "Edit product" : "New product"}</h2>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEdit(null)}>
-                Close
-              </button>
-            </div>
-            <label>
-              Name
-              <input
-                className="field"
-                value={edit.name}
-                onChange={(e) => setEdit({ ...edit, name: e.target.value })}
-                placeholder="e.g. Organic Shea Body Butter"
-              />
-            </label>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-              <label>
-                Price (₦)
-                <input
-                  className="field"
-                  inputMode="numeric"
-                  value={edit.price}
-                  onChange={(e) => setEdit({ ...edit, price: e.target.value })}
-                  placeholder="8500"
-                />
-              </label>
-              <label>
-                Stock count (optional)
-                <input
-                  className="field"
-                  inputMode="numeric"
-                  value={edit.stockCount}
-                  onChange={(e) => setEdit({ ...edit, stockCount: e.target.value })}
-                  placeholder="e.g. 20"
-                />
-              </label>
-            </div>
-            <label>
-              Category (optional)
-              <input
-                className="field"
-                value={edit.category}
-                onChange={(e) => setEdit({ ...edit, category: e.target.value })}
-                placeholder="e.g. Skincare, Home, Bags"
-              />
-            </label>
-            <label>
-              Image URL (optional)
-              <input
-                className="field"
-                value={edit.imageUrl}
-                onChange={(e) => setEdit({ ...edit, imageUrl: e.target.value })}
-                placeholder="https://..."
-              />
-            </label>
-            <label>
-              Description
-              <textarea
-                className="field"
-                value={edit.description}
-                onChange={(e) => setEdit({ ...edit, description: e.target.value })}
-              />
-            </label>
-            <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
-              <input
-                type="checkbox"
-                checked={edit.visible}
-                onChange={(e) => setEdit({ ...edit, visible: e.target.checked })}
-              />
-              Show on my storefront
-            </label>
-            <button type="button" className="btn btn-primary" onClick={saveProduct}>
-              Save product
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Simple Section Title / Copy Editor Modal */}
+      {/* Section JSON / Title Editor Modal */}
       {editingSection && (
         <SectionEditModal
           section={editingSection}
@@ -1171,17 +1014,7 @@ function SectionEditModal({
 
   return (
     <div
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 50,
-        background: "rgba(14,27,22,0.45)",
-        display: "flex",
-        justifyContent: "center",
-        alignItems: "flex-start",
-        padding: "40px 16px",
-        overflowY: "auto",
-      }}
+      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[#0E1B16]/45 px-4 py-10"
       onClick={onClose}
     >
       <div
@@ -1189,42 +1022,38 @@ function SectionEditModal({
         aria-modal="true"
         aria-label="Edit storefront section"
         onClick={(e) => e.stopPropagation()}
-        style={{
-          width: 560,
-          maxWidth: "100%",
-          background: "#fff",
-          borderRadius: 16,
-          padding: 28,
-          display: "flex",
-          flexDirection: "column",
-          gap: 14,
-        }}
+        className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-6 shadow-2xl"
       >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <h2 style={{ fontSize: 20 }}>Edit {SECTION_TYPE_LABELS[section.type]}</h2>
+        <div className="flex items-center justify-between">
+          <h2 className="font-['Space_Grotesk',sans-serif] text-lg font-bold">
+            Edit {SECTION_TYPE_LABELS[section.type]}
+          </h2>
           <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
             Close
           </button>
         </div>
-        <label>
-          Section title
-          <input className="field" value={title} onChange={(e) => setTitle(e.target.value)} />
+        <label className="block space-y-1 text-xs font-semibold text-[#0E1B16]">
+          <span>Section title</span>
+          <input
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            className="min-h-[42px] w-full rounded-lg border border-[#7C8F86] px-3 text-sm"
+          />
         </label>
-        <label>
-          Section content
+        <label className="block space-y-1 text-xs font-semibold text-[#0E1B16]">
+          <span>Section content (JSON)</span>
           <textarea
-            className="field"
-            style={{ minHeight: 220, fontFamily: "monospace", fontSize: 13 }}
             value={jsonText}
             onChange={(e) => setJsonText(e.target.value)}
+            className="min-h-[220px] w-full rounded-lg border border-[#7C8F86] p-3 font-mono text-xs"
           />
         </label>
         {err && (
-          <p role="alert" style={{ color: "#B42318", fontSize: 14 }}>
+          <p role="alert" className="text-xs font-medium text-[#B42318]">
             {err}
           </p>
         )}
-        <button type="button" className="btn btn-primary" onClick={handleSave}>
+        <button type="button" className="btn btn-primary w-full" onClick={handleSave}>
           Save section changes
         </button>
       </div>

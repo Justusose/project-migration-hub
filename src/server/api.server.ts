@@ -4,8 +4,11 @@ import { z } from "zod";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "../integrations/supabase/types";
 import {
+  buildStorefrontHostname,
   BusinessProfileSettingsSchema,
+  extractStoreSlugFromHost,
   formatNaira,
+  getStorefrontBaseDomain,
   isSafeHttpOrLocalUrl,
   normalizeNigerianWhatsApp,
   NotificationPreferencesSchema,
@@ -30,6 +33,8 @@ import {
   type PendingStorefrontInquiry,
   type PendingStorefrontOrder,
   type PublicStorefrontPayload,
+  type PublicStorefrontProduct,
+  type PublicStorefrontReview,
   type StoreSection,
   type TenantChannelsPublicStatus,
 } from "../lib/storefront-types";
@@ -74,6 +79,7 @@ import {
   getSupabaseAdminConfig,
   getTenantCatalogWorkspace,
   getTenantChannels,
+  getTenantCustomersWorkspace,
   getTenantExternalContact,
   getTenantFullExportData,
   getTenantInboxWorkspace,
@@ -90,6 +96,7 @@ import {
   saveTenantStaff,
   saveTenantSuggestedReply,
   updateStorefrontPhoneForUser,
+  updateTenantCatalogWorkspace,
   updateTenantOrdersWorkspace,
   updateTenantPaymentsWorkspace,
   updateTenantSettingsWorkspace,
@@ -98,7 +105,11 @@ import {
   upsertTenantChannels,
   type TenantSocialChannels,
 } from "./storefront-store.server";
-import { computePriceRange, formatCatalogContextForAi } from "../lib/catalog";
+import {
+  computeEffectiveStock,
+  computePriceRange,
+  formatCatalogContextForAi,
+} from "../lib/catalog";
 import { handleCatalogRoute } from "./catalog.server";
 import { handleCustomersAndFollowUpsRoute } from "./customers-followups.server";
 import { handleInsightsRoute } from "./insights.server";
@@ -587,13 +598,17 @@ const CheckoutBodySchema = z.object({
     .email("Enter a valid email address")
     .optional()
     .or(z.literal("")),
-  deliveryAddress: z.string().trim().min(4, "Enter a delivery address or pickup note").max(300),
+  deliveryMethod: z.enum(["delivery", "pickup"]).default("delivery"),
+  deliveryAreaId: z.string().trim().max(80).optional(),
+  deliveryAddress: z.string().trim().min(2, "Enter a delivery address or pickup note").max(300),
   note: z.string().trim().max(400).optional(),
   paymentMethod: z.enum(["paystack", "whatsapp"]),
   items: z
     .array(
       z.object({
         productId: z.string().min(1),
+        variantId: z.string().trim().max(100).optional(),
+        variantTitle: z.string().trim().max(140).optional(),
         quantity: z.number().int().min(1).max(99),
       }),
     )
@@ -942,6 +957,7 @@ async function handleGetMine(request: Request): Promise<Response> {
     storefront,
     pendingOrders: pending.orders,
     pendingInquiries: pending.inquiries,
+    baseDomain: getStorefrontBaseDomain(),
     envStatus: {
       geminiConfigured: Boolean(process.env["GEMINI_API_KEY"]),
       paystackConfigured: Boolean(process.env["PAYSTACK_SECRET_KEY"]),
@@ -989,9 +1005,17 @@ async function handleSyncStorefront(request: Request): Promise<Response> {
   }
 
   // Sanitize any unsafe product or link URLs before persisting
+  const cleanCustomDomain = parsed.data.customDomain
+    ? parsed.data.customDomain
+        .trim()
+        .toLowerCase()
+        .replace(/^https?:\/\//, "")
+        .replace(/\/.*$/, "")
+    : undefined;
   const sanitizedSnapshot = {
     ...parsed.data,
     slug: parsed.data.slug.toLowerCase().trim(),
+    ...(cleanCustomDomain ? { customDomain: cleanCustomDomain } : {}),
     products: parsed.data.products.map((p) => ({
       ...p,
       imageUrl: p.imageUrl && isSafeHttpOrLocalUrl(p.imageUrl) ? p.imageUrl.trim() : undefined,
@@ -1117,19 +1141,159 @@ async function handlePublicGetStorefront(slug: string): Promise<Response> {
     return jsonResponse({ error: "This shop is not live yet." }, 404);
   }
 
-  const tenantCh = await getTenantChannels(snapshot.userId);
+  const [tenantCh, catalogWs, settingsWs, customersWs] = await Promise.all([
+    getTenantChannels(snapshot.userId),
+    getTenantCatalogWorkspace(snapshot.userId),
+    getTenantSettingsWorkspace(snapshot.userId),
+    getTenantCustomersWorkspace(snapshot.userId),
+  ]);
+
   const activeWaPhone =
     (tenantCh?.whatsapp?.connected ? tenantCh.whatsapp.displayPhone : "") || snapshot.whatsappPhone;
 
+  // Build unified public products from live Catalog (photos, videos, variants, stock) + fallback snapshot products
+  const catalogList = Object.values(catalogWs.products)
+    .filter((p) => p.available)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+  const catalogIds = new Set(catalogList.map((p) => p.id));
+
+  const publicProducts: PublicStorefrontProduct[] = catalogList.map((p) => {
+    const range = computePriceRange(p);
+    const stock = computeEffectiveStock(p);
+    const photos = p.photos
+      .filter((m) => isSafeHttpOrLocalUrl(m.url))
+      .map((m) => ({
+        id: m.id,
+        url: m.url,
+        ...(m.mimeType ? { mimeType: m.mimeType } : {}),
+        ...(m.label ? { label: m.label } : {}),
+      }));
+    const videos = p.videos
+      .filter((m) => isSafeHttpOrLocalUrl(m.url))
+      .map((m) => ({
+        id: m.id,
+        url: m.url,
+        ...(m.mimeType ? { mimeType: m.mimeType } : {}),
+        ...(m.label ? { label: m.label } : {}),
+      }));
+    const activeVariants = p.variants
+      .filter((v) => v.available)
+      .map((v) => ({
+        id: v.id,
+        title: v.title,
+        ...(v.sku ? { sku: v.sku } : {}),
+        options: v.options,
+        price: v.price,
+        ...(v.compareAtPrice !== undefined ? { compareAtPrice: v.compareAtPrice } : {}),
+        stockCount: v.stockCount,
+        available: v.available,
+        ...(v.imageUrl && isSafeHttpOrLocalUrl(v.imageUrl) ? { imageUrl: v.imageUrl } : {}),
+      }));
+
+    return {
+      id: p.id,
+      name: p.name,
+      price: range.minPrice,
+      minPrice: range.minPrice,
+      maxPrice: range.maxPrice,
+      priceDisplay: range.display,
+      description: p.description,
+      visible: p.available,
+      trackStock: p.trackStock,
+      ...(p.sku ? { sku: p.sku } : {}),
+      ...(p.compareAtPrice !== undefined ? { compareAtPrice: p.compareAtPrice } : {}),
+      ...(p.category ? { category: p.category } : {}),
+      ...(typeof stock.totalStock === "number" ? { stockCount: stock.totalStock } : {}),
+      ...(photos[0]?.url ? { imageUrl: photos[0].url } : {}),
+      ...(p.quoteNotes ? { quoteNotes: p.quoteNotes } : {}),
+      photos,
+      videos,
+      variantOptions: p.variantOptions,
+      variants: activeVariants,
+    };
+  });
+
+  for (const leg of snapshot.products) {
+    if (!leg.visible || catalogIds.has(leg.id)) continue;
+    const safeImg = leg.imageUrl && isSafeHttpOrLocalUrl(leg.imageUrl) ? leg.imageUrl : undefined;
+    publicProducts.push({
+      ...leg,
+      minPrice: leg.price,
+      maxPrice: leg.price,
+      priceDisplay: formatNaira(leg.price),
+      trackStock: typeof leg.stockCount === "number",
+      photos: safeImg ? [{ id: `leg_${leg.id}`, url: safeImg, label: leg.name }] : [],
+      videos: [],
+      variantOptions: [],
+      variants: [],
+    });
+  }
+
+  // Pull up to 6 verified positive customer reviews (non-opted-out customers)
+  const customerNameById = new Map<string, string>();
+  const cfg = getSupabaseAdminConfig();
+  if (cfg) {
+    try {
+      const admin = createClient<Database>(cfg.url, cfg.serviceKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      const { data: custRows } = await admin
+        .from("customers")
+        .select("id,name")
+        .eq("user_id", snapshot.userId);
+      for (const r of custRows ?? []) {
+        const parts = (r.name || "").trim().split(/\s+/).filter(Boolean);
+        if (parts.length === 1 && parts[0]) {
+          customerNameById.set(r.id, parts[0]);
+        } else if (parts.length > 1 && parts[0] && parts[1]) {
+          customerNameById.set(r.id, `${parts[0]} ${parts[1].charAt(0).toUpperCase()}.`);
+        }
+      }
+    } catch {
+      // Non-fatal fallback to anonymized verified label
+    }
+  }
+
+  const verifiedReviews: PublicStorefrontReview[] = [];
+  for (const prof of Object.values(customersWs.profiles)) {
+    if (prof.optedOut) continue;
+    for (const fb of prof.feedbacks ?? []) {
+      if (fb.rating >= 4 && fb.comment.trim()) {
+        verifiedReviews.push({
+          id: fb.id,
+          rating: fb.rating,
+          comment: fb.comment.trim(),
+          authorName: customerNameById.get(prof.customerId) || "Verified Buyer",
+          createdAt: fb.createdAt,
+        });
+      }
+    }
+  }
+  verifiedReviews.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  const baseDomain = getStorefrontBaseDomain();
   const payload: PublicStorefrontPayload = {
     slug: snapshot.slug,
+    officialDomain: buildStorefrontHostname(snapshot.slug, baseDomain),
+    baseDomain,
+    ...(snapshot.customDomain ? { customDomain: snapshot.customDomain } : {}),
     businessName: snapshot.businessName,
     businessType: snapshot.businessType,
     headline: snapshot.headline || snapshot.businessName,
     about: snapshot.about,
+    ...(settingsWs.businessProfile.tagline ? { tagline: settingsWs.businessProfile.tagline } : {}),
+    ...(settingsWs.businessProfile.city ? { city: settingsWs.businessProfile.city } : {}),
+    ...(settingsWs.businessProfile.logoUrl &&
+    isSafeHttpOrLocalUrl(settingsWs.businessProfile.logoUrl)
+      ? { logoUrl: settingsWs.businessProfile.logoUrl }
+      : {}),
+    hours: settingsWs.businessProfile.hours,
+    deliveryAreas: settingsWs.businessProfile.deliveryAreas,
+    reviews: verifiedReviews.slice(0, 6),
     whatsappPhone: normalizeNigerianWhatsApp(activeWaPhone),
     deliveryNote: snapshot.deliveryNote,
-    products: snapshot.products.filter((p) => p.visible),
+    products: publicProducts,
     sections: [...snapshot.sections].filter((s) => s.visible).sort((a, b) => a.order - b.order),
     paystackConfigured: Boolean(process.env["PAYSTACK_SECRET_KEY"]),
   };
@@ -1164,27 +1328,104 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
   }
 
   const input = parsed.data;
-  const publishedProducts = new Map(
-    snapshot.products.filter((p) => p.visible).map((p) => [p.id, p]),
-  );
+  const [catalogWs, settingsWs] = await Promise.all([
+    getTenantCatalogWorkspace(snapshot.userId),
+    getTenantSettingsWorkspace(snapshot.userId),
+  ]);
 
-  let authoritativeTotal = 0;
+  const legacyProducts = new Map(snapshot.products.filter((p) => p.visible).map((p) => [p.id, p]));
+
+  let itemsSubtotal = 0;
   const lineSummaries: string[] = [];
+  const stockDecrements: Array<{ productId: string; variantId?: string | undefined; qty: number }> =
+    [];
 
   for (const item of input.items) {
-    const prod = publishedProducts.get(item.productId);
-    if (!prod) {
+    const catProd = catalogWs.products[item.productId];
+    if (catProd) {
+      if (!catProd.available) {
+        return jsonResponse({ error: `${catProd.name} is currently unavailable.` }, 400);
+      }
+
+      if (catProd.variants.length > 0) {
+        const variant = item.variantId
+          ? catProd.variants.find((v) => v.id === item.variantId && v.available)
+          : catProd.variants.find((v) => v.available);
+
+        if (!variant) {
+          return jsonResponse(
+            { error: `Please select an available option for ${catProd.name}.` },
+            400,
+          );
+        }
+        if (typeof variant.stockCount === "number" && variant.stockCount < item.quantity) {
+          return jsonResponse(
+            {
+              error: `Only ${variant.stockCount} left in stock for ${catProd.name} (${variant.title}).`,
+            },
+            400,
+          );
+        }
+        itemsSubtotal += variant.price * item.quantity;
+        lineSummaries.push(`${item.quantity} × ${catProd.name} (${variant.title})`);
+        if (typeof variant.stockCount === "number") {
+          stockDecrements.push({
+            productId: catProd.id,
+            variantId: variant.id,
+            qty: item.quantity,
+          });
+        }
+      } else {
+        if (
+          catProd.trackStock &&
+          typeof catProd.stockCount === "number" &&
+          catProd.stockCount < item.quantity
+        ) {
+          return jsonResponse(
+            { error: `Only ${catProd.stockCount} left in stock for ${catProd.name}.` },
+            400,
+          );
+        }
+        itemsSubtotal += catProd.price * item.quantity;
+        lineSummaries.push(
+          item.variantTitle
+            ? `${item.quantity} × ${catProd.name} (${item.variantTitle})`
+            : `${item.quantity} × ${catProd.name}`,
+        );
+        if (catProd.trackStock && typeof catProd.stockCount === "number") {
+          stockDecrements.push({ productId: catProd.id, qty: item.quantity });
+        }
+      }
+      continue;
+    }
+
+    const legProd = legacyProducts.get(item.productId);
+    if (!legProd) {
       return jsonResponse({ error: "One of the items in your bag is no longer available." }, 400);
     }
-    if (typeof prod.stockCount === "number" && prod.stockCount < item.quantity) {
+    if (typeof legProd.stockCount === "number" && legProd.stockCount < item.quantity) {
       return jsonResponse(
-        { error: `Only ${prod.stockCount} left in stock for ${prod.name}.` },
+        { error: `Only ${legProd.stockCount} left in stock for ${legProd.name}.` },
         400,
       );
     }
-    authoritativeTotal += prod.price * item.quantity;
-    lineSummaries.push(`${item.quantity} × ${prod.name}`);
+    itemsSubtotal += legProd.price * item.quantity;
+    lineSummaries.push(`${item.quantity} × ${legProd.name}`);
   }
+
+  // Authoritative delivery fee calculation from store delivery areas
+  const selectedArea =
+    input.deliveryMethod === "delivery" && input.deliveryAreaId
+      ? settingsWs.businessProfile.deliveryAreas.find((a) => a.id === input.deliveryAreaId)
+      : undefined;
+  const deliveryFee =
+    input.deliveryMethod === "pickup"
+      ? 0
+      : selectedArea
+        ? Math.max(0, Math.round(selectedArea.fee))
+        : 0;
+
+  const authoritativeTotal = itemsSubtotal + deliveryFee;
 
   if (authoritativeTotal <= 0 && input.paymentMethod === "paystack") {
     return jsonResponse(
@@ -1199,7 +1440,21 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
   const orderNumber = await getNextOrderNumberForUser(snapshot.userId);
   const reference = `OJA-${orderNumber}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
   const orderId = `ord_${crypto.randomUUID()}`;
-  const itemsSummary = lineSummaries.join(", ");
+  const deliveryZoneText =
+    input.deliveryMethod === "pickup"
+      ? "Store pickup (₦0)"
+      : selectedArea
+        ? `Delivery: ${selectedArea.zone} (${formatNaira(deliveryFee)})`
+        : "";
+  const itemsSummary = deliveryZoneText
+    ? `${lineSummaries.join(", ")} · ${deliveryZoneText}`
+    : lineSummaries.join(", ");
+  const formattedDeliveryAddress =
+    input.deliveryMethod === "pickup"
+      ? `Store Pickup — ${input.deliveryAddress}`
+      : selectedArea
+        ? `${selectedArea.zone} — ${input.deliveryAddress}`
+        : input.deliveryAddress;
 
   const tenantCh = await getTenantChannels(snapshot.userId);
   const activeWaPhone =
@@ -1207,11 +1462,12 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
   const waDigits = normalizeNigerianWhatsApp(activeWaPhone);
   const waText = [
     `Hello ${snapshot.businessName}, I placed Order #${orderNumber}:`,
-    itemsSummary,
+    lineSummaries.join(", "),
+    deliveryZoneText || undefined,
     `Total: ${formatNaira(authoritativeTotal)}`,
     `Name: ${input.customerName}`,
     `Phone: ${input.customerPhone}`,
-    `Delivery: ${input.deliveryAddress}`,
+    `Delivery: ${formattedDeliveryAddress}`,
     input.note ? `Note: ${input.note}` : "",
   ]
     .filter(Boolean)
@@ -1221,7 +1477,9 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
     : null;
 
   const reqUrl = new URL(request.url);
-  const settingsWs = await getTenantSettingsWorkspace(snapshot.userId);
+  const hostHeader =
+    request.headers.get("x-forwarded-host") || request.headers.get("host") || reqUrl.host;
+  const onSubdomain = extractStoreSlugFromHost(hostHeader) === cleanSlug;
   const feeSplit = computeSharedFeeSplit(authoritativeTotal);
   const expiresAt = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
   const docKey = `ref:${orderId}`;
@@ -1247,7 +1505,9 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
       );
     }
 
-    const callbackUrl = `${reqUrl.origin}/shop/${encodeURIComponent(cleanSlug)}?reference=${encodeURIComponent(reference)}`;
+    const callbackUrl = onSubdomain
+      ? `${reqUrl.origin}/?reference=${encodeURIComponent(reference)}`
+      : `${reqUrl.origin}/shop/${encodeURIComponent(cleanSlug)}?reference=${encodeURIComponent(reference)}`;
     const payerEmail = resolvePublicPayerEmail(input.customerEmail, cleanSlug, orderNumber);
     const subaccountCode = settingsWs.payments.subaccountCode?.trim() || "";
 
@@ -1264,7 +1524,7 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
           orderNumber,
           customerName: input.customerName,
           customerPhone: input.customerPhone,
-          deliveryAddress: input.deliveryAddress,
+          deliveryAddress: formattedDeliveryAddress,
           orderAmount: authoritativeTotal,
           customerFeeShare: feeSplit.customerFeeShare,
           sellerFeeShare: feeSplit.sellerFeeShare,
@@ -1312,7 +1572,7 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
     customerName: input.customerName,
     customerPhone: input.customerPhone,
     ...(input.customerEmail ? { customerEmail: input.customerEmail } : {}),
-    deliveryAddress: input.deliveryAddress,
+    deliveryAddress: formattedDeliveryAddress,
     ...(input.note ? { note: input.note } : {}),
     itemsSummary,
     total: authoritativeTotal,
@@ -1326,6 +1586,34 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
 
   pendingOrder.syncedToSupabase = await tryMirrorOrderToSupabaseAdmin(pendingOrder);
   await addPendingOrder(pendingOrder);
+
+  if (stockDecrements.length > 0) {
+    await updateTenantCatalogWorkspace(snapshot.userId, (cur) => {
+      const nextProducts = { ...cur.products };
+      for (const dec of stockDecrements) {
+        const prod = nextProducts[dec.productId];
+        if (!prod) continue;
+        if (dec.variantId) {
+          nextProducts[dec.productId] = {
+            ...prod,
+            variants: prod.variants.map((v) =>
+              v.id === dec.variantId && typeof v.stockCount === "number"
+                ? { ...v, stockCount: Math.max(0, v.stockCount - dec.qty) }
+                : v,
+            ),
+            updatedAt: nowIso,
+          };
+        } else if (typeof prod.stockCount === "number") {
+          nextProducts[dec.productId] = {
+            ...prod,
+            stockCount: Math.max(0, prod.stockCount - dec.qty),
+            updatedAt: nowIso,
+          };
+        }
+      }
+      return { ...cur, products: nextProducts };
+    });
+  }
 
   // Record in Payments ledger immediately so seller sees fee breakdown & Paystack link
   const initPaymentRecord: PaymentRecord = {

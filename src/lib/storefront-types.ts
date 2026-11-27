@@ -154,6 +154,7 @@ export const StorefrontSnapshotSchema = z.object({
   about: z.string().max(1200).default(""),
   whatsappPhone: z.string().max(40).default(""),
   deliveryNote: z.string().max(300).default(""),
+  customDomain: z.string().max(160).optional(),
   published: z.boolean().default(false),
   products: z.array(StorefrontProductSchema),
   sections: z.array(StoreSectionSchema),
@@ -162,15 +163,71 @@ export const StorefrontSnapshotSchema = z.object({
 
 export type StorefrontSnapshot = z.infer<typeof StorefrontSnapshotSchema>;
 
+export interface PublicStorefrontProductMedia {
+  id: string;
+  url: string;
+  mimeType?: string | undefined;
+  label?: string | undefined;
+}
+
+export interface PublicStorefrontVariantOption {
+  id: string;
+  name: string;
+  values: string[];
+}
+
+export interface PublicStorefrontVariant {
+  id: string;
+  title: string;
+  sku?: string | undefined;
+  options: Record<string, string>;
+  price: number;
+  compareAtPrice?: number | null | undefined;
+  stockCount?: number | null | undefined;
+  available: boolean;
+  imageUrl?: string | undefined;
+}
+
+export interface PublicStorefrontProduct extends StorefrontProduct {
+  sku?: string | undefined;
+  compareAtPrice?: number | null | undefined;
+  minPrice?: number | undefined;
+  maxPrice?: number | undefined;
+  priceDisplay?: string | undefined;
+  trackStock?: boolean | undefined;
+  quoteNotes?: string | undefined;
+  photos?: PublicStorefrontProductMedia[] | undefined;
+  videos?: PublicStorefrontProductMedia[] | undefined;
+  variantOptions?: PublicStorefrontVariantOption[] | undefined;
+  variants?: PublicStorefrontVariant[] | undefined;
+}
+
+export interface PublicStorefrontReview {
+  id: string;
+  rating: number;
+  comment: string;
+  authorName: string;
+  createdAt: string;
+}
+
 export interface PublicStorefrontPayload {
   slug: string;
+  officialDomain: string;
+  baseDomain: string;
+  customDomain?: string | undefined;
   businessName: string;
   businessType: string;
   headline: string;
   about: string;
+  tagline?: string | undefined;
+  city?: string | undefined;
+  logoUrl?: string | undefined;
+  hours?: BusinessHourDay[] | undefined;
+  deliveryAreas?: DeliveryAreaItem[] | undefined;
+  reviews?: PublicStorefrontReview[] | undefined;
   whatsappPhone: string;
   deliveryNote: string;
-  products: StorefrontProduct[];
+  products: PublicStorefrontProduct[];
   sections: StoreSection[];
   paystackConfigured: boolean;
 }
@@ -491,6 +548,108 @@ export function isSafeHttpOrLocalUrl(url?: string): boolean {
   } catch {
     return false;
   }
+}
+
+export const DEFAULT_STOREFRONT_BASE_DOMAIN = "oja.ng";
+
+const RESERVED_SUBDOMAINS = new Set([
+  "www",
+  "app",
+  "api",
+  "mail",
+  "smtp",
+  "admin",
+  "cdn",
+  "static",
+  "assets",
+  "docs",
+  "status",
+  "oja",
+]);
+
+function normalizeDomainRoot(raw?: string | null): string {
+  const cleaned = (raw ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/\/.*$/, "")
+    .replace(/:\d+$/, "")
+    .replace(/^\.+|\.+$/g, "");
+  return cleaned && /^[a-z0-9.-]+\.[a-z]{2,}$/.test(cleaned)
+    ? cleaned
+    : DEFAULT_STOREFRONT_BASE_DOMAIN;
+}
+
+export function getStorefrontBaseDomain(): string {
+  const viteEnv =
+    typeof import.meta !== "undefined" &&
+    (import.meta as { env?: Record<string, string | undefined> }).env
+      ? (import.meta as { env?: Record<string, string | undefined> }).env?.[
+          "VITE_STOREFRONT_BASE_DOMAIN"
+        ]
+      : undefined;
+  const procEnv =
+    typeof process !== "undefined" && process.env
+      ? process.env["STOREFRONT_BASE_DOMAIN"] || process.env["VITE_STOREFRONT_BASE_DOMAIN"]
+      : undefined;
+  return normalizeDomainRoot(viteEnv || procEnv || DEFAULT_STOREFRONT_BASE_DOMAIN);
+}
+
+export function buildStorefrontHostname(slug: string, baseDomain?: string): string {
+  const cleanSlug = slug.trim().toLowerCase();
+  const root = normalizeDomainRoot(baseDomain || getStorefrontBaseDomain());
+  return `${cleanSlug}.${root}`;
+}
+
+export function buildStorefrontCanonicalUrl(
+  slug: string,
+  subPath = "/",
+  baseDomain?: string,
+): string {
+  const host = buildStorefrontHostname(slug, baseDomain);
+  const cleanPath = subPath.startsWith("/") ? subPath : `/${subPath}`;
+  return `https://${host}${cleanPath === "/" ? "" : cleanPath}`;
+}
+
+export function extractStoreSlugFromHost(hostHeader: string, baseDomain?: string): string | null {
+  const cleanHost =
+    (hostHeader || "").split(",")[0]?.trim().toLowerCase().replace(/:\d+$/, "") ?? "";
+  if (!cleanHost) return null;
+
+  const root = normalizeDomainRoot(baseDomain || getStorefrontBaseDomain());
+  const suffix = `.${root}`;
+  if (cleanHost.endsWith(suffix)) {
+    const candidate = cleanHost.slice(0, -suffix.length);
+    if (
+      candidate &&
+      !candidate.includes(".") &&
+      !RESERVED_SUBDOMAINS.has(candidate) &&
+      SLUG_REGEX.test(candidate)
+    ) {
+      return candidate;
+    }
+  }
+
+  // Also allow local subdomain development via `<storename>.oja.localhost`
+  if (cleanHost.endsWith(".oja.localhost")) {
+    const candidate = cleanHost.slice(0, -".oja.localhost".length);
+    if (
+      candidate &&
+      !candidate.includes(".") &&
+      !RESERVED_SUBDOMAINS.has(candidate) &&
+      SLUG_REGEX.test(candidate)
+    ) {
+      return candidate;
+    }
+  }
+
+  return null;
+}
+
+export function isStoreSubdomainHost(slug: string, hostname?: string): boolean {
+  if (!hostname) return false;
+  const extracted = extractStoreSlugFromHost(hostname);
+  return extracted === slug.trim().toLowerCase();
 }
 
 export function formatNaira(amount: number): string {

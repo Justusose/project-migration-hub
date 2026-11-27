@@ -63,6 +63,7 @@ export interface MineStorefrontResponse {
   storefront: StorefrontSnapshot | null;
   pendingOrders: PendingStorefrontOrder[];
   pendingInquiries: PendingStorefrontInquiry[];
+  baseDomain?: string | undefined;
   envStatus: {
     geminiConfigured: boolean;
     paystackConfigured: boolean;
