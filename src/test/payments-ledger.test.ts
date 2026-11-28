@@ -169,12 +169,12 @@ describe("payments ledger & shared subaccount split math", () => {
       checkoutAmount: 18500,
       amountPaid: 10000,
       paymentUrl: "https://checkout.paystack.com/xyz",
-      invoiceUrl: "https://oja.ng/doc/tok_1042?type=invoice",
+      invoiceUrl: "https://selliboo.ng/doc/tok_1042?type=invoice",
     });
     expect(nudge).toContain("Chidi");
     expect(nudge).toContain("#1042");
     expect(nudge).toContain("8,500");
-    expect(nudge).toContain("View invoice: https://oja.ng/doc/tok_1042?type=invoice");
+    expect(nudge).toContain("View invoice: https://selliboo.ng/doc/tok_1042?type=invoice");
 
     const receipt = buildAutomaticReceiptMessage({
       businessName: "Adanna Skincare",
@@ -187,12 +187,12 @@ describe("payments ledger & shared subaccount split math", () => {
       reference: "OJA-1042-ABC123",
       paystackChannel: "bank_transfer",
       paidAt: "2026-01-02T12:00:00.000Z",
-      receiptUrl: "https://oja.ng/doc/tok_1042?type=receipt",
+      receiptUrl: "https://selliboo.ng/doc/tok_1042?type=receipt",
     });
     expect(receipt).toContain("PAYMENT RECEIPT — Adanna Skincare");
     expect(receipt).toContain("OJA-1042-ABC123");
     expect(receipt).toContain("bank_transfer");
-    expect(receipt).toContain("Official receipt: https://oja.ng/doc/tok_1042?type=receipt");
+    expect(receipt).toContain("Official receipt: https://selliboo.ng/doc/tok_1042?type=receipt");
 
     const sampleRow: PaymentRecord = {
       key: "ord:1",

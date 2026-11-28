@@ -9,7 +9,8 @@ const getSubdomainSlug = createIsomorphicFn()
   .server(() => {
     try {
       const req = getRequest();
-      const explicit = req.headers.get("x-oja-store-slug");
+      const explicit =
+        req.headers.get("x-selliboo-store-slug") || req.headers.get("x-oja-store-slug");
       if (explicit) return explicit;
       const host = req.headers.get("x-forwarded-host") || req.headers.get("host") || "";
       return extractStoreSlugFromHost(host);

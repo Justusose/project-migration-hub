@@ -104,7 +104,9 @@ export function ChannelsSubPage({
       if (
         !origin.endsWith(".run.app") &&
         !origin.endsWith(".vercel.app") &&
-        !origin.endsWith(".oja.ng") &&
+        !origin.endsWith(".selliboo.ng") &&
+        !origin.endsWith(".selliboo.app") &&
+        !origin.endsWith(".selliboo.com") &&
         !origin.includes("localhost") &&
         !origin.includes("127.0.0.1")
       ) {

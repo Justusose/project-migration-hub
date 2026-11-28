@@ -67,7 +67,7 @@ async function attachSubdomainStorefrontHeader(request: Request): Promise<Reques
   const cleanPath = url.pathname.replace(/\/+$/, "") || "/";
   if (cleanPath === "/" || cleanPath === "/products" || cleanPath.startsWith("/products/")) {
     const headers = new Headers(request.headers);
-    headers.set("x-oja-store-slug", storeSlug);
+    headers.set("x-selliboo-store-slug", storeSlug);
     const hasBody = request.method !== "GET" && request.method !== "HEAD" && request.body !== null;
     return new Request(request.url, {
       method: request.method,

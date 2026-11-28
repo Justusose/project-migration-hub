@@ -7,9 +7,12 @@ import {
   buildSafeSocialProfileUrl,
   buildStorefrontCanonicalUrl,
   buildStorefrontHostname,
+  buildStorefrontLiveUrl,
   createEmptyStorefrontTrustConfig,
+  DEFAULT_STOREFRONT_BASE_DOMAIN,
   extractStoreSlugFromHost,
   getTrustModuleCompletion,
+  isReservedSubdomain,
   isSafeHttpOrLocalUrl,
   normalizeNigerianWhatsApp,
   sanitizeApprovedStorefrontTrust,
@@ -72,16 +75,32 @@ describe("Storefront helpers & validation", () => {
   });
 
   it("extracts official subdomain store slugs and rejects reserved hosts", () => {
-    expect(extractStoreSlugFromHost("zuri-essentials.oja.ng", "oja.ng")).toBe("zuri-essentials");
-    expect(extractStoreSlugFromHost("zuri-essentials.oja.ng:3000", "oja.ng")).toBe(
+    expect(DEFAULT_STOREFRONT_BASE_DOMAIN).toBe("selliboo.ng");
+    expect(extractStoreSlugFromHost("zuri-essentials.selliboo.ng", "selliboo.ng")).toBe(
       "zuri-essentials",
     );
-    expect(extractStoreSlugFromHost("www.oja.ng", "oja.ng")).toBeNull();
-    expect(extractStoreSlugFromHost("app.oja.ng", "oja.ng")).toBeNull();
-    expect(extractStoreSlugFromHost("api.oja.ng", "oja.ng")).toBeNull();
-    expect(buildStorefrontHostname("zuri-essentials", "oja.ng")).toBe("zuri-essentials.oja.ng");
-    expect(buildStorefrontCanonicalUrl("zuri-essentials", "/products/item-1", "oja.ng")).toBe(
-      "https://zuri-essentials.oja.ng/products/item-1",
+    expect(extractStoreSlugFromHost("zuri-essentials.selliboo.ng:3000", "selliboo.ng")).toBe(
+      "zuri-essentials",
+    );
+    expect(extractStoreSlugFromHost("zuri-essentials.selliboo.com")).toBe("zuri-essentials");
+    expect(extractStoreSlugFromHost("zuri-essentials.selliboo.app")).toBe("zuri-essentials");
+    expect(extractStoreSlugFromHost("www.selliboo.ng", "selliboo.ng")).toBeNull();
+    expect(extractStoreSlugFromHost("app.selliboo.ng", "selliboo.ng")).toBeNull();
+    expect(extractStoreSlugFromHost("api.selliboo.ng", "selliboo.ng")).toBeNull();
+    expect(isReservedSubdomain("selliboo")).toBe(true);
+    expect(isReservedSubdomain("zuri-essentials")).toBe(false);
+    expect(buildStorefrontHostname("zuri-essentials", "oja.ng")).toBe(
+      "zuri-essentials.selliboo.ng",
+    );
+    expect(buildStorefrontHostname("zuri-essentials")).toBe("zuri-essentials.selliboo.ng");
+    expect(buildStorefrontCanonicalUrl("zuri-essentials", "/products/item-1")).toBe(
+      "https://zuri-essentials.selliboo.ng/products/item-1",
+    );
+    expect(extractStoreSlugFromHost("zuri-essentials.selliboo.localhost:3000")).toBe(
+      "zuri-essentials",
+    );
+    expect(buildStorefrontLiveUrl("zuri-essentials", "/products/item-1")).toBe(
+      "http://localhost:3000/shop/zuri-essentials/products/item-1",
     );
   });
 

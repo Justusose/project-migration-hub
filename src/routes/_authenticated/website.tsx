@@ -42,6 +42,7 @@ import {
   createEmptyStorefrontTrustConfig,
   getStorefrontBaseDomain,
   getTrustModuleCompletion,
+  isReservedSubdomain,
   isSafeHttpOrLocalUrl,
   normalizeStorefrontTrustConfig,
   SLUG_REGEX,
@@ -262,10 +263,21 @@ function StorefrontSettingsPage() {
     [slug],
   );
 
+  const subdomainInvalidReason = useMemo(() => {
+    if (!normalizedInputSlug) return "";
+    if (!SLUG_REGEX.test(normalizedInputSlug)) {
+      return "Subdomain must be 3-50 lowercase letters, numbers, or hyphens.";
+    }
+    if (isReservedSubdomain(normalizedInputSlug)) {
+      return `"${normalizedInputSlug}" is reserved. Choose another store subdomain.`;
+    }
+    return "";
+  }, [normalizedInputSlug]);
+
   const effectiveSlug = useMemo(() => {
-    return SLUG_REGEX.test(normalizedInputSlug)
+    return SLUG_REGEX.test(normalizedInputSlug) && !isReservedSubdomain(normalizedInputSlug)
       ? normalizedInputSlug
-      : slugifyShopName(profile?.business_name || "my-oja-shop");
+      : slugifyShopName(profile?.business_name || "my-selliboo-shop");
   }, [normalizedInputSlug, profile?.business_name]);
 
   const baseDomain = mineData?.baseDomain || getStorefrontBaseDomain();
@@ -377,6 +389,10 @@ function StorefrontSettingsPage() {
       );
       return null;
     }
+    if (isReservedSubdomain(cleanSlug)) {
+      say(`"${cleanSlug}" is reserved. Choose another store subdomain.`, true);
+      return null;
+    }
 
     setSavingSite(true);
     try {
@@ -418,6 +434,10 @@ function StorefrontSettingsPage() {
         "Subdomain must be 3-50 lowercase letters, numbers, or hyphens (e.g. zuri-essentials).",
         true,
       );
+      return;
+    }
+    if (isReservedSubdomain(cleanSlug)) {
+      say(`"${cleanSlug}" is reserved. Choose another store subdomain.`, true);
       return;
     }
     if (!mineData?.storefront || mineData.storefront.slug !== cleanSlug) {
@@ -520,12 +540,32 @@ function StorefrontSettingsPage() {
     void persistSections(next, "Section removed");
   }
 
-  function copyUrl(key: string, url: string, label: string) {
-    navigator.clipboard.writeText(url).then(() => {
-      setCopiedKey(key);
-      say(`Copied ${label}: ${url}`);
-      setTimeout(() => setCopiedKey(""), 2200);
-    });
+  async function copyUrl(key: string, url: string, label: string) {
+    let targetUrl = url;
+    if (
+      profile &&
+      !subdomainInvalidReason &&
+      (!mineData?.storefront || mineData.storefront.slug !== effectiveSlug)
+    ) {
+      const savedSlug = await saveSite(
+        {
+          site_headline: headline,
+          site_about: about,
+        },
+        "",
+      );
+      if (!savedSlug) return;
+      targetUrl =
+        key === "products"
+          ? buildStorefrontLiveUrl(savedSlug, "/products", baseDomain)
+          : key.startsWith("pdp_")
+            ? buildStorefrontLiveUrl(savedSlug, `/products/${key.slice(4)}`, baseDomain)
+            : buildStorefrontLiveUrl(savedSlug, "/", baseDomain);
+    }
+    await navigator.clipboard.writeText(targetUrl);
+    setCopiedKey(key);
+    say(`Copied ${label}: ${targetUrl}`);
+    setTimeout(() => setCopiedKey(""), 2200);
   }
 
   const businessContext = useMemo(
@@ -875,16 +915,22 @@ function StorefrontSettingsPage() {
                   </span>
                 </div>
               </label>
-              <p className="truncate text-[11px] text-[#524E6E]">
-                Active store link:{" "}
-                <button
-                  type="button"
-                  onClick={() => void handleOpenLiveShop()}
-                  className="font-semibold text-[#6039F5] hover:underline"
-                >
-                  {liveHomeUrl}
-                </button>
-              </p>
+              {subdomainInvalidReason ? (
+                <p role="alert" className="text-[11px] font-medium text-[#B42318]">
+                  {subdomainInvalidReason}
+                </p>
+              ) : (
+                <p className="truncate text-[11px] text-[#524E6E]">
+                  Active store link:{" "}
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenLiveShop()}
+                    className="font-semibold text-[#6039F5] hover:underline"
+                  >
+                    {liveHomeUrl}
+                  </button>
+                </p>
+              )}
             </div>
 
             <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">

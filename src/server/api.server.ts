@@ -10,6 +10,7 @@ import {
   formatNaira,
   getStorefrontBaseDomain,
   getTrustModuleCompletion,
+  isReservedSubdomain,
   isSafeHttpOrLocalUrl,
   normalizeNigerianWhatsApp,
   normalizeStorefrontTrustConfig,
@@ -487,9 +488,9 @@ function getDocumentSigningKey(): string {
 
 function getPlatformSupportInfo() {
   return {
-    name: "Oja",
+    name: "selliboo",
     supportPhone: process.env["PLATFORM_SUPPORT_PHONE"]?.trim() || "+234 800 652 7467",
-    supportEmail: process.env["PLATFORM_SUPPORT_EMAIL"]?.trim() || "support@oja.ng",
+    supportEmail: process.env["PLATFORM_SUPPORT_EMAIL"]?.trim() || "support@selliboo.ng",
   };
 }
 
@@ -558,7 +559,7 @@ function resolvePublicPayerEmail(
       .replace(/[^a-z0-9-]/g, "")
       .replace(/^-+|-+$/g, "")
       .slice(0, 24) || "shop";
-  return `orders+${cleanSlugPart}-${orderNum}@oja.ng`;
+  return `orders+${cleanSlugPart}-${orderNum}@selliboo.ng`;
 }
 
 function buildPaystackSubaccountFields(params: {
@@ -1007,6 +1008,14 @@ async function handleSyncStorefront(request: Request): Promise<Response> {
     return jsonResponse({ error: "You can only update your own storefront." }, 403);
   }
 
+  const normalizedSlug = parsed.data.slug.toLowerCase().trim();
+  if (isReservedSubdomain(normalizedSlug)) {
+    return jsonResponse(
+      { error: "That subdomain name is reserved. Choose another store subdomain." },
+      400,
+    );
+  }
+
   // Sanitize any unsafe product or link URLs before persisting
   const cleanCustomDomain = parsed.data.customDomain
     ? parsed.data.customDomain
@@ -1050,7 +1059,7 @@ async function handleSyncStorefront(request: Request): Promise<Response> {
 
   const sanitizedSnapshot = {
     ...parsed.data,
-    slug: parsed.data.slug.toLowerCase().trim(),
+    slug: normalizedSlug,
     ...(cleanCustomDomain ? { customDomain: cleanCustomDomain } : {}),
     ...(normalizedTrust ? { trust: normalizedTrust } : {}),
     products: parsed.data.products.map((p) => ({
@@ -1127,15 +1136,16 @@ async function lookupStorefrontFromSupabasePostgres(cleanSlug: string, viewerUse
       if (ownerProfile) candidates.push(ownerProfile);
     }
 
-    const matched = candidates.find((p) => {
-      const bizSlug = slugifyShopName(p.business_name || "");
-      const domSlug = slugifyShopName(p.site_domain || "");
-      return (
-        bizSlug === cleanSlug ||
-        (p.site_domain &&
-          (p.site_domain.toLowerCase().trim() === cleanSlug || domSlug === cleanSlug))
-      );
-    });
+    const matched =
+      candidates.find((p) => {
+        const rawDom = (p.site_domain || "").toLowerCase().trim();
+        if (!rawDom) return false;
+        return rawDom === cleanSlug || slugifyShopName(rawDom) === cleanSlug;
+      }) ??
+      candidates.find((p) => {
+        if ((p.site_domain || "").trim()) return false;
+        return slugifyShopName(p.business_name || "") === cleanSlug;
+      });
 
     if (!matched) return null;
 
@@ -1149,9 +1159,9 @@ async function lookupStorefrontFromSupabasePostgres(cleanSlug: string, viewerUse
     return {
       slug: cleanSlug,
       userId: matched.id,
-      businessName: matched.business_name || "Oja Shop",
+      businessName: matched.business_name || "selliboo Shop",
       businessType: matched.business_type || "General retail",
-      headline: matched.site_headline || matched.business_name || "Oja Shop",
+      headline: matched.site_headline || matched.business_name || "selliboo Shop",
       about: matched.site_about || "",
       whatsappPhone: matched.phone || "",
       deliveryNote: "",
@@ -3511,7 +3521,9 @@ function isAllowedOAuthOrigin(rawOrigin: string): boolean {
       return (
         parsed.hostname.endsWith(".run.app") ||
         parsed.hostname.endsWith(".vercel.app") ||
-        parsed.hostname.endsWith(".oja.ng")
+        parsed.hostname.endsWith(".selliboo.ng") ||
+        parsed.hostname.endsWith(".selliboo.app") ||
+        parsed.hostname.endsWith(".selliboo.com")
       );
     }
     if (parsed.protocol === "http:") {

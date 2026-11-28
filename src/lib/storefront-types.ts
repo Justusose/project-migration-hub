@@ -673,8 +673,8 @@ export function slugifyShopName(input: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 48);
-  if (cleaned.length >= 3) return cleaned;
-  return cleaned ? `${cleaned}-shop` : "my-oja-shop";
+  if (cleaned.length >= 3 && !isReservedSubdomain(cleaned)) return cleaned;
+  return cleaned && !isReservedSubdomain(cleaned) ? `${cleaned}-shop` : "my-selliboo-shop";
 }
 
 export function normalizeNigerianWhatsApp(phone: string): string {
@@ -699,7 +699,11 @@ export function isSafeHttpOrLocalUrl(url?: string): boolean {
   }
 }
 
-export const DEFAULT_STOREFRONT_BASE_DOMAIN = "oja.ng";
+export const DEFAULT_STOREFRONT_BASE_DOMAIN = "selliboo.ng";
+
+const LEGACY_BASE_DOMAINS = new Set(["oja.ng"]);
+
+const SELLIBOO_OFFICIAL_ROOTS = ["selliboo.ng", "selliboo.app", "selliboo.com"] as const;
 
 const RESERVED_SUBDOMAINS = new Set([
   "www",
@@ -715,7 +719,16 @@ const RESERVED_SUBDOMAINS = new Set([
   "status",
   "oja",
   "selliboo",
+  "shop",
+  "support",
+  "help",
+  "auth",
+  "billing",
 ]);
+
+export function isReservedSubdomain(slug: string): boolean {
+  return RESERVED_SUBDOMAINS.has(slug.trim().toLowerCase());
+}
 
 function normalizeDomainRoot(raw?: string | null): string {
   const cleaned = (raw ?? "")
@@ -725,9 +738,10 @@ function normalizeDomainRoot(raw?: string | null): string {
     .replace(/\/.*$/, "")
     .replace(/:\d+$/, "")
     .replace(/^\.+|\.+$/g, "");
-  return cleaned && /^[a-z0-9.-]+\.[a-z]{2,}$/.test(cleaned)
-    ? cleaned
-    : DEFAULT_STOREFRONT_BASE_DOMAIN;
+  if (!cleaned || LEGACY_BASE_DOMAINS.has(cleaned)) {
+    return DEFAULT_STOREFRONT_BASE_DOMAIN;
+  }
+  return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(cleaned) ? cleaned : DEFAULT_STOREFRONT_BASE_DOMAIN;
 }
 
 export function getStorefrontBaseDomain(): string {
@@ -742,7 +756,21 @@ export function getStorefrontBaseDomain(): string {
     typeof process !== "undefined" && process.env
       ? process.env["STOREFRONT_BASE_DOMAIN"] || process.env["VITE_STOREFRONT_BASE_DOMAIN"]
       : undefined;
-  return normalizeDomainRoot(viteEnv || procEnv || DEFAULT_STOREFRONT_BASE_DOMAIN);
+
+  const configured = (viteEnv || procEnv || "").trim().toLowerCase();
+  if (configured && !LEGACY_BASE_DOMAINS.has(configured)) {
+    return normalizeDomainRoot(configured);
+  }
+
+  if (typeof window !== "undefined") {
+    const cleanHost = window.location.hostname.toLowerCase();
+    const matchedRoot = SELLIBOO_OFFICIAL_ROOTS.find(
+      (root) => cleanHost === root || cleanHost.endsWith(`.${root}`),
+    );
+    if (matchedRoot) return matchedRoot;
+  }
+
+  return DEFAULT_STOREFRONT_BASE_DOMAIN;
 }
 
 export function buildStorefrontHostname(slug: string, baseDomain?: string): string {
@@ -770,7 +798,7 @@ export function isWildcardSubdomainCapableHost(hostname: string, baseDomain?: st
     cleanHost === `www.${root}` ||
     cleanHost === `app.${root}` ||
     cleanHost.endsWith(`.${root}`) ||
-    cleanHost.endsWith(".oja.localhost") ||
+    cleanHost.endsWith(".selliboo.localhost") ||
     cleanHost.endsWith(".selliboo.ng") ||
     cleanHost.endsWith(".selliboo.app") ||
     cleanHost.endsWith(".selliboo.com")
@@ -790,9 +818,9 @@ export function buildStorefrontLiveUrl(slug: string, subPath = "/", baseDomain?:
     if (isStoreSubdomainHost(cleanSlug, cleanHost)) {
       return `${origin}${pathSuffix}`;
     }
-    if (cleanHost.endsWith(".oja.localhost")) {
+    if (cleanHost.endsWith(".selliboo.localhost") || cleanHost === "selliboo.localhost") {
       const portSuffix = port ? `:${port}` : "";
-      return `${protocol}//${cleanSlug}.oja.localhost${portSuffix}${pathSuffix}`;
+      return `${protocol}//${cleanSlug}.selliboo.localhost${portSuffix}${pathSuffix}`;
     }
     if (isWildcardSubdomainCapableHost(cleanHost, root)) {
       return `https://${cleanSlug}.${root}${pathSuffix}`;
@@ -809,14 +837,16 @@ export function extractStoreSlugFromHost(hostHeader: string, baseDomain?: string
   if (!cleanHost) return null;
 
   const root = normalizeDomainRoot(baseDomain || getStorefrontBaseDomain());
-  const suffixes = [
-    `.${root}`,
-    ".oja.localhost",
-    ".localhost",
-    ".selliboo.ng",
-    ".selliboo.app",
-    ".selliboo.com",
-  ];
+  const suffixes = Array.from(
+    new Set([
+      `.${root}`,
+      ".selliboo.ng",
+      ".selliboo.app",
+      ".selliboo.com",
+      ".selliboo.localhost",
+      ".localhost",
+    ]),
+  );
 
   for (const suffix of suffixes) {
     if (cleanHost.endsWith(suffix)) {

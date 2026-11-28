@@ -292,13 +292,13 @@ async function syncProductsToStorefront(
     .maybeSingle();
 
   if (!profile) return;
-  const slug = slugifyShopName(profile.site_domain || profile.business_name || "my-oja-shop");
+  const slug = slugifyShopName(profile.site_domain || profile.business_name || "my-selliboo-shop");
   await upsertStorefront({
     slug,
     userId,
-    businessName: profile.business_name || "Oja Shop",
+    businessName: profile.business_name || "selliboo Shop",
     businessType: profile.business_type || "General retail",
-    headline: profile.site_headline || profile.business_name || "Oja Shop",
+    headline: profile.site_headline || profile.business_name || "selliboo Shop",
     about: profile.site_about || "",
     whatsappPhone: profile.phone || "",
     deliveryNote: "",
