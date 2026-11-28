@@ -31,13 +31,13 @@ export const Route = createFileRoute("/_authenticated/orders")({
   }),
   head: () => ({
     meta: [
-      { title: "Oja orders pipeline" },
+      { title: "Orders · selliboo" },
       {
         name: "description",
         content:
           "Track every enquiry, quote, payment, delivery fee and repeat buyer in one pipeline.",
       },
-      { property: "og:title", content: "Oja orders pipeline" },
+      { property: "og:title", content: "Orders · selliboo" },
       {
         property: "og:description",
         content:
@@ -219,7 +219,7 @@ function OrdersPage() {
           <button
             type="button"
             onClick={() => void refetch()}
-            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#B7C6BE] bg-white px-3.5 text-sm font-semibold text-[#0E1B16] hover:bg-[#EEF5F1]"
+            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#C6C0DE] bg-white px-3.5 text-sm font-semibold text-[#16132B] hover:bg-[#F2EEFE]"
             aria-label="Refresh pipeline"
           >
             <RefreshCw className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`} />
@@ -228,7 +228,7 @@ function OrdersPage() {
           <button
             type="button"
             onClick={() => setCreateOpen(true)}
-            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#0B7A5A] px-4 text-sm font-semibold text-white hover:bg-[#08614A] whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] whitespace-nowrap shrink-0"
           >
             <Plus className="h-4 w-4" />
             New order / quote
@@ -239,7 +239,7 @@ function OrdersPage() {
       {toast && (
         <div
           role="status"
-          className="fixed bottom-4 right-4 z-50 rounded-xl bg-[#08392C] px-4 py-3 text-sm font-semibold text-white shadow-lg"
+          className="fixed bottom-4 right-4 z-50 rounded-xl bg-[#16132B] px-4 py-3 text-sm font-semibold text-white shadow-lg"
         >
           {toast}
         </div>
@@ -259,10 +259,10 @@ function OrdersPage() {
         <button
           type="button"
           onClick={() => setStageFilter("all")}
-          className="rounded-xl border border-[#DCE6E0] bg-white p-3.5 text-left hover:border-[#0B7A5A] transition-colors"
+          className="rounded-xl border border-[#E5E2F5] bg-white p-3.5 text-left hover:border-[#6039F5] transition-colors"
         >
-          <span className="block text-xs font-medium text-[#4B5B54]">Paid & fulfilled</span>
-          <span className="mt-1 block font-display text-xl font-bold text-[#0E1B16] font-mono tabular-nums">
+          <span className="block text-xs font-medium text-[#524E6E]">Paid & fulfilled</span>
+          <span className="mt-1 block font-display text-xl font-bold text-[#16132B] font-mono tabular-nums">
             {naira(kpis.paidValue)}
           </span>
         </button>
@@ -270,9 +270,9 @@ function OrdersPage() {
         <button
           type="button"
           onClick={() => setStageFilter("awaiting_payment")}
-          className="rounded-xl border border-[#DCE6E0] bg-white p-3.5 text-left hover:border-[#0B7A5A] transition-colors"
+          className="rounded-xl border border-[#E5E2F5] bg-white p-3.5 text-left hover:border-[#6039F5] transition-colors"
         >
-          <span className="block text-xs font-medium text-[#4B5B54]">
+          <span className="block text-xs font-medium text-[#524E6E]">
             Awaiting payment ({kpis.awaitingCount})
           </span>
           <span className="mt-1 block font-display text-xl font-bold text-[#92400E] font-mono tabular-nums">
@@ -283,10 +283,10 @@ function OrdersPage() {
         <button
           type="button"
           onClick={() => setStageFilter("paid")}
-          className="rounded-xl border border-[#DCE6E0] bg-white p-3.5 text-left hover:border-[#0B7A5A] transition-colors"
+          className="rounded-xl border border-[#E5E2F5] bg-white p-3.5 text-left hover:border-[#6039F5] transition-colors"
         >
-          <span className="block text-xs font-medium text-[#4B5B54]">Ready to deliver</span>
-          <span className="mt-1 block font-display text-xl font-bold text-[#0B7A5A] font-mono tabular-nums">
+          <span className="block text-xs font-medium text-[#524E6E]">Ready to deliver</span>
+          <span className="mt-1 block font-display text-xl font-bold text-[#6039F5] font-mono tabular-nums">
             {kpis.readyDeliverCount}
           </span>
         </button>
@@ -294,9 +294,9 @@ function OrdersPage() {
         <button
           type="button"
           onClick={() => setStageFilter("follow_up_due")}
-          className="rounded-xl border border-[#DCE6E0] bg-white p-3.5 text-left hover:border-[#0B7A5A] transition-colors"
+          className="rounded-xl border border-[#E5E2F5] bg-white p-3.5 text-left hover:border-[#6039F5] transition-colors"
         >
-          <span className="block text-xs font-medium text-[#4B5B54]">Follow-up due</span>
+          <span className="block text-xs font-medium text-[#524E6E]">Follow-up due</span>
           <span className="mt-1 block font-display text-xl font-bold text-[#C2410C] font-mono tabular-nums">
             {kpis.followUpCount}
           </span>
@@ -304,23 +304,23 @@ function OrdersPage() {
       </div>
 
       {/* Compact Command Bar & Pipeline Stage Rail */}
-      <div className="rounded-xl border border-[#DCE6E0] bg-white mb-4 overflow-hidden">
+      <div className="rounded-xl border border-[#E5E2F5] bg-white mb-4 overflow-hidden">
         <div className="p-2.5 sm:p-3 flex flex-col lg:flex-row lg:items-center gap-2">
           {/* Search + View Switcher on one compact top row */}
           <div className="flex items-center gap-2 flex-1 min-w-0">
             <div className="relative flex-1 min-w-0">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#4B5B54]" />
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#524E6E]" />
               <input
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search customer, #order, item..."
-                className="w-full h-10 rounded-lg border border-transparent bg-[#F4F7F5] pl-9 pr-3 text-sm text-[#0E1B16] placeholder:text-[#64748B] focus:border-[#0B7A5A] focus:bg-white focus:outline-none transition-colors"
+                className="w-full h-10 rounded-lg border border-transparent bg-[#F7F6FC] pl-9 pr-3 text-sm text-[#16132B] placeholder:text-[#64748B] focus:border-[#6039F5] focus:bg-white focus:outline-none transition-colors"
               />
             </div>
 
             <div
-              className="inline-flex shrink-0 items-center rounded-lg bg-[#F4F7F5] p-1 border border-[#E5ECE8]"
+              className="inline-flex shrink-0 items-center rounded-lg bg-[#F7F6FC] p-1 border border-[#E5E2F5]"
               role="group"
               aria-label="Pipeline view mode"
             >
@@ -329,8 +329,8 @@ function OrdersPage() {
                 onClick={() => setViewMode("board")}
                 className={`inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition-all ${
                   viewMode === "board"
-                    ? "bg-white text-[#08392C] shadow-xs"
-                    : "text-[#4B5B54] hover:text-[#0E1B16]"
+                    ? "bg-white text-[#16132B] shadow-xs"
+                    : "text-[#524E6E] hover:text-[#16132B]"
                 }`}
               >
                 <Columns3 className="h-3.5 w-3.5" />
@@ -341,8 +341,8 @@ function OrdersPage() {
                 onClick={() => setViewMode("list")}
                 className={`inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition-all ${
                   viewMode === "list"
-                    ? "bg-white text-[#08392C] shadow-xs"
-                    : "text-[#4B5B54] hover:text-[#0E1B16]"
+                    ? "bg-white text-[#16132B] shadow-xs"
+                    : "text-[#524E6E] hover:text-[#16132B]"
                 }`}
               >
                 <List className="h-3.5 w-3.5" />
@@ -358,7 +358,7 @@ function OrdersPage() {
                 aria-label="Filter by channel"
                 value={channelFilter}
                 onChange={(e) => setChannelFilter(e.target.value)}
-                className="w-full h-9 appearance-none rounded-lg border border-[#DCE6E0] bg-white pl-3 pr-8 text-xs font-semibold text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none"
+                className="w-full h-9 appearance-none rounded-lg border border-[#E5E2F5] bg-white pl-3 pr-8 text-xs font-semibold text-[#16132B] focus:border-[#6039F5] focus:outline-none"
               >
                 <option value="all">All channels</option>
                 <option value="WhatsApp">WhatsApp</option>
@@ -367,7 +367,7 @@ function OrdersPage() {
                 <option value="Website">Website</option>
                 <option value="Walk-in">Walk-in</option>
               </select>
-              <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#4B5B54]" />
+              <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#524E6E]" />
             </div>
 
             <div className="relative">
@@ -375,19 +375,19 @@ function OrdersPage() {
                 aria-label="Filter cancelled or refunded"
                 value={flagFilter}
                 onChange={(e) => setFlagFilter(e.target.value as "active" | "all" | "flagged")}
-                className="w-full h-9 appearance-none rounded-lg border border-[#DCE6E0] bg-white pl-3 pr-8 text-xs font-semibold text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none"
+                className="w-full h-9 appearance-none rounded-lg border border-[#E5E2F5] bg-white pl-3 pr-8 text-xs font-semibold text-[#16132B] focus:border-[#6039F5] focus:outline-none"
               >
                 <option value="active">Active pipeline</option>
                 <option value="all">All + archived</option>
                 <option value="flagged">Cancelled / refund</option>
               </select>
-              <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#4B5B54]" />
+              <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#524E6E]" />
             </div>
           </div>
         </div>
 
         {/* Scrollbar-free underline stage rail with right swipe fade */}
-        <div className="relative border-t border-[#E5ECE8] bg-[#FAFCFB]">
+        <div className="relative border-t border-[#E5E2F5] bg-[#F7F6FC]">
           <div
             className="no-scrollbar flex items-center gap-1 overflow-x-auto px-2.5 sm:px-3 pr-8"
             role="tablist"
@@ -400,14 +400,14 @@ function OrdersPage() {
               onClick={() => setStageFilter("all")}
               className={`inline-flex h-10 shrink-0 items-center gap-1.5 border-b-2 px-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
                 stageFilter === "all"
-                  ? "border-[#0B7A5A] text-[#08392C]"
-                  : "border-transparent text-[#4B5B54] hover:text-[#0E1B16]"
+                  ? "border-[#6039F5] text-[#16132B]"
+                  : "border-transparent text-[#524E6E] hover:text-[#16132B]"
               }`}
             >
               <span>All stages</span>
               <span
                 className={`rounded px-1.5 py-0.5 font-mono text-[11px] tabular-nums ${
-                  stageFilter === "all" ? "bg-[#0B7A5A] text-white" : "bg-[#EAEFED] text-[#4B5B54]"
+                  stageFilter === "all" ? "bg-[#6039F5] text-white" : "bg-[#F7F6FC] text-[#524E6E]"
                 }`}
               >
                 {stageCounts["all"] ?? 0}
@@ -426,15 +426,15 @@ function OrdersPage() {
                   onClick={() => setStageFilter(stage.id)}
                   className={`inline-flex h-10 shrink-0 items-center gap-1.5 border-b-2 px-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
                     active
-                      ? "border-[#0B7A5A] text-[#08392C]"
-                      : "border-transparent text-[#4B5B54] hover:text-[#0E1B16]"
+                      ? "border-[#6039F5] text-[#16132B]"
+                      : "border-transparent text-[#524E6E] hover:text-[#16132B]"
                   }`}
                 >
                   <span className={`h-2 w-2 rounded-full ${stage.accentDot}`} />
                   <span>{stage.label}</span>
                   <span
                     className={`rounded px-1.5 py-0.5 font-mono text-[11px] tabular-nums ${
-                      active ? "bg-[#E5F2EC] text-[#08392C]" : "bg-[#EAEFED] text-[#4B5B54]"
+                      active ? "bg-[#F2EEFE] text-[#16132B]" : "bg-[#F7F6FC] text-[#524E6E]"
                     }`}
                   >
                     {count}
@@ -445,23 +445,23 @@ function OrdersPage() {
           </div>
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute right-0 top-0 bottom-0 w-8 bg-gradient-to-l from-[#FAFCFB] to-transparent"
+            className="pointer-events-none absolute right-0 top-0 bottom-0 w-8 bg-gradient-to-l from-[#F7F6FC] to-transparent"
           />
         </div>
       </div>
 
       {isLoading ? (
-        <div className="rounded-xl border border-[#DCE6E0] bg-white p-8 text-sm text-[#4B5B54]">
+        <div className="rounded-xl border border-[#E5E2F5] bg-white p-8 text-sm text-[#524E6E]">
           Loading pipeline…
         </div>
       ) : visibleCards.length === 0 ? (
-        <div className="rounded-xl border border-[#DCE6E0] bg-white p-6">
+        <div className="rounded-xl border border-[#E5E2F5] bg-white p-6">
           <Empty>
             No orders or enquiries match this filter. Tap{" "}
             <button
               type="button"
               onClick={() => setCreateOpen(true)}
-              className="font-semibold text-[#0B7A5A] underline"
+              className="font-semibold text-[#6039F5] underline"
             >
               New order / quote
             </button>{" "}
@@ -497,20 +497,20 @@ function OrdersPage() {
               <section
                 key={col.id}
                 aria-label={col.label}
-                className="snap-center flex flex-col rounded-2xl border border-[#DCE6E0] bg-[#FAFCFB] min-h-[380px] max-h-[75vh]"
+                className="snap-center flex flex-col rounded-2xl border border-[#E5E2F5] bg-[#F7F6FC] min-h-[380px] max-h-[75vh]"
               >
-                <header className="flex items-center justify-between gap-2 border-b border-[#E5ECE8] bg-white rounded-t-2xl px-3.5 py-3">
+                <header className="flex items-center justify-between gap-2 border-b border-[#E5E2F5] bg-white rounded-t-2xl px-3.5 py-3">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
                       <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${col.accentDot}`} />
-                      <h2 className="font-display text-sm font-bold text-[#0E1B16] truncate">
+                      <h2 className="font-display text-sm font-bold text-[#16132B] truncate">
                         {col.label}
                       </h2>
-                      <span className="font-mono text-xs font-semibold text-[#4B5B54] tabular-nums">
+                      <span className="font-mono text-xs font-semibold text-[#524E6E] tabular-nums">
                         {colCards.length}
                       </span>
                     </div>
-                    <p className="mt-0.5 text-[11px] font-mono text-[#4B5B54] tabular-nums">
+                    <p className="mt-0.5 text-[11px] font-mono text-[#524E6E] tabular-nums">
                       {colTotal > 0 ? naira(colTotal) : "—"}
                     </p>
                   </div>
@@ -539,11 +539,11 @@ function OrdersPage() {
         </div>
       ) : (
         /* Compact List / Table View */
-        <div className="rounded-2xl border border-[#DCE6E0] bg-white overflow-hidden">
+        <div className="rounded-2xl border border-[#E5E2F5] bg-white overflow-hidden">
           <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-[#E5ECE8] bg-[#FAFCFB] text-xs font-semibold text-[#4B5B54]">
+                <tr className="border-b border-[#E5E2F5] bg-[#F7F6FC] text-xs font-semibold text-[#524E6E]">
                   <th className="px-4 py-3">Order / Customer</th>
                   <th className="px-4 py-3">Items & sizes</th>
                   <th className="px-4 py-3">Delivery & area</th>
@@ -552,54 +552,54 @@ function OrdersPage() {
                   <th className="px-4 py-3 text-right">Action</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#EEF3F0] text-sm">
+              <tbody className="divide-y divide-[#F2EEFE] text-sm">
                 {visibleCards.map((card) => {
                   const meta = STAGE_META_MAP[card.effectiveStage];
                   return (
                     <tr
                       key={card.key}
                       onClick={() => setSelectedKey(card.key)}
-                      className="cursor-pointer hover:bg-[#FAFCFB] transition-colors"
+                      className="cursor-pointer hover:bg-[#F7F6FC] transition-colors"
                     >
                       <td className="px-4 py-3.5 align-top">
-                        <div className="font-semibold text-[#0E1B16]">
+                        <div className="font-semibold text-[#16132B]">
                           {card.orderNumber ? `#${card.orderNumber} · ` : ""}
                           {card.customerName}
                         </div>
-                        <div className="mt-0.5 text-xs text-[#4B5B54]">
+                        <div className="mt-0.5 text-xs text-[#524E6E]">
                           {card.channel} · {formatRelativeTime(card.updatedAt)}
                         </div>
                       </td>
 
                       <td className="px-4 py-3.5 align-top max-w-[260px]">
                         {card.items.length > 0 ? (
-                          <div className="space-y-0.5 text-xs text-[#0E1B16]">
+                          <div className="space-y-0.5 text-xs text-[#16132B]">
                             {card.items.slice(0, 3).map((it) => (
                               <div key={it.id} className="truncate">
                                 {it.name}
                                 {it.size ? (
-                                  <span className="text-[#4B5B54]"> ({it.size})</span>
+                                  <span className="text-[#524E6E]"> ({it.size})</span>
                                 ) : null}{" "}
-                                <span className="font-mono text-[#4B5B54]">×{it.qty}</span>
+                                <span className="font-mono text-[#524E6E]">×{it.qty}</span>
                               </div>
                             ))}
                             {card.items.length > 3 && (
-                              <div className="text-[#4B5B54]">+{card.items.length - 3} more</div>
+                              <div className="text-[#524E6E]">+{card.items.length - 3} more</div>
                             )}
                           </div>
                         ) : (
-                          <span className="text-xs text-[#4B5B54]">
+                          <span className="text-xs text-[#524E6E]">
                             {card.latestMessagePreview || "Service / product inquiry"}
                           </span>
                         )}
                       </td>
 
-                      <td className="px-4 py-3.5 align-top text-xs text-[#0E1B16]">
+                      <td className="px-4 py-3.5 align-top text-xs text-[#16132B]">
                         <div>
                           {card.deliveryMethod === "pickup" ? "Store pickup" : "Delivery"}
                           {card.deliveryArea ? ` · ${card.deliveryArea}` : ""}
                         </div>
-                        <div className="mt-0.5 font-mono text-[#4B5B54] tabular-nums">
+                        <div className="mt-0.5 font-mono text-[#524E6E] tabular-nums">
                           Fee: {naira(card.deliveryFee)}
                         </div>
                       </td>
@@ -619,11 +619,11 @@ function OrdersPage() {
                       </td>
 
                       <td className="px-4 py-3.5 align-top text-right font-mono tabular-nums">
-                        <div className="font-bold text-[#0E1B16]">
+                        <div className="font-bold text-[#16132B]">
                           {card.total > 0 ? naira(card.total) : "Quote"}
                         </div>
                         {card.deliveryFee > 0 && (
-                          <div className="text-[11px] text-[#4B5B54]">
+                          <div className="text-[11px] text-[#524E6E]">
                             incl. {naira(card.deliveryFee)} deliv
                           </div>
                         )}
@@ -638,7 +638,7 @@ function OrdersPage() {
                             type="button"
                             disabled={quickBusyKey === card.key}
                             onClick={() => void handleQuickMarkDelivered(card)}
-                            className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-[#0B7A5A] px-3 text-xs font-semibold text-white hover:bg-[#08614A]"
+                            className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-[#6039F5] px-3 text-xs font-semibold text-white hover:bg-[#4C26DC]"
                           >
                             <Check className="h-3.5 w-3.5" /> Mark delivered
                           </button>
@@ -646,7 +646,7 @@ function OrdersPage() {
                           <button
                             type="button"
                             onClick={() => setSelectedKey(card.key)}
-                            className="inline-flex min-h-[36px] items-center rounded-lg border border-[#C6D5CD] bg-white px-3 text-xs font-semibold text-[#0E1B16] hover:bg-[#EEF5F1]"
+                            className="inline-flex min-h-[36px] items-center rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F2EEFE]"
                           >
                             Manage
                           </button>
@@ -660,7 +660,7 @@ function OrdersPage() {
           </div>
 
           {/* Mobile Stacked Cards */}
-          <div className="md:hidden divide-y divide-[#EEF3F0] p-3 space-y-2.5">
+          <div className="md:hidden divide-y divide-[#F2EEFE] p-3 space-y-2.5">
             {visibleCards.map((card) => (
               <PipelineOrderCard
                 key={card.key}
@@ -717,7 +717,7 @@ function PipelineOrderCard({ card, busy, onOpen, onQuickDeliver }: PipelineOrder
   const stageMeta = STAGE_META_MAP[card.effectiveStage];
 
   return (
-    <article className="rounded-xl border border-[#DCE6E0] bg-white p-3.5 transition-colors hover:border-[#0B7A5A]">
+    <article className="rounded-xl border border-[#E5E2F5] bg-white p-3.5 transition-colors hover:border-[#6039F5]">
       <div
         role="button"
         tabIndex={0}
@@ -731,9 +731,9 @@ function PipelineOrderCard({ card, busy, onOpen, onQuickDeliver }: PipelineOrder
         className="cursor-pointer focus:outline-none"
       >
         {/* Top Row: ID + Time */}
-        <div className="flex items-center justify-between gap-2 text-xs text-[#4B5B54]">
+        <div className="flex items-center justify-between gap-2 text-xs text-[#524E6E]">
           <div className="flex items-center gap-1.5 min-w-0 truncate">
-            <span className="font-mono font-bold text-[#0E1B16] tabular-nums">
+            <span className="font-mono font-bold text-[#16132B] tabular-nums">
               {card.orderNumber ? `#${card.orderNumber}` : "ENQUIRY"}
             </span>
             <span>·</span>
@@ -746,7 +746,7 @@ function PipelineOrderCard({ card, busy, onOpen, onQuickDeliver }: PipelineOrder
 
         {/* Customer Name & Stage */}
         <div className="mt-1.5 flex items-start justify-between gap-2">
-          <h3 className="font-display text-sm font-bold text-[#0E1B16] truncate">
+          <h3 className="font-display text-sm font-bold text-[#16132B] truncate">
             {card.customerName}
           </h3>
           <span
@@ -781,34 +781,34 @@ function PipelineOrderCard({ card, busy, onOpen, onQuickDeliver }: PipelineOrder
         )}
 
         {/* Items & Sizes */}
-        <div className="mt-2.5 space-y-1 text-xs text-[#0E1B16]">
+        <div className="mt-2.5 space-y-1 text-xs text-[#16132B]">
           {card.items.length > 0 ? (
             card.items.slice(0, 2).map((item) => (
               <div key={item.id} className="flex items-baseline justify-between gap-2">
                 <span className="truncate">
                   {item.name}
-                  {item.size ? <span className="text-[#4B5B54]"> · {item.size}</span> : null}
+                  {item.size ? <span className="text-[#524E6E]"> · {item.size}</span> : null}
                 </span>
-                <span className="font-mono text-[#4B5B54] shrink-0 tabular-nums">×{item.qty}</span>
+                <span className="font-mono text-[#524E6E] shrink-0 tabular-nums">×{item.qty}</span>
               </div>
             ))
           ) : (
-            <p className="line-clamp-2 text-[#4B5B54]">
+            <p className="line-clamp-2 text-[#524E6E]">
               {card.latestMessagePreview || "Customer enquiry — tap to quote items"}
             </p>
           )}
           {card.items.length > 2 && (
-            <p className="text-[11px] text-[#4B5B54]">+{card.items.length - 2} more item(s)</p>
+            <p className="text-[11px] text-[#524E6E]">+{card.items.length - 2} more item(s)</p>
           )}
         </div>
 
         {/* Delivery method, area & cost breakdown */}
-        <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[#EEF3F0] pt-2 text-xs">
-          <div className="flex items-center gap-1.5 min-w-0 text-[#4B5B54] truncate">
+        <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[#F2EEFE] pt-2 text-xs">
+          <div className="flex items-center gap-1.5 min-w-0 text-[#524E6E] truncate">
             {card.deliveryMethod === "pickup" ? (
-              <Store className="h-3.5 w-3.5 shrink-0 text-[#0B7A5A]" />
+              <Store className="h-3.5 w-3.5 shrink-0 text-[#6039F5]" />
             ) : (
-              <MapPin className="h-3.5 w-3.5 shrink-0 text-[#0B7A5A]" />
+              <MapPin className="h-3.5 w-3.5 shrink-0 text-[#6039F5]" />
             )}
             <span className="truncate">
               {card.deliveryMethod === "pickup" ? "Pickup" : card.deliveryArea || "Delivery"}
@@ -816,11 +816,11 @@ function PipelineOrderCard({ card, busy, onOpen, onQuickDeliver }: PipelineOrder
           </div>
 
           <div className="text-right shrink-0">
-            <span className="font-mono text-sm font-bold text-[#0E1B16] tabular-nums">
+            <span className="font-mono text-sm font-bold text-[#16132B] tabular-nums">
               {card.total > 0 ? naira(card.total) : "No quote"}
             </span>
             {card.deliveryFee > 0 && (
-              <span className="block font-mono text-[10px] text-[#4B5B54] tabular-nums">
+              <span className="block font-mono text-[10px] text-[#524E6E] tabular-nums">
                 +{naira(card.deliveryFee)} fee
               </span>
             )}
@@ -830,8 +830,8 @@ function PipelineOrderCard({ card, busy, onOpen, onQuickDeliver }: PipelineOrder
 
       {/* Quick Action Footer */}
       {card.effectiveStage === "paid" && !card.cancelled && (
-        <div className="mt-2.5 pt-2 border-t border-[#EEF3F0] flex items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0B6048]">
+        <div className="mt-2.5 pt-2 border-t border-[#F2EEFE] flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#4C26DC]">
             {card.supabaseStatus === "delivery" ? (
               <>
                 <Truck className="h-3 w-3" /> In delivery
@@ -849,7 +849,7 @@ function PipelineOrderCard({ card, busy, onOpen, onQuickDeliver }: PipelineOrder
               e.stopPropagation();
               onQuickDeliver();
             }}
-            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#0B7A5A] px-3 text-xs font-semibold text-white hover:bg-[#08614A] disabled:opacity-60"
+            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#6039F5] px-3 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
           >
             <Check className="h-3.5 w-3.5" />
             {busy ? "Updating…" : "Mark delivered"}

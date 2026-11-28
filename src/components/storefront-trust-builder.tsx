@@ -2,32 +2,43 @@ import { useState } from "react";
 import {
   Award,
   Building2,
+  Camera,
   Check,
   CreditCard,
+  ImagePlus,
+  PackageCheck,
   Plus,
   RotateCcw,
   ShieldCheck,
   Sparkles,
   Trash2,
   Truck,
+  X,
 } from "lucide-react";
+import { compressProductPhoto } from "@/lib/media-compression";
+import { uploadCatalogMedia } from "@/lib/storefront-sync";
 import {
   getTrustModuleCompletion,
+  isSafeHttpOrLocalUrl,
   type StorefrontFaqItem,
   type StorefrontTrustConfig,
   type StorefrontTrustModuleKey,
+  type StorefrontTrustTestimonial,
 } from "@/lib/storefront-types";
 
-interface BusinessTrustContext {
+export interface BusinessTrustContext {
   businessName: string;
   city: string;
   phone: string;
   email: string;
   bankName: string;
   accountName: string;
+  reviewCount?: number | undefined;
+  averageRating?: number | null | undefined;
 }
 
 interface ModuleMeta {
+  number: string;
   key: StorefrontTrustModuleKey;
   title: string;
   shortTitle: string;
@@ -37,13 +48,15 @@ interface ModuleMeta {
 
 const TRUST_MODULES: ModuleMeta[] = [
   {
+    number: "01",
     key: "identity",
-    title: "Shop Identity, Address & Social Proof",
-    shortTitle: "Identity & Contact",
-    placement: "Shown in Store Footer, Pickup Checkout & Product Pages",
+    title: "Business Identity, Brand Story & Support",
+    shortTitle: "Identity & Story",
+    placement: "Shown in Brand Story, Store Footer, Pickup Checkout & Product Pages",
     icon: Building2,
   },
   {
+    number: "02",
     key: "returnsPolicy",
     title: "Returns, Refunds & Buyer Protection",
     shortTitle: "Returns & Refunds",
@@ -51,24 +64,35 @@ const TRUST_MODULES: ModuleMeta[] = [
     icon: ShieldCheck,
   },
   {
+    number: "03",
     key: "dispatchPolicy",
-    title: "Dispatch, Cutoff & Packaging Standards",
+    title: "Delivery, Pickup & Dispatch Rules",
     shortTitle: "Dispatch & Packaging",
     placement: "Shown beside Delivery Rates on Landing Page & Product Estimator",
     icon: Truck,
   },
   {
+    number: "04",
     key: "paymentTrust",
-    title: "Payment Transparency & Verified Account",
+    title: "Payment Transparency & Receipts",
     shortTitle: "Payment Trust",
     placement: "Shown inside Bag Checkout Drawer & Store Guarantees",
     icon: CreditCard,
   },
   {
+    number: "05",
+    key: "productProof",
+    title: "Product-Level Proof, Sizing & Lead Time",
+    shortTitle: "Product Proof",
+    placement: "Shown on Product Pages (authenticity, sizing, care & pre-order lead time)",
+    icon: PackageCheck,
+  },
+  {
+    number: "06",
     key: "trackRecordAndFaq",
-    title: "Track Record, Authenticity & Store FAQs",
-    shortTitle: "Authenticity & FAQs",
-    placement: "Shown in Landing Page FAQ Accordion & Product Details",
+    title: "Track Record, Testimonials & Store FAQs",
+    shortTitle: "Proof & FAQs",
+    placement: "Shown in Track Record Strip, Photo Proof Gallery & FAQ Accordion",
     icon: Award,
   },
 ];
@@ -78,16 +102,20 @@ export function StorefrontTrustBuilder({
   onChange,
   onSaveModule,
   saving,
+  dirty = false,
   businessContext,
 }: {
   trust: StorefrontTrustConfig;
   onChange: (next: StorefrontTrustConfig) => void;
   onSaveModule: (next: StorefrontTrustConfig, message: string) => Promise<void>;
   saving: boolean;
+  dirty?: boolean;
   businessContext: BusinessTrustContext;
 }) {
   const [activeKey, setActiveKey] = useState<StorefrontTrustModuleKey>("identity");
   const [guardError, setGuardError] = useState("");
+  const [uploadingTarget, setUploadingTarget] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState("");
 
   const completion = getTrustModuleCompletion(trust);
   const activeMeta = TRUST_MODULES.find((m) => m.key === activeKey) ?? TRUST_MODULES[0]!;
@@ -117,7 +145,7 @@ export function StorefrontTrustBuilder({
 
     if (nextApproved && !currentStatus.isComplete) {
       setGuardError(
-        "Fill in at least one field above (or click 'Use starter template') before approving this section to appear live.",
+        "Fill in at least one detail below (or click 'Use starter template') before approving this section to appear live.",
       );
       return;
     }
@@ -138,6 +166,35 @@ export function StorefrontTrustBuilder({
     );
   }
 
+  async function handleImageUpload(
+    target: string,
+    file: File | undefined,
+    label: string,
+    onSuccess: (url: string) => void,
+  ) {
+    if (!file) return;
+    setUploadError("");
+    setUploadingTarget(target);
+    try {
+      const compressed = await compressProductPhoto(file);
+      const res = await uploadCatalogMedia({
+        kind: "image",
+        mimeType: compressed.mimeType,
+        base64Data: compressed.base64Data,
+        label,
+      });
+      if (res.error || !res.item?.url) {
+        setUploadError(res.error || "Could not upload image. Please try another photo.");
+        return;
+      }
+      onSuccess(res.item.url);
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : "Could not process selected photo.");
+    } finally {
+      setUploadingTarget(null);
+    }
+  }
+
   function applyStarterTemplate(key: StorefrontTrustModuleKey) {
     setGuardError("");
     const city = businessContext.city || "Lagos";
@@ -153,9 +210,9 @@ export function StorefrontTrustBuilder({
         supportPhone: trust.identity.supportPhone || businessContext.phone || "",
         supportEmail: trust.identity.supportEmail || businessContext.email || "",
         responseTime: trust.identity.responseTime || "Replies under 15 mins on WhatsApp",
-        instagramHandle: trust.identity.instagramHandle,
-        facebookHandle: trust.identity.facebookHandle,
-        tiktokHandle: trust.identity.tiktokHandle,
+        brandStory:
+          trust.identity.brandStory ||
+          `${biz} started in ${city} with one promise: honest pricing, carefully inspected stock, and direct WhatsApp care from order to delivery.`,
       });
       return;
     }
@@ -166,7 +223,7 @@ export function StorefrontTrustBuilder({
         refundTimeline: trust.returnsPolicy.refundTimeline || "Refunds processed within 24–48 hrs",
         damagedItemGuarantee:
           trust.returnsPolicy.damagedItemGuarantee ||
-          "Wrong or damaged item on arrival? We replace or refund 100% at zero extra delivery cost.",
+          "Wrong or damaged item on arrival? Send an unboxing photo within 24 hours for free replacement or refund.",
         cancellationPolicy:
           trust.returnsPolicy.cancellationPolicy ||
           "Free cancellation any time before dispatch rider picks up your parcel.",
@@ -184,7 +241,7 @@ export function StorefrontTrustBuilder({
           "Verified dispatch riders (City) · DHL / GIGL / Park Waybill (Nationwide)",
         paymentTerms:
           trust.dispatchPolicy.paymentTerms ||
-          "Instant confirmation via Paystack or verified bank transfer before dispatch",
+          "Prepayment via Paystack or verified bank transfer confirms dispatch",
         packagingStandard:
           trust.dispatchPolicy.packagingStandard ||
           "Sealed, tamper-evident protective packaging inspected before dispatch",
@@ -196,13 +253,32 @@ export function StorefrontTrustBuilder({
       updateSection("paymentTrust", {
         verifiedAccountName:
           trust.paymentTrust.verifiedAccountName || businessContext.accountName || biz,
-        bankName: trust.paymentTrust.bankName || businessContext.bankName || "Paystack / Verified Bank",
+        bankName:
+          trust.paymentTrust.bankName || businessContext.bankName || "Paystack / Verified Bank",
         receiptGuarantee:
           trust.paymentTrust.receiptGuarantee ||
           "Official digital invoice & payment receipt issued immediately after checkout",
         noHiddenFeesNote:
           trust.paymentTrust.noHiddenFeesNote ||
-          "Zero hidden charges — item price and delivery fee are confirmed upfront before payment.",
+          "Zero hidden charges — item total + delivery fee shown at checkout is final.",
+      });
+      return;
+    }
+
+    if (key === "productProof") {
+      updateSection("productProof", {
+        authenticityGuarantee:
+          trust.productProof.authenticityGuarantee ||
+          `100% authentic, quality-checked items curated and packed directly by ${biz}.`,
+        sizeAndUsageGuide:
+          trust.productProof.sizeAndUsageGuide ||
+          "Not sure about sizing, measurements, or variant fit? Message us on WhatsApp for real tape measurements before paying.",
+        storageAndCareNote:
+          trust.productProof.storageAndCareNote ||
+          "Store in a cool, dry place away from direct heat; follow care instructions inside every parcel.",
+        preOrderLeadTime:
+          trust.productProof.preOrderLeadTime ||
+          "In-stock items dispatch immediately; made-to-order / custom requests take 2–4 working days.",
       });
       return;
     }
@@ -210,12 +286,6 @@ export function StorefrontTrustBuilder({
     updateSection("trackRecordAndFaq", {
       ordersFulfilledLabel:
         trust.trackRecordAndFaq.ordersFulfilledLabel || "500+ verified orders delivered",
-      authenticityGuarantee:
-        trust.trackRecordAndFaq.authenticityGuarantee ||
-        `Every item from ${biz} is inspected for quality and authenticity before packing.`,
-      careAndSizingNote:
-        trust.trackRecordAndFaq.careAndSizingNote ||
-        "Unsure about size, color, or fit? Message us on WhatsApp before ordering for live measurements.",
       faqs:
         trust.trackRecordAndFaq.faqs.length > 0
           ? trust.trackRecordAndFaq.faqs
@@ -227,9 +297,9 @@ export function StorefrontTrustBuilder({
               },
               {
                 id: `faq_${Math.random().toString(36).slice(2, 8)}`,
-                question: "Can I pay safely online or inspect availability first?",
+                question: "Can I verify availability or place bulk orders?",
                 answer:
-                  "Yes. You can pay securely with Paystack (card, transfer, USSD) or send your bag directly to our WhatsApp for confirmation.",
+                  "Yes. You can pay securely with Paystack (card, transfer, USSD) or send your bag directly to our WhatsApp for bulk quotes.",
               },
             ],
     });
@@ -237,50 +307,62 @@ export function StorefrontTrustBuilder({
 
   function clearSection(key: StorefrontTrustModuleKey) {
     setGuardError("");
-    const emptyMap: Record<StorefrontTrustModuleKey, StorefrontTrustConfig[StorefrontTrustModuleKey]> =
-      {
-        identity: {
-          physicalAddress: "",
-          pickupHours: "",
-          registrationLabel: "",
-          operatingSince: "",
-          supportPhone: "",
-          supportEmail: "",
-          responseTime: "",
-          instagramHandle: "",
-          facebookHandle: "",
-          tiktokHandle: "",
-          approved: false,
-        },
-        returnsPolicy: {
-          returnWindow: "",
-          refundTimeline: "",
-          damagedItemGuarantee: "",
-          cancellationPolicy: "",
-          approved: false,
-        },
-        dispatchPolicy: {
-          orderCutoff: "",
-          dispatchPartners: "",
-          paymentTerms: "",
-          packagingStandard: "",
-          approved: false,
-        },
-        paymentTrust: {
-          verifiedAccountName: "",
-          bankName: "",
-          receiptGuarantee: "",
-          noHiddenFeesNote: "",
-          approved: false,
-        },
-        trackRecordAndFaq: {
-          ordersFulfilledLabel: "",
-          authenticityGuarantee: "",
-          careAndSizingNote: "",
-          faqs: [],
-          approved: false,
-        },
-      };
+    const emptyMap: Record<
+      StorefrontTrustModuleKey,
+      StorefrontTrustConfig[StorefrontTrustModuleKey]
+    > = {
+      identity: {
+        physicalAddress: "",
+        pickupHours: "",
+        registrationLabel: "",
+        operatingSince: "",
+        supportPhone: "",
+        supportEmail: "",
+        responseTime: "",
+        instagramHandle: "",
+        facebookHandle: "",
+        tiktokHandle: "",
+        brandStory: "",
+        founderPhotoUrl: "",
+        approved: false,
+      },
+      returnsPolicy: {
+        returnWindow: "",
+        refundTimeline: "",
+        damagedItemGuarantee: "",
+        cancellationPolicy: "",
+        approved: false,
+      },
+      dispatchPolicy: {
+        orderCutoff: "",
+        dispatchPartners: "",
+        paymentTerms: "",
+        packagingStandard: "",
+        approved: false,
+      },
+      paymentTrust: {
+        verifiedAccountName: "",
+        bankName: "",
+        receiptGuarantee: "",
+        noHiddenFeesNote: "",
+        approved: false,
+      },
+      productProof: {
+        authenticityGuarantee: "",
+        sizeAndUsageGuide: "",
+        storageAndCareNote: "",
+        preOrderLeadTime: "",
+        approved: false,
+      },
+      trackRecordAndFaq: {
+        ordersFulfilledLabel: "",
+        authenticityGuarantee: "",
+        careAndSizingNote: "",
+        faqs: [],
+        testimonials: [],
+        approved: false,
+      },
+    };
 
     const nextTrust: StorefrontTrustConfig = {
       ...trust,
@@ -314,39 +396,67 @@ export function StorefrontTrustBuilder({
     updateSection("trackRecordAndFaq", { faqs: nextFaqs });
   }
 
+  function addTestimonialRow() {
+    const nextTestimonials: StorefrontTrustTestimonial[] = [
+      ...trust.trackRecordAndFaq.testimonials,
+      {
+        id: `testi_${Math.random().toString(36).slice(2, 8)}`,
+        customerName: "",
+        quote: "",
+        caption: "WhatsApp customer feedback",
+        mediaUrl: "",
+      },
+    ];
+    updateSection("trackRecordAndFaq", { testimonials: nextTestimonials });
+  }
+
+  function updateTestimonialRow(id: string, patch: Partial<StorefrontTrustTestimonial>) {
+    const nextTestimonials = trust.trackRecordAndFaq.testimonials.map((item) =>
+      item.id === id ? { ...item, ...patch } : item,
+    );
+    updateSection("trackRecordAndFaq", { testimonials: nextTestimonials });
+  }
+
+  function removeTestimonialRow(id: string) {
+    const nextTestimonials = trust.trackRecordAndFaq.testimonials.filter((item) => item.id !== id);
+    updateSection("trackRecordAndFaq", { testimonials: nextTestimonials });
+  }
+
   return (
     <div className="space-y-5">
       {/* Progress & Strict Live-Gating Explainer */}
-      <div className="flex flex-col gap-3 rounded-xl border border-[#DCE6E0] bg-white p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+      <div className="flex flex-col gap-3 rounded-xl border border-[#E5E2F5] bg-white p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
         <div>
           <div className="flex flex-wrap items-center gap-2.5">
-            <h2 className="font-['Space_Grotesk',sans-serif] text-base font-bold text-[#0E1B16] sm:text-lg">
-              Customer Trust &amp; Store Details
+            <h2 className="text-base font-bold text-[#16132B] sm:text-lg">
+              Customer Trust &amp; Verification Sections
             </h2>
-            <span className="text-xs font-semibold text-[#0B7A5A] tabular-nums">
-              {completion.liveCount} of 5 live on storefront
+            <span className="text-xs font-semibold text-[#6039F5] tabular-nums">
+              {completion.liveCount} of {completion.totalModules} live on storefront
             </span>
           </div>
-          <p className="mt-1 text-xs text-[#4B5B54] sm:text-sm">
+          <p className="mt-1 text-xs text-[#524E6E] sm:text-sm">
             Sections stay completely hidden from shoppers until you fill them out and switch on{" "}
-            <strong className="font-semibold text-[#0E1B16]">Approve to show live</strong>.
+            <strong className="font-semibold text-[#16132B]">Approve to show live</strong>.
           </p>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2 tabular-nums">
-          <div className="h-2 w-28 overflow-hidden rounded-full bg-[#E5ECE8]">
+        <div className="flex shrink-0 items-center gap-2.5 tabular-nums">
+          <div className="h-2 w-28 overflow-hidden rounded-full bg-[#E5E2F5]">
             <div
-              className="h-full rounded-full bg-[#0B7A5A] transition-all duration-300"
-              style={{ width: `${(completion.liveCount / 5) * 100}%` }}
+              className="h-full rounded-full bg-[#6039F5] transition-all duration-300"
+              style={{ width: `${(completion.liveCount / completion.totalModules) * 100}%` }}
             />
           </div>
-          <span className="text-xs font-bold text-[#0E1B16]">{completion.liveCount}/5</span>
+          <span className="text-xs font-bold text-[#16132B]">
+            {completion.liveCount}/{completion.totalModules}
+          </span>
         </div>
       </div>
 
       {/* Master-Detail Responsive Layout */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start">
-        {/* Left Navigation Cards (Horizontal scroll pills/cards on mobile? No pills—clean horizontal cards on mobile, vertical rail on desktop) */}
+        {/* Left Navigation Cards */}
         <div
           role="tablist"
           aria-label="Storefront trust sections"
@@ -365,40 +475,46 @@ export function StorefrontTrustBuilder({
                 onClick={() => {
                   setActiveKey(mod.key);
                   setGuardError("");
+                  setUploadError("");
                 }}
-                className={`flex min-w-[215px] shrink-0 cursor-pointer items-start gap-3 rounded-xl border p-3.5 text-left transition-colors lg:min-w-0 lg:w-full ${
+                className={`flex min-w-[208px] shrink-0 cursor-pointer items-start gap-3 rounded-xl border p-3.5 text-left transition-colors lg:min-w-0 lg:w-full ${
                   isSelected
-                    ? "border-[#0B7A5A] bg-white shadow-sm ring-1 ring-[#0B7A5A]"
-                    : "border-[#DCE6E0] bg-white/80 hover:border-[#9EB5AA] hover:bg-white"
+                    ? "border-[#6039F5] bg-white shadow-sm ring-1 ring-[#6039F5]"
+                    : "border-[#E5E2F5] bg-white/85 hover:border-[#7A7499] hover:bg-white"
                 }`}
               >
                 <div
                   className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
                     st.isLive
-                      ? "bg-[#E5F2EC] text-[#0B6048]"
+                      ? "bg-[#F2EEFE] text-[#4C26DC]"
                       : isSelected
-                        ? "bg-[#EEF5F1] text-[#0E1B16]"
-                        : "bg-[#F4F7F5] text-[#53605A]"
+                        ? "bg-[#F2EEFE] text-[#16132B]"
+                        : "bg-[#F7F6FC] text-[#53605A]"
                   }`}
                 >
                   <Icon className="h-4 w-4" aria-hidden="true" />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-bold text-[#0E1B16]">{mod.shortTitle}</p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="truncate text-sm font-bold text-[#16132B]">{mod.shortTitle}</p>
+                    <span className="shrink-0 text-[11px] font-semibold text-[#6B7B74] tabular-nums">
+                      {mod.number}
+                    </span>
+                  </div>
                   <p
                     className={`mt-0.5 text-xs font-semibold ${
                       st.isLive
-                        ? "text-[#0B7A5A]"
+                        ? "text-[#6039F5]"
                         : st.isComplete
                           ? "text-[#7A4A00]"
                           : "text-[#6B7B74]"
                     }`}
                   >
                     {st.isLive
-                      ? "Live on storefront"
+                      ? `Live · ${st.filledCount}/${st.totalFields} set`
                       : st.isComplete
-                        ? "Draft · Awaiting approval"
-                        : "Empty · Not shown"}
+                        ? `Draft · ${st.filledCount}/${st.totalFields} filled`
+                        : "Empty · Hidden"}
                   </p>
                 </div>
               </button>
@@ -410,26 +526,57 @@ export function StorefrontTrustBuilder({
         <section
           role="tabpanel"
           aria-label={activeMeta.title}
-          className="rounded-xl border border-[#DCE6E0] bg-white p-4 sm:p-6 lg:col-span-8"
+          className="rounded-xl border border-[#E5E2F5] bg-white p-4 sm:p-6 lg:col-span-8"
         >
-          {/* Module Header + Live Approval Control */}
-          <div className="flex flex-col gap-4 border-b border-[#EEF3F0] pb-4 sm:flex-row sm:items-start sm:justify-between">
+          {/* Module Header + Template Tools */}
+          <div className="flex flex-col gap-3 border-b border-[#F2EEFE] pb-4 sm:flex-row sm:items-start sm:justify-between">
             <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="font-['Space_Grotesk',sans-serif] text-base font-bold text-[#0E1B16] sm:text-lg">
-                  {activeMeta.title}
-                </h3>
-              </div>
-              <p className="text-xs text-[#4B5B54]">{activeMeta.placement}</p>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#6039F5]">
+                Section {activeMeta.number} of 06
+              </p>
+              <h3 className="text-base font-bold text-[#16132B] sm:text-lg">{activeMeta.title}</h3>
+              <p className="text-xs text-[#524E6E]">{activeMeta.placement}</p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {activeKey === "identity" && (businessContext.phone || businessContext.email) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateSection("identity", {
+                      supportPhone: trust.identity.supportPhone || businessContext.phone || "",
+                      supportEmail: trust.identity.supportEmail || businessContext.email || "",
+                    })
+                  }
+                  className="btn btn-ghost btn-sm text-xs whitespace-nowrap"
+                >
+                  Pull from profile
+                </button>
+              )}
+
+              {activeKey === "paymentTrust" &&
+                (businessContext.accountName || businessContext.bankName) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateSection("paymentTrust", {
+                        verifiedAccountName:
+                          businessContext.accountName || trust.paymentTrust.verifiedAccountName,
+                        bankName: businessContext.bankName || trust.paymentTrust.bankName,
+                      })
+                    }
+                    className="btn btn-ghost btn-sm text-xs whitespace-nowrap"
+                  >
+                    Pull bank from Settings
+                  </button>
+                )}
+
               <button
                 type="button"
                 onClick={() => applyStarterTemplate(activeKey)}
                 className="btn btn-ghost btn-sm gap-1.5 text-xs whitespace-nowrap"
               >
-                <Sparkles className="h-3.5 w-3.5 text-[#0B7A5A]" aria-hidden="true" />
+                <Sparkles className="h-3.5 w-3.5 text-[#6039F5]" aria-hidden="true" />
                 <span>Use starter template</span>
               </button>
             </div>
@@ -439,22 +586,22 @@ export function StorefrontTrustBuilder({
           <div
             className={`mt-4 flex flex-col gap-3 rounded-xl border p-3.5 sm:flex-row sm:items-center sm:justify-between ${
               activeStatus.isLive
-                ? "border-[#B6D9CC] bg-[#EEF7F3]"
-                : "border-[#DCE6E0] bg-[#FAFDFB]"
+                ? "border-[#C6C0DE] bg-[#EEF7F3]"
+                : "border-[#E5E2F5] bg-[#F7F6FC]"
             }`}
           >
             <div>
-              <p className="text-sm font-bold text-[#0E1B16]">
+              <p className="text-sm font-bold text-[#16132B]">
                 {activeStatus.isLive
                   ? "Approved & live on your official storefront"
                   : activeStatus.isComplete
                     ? "Ready to publish — approve to show live"
                     : "Fill at least 1 detail below before approving"}
               </p>
-              <p className="mt-0.5 text-xs text-[#4B5B54]">
+              <p className="mt-0.5 text-xs text-[#524E6E]">
                 {activeStatus.isLive
-                  ? "Shoppers can see this section right now. Turn off anytime to hide it."
-                  : "Unapproved or empty sections remain hidden from your public storefront."}
+                  ? "Shoppers can see completed fields from this section right now. Unapproved or blank items stay hidden."
+                  : "Blank or unapproved sections never appear on your public storefront."}
               </p>
             </div>
 
@@ -464,15 +611,15 @@ export function StorefrontTrustBuilder({
               aria-checked={activeStatus.isLive}
               disabled={saving}
               onClick={() => void handleToggleApprove(activeKey)}
-              className={`inline-flex min-h-[42px] shrink-0 cursor-pointer items-center gap-2.5 rounded-lg border px-3.5 text-xs font-bold transition-colors whitespace-nowrap ${
+              className={`inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-2.5 rounded-lg border px-3.5 text-xs font-bold transition-colors whitespace-nowrap ${
                 activeStatus.isLive
-                  ? "border-[#0B7A5A] bg-[#0B7A5A] text-white hover:bg-[#08614A]"
-                  : "border-[#9EB5AA] bg-white text-[#0E1B16] hover:border-[#0B7A5A]"
+                  ? "border-[#6039F5] bg-[#6039F5] text-white hover:bg-[#4C26DC]"
+                  : "border-[#7A7499] bg-white text-[#16132B] hover:border-[#6039F5]"
               }`}
             >
               <span
                 className={`inline-flex h-5 w-9 items-center rounded-full p-0.5 transition-colors ${
-                  activeStatus.isLive ? "bg-white/25 justify-end" : "bg-[#DCE6E0] justify-start"
+                  activeStatus.isLive ? "bg-white/25 justify-end" : "bg-[#E5E2F5] justify-start"
                 }`}
               >
                 <span className="h-4 w-4 rounded-full bg-white shadow-sm" />
@@ -481,136 +628,219 @@ export function StorefrontTrustBuilder({
             </button>
           </div>
 
-          {guardError && (
+          {(guardError || uploadError) && (
             <p
               role="alert"
               className="mt-3 rounded-lg border border-[#F3C6C2] bg-[#FEF3F2] px-3.5 py-2.5 text-xs font-semibold text-[#B42318]"
             >
-              {guardError}
+              {guardError || uploadError}
             </p>
           )}
 
           {/* Module Fields */}
           <div className="mt-5 space-y-4">
             {activeKey === "identity" && (
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16] sm:col-span-2">
-                  <span>Physical shop or pickup address</span>
-                  <input
-                    value={trust.identity.physicalAddress}
-                    onChange={(e) =>
-                      updateSection("identity", { physicalAddress: e.target.value })
-                    }
-                    placeholder="e.g. Suite 12, Admiralty Mall, Lekki Phase 1, Lagos"
-                    className="field text-sm"
-                  />
-                </label>
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <label className="block space-y-1.5 text-xs font-semibold text-[#16132B] sm:col-span-2">
+                    <span>Physical shop or pickup address</span>
+                    <input
+                      value={trust.identity.physicalAddress}
+                      onChange={(e) =>
+                        updateSection("identity", { physicalAddress: e.target.value })
+                      }
+                      placeholder="e.g. Suite 12, Admiralty Mall, Lekki Phase 1, Lagos"
+                      className="field text-sm"
+                    />
+                  </label>
 
-                <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
-                  <span>Pickup &amp; walk-in hours</span>
-                  <input
-                    value={trust.identity.pickupHours}
-                    onChange={(e) => updateSection("identity", { pickupHours: e.target.value })}
-                    placeholder="e.g. Mon–Sat, 9:00 AM – 6:00 PM"
-                    className="field text-sm"
-                  />
-                </label>
+                  <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
+                    <span>Pickup &amp; walk-in hours</span>
+                    <input
+                      value={trust.identity.pickupHours}
+                      onChange={(e) => updateSection("identity", { pickupHours: e.target.value })}
+                      placeholder="e.g. Mon–Sat, 9:00 AM – 6:00 PM"
+                      className="field text-sm"
+                    />
+                  </label>
 
-                <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
-                  <span>CAC / NAFDAC / SON registration</span>
-                  <input
-                    value={trust.identity.registrationLabel}
-                    onChange={(e) =>
-                      updateSection("identity", { registrationLabel: e.target.value })
-                    }
-                    placeholder="e.g. CAC Registered (RC 3489210)"
-                    className="field text-sm"
-                  />
-                </label>
+                  <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
+                    <span>CAC / NAFDAC / SON registration</span>
+                    <input
+                      value={trust.identity.registrationLabel}
+                      onChange={(e) =>
+                        updateSection("identity", { registrationLabel: e.target.value })
+                      }
+                      placeholder="e.g. CAC Registered (RC 3489210)"
+                      className="field text-sm"
+                    />
+                  </label>
 
-                <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
-                  <span>Operating since</span>
-                  <input
-                    value={trust.identity.operatingSince}
-                    onChange={(e) =>
-                      updateSection("identity", { operatingSince: e.target.value })
-                    }
-                    placeholder="e.g. Since 2021"
-                    className="field text-sm"
-                  />
-                </label>
+                  <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
+                    <span>Operating since</span>
+                    <input
+                      value={trust.identity.operatingSince}
+                      onChange={(e) =>
+                        updateSection("identity", { operatingSince: e.target.value })
+                      }
+                      placeholder="e.g. Since 2021"
+                      className="field text-sm"
+                    />
+                  </label>
 
-                <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
-                  <span>Support response promise</span>
-                  <input
-                    value={trust.identity.responseTime}
-                    onChange={(e) => updateSection("identity", { responseTime: e.target.value })}
-                    placeholder="e.g. Usually replies under 15 mins"
-                    className="field text-sm"
-                  />
-                </label>
+                  <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
+                    <span>Support response promise</span>
+                    <input
+                      value={trust.identity.responseTime}
+                      onChange={(e) => updateSection("identity", { responseTime: e.target.value })}
+                      placeholder="e.g. Replies within 15 mins during business hours"
+                      className="field text-sm"
+                    />
+                  </label>
 
-                <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
-                  <span>Customer support phone</span>
-                  <input
-                    type="tel"
-                    value={trust.identity.supportPhone}
-                    onChange={(e) => updateSection("identity", { supportPhone: e.target.value })}
-                    placeholder="e.g. 0803 123 4567"
-                    className="field text-sm"
-                  />
-                </label>
+                  <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
+                    <span>Customer support phone</span>
+                    <input
+                      type="tel"
+                      value={trust.identity.supportPhone}
+                      onChange={(e) => updateSection("identity", { supportPhone: e.target.value })}
+                      placeholder="e.g. 0803 123 4567"
+                      className="field text-sm"
+                    />
+                  </label>
 
-                <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
-                  <span>Support email</span>
-                  <input
-                    type="email"
-                    value={trust.identity.supportEmail}
-                    onChange={(e) => updateSection("identity", { supportEmail: e.target.value })}
-                    placeholder="e.g. hello@yourbrand.com"
-                    className="field text-sm"
-                  />
-                </label>
+                  <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
+                    <span>Support email</span>
+                    <input
+                      type="email"
+                      value={trust.identity.supportEmail}
+                      onChange={(e) => updateSection("identity", { supportEmail: e.target.value })}
+                      placeholder="e.g. hello@yourbrand.com"
+                      className="field text-sm"
+                    />
+                  </label>
 
-                <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
-                  <span>Instagram handle or link</span>
-                  <input
-                    value={trust.identity.instagramHandle}
-                    onChange={(e) =>
-                      updateSection("identity", { instagramHandle: e.target.value })
-                    }
-                    placeholder="@zuriessentials"
-                    className="field text-sm"
-                  />
-                </label>
+                  <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
+                    <span>Instagram handle or link</span>
+                    <input
+                      value={trust.identity.instagramHandle}
+                      onChange={(e) =>
+                        updateSection("identity", { instagramHandle: e.target.value })
+                      }
+                      placeholder="@zuriessentials"
+                      className="field text-sm"
+                    />
+                  </label>
 
-                <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
-                  <span>TikTok handle or link</span>
-                  <input
-                    value={trust.identity.tiktokHandle}
-                    onChange={(e) => updateSection("identity", { tiktokHandle: e.target.value })}
-                    placeholder="@zuriessentials"
-                    className="field text-sm"
-                  />
-                </label>
+                  <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
+                    <span>TikTok handle or link</span>
+                    <input
+                      value={trust.identity.tiktokHandle}
+                      onChange={(e) => updateSection("identity", { tiktokHandle: e.target.value })}
+                      placeholder="@zuriessentials"
+                      className="field text-sm"
+                    />
+                  </label>
 
-                <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16] sm:col-span-2">
-                  <span>Facebook page handle or URL</span>
-                  <input
-                    value={trust.identity.facebookHandle}
-                    onChange={(e) =>
-                      updateSection("identity", { facebookHandle: e.target.value })
-                    }
-                    placeholder="zuriessentialsng"
-                    className="field text-sm"
-                  />
-                </label>
+                  <label className="block space-y-1.5 text-xs font-semibold text-[#16132B] sm:col-span-2">
+                    <span>Facebook page handle or URL</span>
+                    <input
+                      value={trust.identity.facebookHandle}
+                      onChange={(e) =>
+                        updateSection("identity", { facebookHandle: e.target.value })
+                      }
+                      placeholder="zuriessentialsng"
+                      className="field text-sm"
+                    />
+                  </label>
+                </div>
+
+                {/* Brand Story & Founder/Workspace Photo */}
+                <div className="grid grid-cols-1 gap-4 border-t border-[#F2EEFE] pt-4 sm:grid-cols-12">
+                  <label className="block space-y-1.5 text-xs font-semibold text-[#16132B] sm:col-span-8">
+                    <span>Brand story &amp; background</span>
+                    <textarea
+                      rows={4}
+                      value={trust.identity.brandStory}
+                      onChange={(e) => updateSection("identity", { brandStory: e.target.value })}
+                      placeholder="Share who runs the store, how your products are sourced or crafted, and how long you've served buyers."
+                      className="field text-sm"
+                    />
+                  </label>
+
+                  <div className="space-y-2 sm:col-span-4">
+                    <span className="block text-xs font-semibold text-[#16132B]">
+                      Founder / team / workspace photo
+                    </span>
+                    {trust.identity.founderPhotoUrl &&
+                    isSafeHttpOrLocalUrl(trust.identity.founderPhotoUrl) ? (
+                      <div className="relative overflow-hidden rounded-xl border border-[#E5E2F5] bg-[#F7F6FC]">
+                        <img
+                          src={trust.identity.founderPhotoUrl}
+                          alt="Founder or workspace"
+                          referrerPolicy="no-referrer"
+                          className="h-32 w-full object-cover object-center"
+                        />
+                        <div className="flex items-center justify-between gap-2 border-t border-[#E5E2F5] bg-white px-2.5 py-1.5">
+                          <label className="cursor-pointer text-[11px] font-semibold text-[#6039F5] hover:underline">
+                            {uploadingTarget === "founder" ? "Uploading…" : "Replace"}
+                            <input
+                              type="file"
+                              accept="image/*"
+                              disabled={uploadingTarget !== null}
+                              className="sr-only"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = "";
+                                void handleImageUpload("founder", file, "Founder photo", (url) =>
+                                  updateSection("identity", { founderPhotoUrl: url }),
+                                );
+                              }}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => updateSection("identity", { founderPhotoUrl: "" })}
+                            className="cursor-pointer text-[11px] font-semibold text-[#B42318] hover:underline"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <label className="flex min-h-[124px] cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[#7A7499] bg-[#F7F6FC] p-4 text-center transition-colors hover:border-[#6039F5] hover:bg-[#F7F6FC]">
+                        <Camera className="h-5 w-5 text-[#6039F5]" aria-hidden="true" />
+                        <span className="text-xs font-semibold text-[#16132B]">
+                          {uploadingTarget === "founder"
+                            ? "Compressing & uploading…"
+                            : "Upload photo"}
+                        </span>
+                        <span className="text-[11px] text-[#524E6E]">
+                          Builds trust with real faces or your shop floor
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          disabled={uploadingTarget !== null}
+                          className="sr-only"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = "";
+                            void handleImageUpload("founder", file, "Founder photo", (url) =>
+                              updateSection("identity", { founderPhotoUrl: url }),
+                            );
+                          }}
+                        />
+                      </label>
+                    )}
+                  </div>
+                </div>
               </div>
             )}
 
             {activeKey === "returnsPolicy" && (
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
+                <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
                   <span>Return / exchange window</span>
                   <input
                     value={trust.returnsPolicy.returnWindow}
@@ -622,33 +852,33 @@ export function StorefrontTrustBuilder({
                   />
                 </label>
 
-                <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
-                  <span>Refund processing timeline</span>
+                <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
+                  <span>Refund timeline &amp; method</span>
                   <input
                     value={trust.returnsPolicy.refundTimeline}
                     onChange={(e) =>
                       updateSection("returnsPolicy", { refundTimeline: e.target.value })
                     }
-                    placeholder="e.g. Processed within 24–48 hours"
+                    placeholder="e.g. Processed within 24–48 hrs via transfer or Paystack"
                     className="field text-sm"
                   />
                 </label>
 
-                <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16] sm:col-span-2">
-                  <span>Damaged or wrong item guarantee</span>
+                <label className="block space-y-1.5 text-xs font-semibold text-[#16132B] sm:col-span-2">
+                  <span>Damaged or missing item guarantee</span>
                   <textarea
                     rows={3}
                     value={trust.returnsPolicy.damagedItemGuarantee}
                     onChange={(e) =>
                       updateSection("returnsPolicy", { damagedItemGuarantee: e.target.value })
                     }
-                    placeholder="e.g. If an item arrives damaged or differs from your order, we replace or refund immediately at zero extra fee."
+                    placeholder="e.g. Share an unboxing photo within 24h if damaged or incomplete; we replace or refund 100% at zero extra delivery fee."
                     className="field text-sm"
                   />
                 </label>
 
-                <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16] sm:col-span-2">
-                  <span>Order cancellation rule</span>
+                <label className="block space-y-1.5 text-xs font-semibold text-[#16132B] sm:col-span-2">
+                  <span>Order cancellation cutoff</span>
                   <input
                     value={trust.returnsPolicy.cancellationPolicy}
                     onChange={(e) =>
@@ -663,51 +893,51 @@ export function StorefrontTrustBuilder({
 
             {activeKey === "dispatchPolicy" && (
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
-                  <span>Same-day order cutoff time</span>
+                <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
+                  <span>Order cutoff &amp; dispatch schedule</span>
                   <input
                     value={trust.dispatchPolicy.orderCutoff}
                     onChange={(e) =>
                       updateSection("dispatchPolicy", { orderCutoff: e.target.value })
                     }
-                    placeholder="e.g. Paid orders before 2:00 PM ship same day"
+                    placeholder="e.g. Orders paid before 2:00 PM ship same day; interstate next morning"
                     className="field text-sm"
                   />
                 </label>
 
-                <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
-                  <span>Courier &amp; waybill partners</span>
+                <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
+                  <span>Dispatch partners &amp; tracking</span>
                   <input
                     value={trust.dispatchPolicy.dispatchPartners}
                     onChange={(e) =>
                       updateSection("dispatchPolicy", { dispatchPartners: e.target.value })
                     }
-                    placeholder="e.g. Dispatch riders (Lagos) · GIGL / DHL (Nationwide)"
+                    placeholder="e.g. In-house riders (Lagos) · GIGL / DHL / Park Waybill"
                     className="field text-sm"
                   />
                 </label>
 
-                <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16] sm:col-span-2">
-                  <span>Payment before dispatch vs Pay on Delivery</span>
+                <label className="block space-y-1.5 text-xs font-semibold text-[#16132B] sm:col-span-2">
+                  <span>Pay-on-delivery vs prepaid rules</span>
                   <input
                     value={trust.dispatchPolicy.paymentTerms}
                     onChange={(e) =>
                       updateSection("dispatchPolicy", { paymentTerms: e.target.value })
                     }
-                    placeholder="e.g. Instant payment via Paystack or verified bank transfer confirms dispatch"
+                    placeholder="e.g. Payment via Paystack or verified bank transfer confirms dispatch immediately"
                     className="field text-sm"
                   />
                 </label>
 
-                <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16] sm:col-span-2">
-                  <span>Packaging &amp; quality inspection standard</span>
+                <label className="block space-y-1.5 text-xs font-semibold text-[#16132B] sm:col-span-2">
+                  <span>Packaging &amp; inspection policy</span>
                   <textarea
                     rows={2}
                     value={trust.dispatchPolicy.packagingStandard}
                     onChange={(e) =>
                       updateSection("dispatchPolicy", { packagingStandard: e.target.value })
                     }
-                    placeholder="e.g. Tamper-evident sealed parcels with protective wrapping checked before handover."
+                    placeholder="e.g. Tamper-evident sealed parcels with protective wrapping inspected before handover."
                     className="field text-sm"
                   />
                 </label>
@@ -716,7 +946,7 @@ export function StorefrontTrustBuilder({
 
             {activeKey === "paymentTrust" && (
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
+                <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
                   <span>Verified business account name</span>
                   <input
                     value={trust.paymentTrust.verifiedAccountName}
@@ -728,7 +958,7 @@ export function StorefrontTrustBuilder({
                   />
                 </label>
 
-                <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
+                <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
                   <span>Bank / Payment channel</span>
                   <input
                     value={trust.paymentTrust.bankName}
@@ -738,26 +968,80 @@ export function StorefrontTrustBuilder({
                   />
                 </label>
 
-                <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16] sm:col-span-2">
-                  <span>Instant invoice &amp; receipt promise</span>
+                <label className="block space-y-1.5 text-xs font-semibold text-[#16132B] sm:col-span-2">
+                  <span>Automatic receipt &amp; invoice assurance</span>
                   <input
                     value={trust.paymentTrust.receiptGuarantee}
                     onChange={(e) =>
                       updateSection("paymentTrust", { receiptGuarantee: e.target.value })
                     }
-                    placeholder="e.g. Official digital receipt sent immediately after payment"
+                    placeholder="e.g. Every paid order receives an official digital receipt and invoice link"
                     className="field text-sm"
                   />
                 </label>
 
-                <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16] sm:col-span-2">
-                  <span>Transparent pricing guarantee</span>
+                <label className="block space-y-1.5 text-xs font-semibold text-[#16132B] sm:col-span-2">
+                  <span>No hidden charges guarantee</span>
                   <input
                     value={trust.paymentTrust.noHiddenFeesNote}
                     onChange={(e) =>
                       updateSection("paymentTrust", { noHiddenFeesNote: e.target.value })
                     }
-                    placeholder="e.g. No hidden charges — total price & delivery fee shown upfront"
+                    placeholder="e.g. Item price + delivery fee shown at checkout is your final total"
+                    className="field text-sm"
+                  />
+                </label>
+              </div>
+            )}
+
+            {activeKey === "productProof" && (
+              <div className="grid grid-cols-1 gap-4">
+                <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
+                  <span>Authentic product / sourcing guarantee</span>
+                  <input
+                    value={trust.productProof.authenticityGuarantee}
+                    onChange={(e) =>
+                      updateSection("productProof", { authenticityGuarantee: e.target.value })
+                    }
+                    placeholder="e.g. 100% original sourced stock / freshly whipped in small batches"
+                    className="field text-sm"
+                  />
+                </label>
+
+                <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
+                  <span>Size guide, measurements, ingredients or usage instructions</span>
+                  <textarea
+                    rows={3}
+                    value={trust.productProof.sizeAndUsageGuide}
+                    onChange={(e) =>
+                      updateSection("productProof", { sizeAndUsageGuide: e.target.value })
+                    }
+                    placeholder="e.g. UK 8 (Bust 34 / Waist 27), UK 10 (36 / 29)... or Usage: apply a pea-sized drop morning and night."
+                    className="field text-sm"
+                  />
+                </label>
+
+                <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
+                  <span>Care, storage, or shelf-life notes</span>
+                  <textarea
+                    rows={2}
+                    value={trust.productProof.storageAndCareNote}
+                    onChange={(e) =>
+                      updateSection("productProof", { storageAndCareNote: e.target.value })
+                    }
+                    placeholder="e.g. Hand-wash cold with mild soap / Store away from sunlight; 12-month shelf life."
+                    className="field text-sm"
+                  />
+                </label>
+
+                <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
+                  <span>Custom / pre-order production lead time</span>
+                  <input
+                    value={trust.productProof.preOrderLeadTime}
+                    onChange={(e) =>
+                      updateSection("productProof", { preOrderLeadTime: e.target.value })
+                    }
+                    placeholder="e.g. Ready-to-ship ships same day; made-to-order pieces require 3–5 days before dispatch"
                     className="field text-sm"
                   />
                 </label>
@@ -765,10 +1049,10 @@ export function StorefrontTrustBuilder({
             )}
 
             {activeKey === "trackRecordAndFaq" && (
-              <div className="space-y-4">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
-                    <span>Completed orders / track record headline</span>
+              <div className="space-y-6">
+                <div className="space-y-2">
+                  <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
+                    <span>Store track record headline</span>
                     <input
                       value={trust.trackRecordAndFaq.ordersFulfilledLabel}
                       onChange={(e) =>
@@ -776,52 +1060,172 @@ export function StorefrontTrustBuilder({
                           ordersFulfilledLabel: e.target.value,
                         })
                       }
-                      placeholder="e.g. 500+ orders delivered nationwide"
+                      placeholder="e.g. 500+ fulfilled orders nationwide"
                       className="field text-sm"
                     />
                   </label>
-
-                  <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
-                    <span>Authenticity &amp; quality guarantee</span>
-                    <input
-                      value={trust.trackRecordAndFaq.authenticityGuarantee}
-                      onChange={(e) =>
-                        updateSection("trackRecordAndFaq", {
-                          authenticityGuarantee: e.target.value,
-                        })
-                      }
-                      placeholder="e.g. 100% authentic sourced stock"
-                      className="field text-sm"
-                    />
-                  </label>
-
-                  <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16] sm:col-span-2">
-                    <span>Sizing, care, or product guidance note</span>
-                    <textarea
-                      rows={2}
-                      value={trust.trackRecordAndFaq.careAndSizingNote}
-                      onChange={(e) =>
-                        updateSection("trackRecordAndFaq", { careAndSizingNote: e.target.value })
-                      }
-                      placeholder="e.g. Need help picking a size or shade? Message us on WhatsApp for real product photos before payment."
-                      className="field text-sm"
-                    />
-                  </label>
+                  {typeof businessContext.reviewCount === "number" &&
+                    businessContext.reviewCount > 0 && (
+                      <p className="text-xs text-[#524E6E] tabular-nums">
+                        Verified customer reviews synced automatically:{" "}
+                        <strong className="text-[#6039F5]">
+                          {businessContext.averageRating?.toFixed(1) ?? "5.0"} ★ across{" "}
+                          {businessContext.reviewCount}{" "}
+                          {businessContext.reviewCount === 1 ? "review" : "reviews"}
+                        </strong>
+                      </p>
+                    )}
                 </div>
 
-                {/* FAQ Pair Builder */}
-                <div className="border-t border-[#EEF3F0] pt-4">
-                  <div className="mb-3 flex items-center justify-between gap-3">
+                {/* Live Customer Photo / WhatsApp Testimonials */}
+                <div className="border-t border-[#F2EEFE] pt-4">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <p className="text-sm font-bold text-[#0E1B16]">Storefront FAQs</p>
-                      <p className="text-xs text-[#4B5B54]">
-                        Both question and answer must be filled for an item to show publicly.
+                      <p className="text-sm font-bold text-[#16132B]">
+                        Customer Photo &amp; WhatsApp Testimonials
+                      </p>
+                      <p className="text-xs text-[#524E6E]">
+                        Upload unboxing photos or WhatsApp feedback screenshots alongside customer
+                        quotes.
                       </p>
                     </div>
                     <button
                       type="button"
+                      disabled={trust.trackRecordAndFaq.testimonials.length >= 8}
+                      onClick={addTestimonialRow}
+                      className="btn btn-ghost btn-sm gap-1 text-xs whitespace-nowrap disabled:opacity-40"
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Add testimonial</span>
+                    </button>
+                  </div>
+
+                  {trust.trackRecordAndFaq.testimonials.length === 0 ? (
+                    <p className="rounded-lg border border-dashed border-[#C6C0DE] bg-[#F7F6FC] px-4 py-4 text-center text-xs text-[#524E6E]">
+                      No photo or WhatsApp testimonials added yet. Click &ldquo;Add
+                      testimonial&rdquo; to showcase real deliveries.
+                    </p>
+                  ) : (
+                    <div className="space-y-3">
+                      {trust.trackRecordAndFaq.testimonials.map((item, idx) => (
+                        <div
+                          key={item.id}
+                          className="space-y-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-[#524E6E] tabular-nums">
+                              Customer Proof {idx + 1}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => removeTestimonialRow(item.id)}
+                              aria-label={`Remove testimonial ${idx + 1}`}
+                              className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[#7A4A00] hover:bg-[#FEF3F2] hover:text-[#B42318]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+                            <div className="space-y-2.5 sm:col-span-8">
+                              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                                <input
+                                  value={item.customerName}
+                                  onChange={(e) =>
+                                    updateTestimonialRow(item.id, { customerName: e.target.value })
+                                  }
+                                  placeholder="Customer name (e.g. Chidinma O.)"
+                                  className="field text-sm"
+                                />
+                                <input
+                                  value={item.caption}
+                                  onChange={(e) =>
+                                    updateTestimonialRow(item.id, { caption: e.target.value })
+                                  }
+                                  placeholder="Tag (e.g. WhatsApp feedback)"
+                                  className="field text-sm"
+                                />
+                              </div>
+                              <textarea
+                                rows={2}
+                                value={item.quote}
+                                onChange={(e) =>
+                                  updateTestimonialRow(item.id, { quote: e.target.value })
+                                }
+                                placeholder="Short quote from buyer (e.g. Arrived in Abuja within 48h, fabric quality is 10/10!)"
+                                className="field text-sm"
+                              />
+                            </div>
+
+                            <div className="sm:col-span-4">
+                              {item.mediaUrl && isSafeHttpOrLocalUrl(item.mediaUrl) ? (
+                                <div className="relative overflow-hidden rounded-lg border border-[#E5E2F5] bg-white">
+                                  <img
+                                    src={item.mediaUrl}
+                                    alt={item.customerName || `Customer proof ${idx + 1}`}
+                                    referrerPolicy="no-referrer"
+                                    className="h-24 w-full object-cover"
+                                  />
+                                  <button
+                                    type="button"
+                                    aria-label="Remove proof photo"
+                                    onClick={() => updateTestimonialRow(item.id, { mediaUrl: "" })}
+                                    className="absolute right-1.5 top-1.5 inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full bg-black/70 text-white hover:bg-[#B42318]"
+                                  >
+                                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <label className="flex h-full min-h-[96px] cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-[#7A7499] bg-white p-3 text-center hover:border-[#6039F5]">
+                                  <ImagePlus
+                                    className="h-4 w-4 text-[#6039F5]"
+                                    aria-hidden="true"
+                                  />
+                                  <span className="text-[11px] font-semibold text-[#16132B]">
+                                    {uploadingTarget === item.id
+                                      ? "Uploading…"
+                                      : "Upload photo / chat"}
+                                  </span>
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    disabled={uploadingTarget !== null}
+                                    className="sr-only"
+                                    onChange={(e) => {
+                                      const file = e.target.files?.[0];
+                                      e.target.value = "";
+                                      void handleImageUpload(
+                                        item.id,
+                                        file,
+                                        `Customer testimonial ${idx + 1}`,
+                                        (url) => updateTestimonialRow(item.id, { mediaUrl: url }),
+                                      );
+                                    }}
+                                  />
+                                </label>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* FAQ Pair Builder */}
+                <div className="border-t border-[#F2EEFE] pt-4">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-bold text-[#16132B]">Storefront FAQs</p>
+                      <p className="text-xs text-[#524E6E]">
+                        Both question and answer must be filled for an item to appear publicly.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={trust.trackRecordAndFaq.faqs.length >= 12}
                       onClick={addFaqRow}
-                      className="btn btn-ghost btn-sm gap-1 text-xs whitespace-nowrap"
+                      className="btn btn-ghost btn-sm gap-1 text-xs whitespace-nowrap disabled:opacity-40"
                     >
                       <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Add question</span>
@@ -829,19 +1233,19 @@ export function StorefrontTrustBuilder({
                   </div>
 
                   {trust.trackRecordAndFaq.faqs.length === 0 ? (
-                    <p className="rounded-lg border border-dashed border-[#C6D5CD] bg-[#FAFDFB] px-4 py-4 text-center text-xs text-[#4B5B54]">
-                      No questions added yet. Click &ldquo;Add question&rdquo; or &ldquo;Use
-                      starter template&rdquo;.
+                    <p className="rounded-lg border border-dashed border-[#C6C0DE] bg-[#F7F6FC] px-4 py-4 text-center text-xs text-[#524E6E]">
+                      No questions added yet. Click &ldquo;Add question&rdquo; or &ldquo;Use starter
+                      template&rdquo;.
                     </p>
                   ) : (
                     <div className="space-y-3">
                       {trust.trackRecordAndFaq.faqs.map((faq, idx) => (
                         <div
                           key={faq.id}
-                          className="space-y-2.5 rounded-xl border border-[#DCE6E0] bg-[#FAFDFB] p-3.5"
+                          className="space-y-2.5 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3.5"
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-bold text-[#4B5B54] tabular-nums">
+                            <span className="text-xs font-bold text-[#524E6E] tabular-nums">
                               Question {idx + 1}
                             </span>
                             <button
@@ -876,7 +1280,7 @@ export function StorefrontTrustBuilder({
           </div>
 
           {/* Save Footer */}
-          <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-[#EEF3F0] pt-4">
+          <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-[#F2EEFE] pt-4">
             <button
               type="button"
               disabled={saving || !activeStatus.isComplete}
@@ -887,22 +1291,27 @@ export function StorefrontTrustBuilder({
               <span>Clear &amp; hide section</span>
             </button>
 
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() =>
-                void onSaveModule(
-                  trust,
-                  activeStatus.isLive
-                    ? `${activeMeta.shortTitle} updated live on storefront`
-                    : `${activeMeta.shortTitle} saved as draft (approve switch to show live)`,
-                )
-              }
-              className="btn btn-primary btn-sm gap-1.5 whitespace-nowrap"
-            >
-              <Check className="h-4 w-4" aria-hidden="true" />
-              <span>{saving ? "Saving…" : "Save changes"}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-3">
+              {dirty && (
+                <span className="text-xs font-semibold text-[#7A4A00]">Unsaved changes</span>
+              )}
+              <button
+                type="button"
+                disabled={saving || uploadingTarget !== null}
+                onClick={() =>
+                  void onSaveModule(
+                    trust,
+                    activeStatus.isLive
+                      ? `${activeMeta.shortTitle} updated live on storefront`
+                      : `${activeMeta.shortTitle} saved as draft (approve switch to show live)`,
+                  )
+                }
+                className="btn btn-primary btn-sm gap-1.5 whitespace-nowrap"
+              >
+                <Check className="h-4 w-4" aria-hidden="true" />
+                <span>{saving ? "Saving…" : "Save changes"}</span>
+              </button>
+            </div>
           </div>
         </section>
       </div>

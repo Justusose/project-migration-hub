@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertCircle,
   ArrowDown,
   ArrowRight,
   ArrowUp,
@@ -27,6 +28,7 @@ import { StorefrontTrustBuilder } from "@/components/storefront-trust-builder";
 import { computeEffectiveStock, computePriceRange } from "@/lib/catalog";
 import {
   fetchCatalogWorkspace,
+  fetchCustomersWorkspace,
   fetchMyStorefrontState,
   fetchSettingsWorkspace,
   requestAiSection,
@@ -50,21 +52,21 @@ import {
 export const Route = createFileRoute("/_authenticated/website")({
   head: () => ({
     meta: [
-      { title: "Storefront Setup · Oja" },
+      { title: "Storefront Settings · selliboo" },
       {
         name: "description",
         content:
-          "Configure your official store subdomain, buyer trust details, catalog visibility, and custom storefront sections.",
+          "Configure your official store subdomain, buyer trust & verification sections, catalog visibility, and custom storefront blocks.",
       },
-      { property: "og:title", content: "Storefront Setup · Oja" },
+      { property: "og:title", content: "Storefront Settings · selliboo" },
       {
         property: "og:description",
         content:
-          "Configure your official store subdomain, buyer trust details, catalog visibility, and custom storefront sections.",
+          "Configure your official store subdomain, buyer trust & verification sections, catalog visibility, and custom storefront blocks.",
       },
     ],
   }),
-  component: StorefrontSetupPage,
+  component: StorefrontSettingsPage,
 });
 
 interface ProductMetaMap {
@@ -114,15 +116,23 @@ const SECTION_TYPE_LABELS: Record<StoreSection["type"], string> = {
   announcement_strip: "Announcement Strip",
 };
 
-function StorefrontSetupPage() {
+function StorefrontSettingsPage() {
   const qc = useQueryClient();
   const { data: profile } = useProfile();
 
   const [activeTab, setActiveTab] = useState<SetupTab>("overview");
   const [toast, setToast] = useState("");
-  const say = (m: string) => {
-    setToast(m);
-    setTimeout(() => setToast(""), 3200);
+  const [errorBanner, setErrorBanner] = useState("");
+  const say = (m: string, isErr = false) => {
+    if (isErr) {
+      setErrorBanner(m);
+      setToast("");
+      setTimeout(() => setErrorBanner(""), 5000);
+    } else {
+      setToast(m);
+      setErrorBanner("");
+      setTimeout(() => setToast(""), 3200);
+    }
   };
 
   const [headline, setHeadline] = useState("");
@@ -131,10 +141,15 @@ function StorefrontSetupPage() {
   const [slug, setSlug] = useState("");
   const [deliveryNote, setDeliveryNote] = useState("");
   const [sections, setSections] = useState<StoreSection[]>([]);
-  const [trust, setTrust] = useState<StorefrontTrustConfig>(() => createEmptyStorefrontTrustConfig());
-  const [trustHydrated, setTrustHydrated] = useState(false);
+  const [trust, setTrust] = useState<StorefrontTrustConfig>(() =>
+    createEmptyStorefrontTrustConfig(),
+  );
+  const [trustDirty, setTrustDirty] = useState(false);
   const [productMeta, setProductMeta] = useState<ProductMetaMap>({});
   const [copiedKey, setCopiedKey] = useState<string>("");
+
+  const hydratedProfileIdRef = useRef<string | null>(null);
+  const hydratedStorefrontForUserRef = useRef<string | null>(null);
 
   const [savingSite, setSavingSite] = useState(false);
   const [savingTrust, setSavingTrust] = useState(false);
@@ -173,28 +188,38 @@ function StorefrontSetupPage() {
     queryFn: fetchSettingsWorkspace,
   });
 
+  const { data: customersWs } = useQuery({
+    queryKey: ["customersWorkspace", profile?.id],
+    enabled: Boolean(profile?.id),
+    queryFn: fetchCustomersWorkspace,
+  });
+
   useEffect(() => {
     if (!profile) return;
-    setHeadline((prev) => prev || profile.site_headline || profile.business_name || "");
-    setAbout((prev) => prev || profile.site_about || "");
-    setDomain((prev) => prev || profile.site_domain || "");
-    setSlug(
-      (prev) => prev || slugifyShopName(profile.business_name || profile.site_domain || "my-shop"),
-    );
+    if (hydratedProfileIdRef.current === profile.id) return;
+    hydratedProfileIdRef.current = profile.id;
+
+    setHeadline(profile.site_headline || profile.business_name || "");
+    setAbout(profile.site_about || "");
+    setDomain(profile.site_domain || "");
+    setSlug(slugifyShopName(profile.business_name || profile.site_domain || "my-shop"));
   }, [profile]);
 
   useEffect(() => {
+    if (!profile?.id || mineData === undefined) return;
+    if (hydratedStorefrontForUserRef.current === profile.id) return;
+    hydratedStorefrontForUserRef.current = profile.id;
+
     const sf = mineData?.storefront;
     if (!sf) return;
+
     setSlug(sf.slug);
     setDeliveryNote(sf.deliveryNote || "");
     setSections(sf.sections || []);
-    if (!trustHydrated) {
-      setTrust(normalizeStorefrontTrustConfig(sf.trust));
-      setTrustHydrated(true);
-    }
-    if (sf.customDomain && !domain) {
-      setDomain(sf.customDomain);
+    setTrust(normalizeStorefrontTrustConfig(sf.trust));
+    setTrustDirty(false);
+    if (sf.customDomain) {
+      setDomain((prev) => prev || sf.customDomain || "");
     }
     const meta: ProductMetaMap = {};
     for (const p of sf.products) {
@@ -205,7 +230,7 @@ function StorefrontSetupPage() {
       };
     }
     setProductMeta(meta);
-  }, [mineData, domain, trustHydrated]);
+  }, [profile?.id, mineData]);
 
   const effectiveSlug = useMemo(() => {
     const clean = slug.trim().toLowerCase();
@@ -222,6 +247,22 @@ function StorefrontSetupPage() {
   const catalogProducts = catalogWs?.products ?? [];
   const activeCatalogCount = catalogProducts.filter((p) => p.available).length;
   const trustSummary = useMemo(() => getTrustModuleCompletion(trust), [trust]);
+
+  const reviewStats = useMemo(() => {
+    const customers = customersWs?.customers ?? [];
+    const ratings: number[] = [];
+    for (const c of customers) {
+      if (c.optedOut) continue;
+      for (const fb of c.feedbacks ?? []) {
+        if (fb.rating >= 4 && fb.comment.trim()) {
+          ratings.push(fb.rating);
+        }
+      }
+    }
+    const count = ratings.length;
+    const avg = count > 0 ? ratings.reduce((s, r) => s + r, 0) / count : null;
+    return { count, avg };
+  }, [customersWs?.customers]);
 
   async function syncSnapshot(overrides?: {
     published?: boolean;
@@ -268,9 +309,10 @@ function StorefrontSetupPage() {
     const res = await syncStorefrontSnapshotToServer({
       slug: targetSlug,
       userId: profile.id,
-      businessName: profile.business_name || "Oja Shop",
+      businessName: profile.business_name || "selliboo Shop",
       businessType: profile.business_type || "General retail",
-      headline: (overrides?.nextHeadline ?? headline).trim() || profile.business_name || "Oja Shop",
+      headline:
+        (overrides?.nextHeadline ?? headline).trim() || profile.business_name || "selliboo Shop",
       about: (overrides?.nextAbout ?? about).trim(),
       whatsappPhone: profile.phone || "",
       deliveryNote: (overrides?.nextDeliveryNote ?? deliveryNote).trim(),
@@ -301,7 +343,10 @@ function StorefrontSetupPage() {
     if (!profile) return;
     const cleanSlug = slug.trim().toLowerCase();
     if (!SLUG_REGEX.test(cleanSlug)) {
-      say("Subdomain must be 3-50 lowercase letters, numbers, or hyphens (e.g. zuri-essentials).");
+      say(
+        "Subdomain must be 3-50 lowercase letters, numbers, or hyphens (e.g. zuri-essentials).",
+        true,
+      );
       return;
     }
 
@@ -309,7 +354,7 @@ function StorefrontSetupPage() {
     try {
       const { error } = await supabase.from("profiles").update(patch).eq("id", profile.id);
       if (error) {
-        say(error.message);
+        say(error.message, true);
         return;
       }
 
@@ -323,7 +368,7 @@ function StorefrontSetupPage() {
       });
 
       if (syncRes.error) {
-        say(syncRes.error);
+        say(syncRes.error, true);
         return;
       }
 
@@ -341,12 +386,13 @@ function StorefrontSetupPage() {
       setTrust(normalized);
       const res = await syncSnapshot({ nextTrust: normalized });
       if (res.error) {
-        say(res.error);
+        say(res.error, true);
         return;
       }
       if (res.storefront?.trust) {
         setTrust(normalizeStorefrontTrustConfig(res.storefront.trust));
       }
+      setTrustDirty(false);
       say(message);
     } finally {
       setSavingTrust(false);
@@ -355,7 +401,7 @@ function StorefrontSetupPage() {
 
   async function handleGenerateSection() {
     if (!aiPrompt.trim()) {
-      setAiError("Describe the section you want Oja to build for your storefront.");
+      setAiError("Describe the section you want selliboo to build for your storefront.");
       return;
     }
     setAiError("");
@@ -363,7 +409,7 @@ function StorefrontSetupPage() {
     try {
       const res = await requestAiSection({
         prompt: aiPrompt.trim(),
-        shopName: profile?.business_name || headline || "Oja Shop",
+        shopName: profile?.business_name || headline || "selliboo Shop",
         businessType: profile?.business_type || "General retail",
       });
       if (res.error || !res.section) {
@@ -384,7 +430,7 @@ function StorefrontSetupPage() {
     setSections(reordered);
     const res = await syncSnapshot({ nextSections: reordered });
     if (res.error) {
-      say(res.error);
+      say(res.error, true);
       return;
     }
     say(successMsg);
@@ -434,16 +480,18 @@ function StorefrontSetupPage() {
       email: settingsWs?.sessionContext.email || "",
       bankName: settingsWs?.settings.payments.bankName || "",
       accountName: settingsWs?.settings.payments.accountName || "",
+      reviewCount: reviewStats.count,
+      averageRating: reviewStats.avg,
     }),
-    [profile, settingsWs],
+    [profile, settingsWs, reviewStats],
   );
 
   return (
     <AppShell
-      title="Storefront Setup"
-      intro="Configure your official store link, publish verified trust & policy sections, and manage your 3-page customer shop."
+      title="Storefront Settings"
+      intro="Configure your official store link, publish verified buyer trust & policy sections, and manage your 3-page customer storefront."
       headerAction={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => copyUrl("hero_official", officialHomeUrl, "official storefront link")}
@@ -466,9 +514,18 @@ function StorefrontSetupPage() {
       {toast && (
         <div
           role="status"
-          className="mb-4 rounded-xl border border-[#0B7A5A]/30 bg-[#E5F2EC] px-4 py-3 text-xs font-medium text-[#08392C] sm:text-sm"
+          className="mb-4 rounded-xl border border-[#6039F5]/30 bg-[#F2EEFE] px-4 py-3 text-xs font-medium text-[#16132B] sm:text-sm"
         >
           {toast}
+        </div>
+      )}
+
+      {errorBanner && (
+        <div
+          role="alert"
+          className="mb-4 rounded-xl border border-[#F3C6C2] bg-[#FEF3F2] px-4 py-3 text-xs font-semibold text-[#B42318] sm:text-sm"
+        >
+          {errorBanner}
         </div>
       )}
 
@@ -483,17 +540,17 @@ function StorefrontSetupPage() {
       )}
 
       {/* Official Storefront Address & Publish Control Strip */}
-      <section className="mb-5 rounded-xl border border-[#DCE6E0] bg-white p-4 sm:p-5">
+      <section className="mb-5 rounded-xl border border-[#E5E2F5] bg-white p-4 sm:p-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="space-y-1.5">
+          <div className="min-w-0 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2.5">
-              <Globe className="h-4 w-4 text-[#0B7A5A]" aria-hidden="true" />
-              <span className="text-xs font-semibold uppercase tracking-wider text-[#4B5B54]">
+              <Globe className="h-4 w-4 text-[#6039F5]" aria-hidden="true" />
+              <span className="text-xs font-semibold uppercase tracking-wider text-[#524E6E]">
                 Official storefront address
               </span>
               <span
                 className={`text-xs font-bold ${
-                  profile?.site_published ? "text-[#0B7A5A]" : "text-[#7A4A00]"
+                  profile?.site_published ? "text-[#6039F5]" : "text-[#7A4A00]"
                 }`}
               >
                 · {profile?.site_published ? "Published Live" : "Draft Mode"}
@@ -501,12 +558,12 @@ function StorefrontSetupPage() {
             </div>
 
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-              <span className="font-['Space_Grotesk',sans-serif] text-lg font-bold text-[#0E1B16] sm:text-xl">
+              <span className="break-all text-lg font-bold text-[#16132B] sm:text-xl">
                 {officialHost}
               </span>
-              <span className="text-xs text-[#4B5B54]">
+              <span className="text-xs text-[#524E6E]">
                 Preview path:{" "}
-                <code className="font-semibold text-[#0E1B16]">/shop/{effectiveSlug}</code>
+                <code className="font-semibold text-[#16132B]">/shop/{effectiveSlug}</code>
               </span>
             </div>
           </div>
@@ -553,54 +610,86 @@ function StorefrontSetupPage() {
           </div>
         </div>
 
+        {/* Draft reminder when buyer trust sections are approved */}
+        {trustSummary.liveCount > 0 && profile && !profile.site_published && (
+          <div className="mt-4 flex flex-col gap-2.5 rounded-lg border border-[#F4B63F] bg-[#FFF8E6] px-3.5 py-3 text-xs text-[#664100] sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#7A4A00]" aria-hidden="true" />
+              <span>
+                You have approved <strong>{trustSummary.liveCount}</strong> buyer trust section(s),
+                but your store is still in <strong>Draft Mode</strong>. Publish live so customers
+                can visit your storefront.
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={savingSite}
+              onClick={() =>
+                void saveSite(
+                  {
+                    site_headline: headline,
+                    site_about: about,
+                    site_domain: domain.trim().toLowerCase(),
+                    site_published: true,
+                  },
+                  "Storefront is now live!",
+                )
+              }
+              className="btn btn-primary btn-sm shrink-0 whitespace-nowrap text-xs"
+            >
+              Publish live now
+            </button>
+          </div>
+        )}
+
         {/* 3-Page Live Map */}
-        <div className="mt-4 grid grid-cols-1 gap-2.5 border-t border-[#EEF3F0] pt-4 sm:grid-cols-3">
+        <div className="mt-4 grid grid-cols-1 gap-2.5 border-t border-[#F2EEFE] pt-4 sm:grid-cols-3">
           <Link
             to="/shop/$slug"
             params={{ slug: effectiveSlug }}
-            className="flex items-center justify-between gap-3 rounded-lg border border-[#DCE6E0] bg-[#FAFDFB] p-3 transition-colors hover:border-[#0B7A5A]"
+            className="flex items-center justify-between gap-3 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-3 transition-colors hover:border-[#6039F5]"
           >
             <div className="min-w-0">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-[#0B7A5A]">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#6039F5]">
                 Landing Page
               </p>
-              <p className="mt-0.5 truncate text-xs font-bold text-[#0E1B16]">{officialHost}/</p>
-              <p className="mt-0.5 truncate text-[11px] text-[#4B5B54]">
+              <p className="mt-0.5 truncate text-xs font-bold text-[#16132B]">{officialHost}/</p>
+              <p className="mt-0.5 truncate text-[11px] text-[#524E6E]">
                 Hero, featured items, trust policies &amp; FAQs
               </p>
             </div>
-            <ArrowRight className="h-4 w-4 shrink-0 text-[#0B7A5A]" aria-hidden="true" />
+            <ArrowRight className="h-4 w-4 shrink-0 text-[#6039F5]" aria-hidden="true" />
           </Link>
 
           <Link
             to="/shop/$slug/products"
             params={{ slug: effectiveSlug }}
-            className="flex items-center justify-between gap-3 rounded-lg border border-[#DCE6E0] bg-[#FAFDFB] p-3 transition-colors hover:border-[#0B7A5A]"
+            className="flex items-center justify-between gap-3 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-3 transition-colors hover:border-[#6039F5]"
           >
             <div className="min-w-0">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-[#0B7A5A]">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#6039F5]">
                 Products Catalog
               </p>
-              <p className="mt-0.5 truncate text-xs font-bold text-[#0E1B16]">
+              <p className="mt-0.5 truncate text-xs font-bold text-[#16132B]">
                 {officialHost}/products
               </p>
-              <p className="mt-0.5 truncate text-[11px] text-[#4B5B54]">
+              <p className="mt-0.5 truncate text-[11px] text-[#524E6E]">
                 Search, category filters &amp; sticky shopping bag
               </p>
             </div>
-            <ArrowRight className="h-4 w-4 shrink-0 text-[#0B7A5A]" aria-hidden="true" />
+            <ArrowRight className="h-4 w-4 shrink-0 text-[#6039F5]" aria-hidden="true" />
           </Link>
 
-          <div className="flex items-center justify-between gap-3 rounded-lg border border-[#DCE6E0] bg-[#FAFDFB] p-3">
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-3">
             <div className="min-w-0">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-[#0B7A5A]">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#6039F5]">
                 Product Details
               </p>
-              <p className="mt-0.5 truncate text-xs font-bold text-[#0E1B16]">
+              <p className="mt-0.5 truncate text-xs font-bold text-[#16132B]">
                 {officialHost}/products/…
               </p>
-              <p className="mt-0.5 truncate text-[11px] text-[#4B5B54]">
-                Media gallery, variants, delivery estimator &amp; guarantees
+              <p className="mt-0.5 truncate text-[11px] text-[#524E6E]">
+                Media gallery, variants, care &amp; buyer guarantees
               </p>
             </div>
           </div>
@@ -608,10 +697,10 @@ function StorefrontSetupPage() {
       </section>
 
       {/* Segmented Workspace Navigation */}
-      <div className="mb-5 border-b border-[#DCE6E0]">
+      <div className="mb-5 border-b border-[#E5E2F5]">
         <div
           role="tablist"
-          aria-label="Storefront setup sections"
+          aria-label="Storefront settings sections"
           className="-mb-px flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-2"
         >
           <button
@@ -621,8 +710,8 @@ function StorefrontSetupPage() {
             onClick={() => setActiveTab("overview")}
             className={`inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap border-b-2 px-3.5 text-sm font-semibold transition-colors ${
               activeTab === "overview"
-                ? "border-[#0B7A5A] text-[#0B7A5A]"
-                : "border-transparent text-[#4B5B54] hover:text-[#0E1B16]"
+                ? "border-[#6039F5] text-[#6039F5]"
+                : "border-transparent text-[#524E6E] hover:text-[#16132B]"
             }`}
           >
             <Store className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -636,12 +725,14 @@ function StorefrontSetupPage() {
             onClick={() => setActiveTab("trust")}
             className={`inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap border-b-2 px-3.5 text-sm font-semibold transition-colors tabular-nums ${
               activeTab === "trust"
-                ? "border-[#0B7A5A] text-[#0B7A5A]"
-                : "border-transparent text-[#4B5B54] hover:text-[#0E1B16]"
+                ? "border-[#6039F5] text-[#6039F5]"
+                : "border-transparent text-[#524E6E] hover:text-[#16132B]"
             }`}
           >
             <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Trust &amp; Store Info ({trustSummary.liveCount}/5 live)</span>
+            <span>
+              Trust &amp; Verification ({trustSummary.liveCount}/{trustSummary.totalModules} live)
+            </span>
           </button>
 
           <button
@@ -651,8 +742,8 @@ function StorefrontSetupPage() {
             onClick={() => setActiveTab("sections")}
             className={`inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap border-b-2 px-3.5 text-sm font-semibold transition-colors tabular-nums ${
               activeTab === "sections"
-                ? "border-[#0B7A5A] text-[#0B7A5A]"
-                : "border-transparent text-[#4B5B54] hover:text-[#0E1B16]"
+                ? "border-[#6039F5] text-[#6039F5]"
+                : "border-transparent text-[#524E6E] hover:text-[#16132B]"
             }`}
           >
             <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -665,32 +756,34 @@ function StorefrontSetupPage() {
       {activeTab === "overview" && (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
           {/* Left: Storefront Identity & Domain */}
-          <section className="space-y-4 rounded-xl border border-[#DCE6E0] bg-white p-4 sm:p-6 lg:col-span-5">
+          <section className="space-y-4 rounded-xl border border-[#E5E2F5] bg-white p-4 sm:p-6 lg:col-span-5">
             <div>
-              <h2 className="font-['Space_Grotesk',sans-serif] text-base font-bold text-[#0E1B16] sm:text-lg">
+              <h2 className="text-base font-bold text-[#16132B] sm:text-lg">
                 Storefront details &amp; domain
               </h2>
-              <p className="mt-0.5 text-xs text-[#4B5B54]">
+              <p className="mt-0.5 text-xs text-[#524E6E]">
                 Set your official subdomain and the headline shoppers see first.
               </p>
             </div>
 
-            <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
+            <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
               <span>Official subdomain (storename.{baseDomain})</span>
-              <div className="flex items-center overflow-hidden rounded-lg border border-[#8DA197] bg-white focus-within:border-[#0B7A5A]">
+              <div className="flex items-center overflow-hidden rounded-lg border border-[#7A7499] bg-white focus-within:border-[#6039F5]">
                 <input
                   value={slug}
-                  onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))}
+                  onChange={(e) =>
+                    setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))
+                  }
                   placeholder="zuri-essentials"
-                  className="min-h-[44px] min-w-0 flex-1 px-3 text-sm font-semibold text-[#0E1B16] focus:outline-none"
+                  className="min-h-[44px] min-w-0 flex-1 px-3 text-sm font-semibold text-[#16132B] focus:outline-none"
                 />
-                <span className="shrink-0 border-l border-[#DCE6E0] bg-[#F4F7F5] px-3 py-3 text-xs font-bold text-[#08392C]">
+                <span className="shrink-0 border-l border-[#E5E2F5] bg-[#F7F6FC] px-3 py-3 text-xs font-bold text-[#16132B]">
                   .{baseDomain}
                 </span>
               </div>
             </label>
 
-            <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
+            <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
               <span>Storefront headline</span>
               <input
                 value={headline}
@@ -700,7 +793,7 @@ function StorefrontSetupPage() {
               />
             </label>
 
-            <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
+            <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
               <span>About your business</span>
               <textarea
                 rows={3}
@@ -711,7 +804,7 @@ function StorefrontSetupPage() {
               />
             </label>
 
-            <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
+            <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
               <span>Quick delivery summary (optional)</span>
               <input
                 value={deliveryNote}
@@ -721,7 +814,7 @@ function StorefrontSetupPage() {
               />
             </label>
 
-            <label className="block space-y-1.5 text-xs font-semibold text-[#0E1B16]">
+            <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
               <span>Custom domain CNAME (optional)</span>
               <input
                 value={domain}
@@ -754,20 +847,20 @@ function StorefrontSetupPage() {
                 className="btn btn-ghost btn-sm whitespace-nowrap"
                 onClick={() => setActiveTab("trust")}
               >
-                Setup Trust Info →
+                Trust Settings →
               </button>
             </div>
           </section>
 
           {/* Right: Synced Catalog Products Overview */}
-          <section className="overflow-hidden rounded-xl border border-[#DCE6E0] bg-white lg:col-span-7">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EEF3F0] px-4 py-4 sm:px-5">
+          <section className="overflow-hidden rounded-xl border border-[#E5E2F5] bg-white lg:col-span-7">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#F2EEFE] px-4 py-4 sm:px-5">
               <div>
-                <h2 className="font-['Space_Grotesk',sans-serif] text-base font-bold text-[#0E1B16] sm:text-lg">
+                <h2 className="text-base font-bold text-[#16132B] sm:text-lg">
                   Storefront catalog (
                   {catalogProducts.length > 0 ? activeCatalogCount : products.length} live)
                 </h2>
-                <p className="mt-0.5 text-xs text-[#4B5B54]">
+                <p className="mt-0.5 text-xs text-[#524E6E]">
                   Photos, compressed videos, variants, and stock counts sync automatically from
                   Catalog.
                 </p>
@@ -786,7 +879,7 @@ function StorefrontSetupPage() {
                 <Empty>Loading products…</Empty>
               </div>
             ) : catalogProducts.length > 0 ? (
-              <div className="divide-y divide-[#EEF3F0]">
+              <div className="divide-y divide-[#F2EEFE]">
                 {catalogProducts.slice(0, 8).map((p) => {
                   const range = computePriceRange(p);
                   const stock = computeEffectiveStock(p);
@@ -800,20 +893,20 @@ function StorefrontSetupPage() {
                     <div
                       key={p.id}
                       className={`flex items-center justify-between gap-3 px-4 py-3 sm:px-5 ${
-                        !p.available ? "bg-[#FAFDFB] opacity-75" : ""
+                        !p.available ? "bg-[#F7F6FC] opacity-75" : ""
                       }`}
                     >
                       <div className="flex min-w-0 items-center gap-3">
-                        <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[#DCE6E0] bg-[#F4F7F5]">
+                        <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[#E5E2F5] bg-[#F7F6FC]">
                           {cover && isSafeHttpOrLocalUrl(cover) ? (
                             <img src={cover} alt={p.name} className="h-full w-full object-cover" />
                           ) : (
-                            <Package size={16} className="text-[#7C8F86]" aria-hidden="true" />
+                            <Package size={16} className="text-[#524E6E]" aria-hidden="true" />
                           )}
                         </div>
                         <div className="min-w-0">
-                          <p className="truncate text-sm font-bold text-[#0E1B16]">{p.name}</p>
-                          <p className="truncate text-xs text-[#4B5B54] tabular-nums">
+                          <p className="truncate text-sm font-bold text-[#16132B]">{p.name}</p>
+                          <p className="truncate text-xs text-[#524E6E] tabular-nums">
                             {range.display}
                             {p.variants.length > 0 ? ` · ${p.variants.length} variants` : ""}
                             {p.videos.length > 0 ? ` · ${p.videos.length} video` : ""}
@@ -827,7 +920,7 @@ function StorefrontSetupPage() {
                       <div className="flex shrink-0 items-center gap-2">
                         <span
                           className={`text-xs font-semibold ${
-                            p.available ? "text-[#0B7A5A]" : "text-[#6B7B74]"
+                            p.available ? "text-[#6039F5]" : "text-[#6B7B74]"
                           }`}
                         >
                           {p.available ? "Live" : "Hidden"}
@@ -846,10 +939,10 @@ function StorefrontSetupPage() {
                   );
                 })}
                 {catalogProducts.length > 8 && (
-                  <div className="bg-[#FAFDFB] px-4 py-3 text-center sm:px-5">
+                  <div className="bg-[#F7F6FC] px-4 py-3 text-center sm:px-5">
                     <Link
                       to="/catalog"
-                      className="text-xs font-semibold text-[#0B7A5A] hover:underline"
+                      className="text-xs font-semibold text-[#6039F5] hover:underline"
                     >
                       View all {catalogProducts.length} products in Catalog →
                     </Link>
@@ -868,7 +961,7 @@ function StorefrontSetupPage() {
                 </Link>
               </div>
             ) : (
-              <div className="divide-y divide-[#EEF3F0]">
+              <div className="divide-y divide-[#F2EEFE]">
                 {products.map((p) => {
                   const meta = productMeta[p.id];
                   return (
@@ -877,13 +970,13 @@ function StorefrontSetupPage() {
                       className="flex items-center justify-between gap-3 px-4 py-3 sm:px-5"
                     >
                       <div className="min-w-0">
-                        <p className="truncate text-sm font-bold text-[#0E1B16]">{p.name}</p>
-                        <p className="text-xs text-[#4B5B54] tabular-nums">
+                        <p className="truncate text-sm font-bold text-[#16132B]">{p.name}</p>
+                        <p className="text-xs text-[#524E6E] tabular-nums">
                           {naira(p.price)}
                           {meta?.category ? ` · ${meta.category}` : ""}
                         </p>
                       </div>
-                      <span className="text-xs font-semibold text-[#0B7A5A]">
+                      <span className="text-xs font-semibold text-[#6039F5]">
                         {p.visible ? "Shown" : "Hidden"}
                       </span>
                     </div>
@@ -895,28 +988,32 @@ function StorefrontSetupPage() {
         </div>
       )}
 
-      {/* Tab 2: Trust & Store Info */}
+      {/* Tab 2: Trust & Verification (All 6 Categories) */}
       {activeTab === "trust" && (
         <StorefrontTrustBuilder
           trust={trust}
-          onChange={setTrust}
+          onChange={(next) => {
+            setTrust(next);
+            setTrustDirty(true);
+          }}
           onSaveModule={handleSaveTrustModule}
           saving={savingTrust}
+          dirty={trustDirty}
           businessContext={businessContext}
         />
       )}
 
       {/* Tab 3: Custom Sections (AI) */}
       {activeTab === "sections" && (
-        <section className="rounded-xl border border-[#DCE6E0] bg-white p-4 sm:p-6">
+        <section className="rounded-xl border border-[#E5E2F5] bg-white p-4 sm:p-6">
           <div className="mb-4">
-            <h2 className="flex items-center gap-2 font-['Space_Grotesk',sans-serif] text-lg font-bold text-[#0E1B16]">
-              <Sparkles size={18} className="text-[#0B7A5A]" aria-hidden="true" />
+            <h2 className="flex items-center gap-2 text-lg font-bold text-[#16132B]">
+              <Sparkles size={18} className="text-[#6039F5]" aria-hidden="true" />
               <span>Landing Page Custom Sections</span>
             </h2>
-            <p className="mt-1 text-xs text-[#4B5B54] sm:text-sm">
-              Generate custom promo banners, bulk inquiry forms, or highlight grids for your
-              landing page.
+            <p className="mt-1 text-xs text-[#524E6E] sm:text-sm">
+              Generate custom promo banners, bulk inquiry forms, or highlight grids for your landing
+              page.
             </p>
           </div>
 
@@ -929,7 +1026,7 @@ function StorefrontSetupPage() {
                   setAiPrompt(starter.prompt);
                   setAiError("");
                 }}
-                className="cursor-pointer rounded-lg border border-[#DCE6E0] bg-[#FAFDFB] px-3 py-1.5 text-xs font-semibold text-[#0E1B16] transition-colors hover:border-[#0B7A5A] hover:bg-[#E5F2EC]"
+                className="cursor-pointer rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 py-1.5 text-xs font-semibold text-[#16132B] transition-colors hover:border-[#6039F5] hover:bg-[#F2EEFE]"
               >
                 {starter.label}
               </button>
@@ -987,13 +1084,13 @@ function StorefrontSetupPage() {
           </div>
 
           {draftSection && (
-            <div className="mt-5 rounded-xl border border-[#0B7A5A] bg-[#F7FBF9] p-4 sm:p-5">
+            <div className="mt-5 rounded-xl border border-[#6039F5] bg-[#F7F6FC] p-4 sm:p-5">
               <div className="mb-3.5 flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#0B7A5A]">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#6039F5]">
                     Draft · {SECTION_TYPE_LABELS[draftSection.type]}
                   </p>
-                  <p className="text-sm font-bold text-[#0E1B16]">{draftSection.title}</p>
+                  <p className="text-sm font-bold text-[#16132B]">{draftSection.title}</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <button
@@ -1025,12 +1122,12 @@ function StorefrontSetupPage() {
           )}
 
           {/* Active Storefront Sections */}
-          <div className="mt-6 border-t border-[#E5ECE8] pt-5">
-            <h3 className="mb-3 font-['Space_Grotesk',sans-serif] text-base font-bold text-[#0E1B16]">
+          <div className="mt-6 border-t border-[#E5E2F5] pt-5">
+            <h3 className="mb-3 text-base font-bold text-[#16132B]">
               Active custom sections ({sections.length})
             </h3>
             {sections.length === 0 ? (
-              <p className="text-xs text-[#4B5B54] sm:text-sm">
+              <p className="text-xs text-[#524E6E] sm:text-sm">
                 No custom sections added yet. Use the prompt builder above to add promo banners or
                 bulk order forms.
               </p>
@@ -1039,8 +1136,8 @@ function StorefrontSetupPage() {
                 {sections.map((sec, idx) => (
                   <div
                     key={sec.id}
-                    className={`rounded-xl border border-[#DCE6E0] p-4 ${
-                      sec.visible ? "bg-white" : "bg-[#FAFDFB]"
+                    className={`rounded-xl border border-[#E5E2F5] p-4 ${
+                      sec.visible ? "bg-white" : "bg-[#F7F6FC]"
                     }`}
                   >
                     <div
@@ -1049,10 +1146,10 @@ function StorefrontSetupPage() {
                       }`}
                     >
                       <div>
-                        <span className="text-xs font-semibold text-[#4B5B54]">
+                        <span className="text-xs font-semibold text-[#524E6E]">
                           {SECTION_TYPE_LABELS[sec.type]} · {sec.visible ? "Visible" : "Hidden"}
                         </span>
-                        <p className="text-sm font-bold text-[#0E1B16]">{sec.title}</p>
+                        <p className="text-sm font-bold text-[#16132B]">{sec.title}</p>
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         <button
@@ -1159,7 +1256,7 @@ function SectionEditModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[#0E1B16]/45 px-4 py-10"
+      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[#16132B]/45 px-4 py-10"
       onClick={onClose}
     >
       <div
@@ -1170,14 +1267,12 @@ function SectionEditModal({
         className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-6 shadow-2xl"
       >
         <div className="flex items-center justify-between">
-          <h2 className="font-['Space_Grotesk',sans-serif] text-lg font-bold">
-            Edit {SECTION_TYPE_LABELS[section.type]}
-          </h2>
+          <h2 className="text-lg font-bold">Edit {SECTION_TYPE_LABELS[section.type]}</h2>
           <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
             Close
           </button>
         </div>
-        <label className="block space-y-1 text-xs font-semibold text-[#0E1B16]">
+        <label className="block space-y-1 text-xs font-semibold text-[#16132B]">
           <span>Section title</span>
           <input
             value={title}
@@ -1185,12 +1280,12 @@ function SectionEditModal({
             className="field text-sm"
           />
         </label>
-        <label className="block space-y-1 text-xs font-semibold text-[#0E1B16]">
+        <label className="block space-y-1 text-xs font-semibold text-[#16132B]">
           <span>Section content (JSON)</span>
           <textarea
             value={jsonText}
             onChange={(e) => setJsonText(e.target.value)}
-            className="min-h-[220px] w-full rounded-lg border border-[#8DA197] p-3 font-mono text-xs"
+            className="min-h-[220px] w-full rounded-lg border border-[#7A7499] p-3 font-mono text-xs"
           />
         </label>
         {err && (

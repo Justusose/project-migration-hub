@@ -119,19 +119,19 @@ export function SubaccountConnectModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="subacct-modal-title"
-        className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-[#DCE6E0] bg-white p-5 sm:rounded-2xl sm:p-6"
+        className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-[#E5E2F5] bg-white p-5 sm:rounded-2xl sm:p-6"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-[#EEF3F0] pb-4">
+        <div className="flex items-start justify-between gap-3 border-b border-[#F2EEFE] pb-4">
           <div className="flex items-start gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E7F6EF] text-[#0B7A5A]">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#F2EEFE] text-[#6039F5]">
               <Building2 size={18} aria-hidden="true" />
             </div>
             <div>
-              <h2 id="subacct-modal-title" className="text-lg font-bold text-[#0E1B16]">
+              <h2 id="subacct-modal-title" className="text-lg font-bold text-[#16132B]">
                 Paystack Subaccount & Split Payouts
               </h2>
-              <p className="mt-0.5 text-xs text-[#4B5B54]">
+              <p className="mt-0.5 text-xs text-[#524E6E]">
                 Route order payouts directly to your business bank with transparent shared fees.
               </p>
             </div>
@@ -140,14 +140,14 @@ export function SubaccountConnectModal({
             type="button"
             aria-label="Close subaccount dialog"
             onClick={onClose}
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#DCE6E0] text-[#4B5B54] hover:bg-[#F4F7F5]"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E5E2F5] text-[#524E6E] hover:bg-[#F7F6FC]"
           >
             <X size={16} />
           </button>
         </div>
 
         {/* Mode toggle */}
-        <div className="mt-4 grid grid-cols-2 gap-2 rounded-xl border border-[#DCE6E0] bg-[#F4F7F5] p-1">
+        <div className="mt-4 grid grid-cols-2 gap-2 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-1">
           <button
             type="button"
             onClick={() => {
@@ -156,8 +156,8 @@ export function SubaccountConnectModal({
             }}
             className={`min-h-[38px] rounded-lg px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
               mode === "create"
-                ? "bg-white text-[#0E1B16] shadow-xs"
-                : "text-[#4B5B54] hover:text-[#0E1B16]"
+                ? "bg-white text-[#16132B] shadow-xs"
+                : "text-[#524E6E] hover:text-[#16132B]"
             }`}
           >
             Register via bank account
@@ -170,8 +170,8 @@ export function SubaccountConnectModal({
             }}
             className={`min-h-[38px] rounded-lg px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
               mode === "link"
-                ? "bg-white text-[#0E1B16] shadow-xs"
-                : "text-[#4B5B54] hover:text-[#0E1B16]"
+                ? "bg-white text-[#16132B] shadow-xs"
+                : "text-[#524E6E] hover:text-[#16132B]"
             }`}
           >
             Link existing ACCT_ code
@@ -188,7 +188,7 @@ export function SubaccountConnectModal({
                 </div>
               )}
               <div>
-                <label htmlFor="sub-biz" className="block text-xs font-semibold text-[#0E1B16]">
+                <label htmlFor="sub-biz" className="block text-xs font-semibold text-[#16132B]">
                   Settlement business name
                 </label>
                 <input
@@ -198,12 +198,12 @@ export function SubaccountConnectModal({
                   value={bizName}
                   onChange={(e) => setBizName(e.target.value)}
                   placeholder="e.g. Adanna Beauty Store"
-                  className="mt-1 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] px-3.5 text-sm text-[#0E1B16]"
+                  className="mt-1 w-full min-h-[44px] rounded-lg border border-[#7A7499] px-3.5 text-sm text-[#16132B]"
                 />
               </div>
 
               <div>
-                <label htmlFor="sub-bank" className="block text-xs font-semibold text-[#0E1B16]">
+                <label htmlFor="sub-bank" className="block text-xs font-semibold text-[#16132B]">
                   Settlement bank
                 </label>
                 <select
@@ -216,7 +216,7 @@ export function SubaccountConnectModal({
                     const found = banks.find((b) => b.code === code);
                     if (found) setBankName(found.name);
                   }}
-                  className="mt-1 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm text-[#0E1B16]"
+                  className="mt-1 w-full min-h-[44px] rounded-lg border border-[#7A7499] bg-white px-3 text-sm text-[#16132B]"
                 >
                   <option value="">
                     {loadingBanks ? "Loading Nigerian banks…" : "Select bank…"}
@@ -230,7 +230,7 @@ export function SubaccountConnectModal({
               </div>
 
               <div>
-                <label htmlFor="sub-acct" className="block text-xs font-semibold text-[#0E1B16]">
+                <label htmlFor="sub-acct" className="block text-xs font-semibold text-[#16132B]">
                   10-digit NUBAN account number
                 </label>
                 <input
@@ -242,13 +242,13 @@ export function SubaccountConnectModal({
                   value={accountNumber}
                   onChange={(e) => setAccountNumber(e.target.value.replace(/\D/g, "").slice(0, 10))}
                   placeholder="0123456789"
-                  className="mt-1 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] px-3.5 font-mono text-sm tabular-nums text-[#0E1B16]"
+                  className="mt-1 w-full min-h-[44px] rounded-lg border border-[#7A7499] px-3.5 font-mono text-sm tabular-nums text-[#16132B]"
                 />
               </div>
             </>
           ) : (
             <div>
-              <label htmlFor="sub-code" className="block text-xs font-semibold text-[#0E1B16]">
+              <label htmlFor="sub-code" className="block text-xs font-semibold text-[#16132B]">
                 Paystack Subaccount Code
               </label>
               <input
@@ -258,9 +258,9 @@ export function SubaccountConnectModal({
                 value={existingCode}
                 onChange={(e) => setExistingCode(e.target.value)}
                 placeholder="ACCT_xxxxxxxxxxxx"
-                className="mt-1 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] px-3.5 font-mono text-sm text-[#0E1B16]"
+                className="mt-1 w-full min-h-[44px] rounded-lg border border-[#7A7499] px-3.5 font-mono text-sm text-[#16132B]"
               />
-              <p className="mt-1 text-xs text-[#5A6C63]">
+              <p className="mt-1 text-xs text-[#524E6E]">
                 Verified live against Paystack when PAYSTACK_SECRET_KEY is active.
               </p>
             </div>
@@ -268,14 +268,14 @@ export function SubaccountConnectModal({
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label htmlFor="sub-sched" className="block text-xs font-semibold text-[#0E1B16]">
+              <label htmlFor="sub-sched" className="block text-xs font-semibold text-[#16132B]">
                 Payout cadence
               </label>
               <select
                 id="sub-sched"
                 value={payoutSchedule}
                 onChange={(e) => setPayoutSchedule(e.target.value as "daily" | "weekly" | "manual")}
-                className="mt-1 w-full min-h-[42px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm text-[#0E1B16]"
+                className="mt-1 w-full min-h-[42px] rounded-lg border border-[#7A7499] bg-white px-3 text-sm text-[#16132B]"
               >
                 <option value="daily">Daily automatic (T+1)</option>
                 <option value="weekly">Weekly (Fridays)</option>
@@ -283,35 +283,35 @@ export function SubaccountConnectModal({
               </select>
             </div>
 
-            <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-[#DCE6E0] bg-[#F8FAF9] px-3.5 py-2.5">
-              <span className="text-xs font-semibold text-[#0E1B16]">
+            <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] px-3.5 py-2.5">
+              <span className="text-xs font-semibold text-[#16132B]">
                 Auto-send receipt on confirmation
               </span>
               <input
                 type="checkbox"
                 checked={autoSendReceipt}
                 onChange={(e) => setAutoSendReceipt(e.target.checked)}
-                className="h-4 w-4 accent-[#0B7A5A]"
+                className="h-4 w-4 accent-[#6039F5]"
               />
             </label>
           </div>
 
           {/* Transparent Shared Fee Preview */}
-          <div className="rounded-xl border border-[#DCE6E0] bg-[#F8FAF9] p-3.5 text-xs text-[#31423B]">
-            <p className="font-semibold text-[#0E1B16]">
+          <div className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3.5 text-xs text-[#28234A]">
+            <p className="font-semibold text-[#16132B]">
               Shared charge example (on a {naira(sampleSplit.orderAmount)} order)
             </p>
             <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 font-mono tabular-nums">
-              <span className="text-[#4B5B54]">Order subtotal</span>
+              <span className="text-[#524E6E]">Order subtotal</span>
               <span className="text-right font-semibold">{naira(sampleSplit.orderAmount)}</span>
-              <span className="text-[#4B5B54]">Platform + Paystack fee</span>
+              <span className="text-[#524E6E]">Platform + Paystack fee</span>
               <span className="text-right">{naira(sampleSplit.totalFees)}</span>
-              <span className="text-[#4B5B54]">Customer pays (+50% share)</span>
-              <span className="text-right font-semibold text-[#0E1B16]">
+              <span className="text-[#524E6E]">Customer pays (+50% share)</span>
+              <span className="text-right font-semibold text-[#16132B]">
                 {naira(sampleSplit.checkoutAmount)}
               </span>
-              <span className="text-[#4B5B54]">Business net payout (-50% share)</span>
-              <span className="text-right font-bold text-[#0B7A5A]">
+              <span className="text-[#524E6E]">Business net payout (-50% share)</span>
+              <span className="text-right font-bold text-[#6039F5]">
                 {naira(sampleSplit.netSettlement)}
               </span>
             </div>
@@ -327,14 +327,14 @@ export function SubaccountConnectModal({
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[44px] rounded-lg border border-[#B7C6BE] bg-white px-4 text-sm font-semibold text-[#0E1B16] hover:bg-[#F4F7F5]"
+              className="min-h-[44px] rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#0B7A5A] px-5 text-sm font-semibold text-white hover:bg-[#08614A] disabled:opacity-60 whitespace-nowrap"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#6039F5] px-5 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60 whitespace-nowrap"
             >
               {submitting ? (
                 <>
@@ -432,15 +432,15 @@ export function PaymentRefundModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="refund-modal-title"
-        className="w-full max-w-md rounded-t-2xl border border-[#DCE6E0] bg-white p-5 sm:rounded-2xl sm:p-6"
+        className="w-full max-w-md rounded-t-2xl border border-[#E5E2F5] bg-white p-5 sm:rounded-2xl sm:p-6"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-[#EEF3F0] pb-3.5">
+        <div className="flex items-start justify-between gap-3 border-b border-[#F2EEFE] pb-3.5">
           <div>
-            <h2 id="refund-modal-title" className="text-lg font-bold text-[#0E1B16]">
+            <h2 id="refund-modal-title" className="text-lg font-bold text-[#16132B]">
               Issue refund {row.orderNumber ? `· #${row.orderNumber}` : ""}
             </h2>
-            <p className="mt-0.5 text-xs text-[#4B5B54]">
+            <p className="mt-0.5 text-xs text-[#524E6E]">
               {row.customerName} · Paid{" "}
               <span className="font-mono tabular-nums font-semibold">
                 {naira(row.amountPaid || row.orderAmount)}
@@ -451,14 +451,14 @@ export function PaymentRefundModal({
             type="button"
             aria-label="Close refund dialog"
             onClick={onClose}
-            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#DCE6E0] text-[#4B5B54]"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E2F5] text-[#524E6E]"
           >
             <X size={16} />
           </button>
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 space-y-4">
-          <div className="grid grid-cols-2 gap-2 rounded-xl border border-[#DCE6E0] bg-[#F4F7F5] p-1">
+          <div className="grid grid-cols-2 gap-2 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-1">
             <button
               type="button"
               onClick={() => {
@@ -466,7 +466,7 @@ export function PaymentRefundModal({
                 if (row.overpaidBy > 0) setAmount(String(row.overpaidBy));
               }}
               className={`min-h-[38px] rounded-lg px-3 text-xs font-semibold ${
-                refundType === "partial" ? "bg-white text-[#0E1B16]" : "text-[#4B5B54]"
+                refundType === "partial" ? "bg-white text-[#16132B]" : "text-[#524E6E]"
               }`}
             >
               Partial refund
@@ -478,7 +478,7 @@ export function PaymentRefundModal({
                 setAmount(String(maxRefundable));
               }}
               className={`min-h-[38px] rounded-lg px-3 text-xs font-semibold ${
-                refundType === "full" ? "bg-white text-[#0E1B16]" : "text-[#4B5B54]"
+                refundType === "full" ? "bg-white text-[#16132B]" : "text-[#524E6E]"
               }`}
             >
               Full refund
@@ -486,7 +486,7 @@ export function PaymentRefundModal({
           </div>
 
           <div>
-            <label htmlFor="ref-amt" className="block text-xs font-semibold text-[#0E1B16]">
+            <label htmlFor="ref-amt" className="block text-xs font-semibold text-[#16132B]">
               Refund amount (NGN · max {naira(maxRefundable)})
             </label>
             <input
@@ -497,12 +497,12 @@ export function PaymentRefundModal({
               required
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
-              className="mt-1 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] px-3.5 font-mono text-sm tabular-nums text-[#0E1B16]"
+              className="mt-1 w-full min-h-[44px] rounded-lg border border-[#7A7499] px-3.5 font-mono text-sm tabular-nums text-[#16132B]"
             />
           </div>
 
           <div>
-            <label htmlFor="ref-reason" className="block text-xs font-semibold text-[#0E1B16]">
+            <label htmlFor="ref-reason" className="block text-xs font-semibold text-[#16132B]">
               Reason for reconciliation log
             </label>
             <textarea
@@ -512,7 +512,7 @@ export function PaymentRefundModal({
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               placeholder="e.g. Refund excess payment sent by customer"
-              className="mt-1 w-full rounded-lg border border-[#9DB0A6] px-3.5 py-2.5 text-sm text-[#0E1B16]"
+              className="mt-1 w-full rounded-lg border border-[#7A7499] px-3.5 py-2.5 text-sm text-[#16132B]"
             />
           </div>
 
@@ -526,14 +526,14 @@ export function PaymentRefundModal({
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[44px] rounded-lg border border-[#B7C6BE] bg-white px-4 text-sm font-semibold text-[#0E1B16]"
+              className="min-h-[44px] rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B]"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="min-h-[44px] rounded-lg bg-[#0B7A5A] px-5 text-sm font-semibold text-white hover:bg-[#08614A] disabled:opacity-60 whitespace-nowrap"
+              className="min-h-[44px] rounded-lg bg-[#6039F5] px-5 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60 whitespace-nowrap"
             >
               {submitting ? "Submitting…" : "Confirm refund"}
             </button>

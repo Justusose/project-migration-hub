@@ -309,17 +309,17 @@ export function OrderDetailDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-[#08392C]/40"
+      className="fixed inset-0 z-50 flex justify-end bg-[#16132B]/40"
       role="dialog"
       aria-modal="true"
       aria-label={card.orderNumber ? `Order #${card.orderNumber}` : `Enquiry ${card.customerName}`}
     >
-      <div className="flex h-full w-full max-w-[560px] flex-col bg-white shadow-2xl border-l border-[#DCE6E0]">
+      <div className="flex h-full w-full max-w-[560px] flex-col bg-white shadow-2xl border-l border-[#E5E2F5]">
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-[#E5ECE8] px-5 py-4 bg-[#FAFCFB]">
+        <div className="flex items-start justify-between gap-3 border-b border-[#E5E2F5] px-5 py-4 bg-[#F7F6FC]">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="font-display text-lg font-bold text-[#0E1B16] truncate">
+              <h2 className="font-display text-lg font-bold text-[#16132B] truncate">
                 {card.orderNumber ? `Order #${card.orderNumber}` : "Customer enquiry"}
               </h2>
               <span
@@ -342,8 +342,8 @@ export function OrderDetailDrawer({
                 </span>
               )}
             </div>
-            <p className="mt-1 text-sm text-[#4B5B54] truncate">
-              <span className="font-semibold text-[#0E1B16]">{card.customerName}</span>
+            <p className="mt-1 text-sm text-[#524E6E] truncate">
+              <span className="font-semibold text-[#16132B]">{card.customerName}</span>
               {" · "}
               {card.channel}
               {card.isRepeatBuyer ? ` · Repeat (${card.customerOrderCount} orders)` : ""}
@@ -353,7 +353,7 @@ export function OrderDetailDrawer({
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#DCE6E0] bg-white text-[#4B5B54] hover:bg-[#EEF5F1]"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#E5E2F5] bg-white text-[#524E6E] hover:bg-[#F2EEFE]"
             aria-label="Close detail panel"
           >
             <X className="h-4 w-4" />
@@ -361,7 +361,7 @@ export function OrderDetailDrawer({
         </div>
 
         {/* Sub-tabs */}
-        <div className="flex border-b border-[#E5ECE8] px-5 bg-white">
+        <div className="flex border-b border-[#E5E2F5] px-5 bg-white">
           {(
             [
               ["details", "Items, fee & stage"],
@@ -375,8 +375,8 @@ export function OrderDetailDrawer({
               onClick={() => setActiveTab(id)}
               className={`min-h-[42px] px-3 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
                 activeTab === id
-                  ? "border-[#0B7A5A] text-[#0B7A5A]"
-                  : "border-transparent text-[#4B5B54] hover:text-[#0E1B16]"
+                  ? "border-[#6039F5] text-[#6039F5]"
+                  : "border-transparent text-[#524E6E] hover:text-[#16132B]"
               }`}
             >
               {label}
@@ -387,16 +387,16 @@ export function OrderDetailDrawer({
         {/* Scrollable body */}
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
           {/* Primary contextual actions strip */}
-          <div className="rounded-xl border border-[#DCE6E0] bg-[#FAFCFB] p-3.5 space-y-3">
+          <div className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3.5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs text-[#4B5B54]">
-                <span className="font-semibold text-[#0E1B16]">Auto logic:</span> {autoMeta.label} —{" "}
+              <div className="text-xs text-[#524E6E]">
+                <span className="font-semibold text-[#16132B]">Auto logic:</span> {autoMeta.label} —{" "}
                 {card.autoReason}
               </div>
               {card.conversationId && (
                 <Link
                   to="/inbox"
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#0B7A5A] hover:underline"
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#6039F5] hover:underline"
                 >
                   <MessageSquare className="h-3.5 w-3.5" /> View in Inbox
                 </Link>
@@ -420,7 +420,7 @@ export function OrderDetailDrawer({
                     onClick={() =>
                       void runAction("convert_to_awaiting", "Order created — awaiting payment")
                     }
-                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#0B7A5A] px-3.5 text-xs font-semibold text-white hover:bg-[#08614A] disabled:opacity-60"
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
                   >
                     Create order
                   </button>
@@ -433,7 +433,7 @@ export function OrderDetailDrawer({
                     type="button"
                     disabled={busyAction !== null}
                     onClick={() => void handleSendWhatsAppReminder("quote")}
-                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#0B7A5A] px-3.5 text-xs font-semibold text-white hover:bg-[#08614A] disabled:opacity-60"
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
                   >
                     <Send className="h-3.5 w-3.5" /> Send quote + link
                   </button>
@@ -443,7 +443,7 @@ export function OrderDetailDrawer({
                     onClick={() =>
                       void runAction("convert_to_awaiting", "Moved to awaiting payment")
                     }
-                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#B7C6BE] bg-white px-3.5 text-xs font-semibold text-[#0E1B16] hover:bg-[#EEF5F1]"
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-xs font-semibold text-[#16132B] hover:bg-[#F2EEFE]"
                   >
                     Mark awaiting pay
                   </button>
@@ -458,7 +458,7 @@ export function OrderDetailDrawer({
                     type="button"
                     disabled={busyAction !== null}
                     onClick={() => void handleSendWhatsAppReminder("payment")}
-                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#0B7A5A] px-3.5 text-xs font-semibold text-white hover:bg-[#08614A] disabled:opacity-60"
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
                   >
                     <CreditCard className="h-3.5 w-3.5" />
                     {busyAction === "whatsapp_payment" ? "Sending…" : "Send payment link"}
@@ -467,7 +467,7 @@ export function OrderDetailDrawer({
                     type="button"
                     disabled={busyAction !== null}
                     onClick={() => void runAction("mark_paid", "Payment matched — marked Paid")}
-                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#0B7A5A] bg-white px-3.5 text-xs font-semibold text-[#0B7A5A] hover:bg-[#EEF5F1]"
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#6039F5] bg-white px-3.5 text-xs font-semibold text-[#6039F5] hover:bg-[#F2EEFE]"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" /> Match payment
                   </button>
@@ -480,7 +480,7 @@ export function OrderDetailDrawer({
                     type="button"
                     disabled={busyAction !== null}
                     onClick={() => void runAction("mark_delivered", "Marked as delivered")}
-                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#0B7A5A] px-4 text-xs font-semibold text-white hover:bg-[#08614A] disabled:opacity-60"
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#6039F5] px-4 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
                   >
                     <Check className="h-3.5 w-3.5" /> Mark delivered
                   </button>
@@ -491,7 +491,7 @@ export function OrderDetailDrawer({
                       onClick={() =>
                         void runAction("mark_delivery_transit", "Rider marked in delivery")
                       }
-                      className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#B7C6BE] bg-white px-3.5 text-xs font-semibold text-[#0E1B16] hover:bg-[#EEF5F1]"
+                      className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-xs font-semibold text-[#16132B] hover:bg-[#F2EEFE]"
                     >
                       <Truck className="h-3.5 w-3.5" /> Dispatch rider
                     </button>
@@ -509,7 +509,7 @@ export function OrderDetailDrawer({
                       type="button"
                       disabled={busyAction !== null}
                       onClick={() => void runAction("mark_delivered", "Marked as delivered")}
-                      className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#0B7A5A] px-3.5 text-xs font-semibold text-white hover:bg-[#08614A]"
+                      className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC]"
                     >
                       <Check className="h-3.5 w-3.5" /> Mark delivered
                     </button>
@@ -518,7 +518,7 @@ export function OrderDetailDrawer({
                     type="button"
                     disabled={busyAction !== null}
                     onClick={() => void handleSendWhatsAppReminder("followup")}
-                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#0B7A5A] bg-white px-3.5 text-xs font-semibold text-[#0B7A5A] hover:bg-[#EEF5F1]"
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#6039F5] bg-white px-3.5 text-xs font-semibold text-[#6039F5] hover:bg-[#F2EEFE]"
                   >
                     <Send className="h-3.5 w-3.5" /> Send follow-up
                   </button>
@@ -531,7 +531,7 @@ export function OrderDetailDrawer({
                     to="/doc/$token"
                     params={{ token: card.documentToken }}
                     search={{ type: "invoice" }}
-                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#B7C6BE] bg-white px-3.5 text-xs font-semibold text-[#0E1B16] hover:bg-[#EEF5F1]"
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-xs font-semibold text-[#16132B] hover:bg-[#F2EEFE]"
                   >
                     <FileText className="h-3.5 w-3.5" aria-hidden="true" /> View invoice
                   </Link>
@@ -545,7 +545,7 @@ export function OrderDetailDrawer({
                       to="/doc/$token"
                       params={{ token: card.documentToken }}
                       search={{ type: "receipt" }}
-                      className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#B7C6BE] bg-white px-3.5 text-xs font-semibold text-[#0B7A5A] hover:bg-[#EEF5F1]"
+                      className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-xs font-semibold text-[#6039F5] hover:bg-[#F2EEFE]"
                     >
                       <ReceiptText className="h-3.5 w-3.5" aria-hidden="true" /> Receipt
                     </Link>
@@ -555,9 +555,9 @@ export function OrderDetailDrawer({
             </div>
 
             {reminderBox && reminderBox.orderKey === card.key && (
-              <div className="rounded-lg border border-[#B7DEC9] bg-[#F2FBF6] p-3 space-y-2 text-xs">
+              <div className="rounded-lg border border-[#C6C0DE] bg-[#F7F6FC] p-3 space-y-2 text-xs">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-[#08392C]">
+                  <span className="font-semibold text-[#16132B]">
                     {reminderBox.sentViaCloudApi
                       ? "Sent on WhatsApp Cloud API"
                       : "Message ready for customer"}
@@ -570,12 +570,12 @@ export function OrderDetailDrawer({
                         onToast("Copied message");
                       }
                     }}
-                    className="inline-flex items-center gap-1 font-semibold text-[#0B7A5A] hover:underline"
+                    className="inline-flex items-center gap-1 font-semibold text-[#6039F5] hover:underline"
                   >
                     <Copy className="h-3 w-3" /> Copy
                   </button>
                 </div>
-                <p className="whitespace-pre-wrap text-[#0E1B16] leading-relaxed">
+                <p className="whitespace-pre-wrap text-[#16132B] leading-relaxed">
                   {reminderBox.finalMessage}
                 </p>
                 {reminderBox.cloudApiError && (
@@ -587,7 +587,7 @@ export function OrderDetailDrawer({
                       href={directWaUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 rounded-lg bg-[#0B7A5A] px-3 py-1.5 font-semibold text-white hover:bg-[#08614A]"
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#6039F5] px-3 py-1.5 font-semibold text-white hover:bg-[#4C26DC]"
                     >
                       Open WhatsApp <ExternalLink className="h-3 w-3" />
                     </a>
@@ -601,7 +601,7 @@ export function OrderDetailDrawer({
                           onToast("Paystack link copied");
                         }
                       }}
-                      className="inline-flex items-center gap-1 rounded-lg border border-[#B7C6BE] bg-white px-3 py-1.5 font-semibold text-[#0E1B16]"
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-3 py-1.5 font-semibold text-[#16132B]"
                     >
                       Copy Paystack link
                     </button>
@@ -614,13 +614,13 @@ export function OrderDetailDrawer({
           {activeTab === "details" && (
             <div className="space-y-5">
               {/* Manual stage override control */}
-              <div className="rounded-xl border border-[#DCE6E0] p-3.5 space-y-2.5">
+              <div className="rounded-xl border border-[#E5E2F5] p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-xs font-bold uppercase tracking-wide text-[#4B5B54]">
+                    <h3 className="text-xs font-bold uppercase tracking-wide text-[#524E6E]">
                       Pipeline stage & override
                     </h3>
-                    <p className="text-xs text-[#4B5B54]">
+                    <p className="text-xs text-[#524E6E]">
                       Auto-advances on events, or pin a stage manually.
                     </p>
                   </div>
@@ -631,7 +631,7 @@ export function OrderDetailDrawer({
                       onClick={() =>
                         void runAction("clear_override", "Resumed automatic stage progression")
                       }
-                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#0B7A5A] hover:underline"
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#6039F5] hover:underline"
                     >
                       <RotateCcw className="h-3 w-3" /> Resume auto
                     </button>
@@ -641,7 +641,7 @@ export function OrderDetailDrawer({
                   <select
                     value={overrideStage}
                     onChange={(e) => setOverrideStage(e.target.value as OrderPipelineStage)}
-                    className="flex-1 min-w-[180px] min-h-[40px] rounded-lg border border-[#B7C6BE] bg-white px-2.5 text-sm text-[#0E1B16]"
+                    className="flex-1 min-w-[180px] min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-sm text-[#16132B]"
                   >
                     {PIPELINE_STAGES.map((st) => (
                       <option key={st.id} value={st.id}>
@@ -662,7 +662,7 @@ export function OrderDetailDrawer({
                         },
                       )
                     }
-                    className="min-h-[40px] rounded-lg border border-[#B7C6BE] bg-white px-3.5 text-xs font-semibold text-[#0E1B16] hover:bg-[#EEF5F1]"
+                    className="min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-xs font-semibold text-[#16132B] hover:bg-[#F2EEFE]"
                   >
                     Set stage
                   </button>
@@ -671,7 +671,7 @@ export function OrderDetailDrawer({
 
               {/* Contact Phone */}
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wide text-[#4B5B54] mb-1.5">
+                <label className="block text-xs font-bold uppercase tracking-wide text-[#524E6E] mb-1.5">
                   Customer WhatsApp phone
                 </label>
                 <input
@@ -679,14 +679,14 @@ export function OrderDetailDrawer({
                   value={customerPhone}
                   onChange={(e) => setCustomerPhone(e.target.value)}
                   placeholder="0803 000 0000"
-                  className="w-full min-h-[42px] rounded-xl border border-[#B7C6BE] px-3 text-sm font-mono text-[#0E1B16]"
+                  className="w-full min-h-[42px] rounded-xl border border-[#C6C0DE] px-3 text-sm font-mono text-[#16132B]"
                 />
               </div>
 
               {/* Line items & sizes */}
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold uppercase tracking-wide text-[#4B5B54]">
+                  <h3 className="text-xs font-bold uppercase tracking-wide text-[#524E6E]">
                     Items, sizes & prices
                   </h3>
                   <button
@@ -703,7 +703,7 @@ export function OrderDetailDrawer({
                         },
                       ])
                     }
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#0B7A5A] hover:underline"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#6039F5] hover:underline"
                   >
                     <Plus className="h-3.5 w-3.5" /> Add line
                   </button>
@@ -713,7 +713,7 @@ export function OrderDetailDrawer({
                   {items.map((item) => (
                     <div
                       key={item.id}
-                      className="grid grid-cols-12 gap-2 rounded-xl border border-[#E5ECE8] bg-[#FAFCFB] p-2.5 items-center"
+                      className="grid grid-cols-12 gap-2 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-2.5 items-center"
                     >
                       <div className="col-span-6">
                         <input
@@ -739,7 +739,7 @@ export function OrderDetailDrawer({
                             );
                           }}
                           placeholder="Item or service"
-                          className="w-full min-h-[38px] rounded-lg border border-[#C6D5CD] bg-white px-2.5 text-sm"
+                          className="w-full min-h-[38px] rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-sm"
                         />
                         <datalist id="oja-drawer-products">
                           {products.map((p) => (
@@ -758,7 +758,7 @@ export function OrderDetailDrawer({
                             )
                           }
                           placeholder="Size"
-                          className="w-full min-h-[38px] rounded-lg border border-[#C6D5CD] bg-white px-2 text-xs"
+                          className="w-full min-h-[38px] rounded-lg border border-[#C6C0DE] bg-white px-2 text-xs"
                         />
                       </div>
                       <div className="col-span-3 flex items-center justify-end gap-1">
@@ -775,7 +775,7 @@ export function OrderDetailDrawer({
                       </div>
 
                       <div className="col-span-4">
-                        <label className="block text-[10px] font-medium text-[#4B5B54] mb-0.5">
+                        <label className="block text-[10px] font-medium text-[#524E6E] mb-0.5">
                           Qty
                         </label>
                         <input
@@ -791,11 +791,11 @@ export function OrderDetailDrawer({
                               ),
                             )
                           }
-                          className="w-full min-h-[36px] rounded-lg border border-[#C6D5CD] bg-white px-2 text-xs font-mono tabular-nums"
+                          className="w-full min-h-[36px] rounded-lg border border-[#C6C0DE] bg-white px-2 text-xs font-mono tabular-nums"
                         />
                       </div>
                       <div className="col-span-5">
-                        <label className="block text-[10px] font-medium text-[#4B5B54] mb-0.5">
+                        <label className="block text-[10px] font-medium text-[#524E6E] mb-0.5">
                           Unit price (₦)
                         </label>
                         <input
@@ -814,11 +814,11 @@ export function OrderDetailDrawer({
                               ),
                             )
                           }
-                          className="w-full min-h-[36px] rounded-lg border border-[#C6D5CD] bg-white px-2 text-xs font-mono tabular-nums"
+                          className="w-full min-h-[36px] rounded-lg border border-[#C6C0DE] bg-white px-2 text-xs font-mono tabular-nums"
                         />
                       </div>
                       <div className="col-span-3 text-right self-end pb-1.5">
-                        <span className="text-xs font-mono font-semibold text-[#0E1B16] tabular-nums">
+                        <span className="text-xs font-mono font-semibold text-[#16132B] tabular-nums">
                           {formatNaira(item.qty * item.unitPrice)}
                         </span>
                       </div>
@@ -828,19 +828,19 @@ export function OrderDetailDrawer({
               </div>
 
               {/* Simple delivery fee & area */}
-              <div className="rounded-xl border border-[#DCE6E0] bg-[#FAFCFB] p-3.5 space-y-3">
+              <div className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3.5 space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold uppercase tracking-wide text-[#4B5B54]">
+                  <span className="text-xs font-bold uppercase tracking-wide text-[#524E6E]">
                     Delivery method & fee
                   </span>
-                  <div className="inline-flex rounded-lg border border-[#C6D5CD] bg-white p-0.5">
+                  <div className="inline-flex rounded-lg border border-[#C6C0DE] bg-white p-0.5">
                     {(["delivery", "pickup"] as const).map((m) => (
                       <button
                         key={m}
                         type="button"
                         onClick={() => setDeliveryMethod(m)}
                         className={`min-h-[32px] rounded-md px-3 text-xs font-semibold ${
-                          deliveryMethod === m ? "bg-[#0B7A5A] text-white" : "text-[#4B5B54]"
+                          deliveryMethod === m ? "bg-[#6039F5] text-white" : "text-[#524E6E]"
                         }`}
                       >
                         {m === "delivery" ? "Delivery" : "Pickup"}
@@ -852,7 +852,7 @@ export function OrderDetailDrawer({
                 {deliveryMethod === "delivery" && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
-                      <label className="block text-xs font-medium text-[#4B5B54] mb-1">
+                      <label className="block text-xs font-medium text-[#524E6E] mb-1">
                         Delivery area
                       </label>
                       {deliveryAreas.length > 0 ? (
@@ -864,7 +864,7 @@ export function OrderDetailDrawer({
                             const matched = deliveryAreas.find((a) => a.zone === zone);
                             if (matched) setDeliveryFee(matched.fee);
                           }}
-                          className="w-full min-h-[38px] rounded-lg border border-[#C6D5CD] bg-white px-2.5 text-sm"
+                          className="w-full min-h-[38px] rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-sm"
                         >
                           <option value="">Choose saved area…</option>
                           {deliveryAreas.map((a) => (
@@ -881,13 +881,13 @@ export function OrderDetailDrawer({
                           value={deliveryArea}
                           onChange={(e) => setDeliveryArea(e.target.value)}
                           placeholder="e.g. Lagos Island / Lekki"
-                          className="w-full min-h-[38px] rounded-lg border border-[#C6D5CD] bg-white px-2.5 text-sm"
+                          className="w-full min-h-[38px] rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-sm"
                         />
                       )}
                     </div>
 
                     <div>
-                      <label className="block text-xs font-medium text-[#4B5B54] mb-1">
+                      <label className="block text-xs font-medium text-[#524E6E] mb-1">
                         Delivery fee (₦)
                       </label>
                       <input
@@ -897,37 +897,37 @@ export function OrderDetailDrawer({
                         onChange={(e) =>
                           setDeliveryFee(Math.max(0, parseInt(e.target.value, 10) || 0))
                         }
-                        className="w-full min-h-[38px] rounded-lg border border-[#C6D5CD] bg-white px-2.5 text-sm font-mono tabular-nums"
+                        className="w-full min-h-[38px] rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-sm font-mono tabular-nums"
                       />
                     </div>
 
                     <div className="sm:col-span-2">
-                      <label className="block text-xs font-medium text-[#4B5B54] mb-1">
+                      <label className="block text-xs font-medium text-[#524E6E] mb-1">
                         Delivery address / landmark
                       </label>
                       <input
                         value={deliveryAddress}
                         onChange={(e) => setDeliveryAddress(e.target.value)}
                         placeholder="Street address or rider landmark"
-                        className="w-full min-h-[38px] rounded-lg border border-[#C6D5CD] bg-white px-2.5 text-sm"
+                        className="w-full min-h-[38px] rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-sm"
                       />
                     </div>
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E5ECE8] pt-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E5E2F5] pt-2.5 text-xs">
                   <div className="space-y-0.5">
-                    <p className="text-[#4B5B54]">
+                    <p className="text-[#524E6E]">
                       Subtotal:{" "}
-                      <span className="font-mono font-semibold text-[#0E1B16] tabular-nums">
+                      <span className="font-mono font-semibold text-[#16132B] tabular-nums">
                         {formatNaira(liveTotals.subtotal)}
                       </span>{" "}
                       · Delivery:{" "}
-                      <span className="font-mono font-semibold text-[#0E1B16] tabular-nums">
+                      <span className="font-mono font-semibold text-[#16132B] tabular-nums">
                         {formatNaira(liveTotals.deliveryFee)}
                       </span>
                     </p>
-                    <p className="text-sm font-bold text-[#0E1B16]">
+                    <p className="text-sm font-bold text-[#16132B]">
                       Total:{" "}
                       <span className="font-mono tabular-nums">
                         {formatNaira(liveTotals.total)}
@@ -940,7 +940,7 @@ export function OrderDetailDrawer({
                     onClick={() =>
                       void runAction("save_details", "Items, delivery fee & total saved")
                     }
-                    className="min-h-[38px] rounded-lg bg-[#0B7A5A] px-4 text-xs font-semibold text-white hover:bg-[#08614A] disabled:opacity-60"
+                    className="min-h-[38px] rounded-lg bg-[#6039F5] px-4 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
                   >
                     {busyAction === "save_details" ? "Saving…" : "Save changes"}
                   </button>
@@ -950,14 +950,14 @@ export function OrderDetailDrawer({
               {/* Internal Notes */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold uppercase tracking-wide text-[#4B5B54]">
+                  <label className="text-xs font-bold uppercase tracking-wide text-[#524E6E]">
                     Internal notes
                   </label>
                   <button
                     type="button"
                     disabled={busyAction !== null}
                     onClick={() => void runAction("save_notes", "Notes saved")}
-                    className="text-xs font-semibold text-[#0B7A5A] hover:underline"
+                    className="text-xs font-semibold text-[#6039F5] hover:underline"
                   >
                     Save note
                   </button>
@@ -967,7 +967,7 @@ export function OrderDetailDrawer({
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
                   placeholder="Sizing requests, payment proof notes, rider dispatch notes..."
-                  className="w-full rounded-xl border border-[#B7C6BE] px-3 py-2 text-sm text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none"
+                  className="w-full rounded-xl border border-[#C6C0DE] px-3 py-2 text-sm text-[#16132B] focus:border-[#6039F5] focus:outline-none"
                 />
               </div>
             </div>
@@ -976,13 +976,13 @@ export function OrderDetailDrawer({
           {activeTab === "flags" && (
             <div className="space-y-4">
               {/* Cancel Flag */}
-              <div className="rounded-xl border border-[#DCE6E0] p-4 space-y-3">
+              <div className="rounded-xl border border-[#E5E2F5] p-4 space-y-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-start gap-2.5">
                     <AlertTriangle className="h-4 w-4 text-[#B42318] shrink-0 mt-0.5" />
                     <div>
-                      <h3 className="text-sm font-bold text-[#0E1B16]">Cancel flag</h3>
-                      <p className="text-xs text-[#4B5B54]">
+                      <h3 className="text-sm font-bold text-[#16132B]">Cancel flag</h3>
+                      <p className="text-xs text-[#524E6E]">
                         Cancelled orders are excluded from sales revenue while keeping full history.
                       </p>
                     </div>
@@ -1002,7 +1002,7 @@ export function OrderDetailDrawer({
                     }
                     className={`min-h-[36px] shrink-0 rounded-lg px-3 text-xs font-semibold ${
                       card.cancelled
-                        ? "border border-[#B7C6BE] bg-white text-[#0E1B16]"
+                        ? "border border-[#C6C0DE] bg-white text-[#16132B]"
                         : "bg-[#B42318] text-white hover:bg-[#911D14]"
                     }`}
                   >
@@ -1010,25 +1010,25 @@ export function OrderDetailDrawer({
                   </button>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-[#4B5B54] mb-1">
+                  <label className="block text-xs font-medium text-[#524E6E] mb-1">
                     Cancellation reason
                   </label>
                   <input
                     value={cancelledReason}
                     onChange={(e) => setCancelledReason(e.target.value)}
                     placeholder="e.g. Buyer changed size / out of stock / non-payment"
-                    className="w-full min-h-[38px] rounded-lg border border-[#C6D5CD] px-3 text-sm"
+                    className="w-full min-h-[38px] rounded-lg border border-[#C6C0DE] px-3 text-sm"
                   />
                 </div>
               </div>
 
               {/* Refund Flag */}
-              <div className="rounded-xl border border-[#DCE6E0] p-4 space-y-3">
+              <div className="rounded-xl border border-[#E5E2F5] p-4 space-y-3">
                 <div className="flex items-start gap-2.5">
                   <ShieldAlert className="h-4 w-4 text-[#B45309] shrink-0 mt-0.5" />
                   <div>
-                    <h3 className="text-sm font-bold text-[#0E1B16]">Refund status flag</h3>
-                    <p className="text-xs text-[#4B5B54]">
+                    <h3 className="text-sm font-bold text-[#16132B]">Refund status flag</h3>
+                    <p className="text-xs text-[#524E6E]">
                       Track refund requests, partial returns, or completed full refunds.
                     </p>
                   </div>
@@ -1049,8 +1049,8 @@ export function OrderDetailDrawer({
                       onClick={() => setRefundFlag(val)}
                       className={`min-h-[36px] rounded-lg border text-xs font-semibold ${
                         refundFlag === val
-                          ? "border-[#0B7A5A] bg-[#EEF5F1] text-[#08392C]"
-                          : "border-[#DCE6E0] bg-white text-[#4B5B54]"
+                          ? "border-[#6039F5] bg-[#F2EEFE] text-[#16132B]"
+                          : "border-[#E5E2F5] bg-white text-[#524E6E]"
                       }`}
                     >
                       {label}
@@ -1061,7 +1061,7 @@ export function OrderDetailDrawer({
                 {refundFlag !== "none" && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
-                      <label className="block text-xs font-medium text-[#4B5B54] mb-1">
+                      <label className="block text-xs font-medium text-[#524E6E] mb-1">
                         Refund amount (₦)
                       </label>
                       <input
@@ -1071,18 +1071,18 @@ export function OrderDetailDrawer({
                         onChange={(e) =>
                           setRefundAmount(Math.max(0, parseInt(e.target.value, 10) || 0))
                         }
-                        className="w-full min-h-[38px] rounded-lg border border-[#C6D5CD] px-3 text-sm font-mono tabular-nums"
+                        className="w-full min-h-[38px] rounded-lg border border-[#C6C0DE] px-3 text-sm font-mono tabular-nums"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-[#4B5B54] mb-1">
+                      <label className="block text-xs font-medium text-[#524E6E] mb-1">
                         Refund reference / note
                       </label>
                       <input
                         value={refundNote}
                         onChange={(e) => setRefundNote(e.target.value)}
                         placeholder="Bank transfer ref or Paystack note"
-                        className="w-full min-h-[38px] rounded-lg border border-[#C6D5CD] px-3 text-sm"
+                        className="w-full min-h-[38px] rounded-lg border border-[#C6C0DE] px-3 text-sm"
                       />
                     </div>
                   </div>
@@ -1099,7 +1099,7 @@ export function OrderDetailDrawer({
                         refundNote: refundNote.trim(),
                       })
                     }
-                    className="min-h-[38px] rounded-lg bg-[#0E1B16] px-4 text-xs font-semibold text-white hover:bg-[#08392C]"
+                    className="min-h-[38px] rounded-lg bg-[#16132B] px-4 text-xs font-semibold text-white hover:bg-[#16132B]"
                   >
                     Update refund flag
                   </button>
@@ -1111,14 +1111,14 @@ export function OrderDetailDrawer({
           {activeTab === "timeline" && (
             <div className="space-y-3">
               {card.timeline.length === 0 ? (
-                <p className="text-sm text-[#4B5B54]">No timeline events recorded yet.</p>
+                <p className="text-sm text-[#524E6E]">No timeline events recorded yet.</p>
               ) : (
-                <ol className="space-y-3 border-l-2 border-[#DCE6E0] ml-2 pl-4">
+                <ol className="space-y-3 border-l-2 border-[#E5E2F5] ml-2 pl-4">
                   {card.timeline.map((ev) => (
                     <li key={ev.id} className="relative">
-                      <span className="absolute -left-[21px] top-1.5 h-2.5 w-2.5 rounded-full bg-[#0B7A5A] ring-4 ring-white" />
-                      <p className="text-sm font-medium text-[#0E1B16]">{ev.label}</p>
-                      <div className="mt-0.5 flex items-center gap-2 text-xs text-[#4B5B54]">
+                      <span className="absolute -left-[21px] top-1.5 h-2.5 w-2.5 rounded-full bg-[#6039F5] ring-4 ring-white" />
+                      <p className="text-sm font-medium text-[#16132B]">{ev.label}</p>
+                      <div className="mt-0.5 flex items-center gap-2 text-xs text-[#524E6E]">
                         <Clock className="h-3 w-3" />
                         <span className="font-mono tabular-nums">{formatShortDate(ev.at)}</span>
                         <span>·</span>

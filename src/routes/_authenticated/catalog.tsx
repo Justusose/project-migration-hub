@@ -59,13 +59,13 @@ import {
 export const Route = createFileRoute("/_authenticated/catalog")({
   head: () => ({
     meta: [
-      { title: "Oja Catalog" },
+      { title: "Catalog · selliboo" },
       {
         name: "description",
         content:
           "Manage products, Naira pricing, variants, photos, videos, stock counts, and delivery fees for quotes and suggested replies.",
       },
-      { property: "og:title", content: "Oja Catalog" },
+      { property: "og:title", content: "Catalog · selliboo" },
       {
         property: "og:description",
         content:
@@ -124,8 +124,8 @@ function AvailabilitySwitch({
       aria-label={label}
       disabled={disabled}
       onClick={onToggle}
-      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B7A5A] disabled:opacity-50 ${
-        checked ? "border-[#0B7A5A] bg-[#0B7A5A]" : "border-[#C6D5CD] bg-[#E3EAE6]"
+      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6039F5] disabled:opacity-50 ${
+        checked ? "border-[#6039F5] bg-[#6039F5]" : "border-[#C6C0DE] bg-[#E5E2F5]"
       }`}
     >
       <span
@@ -381,7 +381,7 @@ function CatalogPage() {
             {mobileMenuOpen && (
               <div
                 role="menu"
-                className="absolute left-0 top-full z-30 mt-1.5 w-56 rounded-xl border border-[#DCE6E0] bg-white p-1.5 shadow-lg sm:left-auto sm:right-0"
+                className="absolute left-0 top-full z-30 mt-1.5 w-56 rounded-xl border border-[#E5E2F5] bg-white p-1.5 shadow-lg sm:left-auto sm:right-0"
               >
                 <button
                   type="button"
@@ -390,11 +390,11 @@ function CatalogPage() {
                     setMobileMenuOpen(false);
                     void refreshCatalog();
                   }}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-semibold text-[#0E1B16] hover:bg-[#F4F7F5]"
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
                 >
                   <RefreshCw
                     size={14}
-                    className={isFetching ? "animate-spin text-[#0B7A5A]" : "text-[#0B7A5A]"}
+                    className={isFetching ? "animate-spin text-[#6039F5]" : "text-[#6039F5]"}
                   />
                   <span>Sync catalog & prices</span>
                 </button>
@@ -403,7 +403,7 @@ function CatalogPage() {
                     to="/shop/$slug"
                     params={{ slug: workspace.shopSlug }}
                     onClick={() => setMobileMenuOpen(false)}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-semibold text-[#0B7A5A] hover:bg-[#F4F7F5]"
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-semibold text-[#6039F5] hover:bg-[#F7F6FC]"
                   >
                     <ExternalLink size={14} />
                     <span>Open public shop</span>
@@ -427,14 +427,14 @@ function CatalogPage() {
       {toast && (
         <div
           role="status"
-          className="mb-3.5 flex items-center justify-between gap-3 rounded-xl border border-[#0B7A5A]/30 bg-[#E5F2EC] px-4 py-2.5 text-xs sm:text-sm font-medium text-[#08392C]"
+          className="mb-3.5 flex items-center justify-between gap-3 rounded-xl border border-[#6039F5]/30 bg-[#F2EEFE] px-4 py-2.5 text-xs sm:text-sm font-medium text-[#16132B]"
         >
           <span>{toast}</span>
           <button
             type="button"
             onClick={() => setToast("")}
             aria-label="Dismiss notification"
-            className="text-[#08392C]/70 hover:text-[#08392C]"
+            className="text-[#16132B]/70 hover:text-[#16132B]"
           >
             <X size={15} />
           </button>
@@ -446,52 +446,52 @@ function CatalogPage() {
         aria-label="Catalog summary"
         className="mb-3.5 sm:mb-4 grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4"
       >
-        <div className="rounded-xl border border-[#DCE6E0] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
-          <p className="text-[11px] sm:text-xs font-semibold text-[#4B5B54]">Products</p>
-          <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#0E1B16] tabular-nums">
+        <div className="rounded-xl border border-[#E5E2F5] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
+          <p className="text-[11px] sm:text-xs font-semibold text-[#524E6E]">Products</p>
+          <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#16132B] tabular-nums">
             {kpis.availableCount}{" "}
-            <span className="text-xs sm:text-sm font-semibold text-[#4B5B54]">
+            <span className="text-xs sm:text-sm font-semibold text-[#524E6E]">
               / {kpis.totalCount} active
             </span>
           </p>
-          <p className="mt-0.5 hidden text-xs text-[#4B5B54] tabular-nums sm:block">
+          <p className="mt-0.5 hidden text-xs text-[#524E6E] tabular-nums sm:block">
             {kpis.variantCount > 0
               ? `${kpis.variantCount} total variants configured`
               : "Synced to quotes & storefront"}
           </p>
         </div>
 
-        <div className="rounded-xl border border-[#DCE6E0] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
-          <p className="text-[11px] sm:text-xs font-semibold text-[#4B5B54]">Stock alerts</p>
+        <div className="rounded-xl border border-[#E5E2F5] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
+          <p className="text-[11px] sm:text-xs font-semibold text-[#524E6E]">Stock alerts</p>
           <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#8A5300] tabular-nums">
             {kpis.lowStockCount}{" "}
             <span className="text-xs sm:text-sm font-semibold text-[#B42318]">
               · {kpis.outOfStockCount} out
             </span>
           </p>
-          <p className="mt-0.5 hidden text-xs text-[#4B5B54] sm:block">
+          <p className="mt-0.5 hidden text-xs text-[#524E6E] sm:block">
             Low stock &amp; restock watchlist
           </p>
         </div>
 
-        <div className="rounded-xl border border-[#DCE6E0] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
-          <p className="text-[11px] sm:text-xs font-semibold text-[#4B5B54]">Delivery zones</p>
-          <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#0E1B16] tabular-nums">
+        <div className="rounded-xl border border-[#E5E2F5] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
+          <p className="text-[11px] sm:text-xs font-semibold text-[#524E6E]">Delivery zones</p>
+          <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#16132B] tabular-nums">
             {kpis.zoneCount}
           </p>
-          <p className="mt-0.5 hidden text-xs text-[#4B5B54] tabular-nums sm:block">
+          <p className="mt-0.5 hidden text-xs text-[#524E6E] tabular-nums sm:block">
             {kpis.feeSummary}
           </p>
         </div>
 
-        <div className="rounded-xl border border-[#DCE6E0] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
-          <p className="text-[11px] sm:text-xs font-semibold text-[#4B5B54]">
+        <div className="rounded-xl border border-[#E5E2F5] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
+          <p className="text-[11px] sm:text-xs font-semibold text-[#524E6E]">
             Quote &amp; AI source
           </p>
-          <p className="mt-0.5 text-base sm:text-lg font-bold text-[#0B7A5A] truncate">
+          <p className="mt-0.5 text-base sm:text-lg font-bold text-[#6039F5] truncate">
             {kpis.availableCount > 0 ? "Live prices synced" : "Add items"}
           </p>
-          <p className="mt-0.5 hidden text-xs text-[#4B5B54] sm:block">
+          <p className="mt-0.5 hidden text-xs text-[#524E6E] sm:block">
             Used by Inbox quotes &amp; AI replies
           </p>
         </div>
@@ -502,7 +502,7 @@ function CatalogPage() {
         <div
           role="tablist"
           aria-label="Catalog views"
-          className="grid w-full grid-cols-2 rounded-xl border border-[#DCE6E0] bg-white p-1 sm:inline-flex sm:w-auto"
+          className="grid w-full grid-cols-2 rounded-xl border border-[#E5E2F5] bg-white p-1 sm:inline-flex sm:w-auto"
         >
           <button
             type="button"
@@ -511,8 +511,8 @@ function CatalogPage() {
             onClick={() => setMainTab("products")}
             className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap ${
               mainTab === "products"
-                ? "bg-[#0B7A5A] text-white"
-                : "text-[#4B5B54] hover:bg-[#F4F7F5] hover:text-[#0E1B16]"
+                ? "bg-[#6039F5] text-white"
+                : "text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B]"
             }`}
           >
             <Package size={14} aria-hidden="true" />
@@ -525,8 +525,8 @@ function CatalogPage() {
             onClick={() => setMainTab("delivery")}
             className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap ${
               mainTab === "delivery"
-                ? "bg-[#0B7A5A] text-white"
-                : "text-[#4B5B54] hover:bg-[#F4F7F5] hover:text-[#0E1B16]"
+                ? "bg-[#6039F5] text-white"
+                : "text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B]"
             }`}
           >
             <MapPin size={14} aria-hidden="true" />
@@ -534,9 +534,9 @@ function CatalogPage() {
           </button>
         </div>
 
-        <div className="hidden lg:flex items-center gap-3 text-xs text-[#4B5B54]">
+        <div className="hidden lg:flex items-center gap-3 text-xs text-[#524E6E]">
           <span className="inline-flex items-center gap-1.5">
-            <Sparkles size={13} className="text-[#0B7A5A]" aria-hidden="true" />
+            <Sparkles size={13} className="text-[#6039F5]" aria-hidden="true" />
             <span>
               Available products, variants &amp; area delivery fees auto-feed Inbox Quotes and AI
               Suggested Replies.
@@ -548,12 +548,12 @@ function CatalogPage() {
       {mainTab === "products" ? (
         <>
           {/* Unified Search, Filter & Sort Toolbar */}
-          <div className="mb-4 overflow-hidden rounded-xl border border-[#DCE6E0] bg-white">
+          <div className="mb-4 overflow-hidden rounded-xl border border-[#E5E2F5] bg-white">
             <div className="flex items-center gap-2 p-2.5 sm:px-3.5 sm:py-3">
               <div className="relative flex-1 min-w-0">
                 <Search
                   size={15}
-                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#4B5B54]"
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#524E6E]"
                   aria-hidden="true"
                 />
                 <input
@@ -562,14 +562,14 @@ function CatalogPage() {
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search product name, SKU, category, or variant..."
                   aria-label="Search catalog"
-                  className="w-full min-h-[40px] rounded-lg border border-[#DCE6E0] bg-[#F7FAF8] pl-9 pr-8 text-sm text-[#0E1B16] placeholder:text-[#6B7B74] focus:border-[#0B7A5A] focus:bg-white focus:outline-none"
+                  className="w-full min-h-[40px] rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] pl-9 pr-8 text-sm text-[#16132B] placeholder:text-[#6B7B74] focus:border-[#6039F5] focus:bg-white focus:outline-none"
                 />
                 {searchQuery && (
                   <button
                     type="button"
                     onClick={() => setSearchQuery("")}
                     aria-label="Clear search"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#4B5B54] hover:text-[#0E1B16]"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#524E6E] hover:text-[#16132B]"
                   >
                     <X size={14} />
                   </button>
@@ -583,8 +583,8 @@ function CatalogPage() {
                 aria-expanded={filtersOpen}
                 className={`inline-flex md:hidden min-h-[40px] items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   filtersOpen || activeFilterCount > 0
-                    ? "border-[#0B7A5A] bg-[#E5F2EC] text-[#08392C]"
-                    : "border-[#DCE6E0] bg-white text-[#0E1B16]"
+                    ? "border-[#6039F5] bg-[#F2EEFE] text-[#16132B]"
+                    : "border-[#E5E2F5] bg-white text-[#16132B]"
                 }`}
               >
                 <SlidersHorizontal size={14} aria-hidden="true" />
@@ -600,7 +600,7 @@ function CatalogPage() {
                   aria-label="Filter by category"
                   value={categoryFilter}
                   onChange={(e) => setCategoryFilter(e.target.value)}
-                  className="min-h-[40px] rounded-lg border border-[#DCE6E0] bg-[#F7FAF8] px-3 text-xs font-semibold text-[#0E1B16] focus:border-[#0B7A5A] focus:bg-white focus:outline-none"
+                  className="min-h-[40px] rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 text-xs font-semibold text-[#16132B] focus:border-[#6039F5] focus:bg-white focus:outline-none"
                 >
                   <option value="all">All categories</option>
                   {categoryOptions.map((cat) => (
@@ -614,7 +614,7 @@ function CatalogPage() {
                   aria-label="Filter by availability and stock"
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value as StockStatusFilter)}
-                  className="min-h-[40px] rounded-lg border border-[#DCE6E0] bg-[#F7FAF8] px-3 text-xs font-semibold text-[#0E1B16] focus:border-[#0B7A5A] focus:bg-white focus:outline-none"
+                  className="min-h-[40px] rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 text-xs font-semibold text-[#16132B] focus:border-[#6039F5] focus:bg-white focus:outline-none"
                 >
                   <option value="all">All statuses</option>
                   <option value="available">Available only</option>
@@ -626,14 +626,14 @@ function CatalogPage() {
                 <div className="relative flex items-center">
                   <ArrowUpDown
                     size={13}
-                    className="pointer-events-none absolute left-2.5 text-[#4B5B54]"
+                    className="pointer-events-none absolute left-2.5 text-[#524E6E]"
                     aria-hidden="true"
                   />
                   <select
                     aria-label="Sort catalog"
                     value={sortBy}
                     onChange={(e) => setSortBy(e.target.value as CatalogSort)}
-                    className="min-h-[40px] rounded-lg border border-[#DCE6E0] bg-[#F7FAF8] pl-8 pr-3 text-xs font-semibold text-[#0E1B16] focus:border-[#0B7A5A] focus:bg-white focus:outline-none"
+                    className="min-h-[40px] rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] pl-8 pr-3 text-xs font-semibold text-[#16132B] focus:border-[#6039F5] focus:bg-white focus:outline-none"
                   >
                     <option value="updated">Recently updated</option>
                     <option value="price_asc">Price: Low to high</option>
@@ -651,7 +651,7 @@ function CatalogPage() {
                       setStatusFilter("all");
                       setSortBy("updated");
                     }}
-                    className="px-2 py-1 text-xs font-semibold text-[#0B7A5A] hover:underline whitespace-nowrap"
+                    className="px-2 py-1 text-xs font-semibold text-[#6039F5] hover:underline whitespace-nowrap"
                   >
                     Reset
                   </button>
@@ -661,15 +661,15 @@ function CatalogPage() {
 
             {/* Mobile collapsible filter drawer */}
             {filtersOpen && (
-              <div className="grid grid-cols-2 gap-2 border-t border-[#EEF3F0] bg-[#FAFCFB] p-2.5 md:hidden">
+              <div className="grid grid-cols-2 gap-2 border-t border-[#F2EEFE] bg-[#F7F6FC] p-2.5 md:hidden">
                 <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-[#4B5B54]">
+                  <label className="mb-1 block text-[11px] font-semibold text-[#524E6E]">
                     Category
                   </label>
                   <select
                     value={categoryFilter}
                     onChange={(e) => setCategoryFilter(e.target.value)}
-                    className="min-h-[38px] w-full rounded-lg border border-[#DCE6E0] bg-white px-2.5 text-xs font-semibold text-[#0E1B16]"
+                    className="min-h-[38px] w-full rounded-lg border border-[#E5E2F5] bg-white px-2.5 text-xs font-semibold text-[#16132B]"
                   >
                     <option value="all">All categories</option>
                     {categoryOptions.map((cat) => (
@@ -680,13 +680,13 @@ function CatalogPage() {
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-[#4B5B54]">
+                  <label className="mb-1 block text-[11px] font-semibold text-[#524E6E]">
                     Stock &amp; status
                   </label>
                   <select
                     value={statusFilter}
                     onChange={(e) => setStatusFilter(e.target.value as StockStatusFilter)}
-                    className="min-h-[38px] w-full rounded-lg border border-[#DCE6E0] bg-white px-2.5 text-xs font-semibold text-[#0E1B16]"
+                    className="min-h-[38px] w-full rounded-lg border border-[#E5E2F5] bg-white px-2.5 text-xs font-semibold text-[#16132B]"
                   >
                     <option value="all">All statuses</option>
                     <option value="available">Available only</option>
@@ -700,7 +700,7 @@ function CatalogPage() {
                     aria-label="Sort catalog mobile"
                     value={sortBy}
                     onChange={(e) => setSortBy(e.target.value as CatalogSort)}
-                    className="min-h-[38px] flex-1 rounded-lg border border-[#DCE6E0] bg-white px-2.5 text-xs font-semibold text-[#0E1B16]"
+                    className="min-h-[38px] flex-1 rounded-lg border border-[#E5E2F5] bg-white px-2.5 text-xs font-semibold text-[#16132B]"
                   >
                     <option value="updated">Sort: Recently updated</option>
                     <option value="price_asc">Sort: Price low to high</option>
@@ -716,7 +716,7 @@ function CatalogPage() {
                         setStatusFilter("all");
                         setSortBy("updated");
                       }}
-                      className="min-h-[38px] rounded-lg border border-[#DCE6E0] bg-white px-3 text-xs font-semibold text-[#0B7A5A]"
+                      className="min-h-[38px] rounded-lg border border-[#E5E2F5] bg-white px-3 text-xs font-semibold text-[#6039F5]"
                     >
                       Reset
                     </button>
@@ -726,7 +726,7 @@ function CatalogPage() {
             )}
 
             {/* Horizontal scrollable quick status tabs */}
-            <div className="flex items-center gap-1.5 overflow-x-auto border-t border-[#EEF3F0] px-2.5 py-2 sm:px-3.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <div className="flex items-center gap-1.5 overflow-x-auto border-t border-[#F2EEFE] px-2.5 py-2 sm:px-3.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               {(
                 [
                   ["all", "All items"],
@@ -742,8 +742,8 @@ function CatalogPage() {
                   onClick={() => setStatusFilter(key)}
                   className={`min-h-[32px] rounded-lg px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                     statusFilter === key
-                      ? "bg-[#08392C] text-white"
-                      : "text-[#4B5B54] hover:bg-[#F4F7F5] hover:text-[#0E1B16]"
+                      ? "bg-[#16132B] text-white"
+                      : "text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B]"
                   }`}
                 >
                   {label}
@@ -754,13 +754,13 @@ function CatalogPage() {
 
           {/* Product List */}
           {isLoading ? (
-            <div className="rounded-xl border border-[#DCE6E0] bg-white p-4 space-y-3">
+            <div className="rounded-xl border border-[#E5E2F5] bg-white p-4 space-y-3">
               {[1, 2, 3, 4].map((n) => (
-                <div key={n} className="h-16 animate-pulse rounded-lg bg-[#EEF3F0]" />
+                <div key={n} className="h-16 animate-pulse rounded-lg bg-[#F2EEFE]" />
               ))}
             </div>
           ) : filteredProducts.length === 0 ? (
-            <div className="rounded-xl border border-[#DCE6E0] bg-white p-6 text-center">
+            <div className="rounded-xl border border-[#E5E2F5] bg-white p-6 text-center">
               <Empty>
                 {products.length === 0
                   ? "No products in your catalog yet. Add your first product with Naira prices, variants, photos, and stock counts."
@@ -780,7 +780,7 @@ function CatalogPage() {
               )}
             </div>
           ) : (
-            <div className="overflow-hidden rounded-xl border border-[#DCE6E0] bg-white">
+            <div className="overflow-hidden rounded-xl border border-[#E5E2F5] bg-white">
               {/* Desktop Enterprise Table */}
               <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left">
@@ -804,14 +804,14 @@ function CatalogPage() {
                       return (
                         <tr
                           key={product.id}
-                          className={`hover:bg-[#FAFDFB] ${!product.available ? "opacity-75" : ""}`}
+                          className={`hover:bg-[#F7F6FC] ${!product.available ? "opacity-75" : ""}`}
                         >
                           <td className="max-w-[300px]">
                             <div className="flex items-center gap-3 min-w-0">
                               <button
                                 type="button"
                                 onClick={() => setEditingProduct(product)}
-                                className="h-12 w-12 shrink-0 overflow-hidden rounded-lg border border-[#DCE6E0] bg-[#F4F7F5] flex items-center justify-center"
+                                className="h-12 w-12 shrink-0 overflow-hidden rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] flex items-center justify-center"
                                 aria-label={`Edit ${product.name}`}
                               >
                                 {coverPhoto && isSafeHttpOrLocalUrl(coverPhoto) ? (
@@ -823,18 +823,18 @@ function CatalogPage() {
                                     className="h-full w-full object-cover"
                                   />
                                 ) : (
-                                  <ImageIcon size={18} className="text-[#7C8F86]" />
+                                  <ImageIcon size={18} className="text-[#524E6E]" />
                                 )}
                               </button>
                               <div className="min-w-0">
                                 <button
                                   type="button"
                                   onClick={() => setEditingProduct(product)}
-                                  className="block truncate text-left text-sm font-bold text-[#0E1B16] hover:text-[#0B7A5A]"
+                                  className="block truncate text-left text-sm font-bold text-[#16132B] hover:text-[#6039F5]"
                                 >
                                   {product.name}
                                 </button>
-                                <p className="mt-0.5 truncate text-xs text-[#4B5B54] tabular-nums">
+                                <p className="mt-0.5 truncate text-xs text-[#524E6E] tabular-nums">
                                   {product.category || "Uncategorized"}
                                   {product.sku ? ` · ${product.sku}` : ""}
                                   {product.sourceChannel !== "manual"
@@ -846,7 +846,7 @@ function CatalogPage() {
                           </td>
 
                           <td className="whitespace-nowrap tabular-nums">
-                            <div className="text-sm font-bold text-[#0E1B16]">
+                            <div className="text-sm font-bold text-[#16132B]">
                               {priceRange.display}
                             </div>
                             {product.compareAtPrice &&
@@ -857,7 +857,7 @@ function CatalogPage() {
                               )}
                           </td>
 
-                          <td className="text-xs text-[#4B5B54] tabular-nums">
+                          <td className="text-xs text-[#524E6E] tabular-nums">
                             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                               <span>
                                 {product.variants.length > 0
@@ -872,7 +872,7 @@ function CatalogPage() {
                               {product.videos.length > 0 && (
                                 <>
                                   <span>·</span>
-                                  <span className="font-medium text-[#08392C]">
+                                  <span className="font-medium text-[#16132B]">
                                     {product.videos.length} video
                                   </span>
                                 </>
@@ -890,7 +890,7 @@ function CatalogPage() {
                                     ? "text-[#B42318]"
                                     : stock.lowStock
                                       ? "text-[#8A5300]"
-                                      : "text-[#0E1B16]"
+                                      : "text-[#16132B]"
                                 }`}
                               >
                                 {stock.totalStock === null
@@ -904,7 +904,7 @@ function CatalogPage() {
                                   disabled={isBusy || stock.totalStock <= 0}
                                   onClick={() => void handleQuickStockDelta(product, -1)}
                                   aria-label={`Decrease stock for ${product.name}`}
-                                  className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[#DCE6E0] text-[#4B5B54] hover:bg-[#F4F7F5] disabled:opacity-40"
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[#E5E2F5] text-[#524E6E] hover:bg-[#F7F6FC] disabled:opacity-40"
                                 >
                                   <Minus size={12} />
                                 </button>
@@ -914,7 +914,7 @@ function CatalogPage() {
                                       ? "text-[#B42318]"
                                       : stock.lowStock
                                         ? "text-[#8A5300]"
-                                        : "text-[#0E1B16]"
+                                        : "text-[#16132B]"
                                   }`}
                                 >
                                   {stock.totalStock}
@@ -924,13 +924,13 @@ function CatalogPage() {
                                   disabled={isBusy}
                                   onClick={() => void handleQuickStockDelta(product, 1)}
                                   aria-label={`Increase stock for ${product.name}`}
-                                  className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[#DCE6E0] text-[#4B5B54] hover:bg-[#F4F7F5] disabled:opacity-40"
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[#E5E2F5] text-[#524E6E] hover:bg-[#F7F6FC] disabled:opacity-40"
                                 >
                                   <Plus size={12} />
                                 </button>
                               </div>
                             ) : (
-                              <span className="text-xs text-[#4B5B54]">Made to order</span>
+                              <span className="text-xs text-[#524E6E]">Made to order</span>
                             )}
                           </td>
 
@@ -944,7 +944,7 @@ function CatalogPage() {
                               />
                               <span
                                 className={`text-xs font-semibold ${
-                                  product.available ? "text-[#0B7A5A]" : "text-[#4B5B54]"
+                                  product.available ? "text-[#6039F5]" : "text-[#524E6E]"
                                 }`}
                               >
                                 {product.available ? "Active" : "Hidden"}
@@ -984,7 +984,7 @@ function CatalogPage() {
                                 disabled={isBusy}
                                 onClick={() => void handleDeleteProduct(product)}
                                 aria-label={`Delete ${product.name}`}
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#DCE6E0] text-[#4B5B54] hover:border-[#F2C6C2] hover:bg-[#FEF3F2] hover:text-[#B42318]"
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E2F5] text-[#524E6E] hover:border-[#F2C6C2] hover:bg-[#FEF3F2] hover:text-[#B42318]"
                               >
                                 <Trash2 size={13} />
                               </button>
@@ -998,7 +998,7 @@ function CatalogPage() {
               </div>
 
               {/* Mobile Clean Enterprise Product List */}
-              <div className="divide-y divide-[#EEF3F0] md:hidden">
+              <div className="divide-y divide-[#F2EEFE] md:hidden">
                 {filteredProducts.map((product) => {
                   const priceRange = computePriceRange(product);
                   const stock = computeEffectiveStock(product);
@@ -1008,13 +1008,13 @@ function CatalogPage() {
                   return (
                     <div
                       key={product.id}
-                      className={`p-3.5 space-y-2.5 ${!product.available ? "bg-[#FAFCFB]/80" : ""}`}
+                      className={`p-3.5 space-y-2.5 ${!product.available ? "bg-[#F7F6FC]/80" : ""}`}
                     >
                       <div className="flex items-start gap-3">
                         <button
                           type="button"
                           onClick={() => setEditingProduct(product)}
-                          className="h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-[#DCE6E0] bg-[#F4F7F5] flex items-center justify-center"
+                          className="h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] flex items-center justify-center"
                           aria-label={`Edit ${product.name}`}
                         >
                           {coverPhoto && isSafeHttpOrLocalUrl(coverPhoto) ? (
@@ -1026,7 +1026,7 @@ function CatalogPage() {
                               className="h-full w-full object-cover"
                             />
                           ) : (
-                            <ImageIcon size={20} className="text-[#7C8F86]" />
+                            <ImageIcon size={20} className="text-[#524E6E]" />
                           )}
                         </button>
 
@@ -1035,16 +1035,16 @@ function CatalogPage() {
                             <button
                               type="button"
                               onClick={() => setEditingProduct(product)}
-                              className="text-left text-sm font-bold text-[#0E1B16] line-clamp-1"
+                              className="text-left text-sm font-bold text-[#16132B] line-clamp-1"
                             >
                               {product.name}
                             </button>
-                            <span className="text-sm font-bold text-[#0E1B16] tabular-nums shrink-0">
+                            <span className="text-sm font-bold text-[#16132B] tabular-nums shrink-0">
                               {priceRange.display}
                             </span>
                           </div>
 
-                          <p className="mt-0.5 truncate text-xs text-[#4B5B54] tabular-nums">
+                          <p className="mt-0.5 truncate text-xs text-[#524E6E] tabular-nums">
                             {product.category || "Uncategorized"}
                             {product.variants.length > 0
                               ? ` · ${product.variants.length} variants`
@@ -1067,7 +1067,7 @@ function CatalogPage() {
                                   ? "text-[#B42318]"
                                   : stock.lowStock
                                     ? "text-[#8A5300]"
-                                    : "text-[#0E1B16]"
+                                    : "text-[#16132B]"
                               }`}
                             >
                               {stock.totalStock === null
@@ -1081,7 +1081,7 @@ function CatalogPage() {
                                 disabled={isBusy || stock.totalStock <= 0}
                                 onClick={() => void handleQuickStockDelta(product, -1)}
                                 aria-label={`Decrease stock for ${product.name}`}
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#DCE6E0] bg-white text-[#4B5B54] disabled:opacity-40"
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E2F5] bg-white text-[#524E6E] disabled:opacity-40"
                               >
                                 <Minus size={12} />
                               </button>
@@ -1091,7 +1091,7 @@ function CatalogPage() {
                                     ? "text-[#B42318]"
                                     : stock.lowStock
                                       ? "text-[#8A5300]"
-                                      : "text-[#0E1B16]"
+                                      : "text-[#16132B]"
                                 }`}
                               >
                                 {stock.totalStock} left
@@ -1101,13 +1101,13 @@ function CatalogPage() {
                                 disabled={isBusy}
                                 onClick={() => void handleQuickStockDelta(product, 1)}
                                 aria-label={`Increase stock for ${product.name}`}
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#DCE6E0] bg-white text-[#4B5B54] disabled:opacity-40"
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E2F5] bg-white text-[#524E6E] disabled:opacity-40"
                               >
                                 <Plus size={12} />
                               </button>
                             </div>
                           ) : (
-                            <span className="text-xs text-[#4B5B54]">Made to order</span>
+                            <span className="text-xs text-[#524E6E]">Made to order</span>
                           )}
                         </div>
 
@@ -1124,7 +1124,7 @@ function CatalogPage() {
                             type="button"
                             onClick={() => handleCopyProductLink(product)}
                             aria-label={`Copy link for ${product.name}`}
-                            className="inline-flex h-[34px] w-[34px] items-center justify-center rounded-lg border border-[#DCE6E0] bg-white text-[#4B5B54] hover:text-[#0B7A5A]"
+                            className="inline-flex h-[34px] w-[34px] items-center justify-center rounded-lg border border-[#E5E2F5] bg-white text-[#524E6E] hover:text-[#6039F5]"
                           >
                             <Copy size={13} />
                           </button>
@@ -1278,12 +1278,12 @@ function DeliveryFeesSection({
   return (
     <form
       onSubmit={(e) => void saveAll(e)}
-      className="rounded-xl border border-[#DCE6E0] bg-white p-4 sm:p-5 space-y-4"
+      className="rounded-xl border border-[#E5E2F5] bg-white p-4 sm:p-5 space-y-4"
     >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2 className="text-base font-bold text-[#0E1B16]">Delivery fee list by area</h2>
-          <p className="mt-0.5 text-xs text-[#4B5B54]">
+          <h2 className="text-base font-bold text-[#16132B]">Delivery fee list by area</h2>
+          <p className="mt-0.5 text-xs text-[#524E6E]">
             Quotes, Orders, Settings, and AI suggested replies automatically use these Naira fees.
           </p>
         </div>
@@ -1314,7 +1314,7 @@ function DeliveryFeesSection({
 
       {/* Quick Nigerian Zone Presets */}
       <div className="flex flex-wrap items-center gap-1.5">
-        <span className="text-[11px] font-semibold text-[#4B5B54] mr-1">Quick add:</span>
+        <span className="text-[11px] font-semibold text-[#524E6E] mr-1">Quick add:</span>
         {NIGERIA_DELIVERY_PRESETS.map((preset) => {
           const added = areas.some(
             (a) => a.zone.trim().toLowerCase() === preset.zone.trim().toLowerCase(),
@@ -1325,7 +1325,7 @@ function DeliveryFeesSection({
               type="button"
               disabled={added}
               onClick={() => addPreset(preset)}
-              className="rounded-lg border border-[#DCE6E0] bg-[#FAFCFB] px-2.5 py-1 text-xs font-medium text-[#0E1B16] hover:bg-[#EEF5F1] disabled:opacity-45"
+              className="rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-2.5 py-1 text-xs font-medium text-[#16132B] hover:bg-[#F2EEFE] disabled:opacity-45"
             >
               + {preset.zone} ({naira(preset.fee)})
             </button>
@@ -1336,14 +1336,14 @@ function DeliveryFeesSection({
       {areas.length === 0 ? (
         <Empty>No delivery zones added yet. Tap &ldquo;Add area&rdquo; or a preset above.</Empty>
       ) : (
-        <div className="divide-y divide-[#EEF3F0] border-t border-[#EEF3F0]">
+        <div className="divide-y divide-[#F2EEFE] border-t border-[#F2EEFE]">
           {areas.map((area) => (
             <div
               key={area.id}
               className="grid grid-cols-1 gap-2.5 py-3 sm:grid-cols-[1.4fr_0.9fr_1.1fr_auto] sm:items-end"
             >
               <div>
-                <label className="mb-1 block text-[11px] font-semibold text-[#4B5B54]">
+                <label className="mb-1 block text-[11px] font-semibold text-[#524E6E]">
                   Area / Zone
                 </label>
                 <input
@@ -1356,7 +1356,7 @@ function DeliveryFeesSection({
               </div>
 
               <div>
-                <label className="mb-1 block text-[11px] font-semibold text-[#4B5B54]">
+                <label className="mb-1 block text-[11px] font-semibold text-[#524E6E]">
                   Fee (₦)
                 </label>
                 <input
@@ -1373,7 +1373,7 @@ function DeliveryFeesSection({
               </div>
 
               <div>
-                <label className="mb-1 block text-[11px] font-semibold text-[#4B5B54]">
+                <label className="mb-1 block text-[11px] font-semibold text-[#524E6E]">
                   Estimated timeline
                 </label>
                 <input
@@ -1389,7 +1389,7 @@ function DeliveryFeesSection({
                   type="button"
                   onClick={() => removeRow(area.id)}
                   aria-label={`Remove ${area.zone || "delivery zone"}`}
-                  className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-[#DCE6E0] text-[#4B5B54] hover:border-[#F2C6C2] hover:bg-[#FEF3F2] hover:text-[#B42318]"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E2F5] text-[#524E6E] hover:border-[#F2C6C2] hover:bg-[#FEF3F2] hover:text-[#B42318]"
                 >
                   <Trash2 size={14} />
                 </button>
@@ -1740,15 +1740,15 @@ function ProductEditorModal({
       <form
         onSubmit={(e) => void submit(e)}
         onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-t-2xl border border-[#DCE6E0] bg-white shadow-2xl sm:rounded-2xl"
+        className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-t-2xl border border-[#E5E2F5] bg-white shadow-2xl sm:rounded-2xl"
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 border-b border-[#EEF3F0] px-4 py-3.5 sm:px-6">
+        <div className="flex items-center justify-between gap-3 border-b border-[#F2EEFE] px-4 py-3.5 sm:px-6">
           <div className="min-w-0">
-            <h2 className="text-base sm:text-lg font-bold text-[#0E1B16] truncate">
+            <h2 className="text-base sm:text-lg font-bold text-[#16132B] truncate">
               {initialProduct ? initialProduct.name : "Add new product"}
             </h2>
-            <p className="text-xs text-[#4B5B54]">
+            <p className="text-xs text-[#524E6E]">
               Complete details power Quotes, AI Suggested Replies, Orders, and your Shop page.
             </p>
           </div>
@@ -1756,14 +1756,14 @@ function ProductEditorModal({
             type="button"
             onClick={onClose}
             aria-label="Close product editor"
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#4B5B54] hover:bg-[#F4F7F5]"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#524E6E] hover:bg-[#F7F6FC]"
           >
             <X size={18} />
           </button>
         </div>
 
         {/* Sub-navigation Tabs */}
-        <div className="grid grid-cols-3 gap-1 border-b border-[#EEF3F0] bg-[#FAFCFB] px-4 py-2 sm:px-6">
+        <div className="grid grid-cols-3 gap-1 border-b border-[#F2EEFE] bg-[#F7F6FC] px-4 py-2 sm:px-6">
           {(
             [
               ["details", "Details & Stock"],
@@ -1777,8 +1777,8 @@ function ProductEditorModal({
               onClick={() => setSectionTab(key)}
               className={`min-h-[36px] rounded-lg px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                 sectionTab === key
-                  ? "bg-white text-[#08392C] shadow-xs border border-[#DCE6E0]"
-                  : "text-[#4B5B54] hover:text-[#0E1B16]"
+                  ? "bg-white text-[#16132B] shadow-xs border border-[#E5E2F5]"
+                  : "text-[#524E6E] hover:text-[#16132B]"
               }`}
             >
               {label}
@@ -1796,12 +1796,12 @@ function ProductEditorModal({
 
           {sectionTab === "details" && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between gap-3 rounded-xl border border-[#DCE6E0] bg-[#FAFCFB] px-3.5 py-2.5">
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] px-3.5 py-2.5">
                 <div>
-                  <span className="text-sm font-semibold text-[#0E1B16]">
+                  <span className="text-sm font-semibold text-[#16132B]">
                     Available for sale &amp; quotes
                   </span>
-                  <p className="text-xs text-[#4B5B54]">
+                  <p className="text-xs text-[#524E6E]">
                     When off, hidden from your storefront and excluded from AI price quotes.
                   </p>
                 </div>
@@ -1814,7 +1814,7 @@ function ProductEditorModal({
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="sm:col-span-2">
-                  <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                  <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                     Product name *
                   </label>
                   <input
@@ -1828,7 +1828,7 @@ function ProductEditorModal({
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                  <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                     Price in Naira (₦) *
                   </label>
                   <input
@@ -1843,7 +1843,7 @@ function ProductEditorModal({
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                  <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                     Compare-at price (₦, optional)
                   </label>
                   <input
@@ -1857,7 +1857,7 @@ function ProductEditorModal({
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                  <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                     Category
                   </label>
                   <input
@@ -1875,7 +1875,7 @@ function ProductEditorModal({
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                  <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                     SKU / Item code
                   </label>
                   <input
@@ -1887,7 +1887,7 @@ function ProductEditorModal({
                 </div>
 
                 <div className="sm:col-span-2">
-                  <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                  <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                     Product description
                   </label>
                   <textarea
@@ -1900,7 +1900,7 @@ function ProductEditorModal({
                 </div>
 
                 <div className="sm:col-span-2">
-                  <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                  <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                     Quote &amp; AI reply note (optional)
                   </label>
                   <input
@@ -1913,11 +1913,11 @@ function ProductEditorModal({
               </div>
 
               {/* Simple Stock Counts */}
-              <div className="rounded-xl border border-[#DCE6E0] bg-[#FAFCFB] p-3.5 space-y-3">
+              <div className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3.5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <span className="text-sm font-semibold text-[#0E1B16]">Stock tracking</span>
-                    <p className="text-xs text-[#4B5B54]">
+                    <span className="text-sm font-semibold text-[#16132B]">Stock tracking</span>
+                    <p className="text-xs text-[#524E6E]">
                       {hasVariants && variants.length > 0
                         ? "Stock is summed automatically from your active variants."
                         : "Track simple units on hand or leave off for made-to-order items."}
@@ -1928,14 +1928,14 @@ function ProductEditorModal({
                     checked={trackStock}
                     onChange={(e) => setTrackStock(e.target.checked)}
                     aria-label="Track stock count"
-                    className="h-4 w-4 accent-[#0B7A5A]"
+                    className="h-4 w-4 accent-[#6039F5]"
                   />
                 </div>
 
                 {trackStock && (!hasVariants || variants.length === 0) && (
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div>
-                      <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                      <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                         Units in stock
                       </label>
                       <input
@@ -1947,7 +1947,7 @@ function ProductEditorModal({
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                      <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                         Low-stock alert at
                       </label>
                       <input
@@ -1968,12 +1968,12 @@ function ProductEditorModal({
 
           {sectionTab === "variants" && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between gap-3 rounded-xl border border-[#DCE6E0] bg-[#FAFCFB] px-3.5 py-2.5">
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] px-3.5 py-2.5">
                 <div>
-                  <span className="text-sm font-semibold text-[#0E1B16]">
+                  <span className="text-sm font-semibold text-[#16132B]">
                     Enterprise-grade product variants
                   </span>
-                  <p className="text-xs text-[#4B5B54]">
+                  <p className="text-xs text-[#524E6E]">
                     Add sizes, colors, pack sizes, or weights with individual SKUs, Naira prices,
                     and stock counts.
                   </p>
@@ -1986,21 +1986,21 @@ function ProductEditorModal({
               </div>
 
               {!hasVariants ? (
-                <div className="rounded-xl border border-dashed border-[#C6D5CD] p-6 text-center space-y-2">
-                  <Layers size={22} className="mx-auto text-[#0B7A5A]" aria-hidden="true" />
-                  <p className="text-sm font-semibold text-[#0E1B16]">
+                <div className="rounded-xl border border-dashed border-[#C6C0DE] p-6 text-center space-y-2">
+                  <Layers size={22} className="mx-auto text-[#6039F5]" aria-hidden="true" />
+                  <p className="text-sm font-semibold text-[#16132B]">
                     Single-price product (no variants)
                   </p>
-                  <p className="text-xs text-[#4B5B54]">
+                  <p className="text-xs text-[#524E6E]">
                     Turn on variants above if this item comes in multiple sizes, colors, or packs.
                   </p>
                 </div>
               ) : (
                 <>
                   {/* Variant Options Matrix Generator */}
-                  <div className="rounded-xl border border-[#DCE6E0] bg-[#FAFCFB] p-3.5 space-y-3">
+                  <div className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3.5 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-bold uppercase tracking-wide text-[#4B5B54]">
+                      <span className="text-xs font-bold uppercase tracking-wide text-[#524E6E]">
                         Option attributes (e.g. Size, Color)
                       </span>
                       {variantOptions.length < 3 && (
@@ -2014,7 +2014,7 @@ function ProductEditorModal({
                             ]);
                             setOptionRawInputs((prev) => ({ ...prev, [id]: "Black, Cream" }));
                           }}
-                          className="text-xs font-semibold text-[#0B7A5A] hover:underline"
+                          className="text-xs font-semibold text-[#6039F5] hover:underline"
                         >
                           + Add option axis
                         </button>
@@ -2053,7 +2053,7 @@ function ProductEditorModal({
                               setVariantOptions((prev) => prev.filter((o) => o.id !== opt.id))
                             }
                             aria-label={`Remove option ${opt.name}`}
-                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#DCE6E0] bg-white text-[#4B5B54] hover:text-[#B42318]"
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E2F5] bg-white text-[#524E6E] hover:text-[#B42318]"
                           >
                             <Trash2 size={13} />
                           </button>
@@ -2081,14 +2081,14 @@ function ProductEditorModal({
 
                   {/* Variant Rows */}
                   {variants.length > 0 && (
-                    <div className="divide-y divide-[#EEF3F0] rounded-xl border border-[#DCE6E0]">
+                    <div className="divide-y divide-[#F2EEFE] rounded-xl border border-[#E5E2F5]">
                       {variants.map((v) => (
                         <div
                           key={v.id}
                           className="grid grid-cols-1 gap-2 p-3 sm:grid-cols-[1.4fr_0.9fr_0.9fr_0.7fr_auto] sm:items-end"
                         >
                           <div>
-                            <label className="mb-1 block text-[11px] font-semibold text-[#4B5B54]">
+                            <label className="mb-1 block text-[11px] font-semibold text-[#524E6E]">
                               Variant
                             </label>
                             <input
@@ -2104,7 +2104,7 @@ function ProductEditorModal({
                             />
                           </div>
                           <div>
-                            <label className="mb-1 block text-[11px] font-semibold text-[#4B5B54]">
+                            <label className="mb-1 block text-[11px] font-semibold text-[#524E6E]">
                               SKU
                             </label>
                             <input
@@ -2121,7 +2121,7 @@ function ProductEditorModal({
                             />
                           </div>
                           <div>
-                            <label className="mb-1 block text-[11px] font-semibold text-[#4B5B54]">
+                            <label className="mb-1 block text-[11px] font-semibold text-[#524E6E]">
                               Price (₦)
                             </label>
                             <input
@@ -2141,7 +2141,7 @@ function ProductEditorModal({
                             />
                           </div>
                           <div>
-                            <label className="mb-1 block text-[11px] font-semibold text-[#4B5B54]">
+                            <label className="mb-1 block text-[11px] font-semibold text-[#524E6E]">
                               Stock
                             </label>
                             <input
@@ -2185,7 +2185,7 @@ function ProductEditorModal({
                                 setVariants((prev) => prev.filter((row) => row.id !== v.id))
                               }
                               aria-label={`Remove variant ${v.title}`}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#DCE6E0] text-[#4B5B54] hover:text-[#B42318]"
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E2F5] text-[#524E6E] hover:text-[#B42318]"
                             >
                               <Trash2 size={13} />
                             </button>
@@ -2202,7 +2202,7 @@ function ProductEditorModal({
           {sectionTab === "media" && (
             <div className="space-y-5">
               {(mediaStatusText || mediaSavingsNote) && (
-                <div className="rounded-xl border border-[#0B7A5A]/25 bg-[#E5F2EC] px-3.5 py-2 text-xs font-semibold text-[#08392C] tabular-nums">
+                <div className="rounded-xl border border-[#6039F5]/25 bg-[#F2EEFE] px-3.5 py-2 text-xs font-semibold text-[#16132B] tabular-nums">
                   {mediaStatusText || mediaSavingsNote}
                 </div>
               )}
@@ -2211,8 +2211,8 @@ function ProductEditorModal({
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-sm font-bold text-[#0E1B16]">Product photos</h3>
-                    <p className="text-xs text-[#4B5B54]">
+                    <h3 className="text-sm font-bold text-[#16132B]">Product photos</h3>
+                    <p className="text-xs text-[#524E6E]">
                       Auto-compressed to crisp KB WebP/JPEG for fast loading. First photo is the
                       cover.
                     </p>
@@ -2255,7 +2255,7 @@ function ProductEditorModal({
                     {photos.map((photo, idx) => (
                       <div
                         key={photo.id}
-                        className="group relative overflow-hidden rounded-xl border border-[#DCE6E0] bg-[#F4F7F5]"
+                        className="group relative overflow-hidden rounded-xl border border-[#E5E2F5] bg-[#F7F6FC]"
                       >
                         <img
                           src={photo.url}
@@ -2266,7 +2266,7 @@ function ProductEditorModal({
                         />
                         <div className="flex items-center justify-between gap-1 bg-white/95 px-2 py-1 text-[11px] tabular-nums">
                           {idx === 0 ? (
-                            <span className="font-bold text-[#0B7A5A]">
+                            <span className="font-bold text-[#6039F5]">
                               Cover
                               {photo.sizeBytes ? ` · ${formatBytesLabel(photo.sizeBytes)}` : ""}
                             </span>
@@ -2280,7 +2280,7 @@ function ProductEditorModal({
                                   return picked ? [picked, ...next] : prev;
                                 });
                               }}
-                              className="truncate font-semibold text-[#4B5B54] hover:text-[#0E1B16]"
+                              className="truncate font-semibold text-[#524E6E] hover:text-[#16132B]"
                             >
                               {photo.sizeBytes ? formatBytesLabel(photo.sizeBytes) : "Set cover"}
                             </button>
@@ -2291,7 +2291,7 @@ function ProductEditorModal({
                               setPhotos((prev) => prev.filter((p) => p.id !== photo.id))
                             }
                             aria-label="Remove photo"
-                            className="shrink-0 text-[#4B5B54] hover:text-[#B42318]"
+                            className="shrink-0 text-[#524E6E] hover:text-[#B42318]"
                           >
                             <Trash2 size={12} />
                           </button>
@@ -2303,11 +2303,11 @@ function ProductEditorModal({
               </div>
 
               {/* Product Videos */}
-              <div className="space-y-3 border-t border-[#EEF3F0] pt-4">
+              <div className="space-y-3 border-t border-[#F2EEFE] pt-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-sm font-bold text-[#0E1B16]">Product videos</h3>
-                    <p className="text-xs text-[#4B5B54]">
+                    <h3 className="text-sm font-bold text-[#16132B]">Product videos</h3>
+                    <p className="text-xs text-[#524E6E]">
                       Auto-compressed to crisp lightweight KB clips (720p max) for fast mobile
                       playback, or paste a video URL.
                     </p>
@@ -2349,7 +2349,7 @@ function ProductEditorModal({
                     {videos.map((vid) => (
                       <div
                         key={vid.id}
-                        className="overflow-hidden rounded-xl border border-[#DCE6E0] bg-[#FAFCFB]"
+                        className="overflow-hidden rounded-xl border border-[#E5E2F5] bg-[#F7F6FC]"
                       >
                         <video
                           src={vid.url}
@@ -2359,7 +2359,7 @@ function ProductEditorModal({
                           className="aspect-video w-full bg-black object-contain"
                         />
                         <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs tabular-nums">
-                          <span className="truncate font-medium text-[#0E1B16]">
+                          <span className="truncate font-medium text-[#16132B]">
                             {vid.label || "Product video"}
                             {vid.sizeBytes ? ` · ${formatBytesLabel(vid.sizeBytes)}` : ""}
                           </span>
@@ -2369,7 +2369,7 @@ function ProductEditorModal({
                               setVideos((prev) => prev.filter((item) => item.id !== vid.id))
                             }
                             aria-label="Remove video"
-                            className="shrink-0 text-[#4B5B54] hover:text-[#B42318]"
+                            className="shrink-0 text-[#524E6E] hover:text-[#B42318]"
                           >
                             <Trash2 size={13} />
                           </button>
@@ -2384,7 +2384,7 @@ function ProductEditorModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between gap-2 border-t border-[#EEF3F0] px-4 py-3.5 sm:px-6">
+        <div className="flex items-center justify-between gap-2 border-t border-[#F2EEFE] px-4 py-3.5 sm:px-6">
           <div>
             {initialProduct && (
               <button
@@ -2495,14 +2495,14 @@ function QuotePreviewModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-[#DCE6E0] bg-white p-4 sm:p-6 shadow-2xl space-y-4 sm:rounded-2xl"
+        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-[#E5E2F5] bg-white p-4 sm:p-6 shadow-2xl space-y-4 sm:rounded-2xl"
       >
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 className="text-base sm:text-lg font-bold text-[#0E1B16]">
+            <h2 className="text-base sm:text-lg font-bold text-[#16132B]">
               Quote &amp; AI price preview
             </h2>
-            <p className="text-xs text-[#4B5B54]">
+            <p className="text-xs text-[#524E6E]">
               Test exact Naira quotes generated from your catalog and delivery fees.
             </p>
           </div>
@@ -2510,7 +2510,7 @@ function QuotePreviewModal({
             type="button"
             onClick={onClose}
             aria-label="Close quote preview"
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#4B5B54] hover:bg-[#F4F7F5]"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#524E6E] hover:bg-[#F7F6FC]"
           >
             <X size={18} />
           </button>
@@ -2518,7 +2518,7 @@ function QuotePreviewModal({
 
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="sm:col-span-2">
-            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">Product</label>
+            <label className="mb-1 block text-xs font-semibold text-[#524E6E]">Product</label>
             <select
               value={selectedProdId}
               onChange={(e) => {
@@ -2539,7 +2539,7 @@ function QuotePreviewModal({
 
           {activeVariants.length > 0 && (
             <div className="sm:col-span-2">
-              <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">Variant</label>
+              <label className="mb-1 block text-xs font-semibold text-[#524E6E]">Variant</label>
               <div className="relative">
                 <select
                   value={selectedVariantId}
@@ -2555,14 +2555,14 @@ function QuotePreviewModal({
                 </select>
                 <ChevronDown
                   size={14}
-                  className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[#4B5B54]"
+                  className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[#524E6E]"
                 />
               </div>
             </div>
           )}
 
           <div>
-            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">Quantity</label>
+            <label className="mb-1 block text-xs font-semibold text-[#524E6E]">Quantity</label>
             <input
               type="number"
               min={1}
@@ -2574,7 +2574,7 @@ function QuotePreviewModal({
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+            <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
               Customer name (optional)
             </label>
             <input
@@ -2586,7 +2586,7 @@ function QuotePreviewModal({
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">Fulfillment</label>
+            <label className="mb-1 block text-xs font-semibold text-[#524E6E]">Fulfillment</label>
             <select
               value={deliveryMethod}
               onChange={(e) => setDeliveryMethod(e.target.value as "delivery" | "pickup")}
@@ -2599,7 +2599,7 @@ function QuotePreviewModal({
 
           {deliveryMethod === "delivery" && (
             <div>
-              <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+              <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                 Delivery area
               </label>
               <select
@@ -2617,12 +2617,12 @@ function QuotePreviewModal({
           )}
         </div>
 
-        <div className="rounded-xl border border-[#DCE6E0] bg-[#F7FAF8] p-3.5 text-xs sm:text-sm text-[#0E1B16] whitespace-pre-wrap leading-relaxed tabular-nums">
+        <div className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3.5 text-xs sm:text-sm text-[#16132B] whitespace-pre-wrap leading-relaxed tabular-nums">
           {quoteText}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Link to="/inbox" className="text-xs font-semibold text-[#0B7A5A] hover:underline">
+          <Link to="/inbox" className="text-xs font-semibold text-[#6039F5] hover:underline">
             Open Inbox to send quotes →
           </Link>
           <button type="button" onClick={handleCopy} className="btn btn-primary btn-sm gap-1.5">

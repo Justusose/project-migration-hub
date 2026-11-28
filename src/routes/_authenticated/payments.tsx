@@ -48,13 +48,13 @@ export const Route = createFileRoute("/_authenticated/payments")({
   }),
   head: () => ({
     meta: [
-      { title: "Oja payments & settlements" },
+      { title: "Payments & Settlements · selliboo" },
       {
         name: "description",
         content:
           "Track live Paystack confirmations, shared subaccount fees, automatic receipts, unpaid nudges, and bank settlements.",
       },
-      { property: "og:title", content: "Oja payments & settlements" },
+      { property: "og:title", content: "Payments & Settlements · selliboo" },
       {
         property: "og:description",
         content:
@@ -74,12 +74,12 @@ const STATUS_DISPLAY: Record<
   awaiting: { label: "Awaiting", textClass: "text-[#8A5300]", icon: Clock },
   confirmed: { label: "Confirmed", textClass: "text-[#16A34A]", icon: CheckCircle2 },
   "part-paid": { label: "Part-paid", textClass: "text-[#D97706]", icon: AlertTriangle },
-  overpaid: { label: "Overpaid", textClass: "text-[#0B7A5A]", icon: ArrowUpRight },
+  overpaid: { label: "Overpaid", textClass: "text-[#6039F5]", icon: ArrowUpRight },
   expired: { label: "Expired", textClass: "text-[#DC2626]", icon: XCircle },
 };
 
 const SETTLEMENT_DISPLAY: Record<PaymentSettlementStatus, { label: string; textClass: string }> = {
-  pending: { label: "Unsettled", textClass: "text-[#4B5B54]" },
+  pending: { label: "Unsettled", textClass: "text-[#524E6E]" },
   processing: { label: "On the way", textClass: "text-[#D97706]" },
   settled: { label: "Settled to bank", textClass: "text-[#16A34A]" },
 };
@@ -378,7 +378,7 @@ function PaymentsPage() {
           <button
             type="button"
             onClick={() => handleExportCsv(filteredRows)}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#B7C6BE] bg-white px-3 text-xs font-semibold text-[#0E1B16] hover:bg-[#EEF5F1] whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F2EEFE] whitespace-nowrap shrink-0"
           >
             <Download size={14} aria-hidden="true" />
             <span>Export CSV</span>
@@ -392,8 +392,8 @@ function PaymentsPage() {
             onClick={() => setSubaccountInfoOpen((open) => !open)}
             className={`inline-flex h-[40px] w-[40px] items-center justify-center rounded-lg border transition-colors shrink-0 ${
               subaccountInfoOpen
-                ? "border-[#0B7A5A] bg-[#0B7A5A] text-white"
-                : "border-[#B7C6BE] bg-white text-[#0E1B16] hover:bg-[#EEF5F1]"
+                ? "border-[#6039F5] bg-[#6039F5] text-white"
+                : "border-[#C6C0DE] bg-white text-[#16132B] hover:bg-[#F2EEFE]"
             }`}
           >
             <Info size={16} aria-hidden="true" />
@@ -403,18 +403,18 @@ function PaymentsPage() {
             <div
               role="dialog"
               aria-label="Subaccount & shared fees"
-              className="fixed inset-x-3 top-28 z-40 rounded-xl border border-[#DCE6E0] bg-white p-4 shadow-lg sm:absolute sm:inset-x-auto sm:top-full sm:right-0 sm:mt-2 sm:w-88"
+              className="fixed inset-x-3 top-28 z-40 rounded-xl border border-[#E5E2F5] bg-white p-4 shadow-lg sm:absolute sm:inset-x-auto sm:top-full sm:right-0 sm:mt-2 sm:w-88"
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <ShieldCheck
                     size={16}
                     className={
-                      workspace?.subaccountConfigured ? "text-[#0B7A5A]" : "text-[#8A5300]"
+                      workspace?.subaccountConfigured ? "text-[#6039F5]" : "text-[#8A5300]"
                     }
                     aria-hidden="true"
                   />
-                  <span className="text-sm font-bold text-[#0E1B16]">
+                  <span className="text-sm font-bold text-[#16132B]">
                     {workspace?.subaccountConfigured
                       ? "Paystack Subaccount Split Active"
                       : "Subaccount Pending Setup"}
@@ -424,15 +424,15 @@ function PaymentsPage() {
                   type="button"
                   aria-label="Close subaccount info"
                   onClick={() => setSubaccountInfoOpen(false)}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#4B5B54] hover:bg-[#F4F7F5]"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#524E6E] hover:bg-[#F7F6FC]"
                 >
                   <X size={14} aria-hidden="true" />
                 </button>
               </div>
 
-              <div className="mt-3 space-y-1.5 text-xs text-[#4B5B54]">
+              <div className="mt-3 space-y-1.5 text-xs text-[#524E6E]">
                 <p>
-                  <span className="font-semibold text-[#0E1B16]">Payout bank: </span>
+                  <span className="font-semibold text-[#16132B]">Payout bank: </span>
                   {settingsPayments?.bankName
                     ? `${settingsPayments.bankName}${
                         settingsPayments.accountNumber
@@ -443,21 +443,21 @@ function PaymentsPage() {
                 </p>
                 {workspace?.subaccountConfigured && settingsPayments?.subaccountCode && (
                   <p>
-                    <span className="font-semibold text-[#0E1B16]">Subaccount: </span>
+                    <span className="font-semibold text-[#16132B]">Subaccount: </span>
                     <span className="font-mono">{settingsPayments.subaccountCode}</span>
                   </p>
                 )}
-                <p className="rounded-lg bg-[#FAFDFB] border border-[#EEF3F0] px-2.5 py-2 text-[11px] leading-relaxed text-[#4B5B54]">
+                <p className="rounded-lg bg-[#F7F6FC] border border-[#F2EEFE] px-2.5 py-2 text-[11px] leading-relaxed text-[#524E6E]">
                   Fees: 1.5% platform + Paystack processing fee shared 50% customer / 50% seller.
                 </p>
               </div>
 
-              <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#EEF3F0] pt-3">
+              <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#F2EEFE] pt-3">
                 <button
                   type="button"
                   onClick={() => void refetch()}
                   disabled={isFetching}
-                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#DCE6E0] bg-[#F8FAF9] px-3 text-xs font-semibold text-[#0E1B16] hover:bg-[#EEF5F1] whitespace-nowrap"
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F2EEFE] whitespace-nowrap"
                 >
                   <RefreshCw size={13} className={isFetching ? "animate-spin" : ""} />
                   <span>Refresh</span>
@@ -468,7 +468,7 @@ function PaymentsPage() {
                     setSubaccountInfoOpen(false);
                     setSubaccountModalOpen(true);
                   }}
-                  className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#0B7A5A] px-3.5 text-xs font-semibold text-white hover:bg-[#08614A] whitespace-nowrap"
+                  className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] whitespace-nowrap"
                 >
                   <span>
                     {workspace?.subaccountConfigured ? "Manage payout bank" : "Setup bank"}
@@ -484,7 +484,7 @@ function PaymentsPage() {
         <div
           role="status"
           aria-live="polite"
-          className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-[#B7DCCD] bg-[#E7F6EF] px-4 py-3 text-sm font-medium text-[#0B6048]"
+          className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-[#C6C0DE] bg-[#F2EEFE] px-4 py-3 text-sm font-medium text-[#4C26DC]"
         >
           <span>{toast}</span>
           <button
@@ -499,54 +499,54 @@ function PaymentsPage() {
 
       {/* 4 KPI Metrics */}
       <section className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <div className="rounded-xl border border-[#DCE6E0] bg-white p-4">
-          <p className="text-xs font-medium text-[#4B5B54]">Confirmed net payout</p>
-          <p className="mt-1.5 font-mono text-xl font-bold tabular-nums text-[#0B7A5A] sm:text-2xl">
+        <div className="rounded-xl border border-[#E5E2F5] bg-white p-4">
+          <p className="text-xs font-medium text-[#524E6E]">Confirmed net payout</p>
+          <p className="mt-1.5 font-mono text-xl font-bold tabular-nums text-[#6039F5] sm:text-2xl">
             {naira(summary?.confirmedNetTotal ?? 0)}
           </p>
-          <p className="mt-1 text-xs text-[#5A6C63] font-mono tabular-nums">
+          <p className="mt-1 text-xs text-[#524E6E] font-mono tabular-nums">
             Gross {naira(summary?.confirmedGrossTotal ?? 0)} collected
           </p>
         </div>
 
-        <div className="rounded-xl border border-[#DCE6E0] bg-white p-4">
-          <p className="text-xs font-medium text-[#4B5B54]">Awaiting & part-paid</p>
+        <div className="rounded-xl border border-[#E5E2F5] bg-white p-4">
+          <p className="text-xs font-medium text-[#524E6E]">Awaiting & part-paid</p>
           <p className="mt-1.5 font-mono text-xl font-bold tabular-nums text-[#8A5300] sm:text-2xl">
             {naira((summary?.awaitingTotal ?? 0) + (summary?.partPaidRemainingTotal ?? 0))}
           </p>
-          <p className="mt-1 text-xs text-[#5A6C63] font-mono tabular-nums">
+          <p className="mt-1 text-xs text-[#524E6E] font-mono tabular-nums">
             {summary?.awaitingCount ?? 0} awaiting · {summary?.partPaidCount ?? 0} part-paid
           </p>
         </div>
 
-        <div className="rounded-xl border border-[#DCE6E0] bg-white p-4">
-          <p className="text-xs font-medium text-[#4B5B54]">Overpaid & refunds</p>
-          <p className="mt-1.5 font-mono text-xl font-bold tabular-nums text-[#0E1B16] sm:text-2xl">
+        <div className="rounded-xl border border-[#E5E2F5] bg-white p-4">
+          <p className="text-xs font-medium text-[#524E6E]">Overpaid & refunds</p>
+          <p className="mt-1.5 font-mono text-xl font-bold tabular-nums text-[#16132B] sm:text-2xl">
             {naira((summary?.overpaidTotal ?? 0) + (summary?.refundsTotal ?? 0))}
           </p>
-          <p className="mt-1 text-xs text-[#5A6C63] font-mono tabular-nums">
+          <p className="mt-1 text-xs text-[#524E6E] font-mono tabular-nums">
             {summary?.overpaidCount ?? 0} overpaid · {summary?.expiredCount ?? 0} expired
           </p>
         </div>
 
-        <div className="rounded-xl border border-[#DCE6E0] bg-white p-4">
-          <p className="text-xs font-medium text-[#4B5B54]">Settlements in transit</p>
-          <p className="mt-1.5 font-mono text-xl font-bold tabular-nums text-[#0E1B16] sm:text-2xl">
+        <div className="rounded-xl border border-[#E5E2F5] bg-white p-4">
+          <p className="text-xs font-medium text-[#524E6E]">Settlements in transit</p>
+          <p className="mt-1.5 font-mono text-xl font-bold tabular-nums text-[#16132B] sm:text-2xl">
             {naira(summary?.settlementProcessingTotal ?? 0)}
           </p>
-          <p className="mt-1 text-xs text-[#5A6C63] font-mono tabular-nums">
+          <p className="mt-1 text-xs text-[#524E6E] font-mono tabular-nums">
             {naira(summary?.settlementSettledTotal ?? 0)} settled to bank
           </p>
         </div>
       </section>
 
       {/* Command Deck + Underline Tab Rail */}
-      <section className="mb-5 rounded-xl border border-[#DCE6E0] bg-white px-4 pt-3.5 pb-0 sm:px-5">
+      <section className="mb-5 rounded-xl border border-[#E5E2F5] bg-white px-4 pt-3.5 pb-0 sm:px-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="relative flex-1 max-w-md">
             <Search
               size={15}
-              className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-[#5A6C63]"
+              className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-[#524E6E]"
               aria-hidden="true"
             />
             <input
@@ -554,7 +554,7 @@ function PaymentsPage() {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search customer, #order, Paystack ref…"
-              className="w-full min-h-[40px] rounded-lg border border-[#C6D4CD] bg-[#FAFDFB] pl-9 pr-3 text-sm text-[#0E1B16] placeholder:text-[#6F8279]"
+              className="w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-[#F7F6FC] pl-9 pr-3 text-sm text-[#16132B] placeholder:text-[#524E6E]"
             />
           </div>
 
@@ -566,8 +566,8 @@ function PaymentsPage() {
                 onClick={() => setStatusFilter(chip.id)}
                 className={`min-h-[34px] rounded-lg px-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   statusFilter === chip.id
-                    ? "bg-[#0B7A5A] text-white"
-                    : "border border-[#DCE6E0] bg-white text-[#4B5B54] hover:bg-[#F4F7F5]"
+                    ? "bg-[#6039F5] text-white"
+                    : "border border-[#E5E2F5] bg-white text-[#524E6E] hover:bg-[#F7F6FC]"
                 }`}
               >
                 {chip.label}
@@ -580,7 +580,7 @@ function PaymentsPage() {
         <div
           role="tablist"
           aria-label="Payments sections"
-          className="mt-3 flex items-center gap-6 overflow-x-auto no-scrollbar border-t border-[#EEF3F0]"
+          className="mt-3 flex items-center gap-6 overflow-x-auto no-scrollbar border-t border-[#F2EEFE]"
         >
           {tabs.map((t) => {
             const active = activeTab === t.id;
@@ -593,12 +593,12 @@ function PaymentsPage() {
                 onClick={() => setActiveTab(t.id)}
                 className={`relative py-3 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors border-b-2 ${
                   active
-                    ? "border-[#0B7A5A] text-[#0B7A5A]"
-                    : "border-transparent text-[#4B5B54] hover:text-[#0E1B16]"
+                    ? "border-[#6039F5] text-[#6039F5]"
+                    : "border-transparent text-[#524E6E] hover:text-[#16132B]"
                 }`}
               >
                 <span>{t.label}</span>
-                <span className="ml-1.5 font-mono text-xs tabular-nums text-[#6A7C73]">
+                <span className="ml-1.5 font-mono text-xs tabular-nums text-[#524E6E]">
                   {t.count}
                 </span>
               </button>
@@ -613,7 +613,7 @@ function PaymentsPage() {
           {[1, 2, 3].map((idx) => (
             <div
               key={idx}
-              className="h-24 animate-pulse rounded-xl border border-[#DCE6E0] bg-white"
+              className="h-24 animate-pulse rounded-xl border border-[#E5E2F5] bg-white"
             />
           ))}
         </div>
@@ -625,7 +625,7 @@ function PaymentsPage() {
           <button
             type="button"
             onClick={() => void refetch()}
-            className="mt-3 min-h-[40px] rounded-lg bg-[#0B7A5A] px-4 text-xs font-semibold text-white"
+            className="mt-3 min-h-[40px] rounded-lg bg-[#6039F5] px-4 text-xs font-semibold text-white"
           >
             Try again
           </button>
@@ -634,7 +634,7 @@ function PaymentsPage() {
         <>
           {/* TAB 1: ALL PAYMENTS LEDGER */}
           {activeTab === "ledger" && (
-            <div className="rounded-xl border border-[#DCE6E0] bg-white overflow-hidden">
+            <div className="rounded-xl border border-[#E5E2F5] bg-white overflow-hidden">
               {filteredRows.length === 0 ? (
                 <Empty>
                   No orders match this filter yet. Once orders are quoted or placed, their Paystack
@@ -664,16 +664,16 @@ function PaymentsPage() {
                             row.supabaseOrderStatus,
                           );
                           return (
-                            <tr key={row.key} className="hover:bg-[#FAFCFB]">
+                            <tr key={row.key} className="hover:bg-[#F7F6FC]">
                               <td>
-                                <div className="font-semibold text-[#0E1B16]">
+                                <div className="font-semibold text-[#16132B]">
                                   {row.orderNumber ? `#${row.orderNumber}` : "Order"} ·{" "}
                                   {row.customerName}
                                 </div>
-                                <div className="mt-0.5 text-xs text-[#4B5B54] truncate max-w-[260px]">
+                                <div className="mt-0.5 text-xs text-[#524E6E] truncate max-w-[260px]">
                                   {row.itemsSummary}
                                 </div>
-                                <div className="mt-0.5 text-[11px] text-[#6A7C73]">
+                                <div className="mt-0.5 text-[11px] text-[#524E6E]">
                                   {row.channel} · {formatDateTimeShort(row.createdAt)}
                                 </div>
                               </td>
@@ -685,7 +685,7 @@ function PaymentsPage() {
                                   </div>
                                 )}
                                 {row.status === "overpaid" && (
-                                  <div className="mt-1 text-xs font-mono tabular-nums text-[#0B7A5A]">
+                                  <div className="mt-1 text-xs font-mono tabular-nums text-[#6039F5]">
                                     +{naira(row.overpaidBy)} excess
                                   </div>
                                 )}
@@ -701,7 +701,7 @@ function PaymentsPage() {
                                       <span>Payment completed</span>
                                     </span>
                                     {row.reference && (
-                                      <div className="font-mono text-[11px] text-[#5A6C63]">
+                                      <div className="font-mono text-[11px] text-[#524E6E]">
                                         {row.reference}
                                       </div>
                                     )}
@@ -718,10 +718,10 @@ function PaymentsPage() {
                                             "Paystack link",
                                           )
                                         }
-                                        className="inline-flex items-center gap-1 rounded border border-[#DCE6E0] bg-[#F8FAF9] px-2 py-1 text-xs font-semibold text-[#0E1B16] hover:bg-[#EEF5F1]"
+                                        className="inline-flex items-center gap-1 rounded border border-[#E5E2F5] bg-[#F7F6FC] px-2 py-1 text-xs font-semibold text-[#16132B] hover:bg-[#F2EEFE]"
                                       >
                                         {copiedKey === `link:${row.key}` ? (
-                                          <Check size={12} className="text-[#0B7A5A]" />
+                                          <Check size={12} className="text-[#6039F5]" />
                                         ) : (
                                           <Copy size={12} />
                                         )}
@@ -731,13 +731,13 @@ function PaymentsPage() {
                                         href={row.paymentUrl}
                                         target="_blank"
                                         rel="noopener noreferrer"
-                                        className="inline-flex items-center gap-1 rounded border border-[#DCE6E0] bg-white px-2 py-1 text-xs font-semibold text-[#0B7A5A] hover:bg-[#EEF5F1]"
+                                        className="inline-flex items-center gap-1 rounded border border-[#E5E2F5] bg-white px-2 py-1 text-xs font-semibold text-[#6039F5] hover:bg-[#F2EEFE]"
                                       >
                                         <span>Open</span>
                                         <ExternalLink size={11} />
                                       </a>
                                     </div>
-                                    <div className="font-mono text-[11px] text-[#5A6C63]">
+                                    <div className="font-mono text-[11px] text-[#524E6E]">
                                       {row.reference || "Link ready"}
                                     </div>
                                   </div>
@@ -746,7 +746,7 @@ function PaymentsPage() {
                                     type="button"
                                     disabled={isBusy}
                                     onClick={() => void handleGenerateLink(row, false)}
-                                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#0B7A5A] bg-white px-3 text-xs font-semibold text-[#0B7A5A] hover:bg-[#EEF5F1] disabled:opacity-60 whitespace-nowrap"
+                                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#6039F5] bg-white px-3 text-xs font-semibold text-[#6039F5] hover:bg-[#F2EEFE] disabled:opacity-60 whitespace-nowrap"
                                   >
                                     <Link2 size={13} />
                                     <span>Create Paystack link</span>
@@ -754,18 +754,18 @@ function PaymentsPage() {
                                 )}
                               </td>
                               <td className="text-right font-mono tabular-nums">
-                                <div className="font-semibold text-[#0E1B16]">
+                                <div className="font-semibold text-[#16132B]">
                                   {naira(row.orderAmount)}
                                 </div>
-                                <div className="text-[11px] text-[#5A6C63]">
+                                <div className="text-[11px] text-[#524E6E]">
                                   Pay {naira(row.checkoutAmount)}
                                 </div>
                               </td>
                               <td className="text-right font-mono tabular-nums">
-                                <div className="font-bold text-[#0B7A5A]">
+                                <div className="font-bold text-[#6039F5]">
                                   Net {naira(row.netSettlement)}
                                 </div>
-                                <div className="text-[11px] text-[#5A6C63]">
+                                <div className="text-[11px] text-[#524E6E]">
                                   Cust +{naira(row.customerFeeShare)} · Seller -
                                   {naira(row.sellerFeeShare)}
                                 </div>
@@ -776,7 +776,7 @@ function PaymentsPage() {
                                     to="/doc/$token"
                                     params={{ token: row.documentToken }}
                                     search={{ type: "invoice" }}
-                                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#DCE6E0] bg-white px-2.5 text-xs font-semibold text-[#0E1B16] hover:bg-[#F4F7F5] whitespace-nowrap"
+                                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#E5E2F5] bg-white px-2.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
                                   >
                                     <FileText size={12} aria-hidden="true" />
                                     <span>View invoice</span>
@@ -789,7 +789,7 @@ function PaymentsPage() {
                                           type="button"
                                           disabled={isBusy}
                                           onClick={() => void handleVerify(row)}
-                                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#0B7A5A] px-2.5 text-xs font-semibold text-white hover:bg-[#08614A] disabled:opacity-60 whitespace-nowrap"
+                                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#6039F5] px-2.5 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60 whitespace-nowrap"
                                         >
                                           <RefreshCw
                                             size={12}
@@ -813,7 +813,7 @@ function PaymentsPage() {
                                           type="button"
                                           disabled={isBusy}
                                           onClick={() => void handleGenerateLink(row, false)}
-                                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#B7C6BE] bg-white px-2.5 text-xs font-semibold text-[#0E1B16] hover:bg-[#F4F7F5] whitespace-nowrap"
+                                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
                                         >
                                           <span>Refresh link</span>
                                         </button>
@@ -822,7 +822,7 @@ function PaymentsPage() {
                                         type="button"
                                         disabled={isBusy}
                                         onClick={() => setActiveTab("unpaid")}
-                                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#DCE6E0] bg-white px-2.5 text-xs font-semibold text-[#0E1B16] hover:bg-[#F4F7F5] whitespace-nowrap"
+                                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#E5E2F5] bg-white px-2.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
                                       >
                                         <span>Nudge</span>
                                       </button>
@@ -835,7 +835,7 @@ function PaymentsPage() {
                                         to="/doc/$token"
                                         params={{ token: row.documentToken }}
                                         search={{ type: "receipt" }}
-                                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#B7C6BE] bg-white px-2.5 text-xs font-semibold text-[#0B7A5A] hover:bg-[#EEF5F1] whitespace-nowrap"
+                                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#6039F5] hover:bg-[#F2EEFE] whitespace-nowrap"
                                       >
                                         <ReceiptText size={12} aria-hidden="true" />
                                         <span>Receipt</span>
@@ -843,7 +843,7 @@ function PaymentsPage() {
                                       <button
                                         type="button"
                                         onClick={() => setRefundTarget(row)}
-                                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#DCE6E0] bg-white px-2.5 text-xs font-semibold text-[#4B5B54] hover:bg-[#FDF2F2] hover:text-[#B42318] whitespace-nowrap"
+                                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#E5E2F5] bg-white px-2.5 text-xs font-semibold text-[#524E6E] hover:bg-[#FDF2F2] hover:text-[#B42318] whitespace-nowrap"
                                       >
                                         <RotateCcw size={12} />
                                         <span>Refund</span>
@@ -860,7 +860,7 @@ function PaymentsPage() {
                   </div>
 
                   {/* Mobile cards */}
-                  <div className="divide-y divide-[#EEF3F0] md:hidden">
+                  <div className="divide-y divide-[#F2EEFE] md:hidden">
                     {filteredRows.map((row) => {
                       const isBusy = busyKey === row.key;
                       const completed = isPaymentCompletedStatus(
@@ -871,17 +871,17 @@ function PaymentsPage() {
                         <div key={row.key} className="p-4 space-y-2.5">
                           <div className="flex items-start justify-between gap-3">
                             <div>
-                              <p className="text-sm font-bold text-[#0E1B16]">
+                              <p className="text-sm font-bold text-[#16132B]">
                                 {row.orderNumber ? `#${row.orderNumber}` : "Order"} ·{" "}
                                 {row.customerName}
                               </p>
-                              <p className="mt-0.5 text-xs text-[#4B5B54]">{row.itemsSummary}</p>
+                              <p className="mt-0.5 text-xs text-[#524E6E]">{row.itemsSummary}</p>
                             </div>
                             <div className="text-right font-mono tabular-nums">
-                              <p className="text-sm font-bold text-[#0E1B16]">
+                              <p className="text-sm font-bold text-[#16132B]">
                                 {naira(row.orderAmount)}
                               </p>
-                              <p className="text-[11px] font-semibold text-[#0B7A5A]">
+                              <p className="text-[11px] font-semibold text-[#6039F5]">
                                 Net {naira(row.netSettlement)}
                               </p>
                             </div>
@@ -889,12 +889,12 @@ function PaymentsPage() {
 
                           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                             <StatusLabel status={row.status} />
-                            <span className="font-mono text-[11px] text-[#5A6C63]">
+                            <span className="font-mono text-[11px] text-[#524E6E]">
                               {row.reference || (completed ? "Paid" : "No link generated yet")}
                             </span>
                           </div>
 
-                          <div className="text-[11px] font-mono tabular-nums text-[#5A6C63]">
+                          <div className="text-[11px] font-mono tabular-nums text-[#524E6E]">
                             Checkout {naira(row.checkoutAmount)} (Cust fee +
                             {naira(row.customerFeeShare)} · Seller fee -{naira(row.sellerFeeShare)})
                           </div>
@@ -904,7 +904,7 @@ function PaymentsPage() {
                               to="/doc/$token"
                               params={{ token: row.documentToken }}
                               search={{ type: "invoice" }}
-                              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#B7C6BE] bg-white px-3 text-xs font-semibold text-[#0E1B16] hover:bg-[#F4F7F5]"
+                              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
                             >
                               <FileText size={13} aria-hidden="true" />
                               <span>View invoice</span>
@@ -922,7 +922,7 @@ function PaymentsPage() {
                                         "Paystack link",
                                       )
                                     }
-                                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#B7C6BE] bg-white px-3 text-xs font-semibold text-[#0E1B16]"
+                                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B]"
                                   >
                                     <Copy size={13} />
                                     <span>Copy Paystack link</span>
@@ -932,7 +932,7 @@ function PaymentsPage() {
                                     type="button"
                                     disabled={isBusy}
                                     onClick={() => void handleGenerateLink(row, false)}
-                                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#0B7A5A] px-3 text-xs font-semibold text-white"
+                                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3 text-xs font-semibold text-white"
                                   >
                                     <Link2 size={13} />
                                     <span>{isBusy ? "Generating…" : "Generate link"}</span>
@@ -944,7 +944,7 @@ function PaymentsPage() {
                                     type="button"
                                     disabled={isBusy}
                                     onClick={() => void handleVerify(row)}
-                                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#0B7A5A] px-3 text-xs font-semibold text-white"
+                                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3 text-xs font-semibold text-white"
                                   >
                                     <RefreshCw size={13} className={isBusy ? "animate-spin" : ""} />
                                     <span>Verify payment</span>
@@ -959,7 +959,7 @@ function PaymentsPage() {
                                   to="/doc/$token"
                                   params={{ token: row.documentToken }}
                                   search={{ type: "receipt" }}
-                                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#B7C6BE] bg-white px-3 text-xs font-semibold text-[#0B7A5A]"
+                                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#6039F5]"
                                 >
                                   <ReceiptText size={13} aria-hidden="true" />
                                   <span>Receipt</span>
@@ -967,7 +967,7 @@ function PaymentsPage() {
                                 <button
                                   type="button"
                                   onClick={() => setRefundTarget(row)}
-                                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#DCE6E0] bg-white px-3 text-xs font-semibold text-[#4B5B54]"
+                                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#E5E2F5] bg-white px-3 text-xs font-semibold text-[#524E6E]"
                                 >
                                   <RotateCcw size={13} />
                                   <span>Refund</span>
@@ -988,12 +988,12 @@ function PaymentsPage() {
           {activeTab === "unpaid" && (
             <div className="space-y-4">
               {unpaidRows.length === 0 ? (
-                <div className="rounded-xl border border-[#DCE6E0] bg-white p-6 text-center">
+                <div className="rounded-xl border border-[#E5E2F5] bg-white p-6 text-center">
                   <CheckCircle2 size={28} className="mx-auto text-[#16A34A]" />
-                  <p className="mt-2 text-sm font-semibold text-[#0E1B16]">
+                  <p className="mt-2 text-sm font-semibold text-[#16132B]">
                     Every order in this view is confirmed
                   </p>
-                  <p className="mt-1 text-xs text-[#4B5B54]">
+                  <p className="mt-1 text-xs text-[#524E6E]">
                     Unpaid, part-paid, and expired payment links automatically appear here with
                     ready-to-send customer nudges.
                   </p>
@@ -1005,21 +1005,21 @@ function PaymentsPage() {
                   return (
                     <article
                       key={row.key}
-                      className="rounded-xl border border-[#DCE6E0] bg-white p-4 sm:p-5"
+                      className="rounded-xl border border-[#E5E2F5] bg-white p-4 sm:p-5"
                     >
                       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                         <div>
                           <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="text-base font-bold text-[#0E1B16]">
+                            <h3 className="text-base font-bold text-[#16132B]">
                               {row.orderNumber ? `#${row.orderNumber}` : "Order"} ·{" "}
                               {row.customerName}
                             </h3>
-                            <span aria-hidden="true" className="text-[#B7C6BE]">
+                            <span aria-hidden="true" className="text-[#C6C0DE]">
                               ·
                             </span>
                             <StatusLabel status={row.status} />
                           </div>
-                          <p className="mt-1 text-xs text-[#4B5B54]">
+                          <p className="mt-1 text-xs text-[#524E6E]">
                             {row.itemsSummary} · {row.customerPhone || "No phone saved"}
                             {row.lastNudgeAt
                               ? ` · Last nudged ${formatDateTimeShort(row.lastNudgeAt)}`
@@ -1033,16 +1033,16 @@ function PaymentsPage() {
                               <p className="text-base font-bold text-[#8A5300]">
                                 Balance due: {naira(row.balanceDue)}
                               </p>
-                              <p className="text-xs text-[#5A6C63]">
+                              <p className="text-xs text-[#524E6E]">
                                 Paid {naira(row.amountPaid)} of {naira(row.checkoutAmount)}
                               </p>
                             </>
                           ) : (
                             <>
-                              <p className="text-base font-bold text-[#0E1B16]">
+                              <p className="text-base font-bold text-[#16132B]">
                                 Due: {naira(row.checkoutAmount)}
                               </p>
-                              <p className="text-xs text-[#5A6C63]">
+                              <p className="text-xs text-[#524E6E]">
                                 Order {naira(row.orderAmount)} + Fee {naira(row.customerFeeShare)}
                               </p>
                             </>
@@ -1053,7 +1053,7 @@ function PaymentsPage() {
                       <div className="mt-3.5">
                         <label
                           htmlFor={`nudge-${row.key}`}
-                          className="block text-xs font-semibold text-[#0E1B16]"
+                          className="block text-xs font-semibold text-[#16132B]"
                         >
                           Drafted follow-up nudge (editable)
                         </label>
@@ -1064,7 +1064,7 @@ function PaymentsPage() {
                           onChange={(e) =>
                             setNudgeEdits((prev) => ({ ...prev, [row.key]: e.target.value }))
                           }
-                          className="mt-1.5 w-full rounded-lg border border-[#9DB0A6] bg-[#FAFDFB] px-3.5 py-2.5 text-sm text-[#0E1B16]"
+                          className="mt-1.5 w-full rounded-lg border border-[#7A7499] bg-[#F7F6FC] px-3.5 py-2.5 text-sm text-[#16132B]"
                         />
                       </div>
 
@@ -1074,7 +1074,7 @@ function PaymentsPage() {
                             to="/doc/$token"
                             params={{ token: row.documentToken }}
                             search={{ type: "invoice" }}
-                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#B7C6BE] bg-white px-3.5 text-xs font-semibold text-[#0E1B16] hover:bg-[#F4F7F5]"
+                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
                           >
                             <FileText size={13} aria-hidden="true" />
                             <span>View invoice</span>
@@ -1084,7 +1084,7 @@ function PaymentsPage() {
                             type="button"
                             disabled={isBusy}
                             onClick={() => void handleGenerateLink(row, row.status === "part-paid")}
-                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#B7C6BE] bg-white px-3.5 text-xs font-semibold text-[#0E1B16] hover:bg-[#F4F7F5]"
+                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
                           >
                             <Link2 size={13} />
                             <span>
@@ -1101,7 +1101,7 @@ function PaymentsPage() {
                               type="button"
                               disabled={isBusy}
                               onClick={() => void handleVerify(row)}
-                              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#B7C6BE] bg-white px-3.5 text-xs font-semibold text-[#0B7A5A] hover:bg-[#EEF5F1]"
+                              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-xs font-semibold text-[#6039F5] hover:bg-[#F2EEFE]"
                             >
                               <RefreshCw size={13} className={isBusy ? "animate-spin" : ""} />
                               <span>Check Paystack status</span>
@@ -1115,7 +1115,7 @@ function PaymentsPage() {
                             onClick={() =>
                               void handleCopy(draftMsg, `nudge:${row.key}`, "Nudge text")
                             }
-                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#DCE6E0] bg-white px-3 text-xs font-semibold text-[#0E1B16] hover:bg-[#F4F7F5]"
+                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#E5E2F5] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
                           >
                             <Copy size={13} />
                             <span>Copy</span>
@@ -1124,7 +1124,7 @@ function PaymentsPage() {
                             type="button"
                             disabled={isBusy}
                             onClick={() => void handleSendNudgeOrReceipt(row, "nudge", draftMsg)}
-                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#0B7A5A] px-4 text-xs font-semibold text-white hover:bg-[#08614A] disabled:opacity-60 whitespace-nowrap"
+                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-4 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60 whitespace-nowrap"
                           >
                             <Send size={13} />
                             <span>Send WhatsApp nudge</span>
@@ -1142,7 +1142,7 @@ function PaymentsPage() {
           {activeTab === "receipts" && (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               {receiptRows.length === 0 ? (
-                <div className="lg:col-span-2 rounded-xl border border-[#DCE6E0] bg-white p-6">
+                <div className="lg:col-span-2 rounded-xl border border-[#E5E2F5] bg-white p-6">
                   <Empty>
                     Receipts are generated automatically as soon as Paystack confirms an order.
                   </Empty>
@@ -1153,16 +1153,16 @@ function PaymentsPage() {
                   return (
                     <article
                       key={row.key}
-                      className="rounded-xl border border-[#DCE6E0] bg-white p-5 flex flex-col justify-between gap-4"
+                      className="rounded-xl border border-[#E5E2F5] bg-white p-5 flex flex-col justify-between gap-4"
                     >
                       <div>
                         <div className="flex items-start justify-between gap-3">
                           <div>
-                            <h3 className="text-base font-bold text-[#0E1B16]">
+                            <h3 className="text-base font-bold text-[#16132B]">
                               {row.orderNumber ? `Receipt #${row.orderNumber}` : "Payment Receipt"}{" "}
                               · {row.customerName}
                             </h3>
-                            <p className="mt-0.5 text-xs text-[#4B5B54]">
+                            <p className="mt-0.5 text-xs text-[#524E6E]">
                               {row.receiptSent
                                 ? `Sent via ${row.receiptChannel || "WhatsApp"} · ${formatDateTimeShort(row.receiptSentAt)}`
                                 : "Confirmed · ready to share with customer"}
@@ -1175,18 +1175,18 @@ function PaymentsPage() {
                           </span>
                         </div>
 
-                        <pre className="mt-3 whitespace-pre-wrap rounded-lg border border-[#EEF3F0] bg-[#FAFDFB] p-3.5 font-mono text-xs leading-relaxed text-[#1B2B24]">
+                        <pre className="mt-3 whitespace-pre-wrap rounded-lg border border-[#F2EEFE] bg-[#F7F6FC] p-3.5 font-mono text-xs leading-relaxed text-[#16132B]">
                           {row.receiptMessage}
                         </pre>
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#EEF3F0] pt-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#F2EEFE] pt-3">
                         <div className="flex flex-wrap items-center gap-2">
                           <Link
                             to="/doc/$token"
                             params={{ token: row.documentToken }}
                             search={{ type: "receipt" }}
-                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#DCE6E0] bg-white px-3 text-xs font-semibold text-[#0E1B16] hover:bg-[#F4F7F5]"
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#E5E2F5] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
                           >
                             <Printer size={13} aria-hidden="true" />
                             <span>Open receipt</span>
@@ -1195,7 +1195,7 @@ function PaymentsPage() {
                             to="/doc/$token"
                             params={{ token: row.documentToken }}
                             search={{ type: "invoice" }}
-                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#DCE6E0] bg-white px-3 text-xs font-semibold text-[#0E1B16] hover:bg-[#F4F7F5]"
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#E5E2F5] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
                           >
                             <FileText size={13} aria-hidden="true" />
                             <span>View invoice</span>
@@ -1205,7 +1205,7 @@ function PaymentsPage() {
                             onClick={() =>
                               void handleCopy(row.receiptMessage, `rcpt:${row.key}`, "Receipt")
                             }
-                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#DCE6E0] bg-white px-3 text-xs font-semibold text-[#0E1B16] hover:bg-[#F4F7F5]"
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#E5E2F5] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
                           >
                             <Copy size={13} />
                             <span>Copy</span>
@@ -1218,7 +1218,7 @@ function PaymentsPage() {
                           onClick={() =>
                             void handleSendNudgeOrReceipt(row, "receipt", row.receiptMessage)
                           }
-                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#0B7A5A] px-3.5 text-xs font-semibold text-white hover:bg-[#08614A] disabled:opacity-60 whitespace-nowrap"
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60 whitespace-nowrap"
                         >
                           <MessageSquare size={13} />
                           <span>{row.receiptSent ? "Resend receipt" : "Send on WhatsApp"}</span>
@@ -1234,23 +1234,23 @@ function PaymentsPage() {
           {/* TAB 4: SETTLEMENTS (P2) */}
           {activeTab === "settlements" && (
             <div className="space-y-5">
-              <div className="rounded-xl border border-[#DCE6E0] bg-white p-5">
+              <div className="rounded-xl border border-[#E5E2F5] bg-white p-5">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex items-start gap-3">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E7F6EF] text-[#0B7A5A]">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#F2EEFE] text-[#6039F5]">
                       <Landmark size={18} aria-hidden="true" />
                     </div>
                     <div>
-                      <h2 className="text-base font-bold text-[#0E1B16]">
+                      <h2 className="text-base font-bold text-[#16132B]">
                         Bank Settlement Destination & Payout Schedule
                       </h2>
-                      <p className="mt-0.5 text-xs text-[#4B5B54]">
+                      <p className="mt-0.5 text-xs text-[#524E6E]">
                         {settingsPayments?.bankName
                           ? `${settingsPayments.bankName} · ${settingsPayments.accountName || "Verified Account"} · ${settingsPayments.accountNumber}`
                           : "Connect your bank subaccount so confirmed customer payments settle straight to your bank."}
                         {" · "}
                         Schedule:{" "}
-                        <span className="font-semibold text-[#0E1B16]">
+                        <span className="font-semibold text-[#16132B]">
                           {settingsPayments?.payoutSchedule === "weekly"
                             ? "Weekly (Fridays)"
                             : settingsPayments?.payoutSchedule === "manual"
@@ -1263,7 +1263,7 @@ function PaymentsPage() {
                   <button
                     type="button"
                     onClick={() => setSubaccountModalOpen(true)}
-                    className="min-h-[40px] rounded-lg border border-[#B7C6BE] bg-white px-4 text-xs font-semibold text-[#0E1B16] hover:bg-[#EEF5F1] whitespace-nowrap shrink-0"
+                    className="min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-4 text-xs font-semibold text-[#16132B] hover:bg-[#F2EEFE] whitespace-nowrap shrink-0"
                   >
                     Update subaccount
                   </button>
@@ -1271,9 +1271,9 @@ function PaymentsPage() {
               </div>
 
               {settlements.length > 0 && (
-                <div className="rounded-xl border border-[#DCE6E0] bg-white overflow-hidden">
-                  <div className="border-b border-[#EEF3F0] px-5 py-3.5">
-                    <h3 className="text-sm font-bold text-[#0E1B16]">
+                <div className="rounded-xl border border-[#E5E2F5] bg-white overflow-hidden">
+                  <div className="border-b border-[#F2EEFE] px-5 py-3.5">
+                    <h3 className="text-sm font-bold text-[#16132B]">
                       Paystack Subaccount Payout Batches
                     </h3>
                   </div>
@@ -1293,17 +1293,17 @@ function PaymentsPage() {
                         {settlements.map((s) => (
                           <tr key={s.id}>
                             <td className="font-mono text-xs">{s.id}</td>
-                            <td className="text-xs text-[#4B5B54]">{s.bankAccount}</td>
-                            <td className="text-xs text-[#4B5B54]">
+                            <td className="text-xs text-[#524E6E]">{s.bankAccount}</td>
+                            <td className="text-xs text-[#524E6E]">
                               {formatDateTimeShort(s.settlementDate)}
                             </td>
-                            <td className="text-xs font-semibold text-[#0B7A5A] capitalize">
+                            <td className="text-xs font-semibold text-[#6039F5] capitalize">
                               {s.status}
                             </td>
-                            <td className="text-right font-mono text-xs tabular-nums text-[#5A6C63]">
+                            <td className="text-right font-mono text-xs tabular-nums text-[#524E6E]">
                               {naira(s.deductions)}
                             </td>
-                            <td className="text-right font-mono text-sm font-bold tabular-nums text-[#0E1B16]">
+                            <td className="text-right font-mono text-sm font-bold tabular-nums text-[#16132B]">
                               {naira(s.settledAmount)}
                             </td>
                           </tr>
@@ -1314,9 +1314,9 @@ function PaymentsPage() {
                 </div>
               )}
 
-              <div className="rounded-xl border border-[#DCE6E0] bg-white overflow-hidden">
-                <div className="border-b border-[#EEF3F0] px-5 py-3.5">
-                  <h3 className="text-sm font-bold text-[#0E1B16]">
+              <div className="rounded-xl border border-[#E5E2F5] bg-white overflow-hidden">
+                <div className="border-b border-[#F2EEFE] px-5 py-3.5">
+                  <h3 className="text-sm font-bold text-[#16132B]">
                     Order-by-Order Subaccount Settlement Breakdown
                   </h3>
                 </div>
@@ -1341,15 +1341,15 @@ function PaymentsPage() {
                           return (
                             <tr key={row.key}>
                               <td>
-                                <span className="font-semibold text-[#0E1B16]">
+                                <span className="font-semibold text-[#16132B]">
                                   {row.orderNumber ? `#${row.orderNumber}` : "Order"} ·{" "}
                                   {row.customerName}
                                 </span>
-                                <div className="text-[11px] font-mono text-[#5A6C63]">
+                                <div className="text-[11px] font-mono text-[#524E6E]">
                                   {row.subaccountCode || "Main account payout"}
                                 </div>
                               </td>
-                              <td className="text-xs text-[#4B5B54]">
+                              <td className="text-xs text-[#524E6E]">
                                 {formatDateTimeShort(row.paidAt || row.createdAt)}
                               </td>
                               <td>
@@ -1357,13 +1357,13 @@ function PaymentsPage() {
                                   {sett.label}
                                 </span>
                               </td>
-                              <td className="text-right font-mono tabular-nums text-[#0E1B16]">
+                              <td className="text-right font-mono tabular-nums text-[#16132B]">
                                 {naira(row.amountPaid || row.checkoutAmount)}
                               </td>
-                              <td className="text-right font-mono text-xs tabular-nums text-[#5A6C63]">
+                              <td className="text-right font-mono text-xs tabular-nums text-[#524E6E]">
                                 {naira(row.platformFee + row.providerFee)}
                               </td>
-                              <td className="text-right font-mono font-bold tabular-nums text-[#0B7A5A]">
+                              <td className="text-right font-mono font-bold tabular-nums text-[#6039F5]">
                                 {naira(row.netSettlement)}
                               </td>
                             </tr>
@@ -1380,12 +1380,12 @@ function PaymentsPage() {
           {/* TAB 5: REFUNDS & RECONCILIATION EXPORT (P2) */}
           {activeTab === "refunds" && (
             <div className="space-y-4">
-              <div className="flex flex-col gap-3 rounded-xl border border-[#DCE6E0] bg-white p-5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-col gap-3 rounded-xl border border-[#E5E2F5] bg-white p-5 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                  <h2 className="text-base font-bold text-[#0E1B16]">
+                  <h2 className="text-base font-bold text-[#16132B]">
                     Refund Tracking & Full Reconciliation Export
                   </h2>
-                  <p className="mt-1 text-xs text-[#4B5B54]">
+                  <p className="mt-1 text-xs text-[#524E6E]">
                     Overpaid orders are flagged automatically for excess refund. Export the full
                     ledger with Paystack references, shared fees, net payouts, and refund IDs.
                   </p>
@@ -1393,14 +1393,14 @@ function PaymentsPage() {
                 <button
                   type="button"
                   onClick={() => handleExportCsv(rows)}
-                  className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#0B7A5A] px-4 text-xs font-semibold text-white hover:bg-[#08614A] whitespace-nowrap shrink-0"
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#6039F5] px-4 text-xs font-semibold text-white hover:bg-[#4C26DC] whitespace-nowrap shrink-0"
                 >
                   <Download size={14} />
                   <span>Download Full Reconciliation CSV</span>
                 </button>
               </div>
 
-              <div className="rounded-xl border border-[#DCE6E0] bg-white overflow-hidden">
+              <div className="rounded-xl border border-[#E5E2F5] bg-white overflow-hidden">
                 {refundRows.length === 0 ? (
                   <Empty>
                     No overpayments or refunds recorded yet. You can initiate a partial or full
@@ -1423,11 +1423,11 @@ function PaymentsPage() {
                         {refundRows.map((row) => (
                           <tr key={row.key}>
                             <td>
-                              <div className="font-semibold text-[#0E1B16]">
+                              <div className="font-semibold text-[#16132B]">
                                 {row.orderNumber ? `#${row.orderNumber}` : "Order"} ·{" "}
                                 {row.customerName}
                               </div>
-                              <div className="text-xs text-[#4B5B54]">
+                              <div className="text-xs text-[#524E6E]">
                                 {row.refundReason || row.itemsSummary}
                               </div>
                             </td>
@@ -1435,11 +1435,11 @@ function PaymentsPage() {
                               <StatusLabel status={row.status} />
                             </td>
                             <td>
-                              <span className="text-xs font-semibold capitalize text-[#0E1B16]">
+                              <span className="text-xs font-semibold capitalize text-[#16132B]">
                                 {row.refundStatus}
                               </span>
                               {row.refundReference && (
-                                <div className="font-mono text-[11px] text-[#5A6C63]">
+                                <div className="font-mono text-[11px] text-[#524E6E]">
                                   {row.refundReference}
                                 </div>
                               )}
@@ -1454,7 +1454,7 @@ function PaymentsPage() {
                               <button
                                 type="button"
                                 onClick={() => setRefundTarget(row)}
-                                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#B7C6BE] bg-white px-3 text-xs font-semibold text-[#0E1B16] hover:bg-[#F4F7F5] whitespace-nowrap"
+                                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
                               >
                                 <CreditCard size={12} />
                                 <span>
@@ -1479,7 +1479,7 @@ function PaymentsPage() {
       <SubaccountConnectModal
         open={subaccountModalOpen}
         onClose={() => setSubaccountModalOpen(false)}
-        businessName={workspace?.businessName || "Oja Store"}
+        businessName={workspace?.businessName || "selliboo Store"}
         currentPayments={
           settingsPayments ?? {
             provider: "paystack",

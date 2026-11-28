@@ -104,7 +104,7 @@ export function StorefrontNotFoundScreen({ message }: { message?: string | undef
             to="/"
             className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-[#0B5D46] px-6 text-sm font-medium text-white transition-colors hover:bg-[#084735]"
           >
-            Back to Oja
+            Back to selliboo
           </Link>
         </div>
       </div>
@@ -380,8 +380,10 @@ export function StorefrontShell({
   const hasLogo = Boolean(store.logoUrl && isSafeHttpOrLocalUrl(store.logoUrl));
   const identityTrust = store.trust?.identity;
   const paymentTrust = store.trust?.paymentTrust;
+  const dispatchTrust = store.trust?.dispatchPolicy;
+  const returnsTrust = store.trust?.returnsPolicy;
   const socialLinks = identityTrust
-    ? ([
+    ? [
         {
           label: "Instagram",
           url: buildSafeSocialProfileUrl("instagram", identityTrust.instagramHandle),
@@ -394,7 +396,7 @@ export function StorefrontShell({
           label: "TikTok",
           url: buildSafeSocialProfileUrl("tiktok", identityTrust.tiktokHandle),
         },
-      ].filter((s): s is { label: string; url: string } => Boolean(s.url)))
+      ].filter((s): s is { label: string; url: string } => Boolean(s.url))
     : [];
 
   async function submitCheckout(paymentMethod: "paystack" | "whatsapp") {
@@ -657,7 +659,10 @@ export function StorefrontShell({
             <div className="space-y-2 text-xs text-[#53605A]">
               {(identityTrust?.physicalAddress || store.city) && (
                 <p className="flex items-start gap-2">
-                  <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0B5D46]" aria-hidden="true" />
+                  <MapPin
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0B5D46]"
+                    aria-hidden="true"
+                  />
                   <span>
                     {identityTrust?.physicalAddress || `${store.city} · Ships across Nigeria`}
                   </span>
@@ -665,7 +670,10 @@ export function StorefrontShell({
               )}
               {(identityTrust?.pickupHours || todayHours) && (
                 <p className="flex items-start gap-2">
-                  <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0B5D46]" aria-hidden="true" />
+                  <Clock
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0B5D46]"
+                    aria-hidden="true"
+                  />
                   <span>{identityTrust?.pickupHours || todayHours?.label}</span>
                 </p>
               )}
@@ -742,7 +750,7 @@ export function StorefrontShell({
               <p className="text-xs text-[#79847E]">
                 Storefront powered by{" "}
                 <Link to="/" className="font-semibold text-[#111815] hover:underline">
-                  Oja
+                  selliboo
                 </Link>
               </p>
             </div>
@@ -1068,23 +1076,30 @@ export function StorefrontShell({
                       <span>{formatNaira(orderTotal)}</span>
                     </div>
 
-                    {paymentTrust && (
+                    {(paymentTrust ||
+                      dispatchTrust?.paymentTerms ||
+                      returnsTrust?.returnWindow) && (
                       <div className="space-y-1 rounded-lg border border-[#E5E8E6] bg-[#FAFAF9] p-3 text-xs text-[#4A5550]">
-                        {(paymentTrust.verifiedAccountName || paymentTrust.bankName) && (
-                          <p className="flex items-center gap-1.5 font-semibold text-[#111815]">
-                            <ShieldCheck
-                              className="h-3.5 w-3.5 shrink-0 text-[#0B5D46]"
-                              aria-hidden="true"
-                            />
-                            <span>
-                              {[paymentTrust.verifiedAccountName, paymentTrust.bankName]
-                                .filter(Boolean)
-                                .join(" · ")}
-                            </span>
-                          </p>
+                        {paymentTrust &&
+                          (paymentTrust.verifiedAccountName || paymentTrust.bankName) && (
+                            <p className="flex items-center gap-1.5 font-semibold text-[#111815]">
+                              <ShieldCheck
+                                className="h-3.5 w-3.5 shrink-0 text-[#0B5D46]"
+                                aria-hidden="true"
+                              />
+                              <span>
+                                {[paymentTrust.verifiedAccountName, paymentTrust.bankName]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </span>
+                            </p>
+                          )}
+                        {paymentTrust?.receiptGuarantee && <p>{paymentTrust.receiptGuarantee}</p>}
+                        {paymentTrust?.noHiddenFeesNote && <p>{paymentTrust.noHiddenFeesNote}</p>}
+                        {dispatchTrust?.paymentTerms && <p>{dispatchTrust.paymentTerms}</p>}
+                        {returnsTrust?.returnWindow && (
+                          <p className="text-[#0B5D46]">Returns: {returnsTrust.returnWindow}</p>
                         )}
-                        {paymentTrust.receiptGuarantee && <p>{paymentTrust.receiptGuarantee}</p>}
-                        {paymentTrust.noHiddenFeesNote && <p>{paymentTrust.noHiddenFeesNote}</p>}
                       </div>
                     )}
 

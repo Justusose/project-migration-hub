@@ -39,7 +39,7 @@ function HealthBadge({ health }: { health?: ChannelHealthStatus | undefined }) {
   const status = health?.status ?? "disconnected";
   if (status === "healthy") {
     return (
-      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0B6048]">
+      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#4C26DC]">
         <CheckCircle2 size={14} aria-hidden="true" />
         <span>Healthy</span>
       </span>
@@ -62,7 +62,7 @@ function HealthBadge({ health }: { health?: ChannelHealthStatus | undefined }) {
     );
   }
   return (
-    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#5A6C63]">
+    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#524E6E]">
       <span>Not connected</span>
     </span>
   );
@@ -280,11 +280,11 @@ export function ChannelsSubPage({
   return (
     <div className="space-y-6">
       {/* Header + 1-click Meta bar */}
-      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6">
+      <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 className="text-lg font-bold text-[#0E1B16]">Channels & connection health</h2>
-            <p className="mt-1 text-sm text-[#4B5B54]">
+            <h2 className="text-lg font-bold text-[#16132B]">Channels & connection health</h2>
+            <p className="mt-1 text-sm text-[#524E6E]">
               Connect your business WhatsApp and Instagram in seconds so replies go out under your
               own brand and number.
             </p>
@@ -294,7 +294,7 @@ export function ChannelsSubPage({
               type="button"
               onClick={() => void handleRunHealthCheck()}
               disabled={checkingHealth}
-              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg border border-[#C6D5CD] bg-white px-3.5 text-sm font-semibold text-[#0E1B16] hover:bg-[#F4F7F5] disabled:opacity-60 whitespace-nowrap"
+              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60 whitespace-nowrap"
             >
               {checkingHealth ? (
                 <Loader2 size={15} className="animate-spin" aria-hidden="true" />
@@ -307,7 +307,7 @@ export function ChannelsSubPage({
               type="button"
               onClick={() => void handleOneClickMeta("all")}
               disabled={oauthBusy !== null}
-              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-[#0B7A5A] px-4 text-sm font-semibold text-white hover:bg-[#08614A] disabled:opacity-60 whitespace-nowrap"
+              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60 whitespace-nowrap"
             >
               <Sparkles size={15} aria-hidden="true" />
               <span>{oauthBusy === "all" ? "Opening Meta…" : "1-Click Meta Connect"}</span>
@@ -315,8 +315,8 @@ export function ChannelsSubPage({
           </div>
         </div>
 
-        <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-[#EEF3F0] pt-3.5 text-xs text-[#4B5B54]">
-          <span className="font-semibold text-[#0E1B16] tabular-nums">
+        <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-[#F2EEFE] pt-3.5 text-xs text-[#524E6E]">
+          <span className="font-semibold text-[#16132B] tabular-nums">
             {connectedCount} of 4 channels active
           </span>
           <span aria-hidden="true">·</span>
@@ -331,22 +331,22 @@ export function ChannelsSubPage({
       </div>
 
       {/* Channel List */}
-      <div className="rounded-xl border border-[#DCE6E0] bg-white divide-y divide-[#EEF3F0]">
+      <div className="rounded-xl border border-[#E5E2F5] bg-white divide-y divide-[#F2EEFE]">
         {/* WhatsApp Business */}
         <div className="p-5 sm:p-6 flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
           <div className="flex items-start gap-3.5 min-w-0">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#E7F6EF] text-[#0B7A5A]">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#F2EEFE] text-[#6039F5]">
               <MessageSquare size={20} aria-hidden="true" />
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                <h3 className="text-base font-semibold text-[#0E1B16]">WhatsApp Business</h3>
-                <span aria-hidden="true" className="text-[#B7C6BE]">
+                <h3 className="text-base font-semibold text-[#16132B]">WhatsApp Business</h3>
+                <span aria-hidden="true" className="text-[#C6C0DE]">
                   ·
                 </span>
                 <HealthBadge health={channelsStatus?.whatsapp.health} />
               </div>
-              <p className="mt-1 text-sm text-[#4B5B54]">
+              <p className="mt-1 text-sm text-[#524E6E]">
                 {channelsStatus?.whatsapp.connected
                   ? `${channelsStatus.whatsapp.displayPhone || "WhatsApp connected"} · ${
                       channelsStatus.whatsapp.connectionMode === "oauth"
@@ -358,10 +358,10 @@ export function ChannelsSubPage({
                   : "Receive orders, send Paystack payment links, and reply from Inbox."}
               </p>
               {channelsStatus?.whatsapp.health?.detail && channelsStatus.whatsapp.connected && (
-                <p className="mt-1 text-xs text-[#5A6C63]">
+                <p className="mt-1 text-xs text-[#524E6E]">
                   {channelsStatus.whatsapp.health.detail}
                   {channelsStatus.whatsapp.health.checkedAt && (
-                    <span className="ml-2 font-mono tabular-nums text-[#74857D]">
+                    <span className="ml-2 font-mono tabular-nums text-[#524E6E]">
                       · Checked{" "}
                       {new Date(channelsStatus.whatsapp.health.checkedAt).toLocaleTimeString([], {
                         hour: "2-digit",
@@ -378,7 +378,7 @@ export function ChannelsSubPage({
             <button
               type="button"
               onClick={() => openModal("whatsapp")}
-              className="min-h-[42px] rounded-lg bg-[#0B7A5A] px-4 text-sm font-semibold text-white hover:bg-[#08614A] whitespace-nowrap"
+              className="min-h-[42px] rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] whitespace-nowrap"
             >
               {channelsStatus?.whatsapp.connected ? "Manage" : "Connect WhatsApp"}
             </button>
@@ -402,13 +402,13 @@ export function ChannelsSubPage({
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                <h3 className="text-base font-semibold text-[#0E1B16]">Instagram DMs</h3>
-                <span aria-hidden="true" className="text-[#B7C6BE]">
+                <h3 className="text-base font-semibold text-[#16132B]">Instagram DMs</h3>
+                <span aria-hidden="true" className="text-[#C6C0DE]">
                   ·
                 </span>
                 <HealthBadge health={channelsStatus?.instagram.health} />
               </div>
-              <p className="mt-1 text-sm text-[#4B5B54]">
+              <p className="mt-1 text-sm text-[#524E6E]">
                 {channelsStatus?.instagram.connected
                   ? `${
                       channelsStatus.instagram.handle
@@ -424,7 +424,7 @@ export function ChannelsSubPage({
                   : "Bring Instagram direct messages and story replies straight into your Inbox."}
               </p>
               {channelsStatus?.instagram.health?.detail && channelsStatus.instagram.connected && (
-                <p className="mt-1 text-xs text-[#5A6C63]">
+                <p className="mt-1 text-xs text-[#524E6E]">
                   {channelsStatus.instagram.health.detail}
                 </p>
               )}
@@ -435,7 +435,7 @@ export function ChannelsSubPage({
             <button
               type="button"
               onClick={() => openModal("instagram")}
-              className="min-h-[42px] rounded-lg border border-[#C6D5CD] bg-white px-4 text-sm font-semibold text-[#0E1B16] hover:bg-[#F4F7F5] whitespace-nowrap"
+              className="min-h-[42px] rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
             >
               {channelsStatus?.instagram.connected ? "Manage" : "Connect Instagram"}
             </button>
@@ -459,19 +459,19 @@ export function ChannelsSubPage({
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                <h3 className="text-base font-semibold text-[#0E1B16]">Facebook Page</h3>
-                <span aria-hidden="true" className="text-[#B7C6BE]">
+                <h3 className="text-base font-semibold text-[#16132B]">Facebook Page</h3>
+                <span aria-hidden="true" className="text-[#C6C0DE]">
                   ·
                 </span>
                 <HealthBadge health={channelsStatus?.facebook.health} />
               </div>
-              <p className="mt-1 text-sm text-[#4B5B54]">
+              <p className="mt-1 text-sm text-[#524E6E]">
                 {channelsStatus?.facebook.connected
                   ? `${channelsStatus.facebook.pageName || channelsStatus.facebook.pageId}`
                   : "Reply to Messenger questions sent from your Facebook business page."}
               </p>
               {channelsStatus?.facebook.health?.detail && channelsStatus.facebook.connected && (
-                <p className="mt-1 text-xs text-[#5A6C63]">
+                <p className="mt-1 text-xs text-[#524E6E]">
                   {channelsStatus.facebook.health.detail}
                 </p>
               )}
@@ -482,7 +482,7 @@ export function ChannelsSubPage({
             <button
               type="button"
               onClick={() => openModal("facebook")}
-              className="min-h-[42px] rounded-lg border border-[#C6D5CD] bg-white px-4 text-sm font-semibold text-[#0E1B16] hover:bg-[#F4F7F5] whitespace-nowrap"
+              className="min-h-[42px] rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
             >
               {channelsStatus?.facebook.connected ? "Manage" : "Connect Facebook"}
             </button>
@@ -501,36 +501,36 @@ export function ChannelsSubPage({
         {/* Storefront */}
         <div className="p-5 sm:p-6 flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
           <div className="flex items-start gap-3.5 min-w-0">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#F2F6F4] text-[#08392C]">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#F7F6FC] text-[#16132B]">
               <ExternalLink size={20} aria-hidden="true" />
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                <h3 className="text-base font-semibold text-[#0E1B16]">Website Storefront</h3>
-                <span aria-hidden="true" className="text-[#B7C6BE]">
+                <h3 className="text-base font-semibold text-[#16132B]">Website Storefront</h3>
+                <span aria-hidden="true" className="text-[#C6C0DE]">
                   ·
                 </span>
                 <span
                   className={`text-xs font-semibold ${
-                    channelsStatus?.websiteChat.connected ? "text-[#0B6048]" : "text-[#5A6C63]"
+                    channelsStatus?.websiteChat.connected ? "text-[#4C26DC]" : "text-[#524E6E]"
                   }`}
                 >
                   {channelsStatus?.websiteChat.connected ? "Live" : "Unpublished"}
                 </span>
               </div>
-              <p className="mt-1 text-sm text-[#4B5B54]">
+              <p className="mt-1 text-sm text-[#524E6E]">
                 {channelsStatus?.websiteChat.connected
                   ? `Receiving orders and inquiry forms at ${channelsStatus.websiteChat.shopPath}`
-                  : "Publish your storefront in Storefront Setup to accept online orders."}
+                  : "Publish your storefront in Storefront Settings to accept online orders."}
               </p>
             </div>
           </div>
 
           <Link
             to="/website"
-            className="inline-flex min-h-[42px] items-center justify-center rounded-lg border border-[#C6D5CD] bg-white px-4 text-sm font-semibold text-[#0E1B16] hover:bg-[#F4F7F5] whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[42px] items-center justify-center rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap shrink-0"
           >
-            Open Storefront Setup
+            Open Storefront Settings
           </Link>
         </div>
       </div>
@@ -546,14 +546,14 @@ export function ChannelsSubPage({
             aria-modal="true"
             aria-label={`Connect ${channelLabel(modalChannel)}`}
             onClick={(e) => e.stopPropagation()}
-            className="max-h-[90vh] w-full max-w-[520px] overflow-y-auto rounded-2xl border border-[#DCE6E0] bg-white p-6 shadow-xl"
+            className="max-h-[90vh] w-full max-w-[520px] overflow-y-auto rounded-2xl border border-[#E5E2F5] bg-white p-6 shadow-xl"
           >
             <div className="flex items-start justify-between gap-4">
               <div>
-                <h3 className="text-xl font-bold text-[#0E1B16]">
+                <h3 className="text-xl font-bold text-[#16132B]">
                   Connect {channelLabel(modalChannel)}
                 </h3>
-                <p className="mt-1 text-sm text-[#4B5B54]">
+                <p className="mt-1 text-sm text-[#524E6E]">
                   No technical codes needed — connect in one click or enter your public business
                   contact below.
                 </p>
@@ -562,21 +562,21 @@ export function ChannelsSubPage({
                 type="button"
                 aria-label="Close modal"
                 onClick={() => setModalChannel(null)}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#DCE6E0] text-[#4B5B54] hover:bg-[#F4F7F5]"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E5E2F5] text-[#524E6E] hover:bg-[#F7F6FC]"
               >
                 <X size={18} />
               </button>
             </div>
 
             {/* Step 1: Enterprise 1-Click Meta OAuth */}
-            <div className="mt-5 rounded-xl border border-[#CFE2D8] bg-[#F4FAF7] p-4">
+            <div className="mt-5 rounded-xl border border-[#C6C0DE] bg-[#F7F6FC] p-4">
               <div className="flex items-start gap-3">
-                <ShieldCheck size={18} className="mt-0.5 shrink-0 text-[#0B7A5A]" />
+                <ShieldCheck size={18} className="mt-0.5 shrink-0 text-[#6039F5]" />
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm font-semibold text-[#08392C]">
+                  <p className="text-sm font-semibold text-[#16132B]">
                     Recommended: Continue with Meta (Automatic)
                   </p>
-                  <p className="mt-1 text-xs leading-relaxed text-[#3B5248]">
+                  <p className="mt-1 text-xs leading-relaxed text-[#28234A]">
                     Sign in with your Facebook/Meta business account to automatically link your
                     number, Instagram handle, and two-way Inbox message sync.
                   </p>
@@ -584,7 +584,7 @@ export function ChannelsSubPage({
                     type="button"
                     onClick={() => void handleOneClickMeta(modalChannel)}
                     disabled={oauthBusy !== null}
-                    className="mt-3 inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-[#0B7A5A] px-4 text-sm font-semibold text-white hover:bg-[#08614A] disabled:opacity-60"
+                    className="mt-3 inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
                   >
                     <Sparkles size={15} aria-hidden="true" />
                     <span>
@@ -599,7 +599,7 @@ export function ChannelsSubPage({
 
             {/* Step 2: Zero-Jargon Quick Connect */}
             <div className="mt-5 space-y-4">
-              <p className="text-xs font-semibold uppercase tracking-wider text-[#5A6C63]">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#524E6E]">
                 Or Quick Connect with your business handle / number
               </p>
 
@@ -607,7 +607,7 @@ export function ChannelsSubPage({
                 <div>
                   <label
                     htmlFor="easy-wa-phone"
-                    className="block text-sm font-semibold text-[#0E1B16]"
+                    className="block text-sm font-semibold text-[#16132B]"
                   >
                     Your Business WhatsApp Number
                   </label>
@@ -618,9 +618,9 @@ export function ChannelsSubPage({
                     placeholder="e.g. 0803 123 4567"
                     value={waPhone}
                     onChange={(e) => setWaPhone(e.target.value)}
-                    className="mt-1.5 w-full min-h-[46px] rounded-lg border border-[#9DB0A6] px-3.5 text-base text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none focus:ring-2 focus:ring-[#0B7A5A]/25"
+                    className="mt-1.5 w-full min-h-[46px] rounded-lg border border-[#7A7499] px-3.5 text-base text-[#16132B] focus:border-[#6039F5] focus:outline-none focus:ring-2 focus:ring-[#6039F5]/25"
                   />
-                  <p className="mt-1.5 text-xs text-[#5A6C63]">
+                  <p className="mt-1.5 text-xs text-[#524E6E]">
                     Customers can chat with you, confirm orders, and receive Paystack payment links
                     under this number right away.
                   </p>
@@ -631,7 +631,7 @@ export function ChannelsSubPage({
                 <div>
                   <label
                     htmlFor="easy-ig-handle"
-                    className="block text-sm font-semibold text-[#0E1B16]"
+                    className="block text-sm font-semibold text-[#16132B]"
                   >
                     Your Instagram Handle
                   </label>
@@ -641,7 +641,7 @@ export function ChannelsSubPage({
                     placeholder="e.g. @adanna.lagos"
                     value={igHandle}
                     onChange={(e) => setIgHandle(e.target.value)}
-                    className="mt-1.5 w-full min-h-[46px] rounded-lg border border-[#9DB0A6] px-3.5 text-base text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none focus:ring-2 focus:ring-[#0B7A5A]/25"
+                    className="mt-1.5 w-full min-h-[46px] rounded-lg border border-[#7A7499] px-3.5 text-base text-[#16132B] focus:border-[#6039F5] focus:outline-none focus:ring-2 focus:ring-[#6039F5]/25"
                   />
                 </div>
               )}
@@ -650,7 +650,7 @@ export function ChannelsSubPage({
                 <div>
                   <label
                     htmlFor="easy-fb-name"
-                    className="block text-sm font-semibold text-[#0E1B16]"
+                    className="block text-sm font-semibold text-[#16132B]"
                   >
                     Your Facebook Page Name
                   </label>
@@ -660,30 +660,30 @@ export function ChannelsSubPage({
                     placeholder="e.g. Adanna Fashion Lagos"
                     value={fbPageName}
                     onChange={(e) => setFbPageName(e.target.value)}
-                    className="mt-1.5 w-full min-h-[46px] rounded-lg border border-[#9DB0A6] px-3.5 text-base text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none focus:ring-2 focus:ring-[#0B7A5A]/25"
+                    className="mt-1.5 w-full min-h-[46px] rounded-lg border border-[#7A7499] px-3.5 text-base text-[#16132B] focus:border-[#6039F5] focus:outline-none focus:ring-2 focus:ring-[#6039F5]/25"
                   />
                 </div>
               )}
 
               {/* Optional Collapsible Advanced Developer Section */}
-              <div className="border-t border-[#E5ECE8] pt-3">
+              <div className="border-t border-[#E5E2F5] pt-3">
                 <button
                   type="button"
                   onClick={() => setShowAdvanced((v) => !v)}
-                  className="flex w-full items-center justify-between py-1.5 text-left text-xs font-semibold text-[#4B5B54] hover:text-[#0E1B16]"
+                  className="flex w-full items-center justify-between py-1.5 text-left text-xs font-semibold text-[#524E6E] hover:text-[#16132B]"
                 >
                   <span>Advanced: Manual Meta Developer API credentials (optional)</span>
                   {showAdvanced ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
                 </button>
 
                 {showAdvanced && (
-                  <div className="mt-3 space-y-3 rounded-xl border border-[#DCE6E0] bg-[#F8FAF9] p-3.5">
+                  <div className="mt-3 space-y-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3.5">
                     <div>
-                      <span className="block text-xs font-semibold text-[#33423B]">
+                      <span className="block text-xs font-semibold text-[#28234A]">
                         Dedicated business webhook URL
                       </span>
                       <div className="mt-1 flex items-center gap-2">
-                        <code className="flex-1 truncate rounded bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#0E1B16] border border-[#DCE6E0]">
+                        <code className="flex-1 truncate rounded bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#16132B] border border-[#E5E2F5]">
                           {activeWebhookUrl}
                         </code>
                         <button
@@ -694,7 +694,7 @@ export function ChannelsSubPage({
                               onToast("Webhook URL copied");
                             }
                           }}
-                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#C6D5CD] bg-white px-2.5 text-xs font-semibold text-[#0E1B16]"
+                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B]"
                         >
                           <Copy size={13} />
                           <span>Copy</span>
@@ -705,7 +705,7 @@ export function ChannelsSubPage({
                     {modalChannel === "whatsapp" && (
                       <>
                         <div>
-                          <label className="block text-xs font-semibold text-[#33423B]">
+                          <label className="block text-xs font-semibold text-[#28234A]">
                             Meta Phone Number ID
                           </label>
                           <input
@@ -713,11 +713,11 @@ export function ChannelsSubPage({
                             placeholder="Optional"
                             value={waPhoneNumberId}
                             onChange={(e) => setWaPhoneNumberId(e.target.value)}
-                            className="mt-1 w-full min-h-[40px] rounded-lg border border-[#B7C6BE] bg-white px-3 font-mono text-xs"
+                            className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 font-mono text-xs"
                           />
                         </div>
                         <div>
-                          <label className="block text-xs font-semibold text-[#33423B]">
+                          <label className="block text-xs font-semibold text-[#28234A]">
                             Permanent Cloud API Access Token
                           </label>
                           <input
@@ -729,12 +729,12 @@ export function ChannelsSubPage({
                             }
                             value={waAccessToken}
                             onChange={(e) => setWaAccessToken(e.target.value)}
-                            className="mt-1 w-full min-h-[40px] rounded-lg border border-[#B7C6BE] bg-white px-3 text-xs"
+                            className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs"
                           />
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                           <div>
-                            <label className="block text-xs font-semibold text-[#33423B]">
+                            <label className="block text-xs font-semibold text-[#28234A]">
                               Custom Verify Token
                             </label>
                             <input
@@ -742,11 +742,11 @@ export function ChannelsSubPage({
                               placeholder="Optional"
                               value={waVerifyToken}
                               onChange={(e) => setWaVerifyToken(e.target.value)}
-                              className="mt-1 w-full min-h-[40px] rounded-lg border border-[#B7C6BE] bg-white px-3 text-xs"
+                              className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs"
                             />
                           </div>
                           <div>
-                            <label className="block text-xs font-semibold text-[#33423B]">
+                            <label className="block text-xs font-semibold text-[#28234A]">
                               Custom Meta App Secret
                             </label>
                             <input
@@ -754,7 +754,7 @@ export function ChannelsSubPage({
                               placeholder="Optional"
                               value={waAppSecret}
                               onChange={(e) => setWaAppSecret(e.target.value)}
-                              className="mt-1 w-full min-h-[40px] rounded-lg border border-[#B7C6BE] bg-white px-3 text-xs"
+                              className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs"
                             />
                           </div>
                         </div>
@@ -764,7 +764,7 @@ export function ChannelsSubPage({
                     {modalChannel === "instagram" && (
                       <>
                         <div>
-                          <label className="block text-xs font-semibold text-[#33423B]">
+                          <label className="block text-xs font-semibold text-[#28234A]">
                             Instagram Account ID
                           </label>
                           <input
@@ -772,11 +772,11 @@ export function ChannelsSubPage({
                             placeholder="Optional"
                             value={igAccountId}
                             onChange={(e) => setIgAccountId(e.target.value)}
-                            className="mt-1 w-full min-h-[40px] rounded-lg border border-[#B7C6BE] bg-white px-3 font-mono text-xs"
+                            className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 font-mono text-xs"
                           />
                         </div>
                         <div>
-                          <label className="block text-xs font-semibold text-[#33423B]">
+                          <label className="block text-xs font-semibold text-[#28234A]">
                             Instagram Access Token
                           </label>
                           <input
@@ -788,7 +788,7 @@ export function ChannelsSubPage({
                             }
                             value={igAccessToken}
                             onChange={(e) => setIgAccessToken(e.target.value)}
-                            className="mt-1 w-full min-h-[40px] rounded-lg border border-[#B7C6BE] bg-white px-3 text-xs"
+                            className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs"
                           />
                         </div>
                       </>
@@ -797,7 +797,7 @@ export function ChannelsSubPage({
                     {modalChannel === "facebook" && (
                       <>
                         <div>
-                          <label className="block text-xs font-semibold text-[#33423B]">
+                          <label className="block text-xs font-semibold text-[#28234A]">
                             Facebook Page ID
                           </label>
                           <input
@@ -805,11 +805,11 @@ export function ChannelsSubPage({
                             placeholder="Optional"
                             value={fbPageId}
                             onChange={(e) => setFbPageId(e.target.value)}
-                            className="mt-1 w-full min-h-[40px] rounded-lg border border-[#B7C6BE] bg-white px-3 font-mono text-xs"
+                            className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 font-mono text-xs"
                           />
                         </div>
                         <div>
-                          <label className="block text-xs font-semibold text-[#33423B]">
+                          <label className="block text-xs font-semibold text-[#28234A]">
                             Page Access Token
                           </label>
                           <input
@@ -821,7 +821,7 @@ export function ChannelsSubPage({
                             }
                             value={fbAccessToken}
                             onChange={(e) => setFbAccessToken(e.target.value)}
-                            className="mt-1 w-full min-h-[40px] rounded-lg border border-[#B7C6BE] bg-white px-3 text-xs"
+                            className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs"
                           />
                         </div>
                       </>
@@ -831,11 +831,11 @@ export function ChannelsSubPage({
               </div>
             </div>
 
-            <div className="mt-6 flex flex-wrap justify-end gap-2.5 border-t border-[#EEF3F0] pt-4">
+            <div className="mt-6 flex flex-wrap justify-end gap-2.5 border-t border-[#F2EEFE] pt-4">
               <button
                 type="button"
                 onClick={() => setModalChannel(null)}
-                className="min-h-[42px] rounded-lg border border-[#C6D5CD] bg-white px-4 text-sm font-semibold text-[#0E1B16] hover:bg-[#F4F7F5]"
+                className="min-h-[42px] rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
               >
                 Cancel
               </button>
@@ -843,7 +843,7 @@ export function ChannelsSubPage({
                 type="button"
                 disabled={saving}
                 onClick={() => void handleSaveConnection()}
-                className="min-h-[42px] rounded-lg bg-[#0B7A5A] px-5 text-sm font-semibold text-white hover:bg-[#08614A] disabled:opacity-60"
+                className="min-h-[42px] rounded-lg bg-[#6039F5] px-5 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
               >
                 {saving ? "Saving…" : `Save ${channelLabel(modalChannel)}`}
               </button>
@@ -863,12 +863,12 @@ export function ChannelsSubPage({
             aria-modal="true"
             aria-label={`Disconnect ${channelLabel(disconnectTarget)}`}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[420px] rounded-2xl border border-[#DCE6E0] bg-white p-6 shadow-xl"
+            className="w-full max-w-[420px] rounded-2xl border border-[#E5E2F5] bg-white p-6 shadow-xl"
           >
-            <h3 className="text-lg font-bold text-[#0E1B16]">
+            <h3 className="text-lg font-bold text-[#16132B]">
               Disconnect {channelLabel(disconnectTarget)}?
             </h3>
-            <p className="mt-2 text-sm text-[#4B5B54]">
+            <p className="mt-2 text-sm text-[#524E6E]">
               Existing conversations stay in your Inbox, while new automatic syncs for this channel
               stop until you reconnect.
             </p>
@@ -876,7 +876,7 @@ export function ChannelsSubPage({
               <button
                 type="button"
                 onClick={() => setDisconnectTarget(null)}
-                className="min-h-[40px] rounded-lg border border-[#C6D5CD] bg-white px-4 text-sm font-semibold text-[#0E1B16]"
+                className="min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B]"
               >
                 Keep connected
               </button>

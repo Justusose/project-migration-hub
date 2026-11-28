@@ -43,13 +43,13 @@ import { fetchInsightsWorkspace, generateInsightsAiAdvisor } from "@/lib/storefr
 export const Route = createFileRoute("/_authenticated/insights")({
   head: () => ({
     meta: [
-      { title: "Oja Insights" },
+      { title: "Insights · selliboo" },
       {
         name: "description",
         content:
           "See where your money and customers are, track weekly performance, and get AI growth recommendations.",
       },
-      { property: "og:title", content: "Oja Insights" },
+      { property: "og:title", content: "Insights · selliboo" },
       {
         property: "og:description",
         content:
@@ -131,7 +131,7 @@ function formatDateTimeShort(iso: string | null | undefined): string {
 function priorityStyle(priority: AiNextStep["priority"]): { label: string; colorClass: string } {
   if (priority === "high") return { label: "High priority", colorClass: "text-[#B42318]" };
   if (priority === "medium") return { label: "Medium priority", colorClass: "text-[#9A5B00]" };
-  return { label: "Low priority", colorClass: "text-[#0B7A5A]" };
+  return { label: "Low priority", colorClass: "text-[#6039F5]" };
 }
 
 function InsightsPage() {
@@ -237,7 +237,7 @@ function InsightsPage() {
           <div
             role="group"
             aria-label="Analysis window"
-            className="inline-flex items-center rounded-lg border border-[#DCE6E0] bg-white p-0.5"
+            className="inline-flex items-center rounded-lg border border-[#E5E2F5] bg-white p-0.5"
           >
             {([7, 30, 90] as const).map((opt) => (
               <button
@@ -245,7 +245,7 @@ function InsightsPage() {
                 type="button"
                 onClick={() => setDays(opt)}
                 className={`h-8 cursor-pointer rounded-md px-2.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
-                  days === opt ? "bg-[#08392C] text-white" : "text-[#4B5B54] hover:text-[#0E1B16]"
+                  days === opt ? "bg-[#16132B] text-white" : "text-[#524E6E] hover:text-[#16132B]"
                 }`}
               >
                 {opt}D
@@ -258,9 +258,9 @@ function InsightsPage() {
             type="button"
             onClick={handleExportFullCsv}
             disabled={!workspace}
-            className="hidden h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-[#DCE6E0] bg-white px-3 text-xs font-semibold text-[#0E1B16] whitespace-nowrap shrink-0 transition-colors hover:bg-[#F4F7F5] disabled:opacity-50 md:inline-flex"
+            className="hidden h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-[#E5E2F5] bg-white px-3 text-xs font-semibold text-[#16132B] whitespace-nowrap shrink-0 transition-colors hover:bg-[#F7F6FC] disabled:opacity-50 md:inline-flex"
           >
-            <Download className="h-3.5 w-3.5 text-[#4B5B54]" />
+            <Download className="h-3.5 w-3.5 text-[#524E6E]" />
             Export CSV
           </button>
 
@@ -268,12 +268,12 @@ function InsightsPage() {
             type="button"
             onClick={() => aiMutation.mutate()}
             disabled={!workspace || aiMutation.isPending}
-            className="hidden h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-[#08392C] px-3.5 text-xs font-semibold text-white whitespace-nowrap shrink-0 transition-colors hover:bg-[#0B7A5A] disabled:opacity-60 sm:inline-flex"
+            className="hidden h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-[#16132B] px-3.5 text-xs font-semibold text-white whitespace-nowrap shrink-0 transition-colors hover:bg-[#6039F5] disabled:opacity-60 sm:inline-flex"
           >
             {aiMutation.isPending ? (
               <RefreshCw className="h-3.5 w-3.5 animate-spin" />
             ) : (
-              <Sparkles className="h-3.5 w-3.5 text-[#F4B63F]" />
+              <Sparkles className="h-3.5 w-3.5 text-[#D8FA78]" />
             )}
             {aiMutation.isPending
               ? "Analyzing..."
@@ -288,12 +288,12 @@ function InsightsPage() {
               type="button"
               onClick={() => setMobileOptionsOpen((v) => !v)}
               aria-label="More insights actions"
-              className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-[#DCE6E0] bg-white text-[#0E1B16] hover:bg-[#F4F7F5]"
+              className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-[#E5E2F5] bg-white text-[#16132B] hover:bg-[#F7F6FC]"
             >
               <MoreHorizontal className="h-4 w-4" />
             </button>
             {mobileOptionsOpen && (
-              <div className="absolute right-0 top-10 z-30 w-52 rounded-xl border border-[#DCE6E0] bg-white p-1.5 shadow-lg">
+              <div className="absolute right-0 top-10 z-30 w-52 rounded-xl border border-[#E5E2F5] bg-white p-1.5 shadow-lg">
                 <button
                   type="button"
                   onClick={() => {
@@ -301,9 +301,9 @@ function InsightsPage() {
                     aiMutation.mutate();
                   }}
                   disabled={!workspace || aiMutation.isPending}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#08392C] hover:bg-[#F4F7F5] sm:hidden"
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] sm:hidden"
                 >
-                  <Sparkles className="h-3.5 w-3.5 text-[#0B7A5A]" />
+                  <Sparkles className="h-3.5 w-3.5 text-[#6039F5]" />
                   {aiBrief ? "Refresh AI brief" : "Get AI next steps"}
                 </button>
                 <button
@@ -313,9 +313,9 @@ function InsightsPage() {
                     handleExportFullCsv();
                   }}
                   disabled={!workspace}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-[#0E1B16] hover:bg-[#F4F7F5]"
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-[#16132B] hover:bg-[#F7F6FC]"
                 >
-                  <Download className="h-3.5 w-3.5 text-[#4B5B54]" />
+                  <Download className="h-3.5 w-3.5 text-[#524E6E]" />
                   Export full CSV
                 </button>
                 <button
@@ -325,17 +325,17 @@ function InsightsPage() {
                     handleExportTargetsCsv();
                   }}
                   disabled={!workspace}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-[#0E1B16] hover:bg-[#F4F7F5]"
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-[#16132B] hover:bg-[#F7F6FC]"
                 >
-                  <Users className="h-3.5 w-3.5 text-[#4B5B54]" />
+                  <Users className="h-3.5 w-3.5 text-[#524E6E]" />
                   Export unpaid & lapsed CSV
                 </button>
                 <button
                   type="button"
                   onClick={handlePrintReport}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-[#0E1B16] hover:bg-[#F4F7F5]"
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-[#16132B] hover:bg-[#F7F6FC]"
                 >
-                  <Printer className="h-3.5 w-3.5 text-[#4B5B54]" />
+                  <Printer className="h-3.5 w-3.5 text-[#524E6E]" />
                   Print report
                 </button>
               </div>
@@ -347,7 +347,7 @@ function InsightsPage() {
       {toast && (
         <div
           role="status"
-          className="mb-4 flex items-center justify-between rounded-lg border border-[#B7D6C8] bg-[#ECFDF5] px-4 py-2.5 text-xs font-medium text-[#08392C]"
+          className="mb-4 flex items-center justify-between rounded-lg border border-[#C6C0DE] bg-[#ECFDF5] px-4 py-2.5 text-xs font-medium text-[#16132B]"
         >
           <span>{toast}</span>
         </div>
@@ -368,12 +368,12 @@ function InsightsPage() {
             {[0, 1, 2, 3].map((k) => (
               <div
                 key={k}
-                className="h-28 animate-pulse rounded-xl border border-[#DCE6E0] bg-white"
+                className="h-28 animate-pulse rounded-xl border border-[#E5E2F5] bg-white"
               />
             ))}
           </div>
-          <div className="h-52 animate-pulse rounded-xl border border-[#DCE6E0] bg-white" />
-          <div className="h-80 animate-pulse rounded-xl border border-[#DCE6E0] bg-white" />
+          <div className="h-52 animate-pulse rounded-xl border border-[#E5E2F5] bg-white" />
+          <div className="h-80 animate-pulse rounded-xl border border-[#E5E2F5] bg-white" />
         </div>
       ) : workspace && summary && weekly ? (
         <div className="space-y-6">
@@ -381,19 +381,19 @@ function InsightsPage() {
           <section aria-label="Key business figures">
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
               {/* Card 1: Revenue collected */}
-              <div className="rounded-xl border border-[#DCE6E0] bg-white p-4">
+              <div className="rounded-xl border border-[#E5E2F5] bg-white p-4">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-[#4B5B54]">Money collected</span>
-                  <Wallet className="h-4 w-4 shrink-0 text-[#0B7A5A]" />
+                  <span className="text-xs font-medium text-[#524E6E]">Money collected</span>
+                  <Wallet className="h-4 w-4 shrink-0 text-[#6039F5]" />
                 </div>
-                <div className="mt-2 font-['Space_Grotesk'] text-xl font-bold tracking-tight text-[#0E1B16] tabular-nums sm:text-2xl">
+                <div className="mt-2 text-xl font-bold tracking-tight text-[#16132B] tabular-nums sm:text-2xl">
                   {naira(summary.revenue)}
                 </div>
-                <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#4B5B54] tabular-nums">
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#524E6E] tabular-nums">
                   {summary.revenueDeltaPct !== null ? (
                     <span
                       className={`inline-flex items-center gap-0.5 font-semibold ${
-                        summary.revenueDeltaPct >= 0 ? "text-[#0B7A5A]" : "text-[#B42318]"
+                        summary.revenueDeltaPct >= 0 ? "text-[#6039F5]" : "text-[#B42318]"
                       }`}
                     >
                       {summary.revenueDeltaPct >= 0 ? (
@@ -412,20 +412,20 @@ function InsightsPage() {
               </div>
 
               {/* Card 2: Unpaid orders */}
-              <div className="rounded-xl border border-[#DCE6E0] bg-white p-4">
+              <div className="rounded-xl border border-[#E5E2F5] bg-white p-4">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-[#4B5B54]">Unpaid orders</span>
+                  <span className="text-xs font-medium text-[#524E6E]">Unpaid orders</span>
                   <Link
                     to="/payments"
-                    className="text-xs font-semibold text-[#0B7A5A] hover:underline whitespace-nowrap shrink-0"
+                    className="text-xs font-semibold text-[#6039F5] hover:underline whitespace-nowrap shrink-0"
                   >
                     Collect
                   </Link>
                 </div>
-                <div className="mt-2 font-['Space_Grotesk'] text-xl font-bold tracking-tight text-[#0E1B16] tabular-nums sm:text-2xl">
+                <div className="mt-2 text-xl font-bold tracking-tight text-[#16132B] tabular-nums sm:text-2xl">
                   {naira(summary.unpaidTotal)}
                 </div>
-                <div className="mt-1.5 text-xs text-[#4B5B54] tabular-nums">
+                <div className="mt-1.5 text-xs text-[#524E6E] tabular-nums">
                   {summary.unpaidOrdersCount} order{summary.unpaidOrdersCount === 1 ? "" : "s"}{" "}
                   waiting
                   {summary.unpaidTotal > 0 ? " for transfer or card" : " · all clear"}
@@ -433,32 +433,32 @@ function InsightsPage() {
               </div>
 
               {/* Card 3: Repeat customer rate */}
-              <div className="rounded-xl border border-[#DCE6E0] bg-white p-4">
+              <div className="rounded-xl border border-[#E5E2F5] bg-white p-4">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-[#4B5B54]">Repeat-customer rate</span>
-                  <Users className="h-4 w-4 shrink-0 text-[#0B7A5A]" />
+                  <span className="text-xs font-medium text-[#524E6E]">Repeat-customer rate</span>
+                  <Users className="h-4 w-4 shrink-0 text-[#6039F5]" />
                 </div>
-                <div className="mt-2 font-['Space_Grotesk'] text-xl font-bold tracking-tight text-[#0E1B16] tabular-nums sm:text-2xl">
+                <div className="mt-2 text-xl font-bold tracking-tight text-[#16132B] tabular-nums sm:text-2xl">
                   {summary.repeatCustomerRatePct}%
                 </div>
-                <div className="mt-1.5 text-xs text-[#4B5B54] tabular-nums">
+                <div className="mt-1.5 text-xs text-[#524E6E] tabular-nums">
                   {summary.repeatCustomersCount} of {summary.buyingCustomersCount} buyers ·{" "}
                   {summary.lapsedCustomersCount} lapsed
                 </div>
               </div>
 
               {/* Card 4: Time to payment */}
-              <div className="rounded-xl border border-[#DCE6E0] bg-white p-4">
+              <div className="rounded-xl border border-[#E5E2F5] bg-white p-4">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-[#4B5B54]">Time to payment</span>
-                  <Clock className="h-4 w-4 shrink-0 text-[#0B7A5A]" />
+                  <span className="text-xs font-medium text-[#524E6E]">Time to payment</span>
+                  <Clock className="h-4 w-4 shrink-0 text-[#6039F5]" />
                 </div>
-                <div className="mt-2 font-['Space_Grotesk'] text-xl font-bold tracking-tight text-[#0E1B16] tabular-nums sm:text-2xl">
+                <div className="mt-2 text-xl font-bold tracking-tight text-[#16132B] tabular-nums sm:text-2xl">
                   {formatDurationHours(
                     summary.medianTimeToPaymentHours ?? summary.avgTimeToPaymentHours,
                   )}
                 </div>
-                <div className="mt-1.5 text-xs text-[#4B5B54] tabular-nums">
+                <div className="mt-1.5 text-xs text-[#524E6E] tabular-nums">
                   {summary.fastPaySharePct !== null
                     ? `${summary.fastPaySharePct}% paid within 24h · avg ${formatDurationHours(summary.avgTimeToPaymentHours)}`
                     : "Measures order-to-payment speed"}
@@ -470,31 +470,29 @@ function InsightsPage() {
           {/* 2. WEEKLY BRIEF */}
           <section
             aria-label="Weekly brief"
-            className="rounded-xl border border-[#DCE6E0] bg-white overflow-hidden"
+            className="rounded-xl border border-[#E5E2F5] bg-white overflow-hidden"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E7EFEA] px-4 py-3.5 sm:px-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E2F5] px-4 py-3.5 sm:px-5">
               <div>
-                <h2 className="font-['Space_Grotesk'] text-base font-bold text-[#0E1B16]">
-                  Weekly brief
-                </h2>
-                <p className="text-xs text-[#4B5B54]">
+                <h2 className="text-base font-bold text-[#16132B]">Weekly brief</h2>
+                <p className="text-xs text-[#524E6E]">
                   Last 7 days compared with the previous 7 days
                   {isFetching ? " · updating…" : ""}
                 </p>
               </div>
-              <span className="text-xs font-medium text-[#4B5B54] tabular-nums">
+              <span className="text-xs font-medium text-[#524E6E] tabular-nums">
                 {workspace.businessName} · {workspace.businessType}
               </span>
             </div>
 
-            <div className="grid grid-cols-1 divide-y divide-[#E7EFEA] sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4 lg:divide-x">
+            <div className="grid grid-cols-1 divide-y divide-[#E5E2F5] sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4 lg:divide-x">
               {/* Weekly Sales */}
               <div className="p-4 sm:p-5">
-                <div className="text-xs font-medium text-[#4B5B54]">Sales (last 7 days)</div>
-                <div className="mt-1.5 font-['Space_Grotesk'] text-lg font-bold text-[#0E1B16] tabular-nums">
+                <div className="text-xs font-medium text-[#524E6E]">Sales (last 7 days)</div>
+                <div className="mt-1.5 text-lg font-bold text-[#16132B] tabular-nums">
                   {naira(weekly.weekRevenue)}
                 </div>
-                <div className="mt-1 text-xs text-[#4B5B54] tabular-nums">
+                <div className="mt-1 text-xs text-[#524E6E] tabular-nums">
                   {weekly.weekPaidOrdersCount} paid order
                   {weekly.weekPaidOrdersCount === 1 ? "" : "s"}
                   {weekly.weekRevenueDeltaPct !== null ? (
@@ -503,7 +501,7 @@ function InsightsPage() {
                       <span
                         className={
                           weekly.weekRevenueDeltaPct >= 0
-                            ? "font-semibold text-[#0B7A5A]"
+                            ? "font-semibold text-[#6039F5]"
                             : "font-semibold text-[#B42318]"
                         }
                       >
@@ -516,19 +514,19 @@ function InsightsPage() {
               </div>
 
               {/* Best Sellers */}
-              <div className="border-[#E7EFEA] p-4 sm:border-l sm:p-5 lg:border-l-0">
-                <div className="text-xs font-medium text-[#4B5B54]">Best sellers</div>
+              <div className="border-[#E5E2F5] p-4 sm:border-l sm:p-5 lg:border-l-0">
+                <div className="text-xs font-medium text-[#524E6E]">Best sellers</div>
                 {weekly.bestSellers.length === 0 ? (
-                  <p className="mt-2 text-xs text-[#4B5B54]">No paid item sales recorded yet.</p>
+                  <p className="mt-2 text-xs text-[#524E6E]">No paid item sales recorded yet.</p>
                 ) : (
                   <ul className="mt-1.5 space-y-1">
                     {weekly.bestSellers.slice(0, 3).map((item, idx) => (
                       <li
                         key={item.name}
-                        className="flex items-center justify-between gap-2 text-xs text-[#0E1B16]"
+                        className="flex items-center justify-between gap-2 text-xs text-[#16132B]"
                       >
                         <span className="truncate">
-                          <span className="mr-1.5 font-semibold text-[#4B5B54] tabular-nums">
+                          <span className="mr-1.5 font-semibold text-[#524E6E] tabular-nums">
                             {idx + 1}.
                           </span>
                           {item.name}
@@ -543,12 +541,12 @@ function InsightsPage() {
               </div>
 
               {/* Unpaid Orders */}
-              <div className="border-t border-[#E7EFEA] p-4 sm:p-5 lg:border-t-0">
-                <div className="text-xs font-medium text-[#4B5B54]">Unpaid orders</div>
-                <div className="mt-1.5 font-['Space_Grotesk'] text-lg font-bold text-[#0E1B16] tabular-nums">
+              <div className="border-t border-[#E5E2F5] p-4 sm:p-5 lg:border-t-0">
+                <div className="text-xs font-medium text-[#524E6E]">Unpaid orders</div>
+                <div className="mt-1.5 text-lg font-bold text-[#16132B] tabular-nums">
                   {naira(weekly.unpaidOrdersTotal)}
                 </div>
-                <div className="mt-1 text-xs text-[#4B5B54]">
+                <div className="mt-1 text-xs text-[#524E6E]">
                   <span className="tabular-nums">{weekly.unpaidOrdersCount} pending</span>
                   {weekly.unpaidCustomerNames.length > 0
                     ? ` · ${weekly.unpaidCustomerNames.join(", ")}`
@@ -557,12 +555,12 @@ function InsightsPage() {
               </div>
 
               {/* Lapsed Customers */}
-              <div className="border-t border-[#E7EFEA] p-4 sm:border-l sm:p-5 lg:border-t-0 lg:border-l-0">
-                <div className="text-xs font-medium text-[#4B5B54]">Lapsed customers (30+d)</div>
-                <div className="mt-1.5 font-['Space_Grotesk'] text-lg font-bold text-[#0E1B16] tabular-nums">
+              <div className="border-t border-[#E5E2F5] p-4 sm:border-l sm:p-5 lg:border-t-0 lg:border-l-0">
+                <div className="text-xs font-medium text-[#524E6E]">Lapsed customers (30+d)</div>
+                <div className="mt-1.5 text-lg font-bold text-[#16132B] tabular-nums">
                   {weekly.lapsedCustomersCount} buyer{weekly.lapsedCustomersCount === 1 ? "" : "s"}
                 </div>
-                <div className="mt-1 text-xs text-[#4B5B54]">
+                <div className="mt-1 text-xs text-[#524E6E]">
                   {weekly.lapsedCustomersCount > 0 ? (
                     <>
                       <span className="tabular-nums">
@@ -580,19 +578,19 @@ function InsightsPage() {
             </div>
 
             {/* One Suggested Action footer */}
-            <div className="flex flex-col gap-3 border-t border-[#E7EFEA] bg-[#F4F7F5] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+            <div className="flex flex-col gap-3 border-t border-[#E5E2F5] bg-[#F7F6FC] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
               <div className="min-w-0">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#0B7A5A]">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#6039F5]">
                   One suggested action this week
                 </div>
-                <div className="mt-0.5 text-sm font-semibold text-[#0E1B16]">
+                <div className="mt-0.5 text-sm font-semibold text-[#16132B]">
                   {weekly.oneSuggestedAction.title}
                 </div>
-                <p className="mt-0.5 text-xs text-[#4B5B54]">{weekly.oneSuggestedAction.detail}</p>
+                <p className="mt-0.5 text-xs text-[#524E6E]">{weekly.oneSuggestedAction.detail}</p>
               </div>
               <Link
                 to={weekly.oneSuggestedAction.actionRoute}
-                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-[#08392C] px-3.5 text-xs font-semibold text-white whitespace-nowrap shrink-0 transition-colors hover:bg-[#0B7A5A]"
+                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-[#16132B] px-3.5 text-xs font-semibold text-white whitespace-nowrap shrink-0 transition-colors hover:bg-[#6039F5]"
               >
                 {weekly.oneSuggestedAction.actionLabel}
                 <ArrowRight className="h-3.5 w-3.5" />
@@ -605,14 +603,12 @@ function InsightsPage() {
             {/* Dashboard Graph (7 cols on xl) */}
             <section
               aria-label="Performance charts"
-              className="rounded-xl border border-[#DCE6E0] bg-white p-4 sm:p-5 xl:col-span-7"
+              className="rounded-xl border border-[#E5E2F5] bg-white p-4 sm:p-5 xl:col-span-7"
             >
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                  <h2 className="font-['Space_Grotesk'] text-base font-bold text-[#0E1B16]">
-                    Performance trends
-                  </h2>
-                  <p className="text-xs text-[#4B5B54]">
+                  <h2 className="text-base font-bold text-[#16132B]">Performance trends</h2>
+                  <p className="text-xs text-[#524E6E]">
                     Switch metrics or toggle between bar and line views
                   </p>
                 </div>
@@ -621,15 +617,15 @@ function InsightsPage() {
                 <div
                   role="group"
                   aria-label="Chart type"
-                  className="inline-flex self-start rounded-lg border border-[#DCE6E0] bg-[#F4F7F5] p-0.5"
+                  className="inline-flex self-start rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-0.5"
                 >
                   <button
                     type="button"
                     onClick={() => setChartType("bar")}
                     className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                       chartType === "bar"
-                        ? "bg-white text-[#0E1B16] shadow-2xs"
-                        : "text-[#4B5B54] hover:text-[#0E1B16]"
+                        ? "bg-white text-[#16132B] shadow-2xs"
+                        : "text-[#524E6E] hover:text-[#16132B]"
                     }`}
                   >
                     <BarChart3 className="h-3.5 w-3.5" />
@@ -640,8 +636,8 @@ function InsightsPage() {
                     onClick={() => setChartType("line")}
                     className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                       chartType === "line"
-                        ? "bg-white text-[#0E1B16] shadow-2xs"
-                        : "text-[#4B5B54] hover:text-[#0E1B16]"
+                        ? "bg-white text-[#16132B] shadow-2xs"
+                        : "text-[#524E6E] hover:text-[#16132B]"
                     }`}
                   >
                     <LineChartIcon className="h-3.5 w-3.5" />
@@ -666,8 +662,8 @@ function InsightsPage() {
                     onClick={() => setGraphMetric(tab.id)}
                     className={`h-8 cursor-pointer rounded-lg border px-3 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                       graphMetric === tab.id
-                        ? "border-[#08392C] bg-[#08392C] text-white"
-                        : "border-[#DCE6E0] bg-white text-[#4B5B54] hover:border-[#B7C9BF] hover:text-[#0E1B16]"
+                        ? "border-[#16132B] bg-[#16132B] text-white"
+                        : "border-[#E5E2F5] bg-white text-[#524E6E] hover:border-[#C6C0DE] hover:text-[#16132B]"
                     }`}
                   >
                     {tab.label}
@@ -690,16 +686,16 @@ function InsightsPage() {
                         data={channelChartData}
                         margin={{ top: 10, right: 12, left: 0, bottom: 4 }}
                       >
-                        <CartesianGrid strokeDasharray="3 3" stroke="#E7EFEA" vertical={false} />
+                        <CartesianGrid strokeDasharray="3 3" stroke="#E5E2F5" vertical={false} />
                         <XAxis
                           dataKey="name"
-                          tick={{ fill: "#4B5B54", fontSize: 12 }}
-                          axisLine={{ stroke: "#DCE6E0" }}
+                          tick={{ fill: "#524E6E", fontSize: 12 }}
+                          axisLine={{ stroke: "#E5E2F5" }}
                           tickLine={false}
                         />
                         <YAxis
                           tickFormatter={formatCompactNaira}
-                          tick={{ fill: "#4B5B54", fontSize: 11 }}
+                          tick={{ fill: "#524E6E", fontSize: 11 }}
                           axisLine={false}
                           tickLine={false}
                           width={56}
@@ -710,7 +706,7 @@ function InsightsPage() {
                           }
                           contentStyle={{
                             borderRadius: 10,
-                            borderColor: "#DCE6E0",
+                            borderColor: "#E5E2F5",
                             fontSize: 12,
                           }}
                         />
@@ -718,7 +714,7 @@ function InsightsPage() {
                         <Bar
                           dataKey="revenue"
                           name="Revenue"
-                          fill="#08392C"
+                          fill="#16132B"
                           radius={[6, 6, 0, 0]}
                           maxBarSize={48}
                         />
@@ -728,16 +724,16 @@ function InsightsPage() {
                         data={workspace.series}
                         margin={{ top: 10, right: 12, left: 0, bottom: 4 }}
                       >
-                        <CartesianGrid strokeDasharray="3 3" stroke="#E7EFEA" vertical={false} />
+                        <CartesianGrid strokeDasharray="3 3" stroke="#E5E2F5" vertical={false} />
                         <XAxis
                           dataKey="label"
-                          tick={{ fill: "#4B5B54", fontSize: 11 }}
-                          axisLine={{ stroke: "#DCE6E0" }}
+                          tick={{ fill: "#524E6E", fontSize: 11 }}
+                          axisLine={{ stroke: "#E5E2F5" }}
                           tickLine={false}
                         />
                         <YAxis
                           tickFormatter={formatCompactNaira}
-                          tick={{ fill: "#4B5B54", fontSize: 11 }}
+                          tick={{ fill: "#524E6E", fontSize: 11 }}
                           axisLine={false}
                           tickLine={false}
                           width={56}
@@ -746,7 +742,7 @@ function InsightsPage() {
                           formatter={(val: number, name: string) => [naira(Number(val)), name]}
                           contentStyle={{
                             borderRadius: 10,
-                            borderColor: "#DCE6E0",
+                            borderColor: "#E5E2F5",
                             fontSize: 12,
                           }}
                         />
@@ -755,7 +751,7 @@ function InsightsPage() {
                           type="monotone"
                           dataKey="whatsappRevenue"
                           name="WhatsApp"
-                          stroke="#0B7A5A"
+                          stroke="#6039F5"
                           strokeWidth={2.5}
                           dot={{ r: 3 }}
                         />
@@ -771,7 +767,7 @@ function InsightsPage() {
                           type="monotone"
                           dataKey="websiteRevenue"
                           name="Website"
-                          stroke="#08392C"
+                          stroke="#16132B"
                           strokeWidth={2.2}
                           dot={{ r: 3 }}
                         />
@@ -785,11 +781,11 @@ function InsightsPage() {
                         data={workspace.series}
                         margin={{ top: 10, right: 12, left: 0, bottom: 4 }}
                       >
-                        <CartesianGrid strokeDasharray="3 3" stroke="#E7EFEA" vertical={false} />
+                        <CartesianGrid strokeDasharray="3 3" stroke="#E5E2F5" vertical={false} />
                         <XAxis
                           dataKey="label"
-                          tick={{ fill: "#4B5B54", fontSize: 11 }}
-                          axisLine={{ stroke: "#DCE6E0" }}
+                          tick={{ fill: "#524E6E", fontSize: 11 }}
+                          axisLine={{ stroke: "#E5E2F5" }}
                           tickLine={false}
                         />
                         <YAxis
@@ -800,7 +796,7 @@ function InsightsPage() {
                                 ? `${v}%`
                                 : `${v}h`
                           }
-                          tick={{ fill: "#4B5B54", fontSize: 11 }}
+                          tick={{ fill: "#524E6E", fontSize: 11 }}
                           axisLine={false}
                           tickLine={false}
                           width={56}
@@ -813,7 +809,7 @@ function InsightsPage() {
                           }}
                           contentStyle={{
                             borderRadius: 10,
-                            borderColor: "#DCE6E0",
+                            borderColor: "#E5E2F5",
                             fontSize: 12,
                           }}
                         />
@@ -827,9 +823,9 @@ function InsightsPage() {
                           }
                           fill={
                             graphMetric === "revenue"
-                              ? "#0B7A5A"
+                              ? "#6039F5"
                               : graphMetric === "repeat"
-                                ? "#08392C"
+                                ? "#16132B"
                                 : "#D97706"
                           }
                           radius={[5, 5, 0, 0]}
@@ -841,11 +837,11 @@ function InsightsPage() {
                         data={workspace.series}
                         margin={{ top: 10, right: 12, left: 0, bottom: 4 }}
                       >
-                        <CartesianGrid strokeDasharray="3 3" stroke="#E7EFEA" vertical={false} />
+                        <CartesianGrid strokeDasharray="3 3" stroke="#E5E2F5" vertical={false} />
                         <XAxis
                           dataKey="label"
-                          tick={{ fill: "#4B5B54", fontSize: 11 }}
-                          axisLine={{ stroke: "#DCE6E0" }}
+                          tick={{ fill: "#524E6E", fontSize: 11 }}
+                          axisLine={{ stroke: "#E5E2F5" }}
                           tickLine={false}
                         />
                         <YAxis
@@ -856,7 +852,7 @@ function InsightsPage() {
                                 ? `${v}%`
                                 : `${v}h`
                           }
-                          tick={{ fill: "#4B5B54", fontSize: 11 }}
+                          tick={{ fill: "#524E6E", fontSize: 11 }}
                           axisLine={false}
                           tickLine={false}
                           width={56}
@@ -869,7 +865,7 @@ function InsightsPage() {
                           }}
                           contentStyle={{
                             borderRadius: 10,
-                            borderColor: "#DCE6E0",
+                            borderColor: "#E5E2F5",
                             fontSize: 12,
                           }}
                         />
@@ -884,9 +880,9 @@ function InsightsPage() {
                           }
                           stroke={
                             graphMetric === "revenue"
-                              ? "#0B7A5A"
+                              ? "#6039F5"
                               : graphMetric === "repeat"
-                                ? "#08392C"
+                                ? "#16132B"
                                 : "#D97706"
                           }
                           strokeWidth={2.5}
@@ -903,18 +899,18 @@ function InsightsPage() {
             {/* AI Growth Advisor (5 cols on xl) */}
             <section
               aria-label="AI recommended next steps"
-              className="rounded-xl border border-[#DCE6E0] bg-white p-4 sm:p-5 xl:col-span-5"
+              className="rounded-xl border border-[#E5E2F5] bg-white p-4 sm:p-5 xl:col-span-5"
             >
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0B7A5A]">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#6039F5]">
                     <Sparkles className="h-3.5 w-3.5" />
                     AI Growth Advisor
                   </div>
-                  <h2 className="mt-0.5 font-['Space_Grotesk'] text-base font-bold text-[#0E1B16]">
+                  <h2 className="mt-0.5 text-base font-bold text-[#16132B]">
                     Recommended next steps
                   </h2>
-                  <p className="mt-0.5 text-xs text-[#4B5B54]">
+                  <p className="mt-0.5 text-xs text-[#524E6E]">
                     Grounded in {workspace.businessType}, social trends, customer behavior & chat
                     history
                   </p>
@@ -924,7 +920,7 @@ function InsightsPage() {
                   type="button"
                   onClick={() => aiMutation.mutate()}
                   disabled={aiMutation.isPending}
-                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#DCE6E0] bg-white px-2.5 text-xs font-semibold text-[#08392C] whitespace-nowrap shrink-0 hover:bg-[#F4F7F5] disabled:opacity-50"
+                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#E5E2F5] bg-white px-2.5 text-xs font-semibold text-[#16132B] whitespace-nowrap shrink-0 hover:bg-[#F7F6FC] disabled:opacity-50"
                 >
                   <RefreshCw
                     className={`h-3.5 w-3.5 ${aiMutation.isPending ? "animate-spin" : ""}`}
@@ -943,49 +939,49 @@ function InsightsPage() {
               )}
 
               {!workspace.geminiConfigured && !aiBrief && (
-                <div className="mt-4 rounded-lg border border-[#E7EFEA] bg-[#F4F7F5] p-3.5 text-xs text-[#4B5B54]">
-                  Add <span className="font-semibold text-[#0E1B16]">GEMINI_API_KEY</span> in{" "}
-                  <span className="font-semibold text-[#0E1B16]">Settings &gt; Secrets</span> to
+                <div className="mt-4 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-3.5 text-xs text-[#524E6E]">
+                  Add <span className="font-semibold text-[#16132B]">GEMINI_API_KEY</span> in{" "}
+                  <span className="font-semibold text-[#16132B]">Settings &gt; Secrets</span> to
                   unlock live AI analysis across your chats, industry data, and social channels.
                 </div>
               )}
 
               {aiBrief ? (
                 <div className="mt-4 space-y-4">
-                  <div className="rounded-lg bg-[#F4F7F5] p-3.5">
-                    <p className="text-sm font-semibold text-[#0E1B16]">{aiBrief.headline}</p>
-                    <p className="mt-1 text-xs text-[#4B5B54]">
+                  <div className="rounded-lg bg-[#F7F6FC] p-3.5">
+                    <p className="text-sm font-semibold text-[#16132B]">{aiBrief.headline}</p>
+                    <p className="mt-1 text-xs text-[#524E6E]">
                       Updated {formatDateTimeShort(aiBrief.generatedAt)} · {aiBrief.rangeDays}D
                       window
                     </p>
                   </div>
 
                   {/* 4 Signal Lenses */}
-                  <dl className="divide-y divide-[#E7EFEA] text-xs">
+                  <dl className="divide-y divide-[#E5E2F5] text-xs">
                     <div className="py-2">
-                      <dt className="font-semibold text-[#0E1B16]">Industry & pricing data</dt>
-                      <dd className="mt-0.5 text-[#4B5B54]">{aiBrief.industryBenchmarkNote}</dd>
+                      <dt className="font-semibold text-[#16132B]">Industry & pricing data</dt>
+                      <dd className="mt-0.5 text-[#524E6E]">{aiBrief.industryBenchmarkNote}</dd>
                     </div>
                     <div className="py-2">
-                      <dt className="font-semibold text-[#0E1B16]">Social media trend</dt>
-                      <dd className="mt-0.5 text-[#4B5B54]">{aiBrief.socialMediaTrendNote}</dd>
+                      <dt className="font-semibold text-[#16132B]">Social media trend</dt>
+                      <dd className="mt-0.5 text-[#524E6E]">{aiBrief.socialMediaTrendNote}</dd>
                     </div>
                     <div className="py-2">
-                      <dt className="font-semibold text-[#0E1B16]">Customer behavior</dt>
-                      <dd className="mt-0.5 text-[#4B5B54]">{aiBrief.customerBehaviorInsight}</dd>
+                      <dt className="font-semibold text-[#16132B]">Customer behavior</dt>
+                      <dd className="mt-0.5 text-[#524E6E]">{aiBrief.customerBehaviorInsight}</dd>
                     </div>
                     <div className="py-2">
-                      <dt className="font-semibold text-[#0E1B16]">Chat history signal</dt>
-                      <dd className="mt-0.5 text-[#4B5B54]">{aiBrief.chatHistorySignal}</dd>
+                      <dt className="font-semibold text-[#16132B]">Chat history signal</dt>
+                      <dd className="mt-0.5 text-[#524E6E]">{aiBrief.chatHistorySignal}</dd>
                     </div>
                   </dl>
 
                   {/* Prioritized Next Steps */}
                   <div className="space-y-2.5">
-                    <div className="text-xs font-semibold text-[#0E1B16]">
+                    <div className="text-xs font-semibold text-[#16132B]">
                       Action plan ({aiBrief.recommendedNextSteps.length})
                     </div>
-                    <ul className="divide-y divide-[#E7EFEA] rounded-lg border border-[#E7EFEA]">
+                    <ul className="divide-y divide-[#E5E2F5] rounded-lg border border-[#E5E2F5]">
                       {aiBrief.recommendedNextSteps.map((step) => {
                         const prio = priorityStyle(step.priority);
                         return (
@@ -996,18 +992,18 @@ function InsightsPage() {
                               >
                                 {prio.label} · {step.category}
                               </span>
-                              <span className="font-medium text-[#4B5B54]">
+                              <span className="font-medium text-[#524E6E]">
                                 {step.expectedImpact}
                               </span>
                             </div>
-                            <div className="mt-1 text-xs font-semibold text-[#0E1B16]">
+                            <div className="mt-1 text-xs font-semibold text-[#16132B]">
                               {step.title}
                             </div>
-                            <p className="mt-0.5 text-xs text-[#4B5B54]">{step.whyItMatters}</p>
+                            <p className="mt-0.5 text-xs text-[#524E6E]">{step.whyItMatters}</p>
                             <div className="mt-2">
                               <Link
                                 to={step.actionRoute}
-                                className="inline-flex items-center gap-1 text-xs font-semibold text-[#08392C] hover:text-[#0B7A5A]"
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-[#16132B] hover:text-[#6039F5]"
                               >
                                 {step.actionLabel}
                                 <ArrowRight className="h-3 w-3" />
@@ -1021,9 +1017,9 @@ function InsightsPage() {
                 </div>
               ) : (
                 <div className="mt-4 space-y-3">
-                  <p className="text-xs leading-relaxed text-[#4B5B54]">
+                  <p className="text-xs leading-relaxed text-[#524E6E]">
                     Run the AI advisor to combine your{" "}
-                    <strong className="font-semibold text-[#0E1B16]">
+                    <strong className="font-semibold text-[#16132B]">
                       {workspace.businessType}
                     </strong>{" "}
                     industry patterns, WhatsApp &amp; Instagram channel conversion, repeat-buyer
@@ -1033,12 +1029,12 @@ function InsightsPage() {
                     type="button"
                     onClick={() => aiMutation.mutate()}
                     disabled={aiMutation.isPending}
-                    className="inline-flex h-9 w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#08392C] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#0B7A5A] disabled:opacity-60"
+                    className="inline-flex h-9 w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#16132B] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#6039F5] disabled:opacity-60"
                   >
                     {aiMutation.isPending ? (
                       <RefreshCw className="h-3.5 w-3.5 animate-spin" />
                     ) : (
-                      <Sparkles className="h-3.5 w-3.5 text-[#F4B63F]" />
+                      <Sparkles className="h-3.5 w-3.5 text-[#D8FA78]" />
                     )}
                     {aiMutation.isPending
                       ? "Analyzing shop, chats & trends..."
@@ -1052,14 +1048,14 @@ function InsightsPage() {
           {/* 4. EXPORTS & DEEPER ANALYSIS */}
           <section
             aria-label="Exports and deeper analysis"
-            className="rounded-xl border border-[#DCE6E0] bg-white overflow-hidden"
+            className="rounded-xl border border-[#E5E2F5] bg-white overflow-hidden"
           >
-            <div className="flex flex-col gap-3 border-b border-[#E7EFEA] px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+            <div className="flex flex-col gap-3 border-b border-[#E5E2F5] px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
               <div>
-                <h2 className="font-['Space_Grotesk'] text-base font-bold text-[#0E1B16]">
+                <h2 className="text-base font-bold text-[#16132B]">
                   Deeper analysis &amp; exports
                 </h2>
-                <p className="text-xs text-[#4B5B54]">
+                <p className="text-xs text-[#524E6E]">
                   Drill into products, high-value customers, unpaid balances, and chat inquiries
                 </p>
               </div>
@@ -1068,32 +1064,32 @@ function InsightsPage() {
                 <button
                   type="button"
                   onClick={handleExportTargetsCsv}
-                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#DCE6E0] bg-white px-2.5 text-xs font-semibold text-[#0E1B16] whitespace-nowrap shrink-0 hover:bg-[#F4F7F5]"
+                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#E5E2F5] bg-white px-2.5 text-xs font-semibold text-[#16132B] whitespace-nowrap shrink-0 hover:bg-[#F7F6FC]"
                 >
-                  <Download className="h-3.5 w-3.5 text-[#4B5B54]" />
+                  <Download className="h-3.5 w-3.5 text-[#524E6E]" />
                   Unpaid &amp; lapsed CSV
                 </button>
                 <button
                   type="button"
                   onClick={handleExportFullCsv}
-                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#DCE6E0] bg-white px-2.5 text-xs font-semibold text-[#0E1B16] whitespace-nowrap shrink-0 hover:bg-[#F4F7F5]"
+                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#E5E2F5] bg-white px-2.5 text-xs font-semibold text-[#16132B] whitespace-nowrap shrink-0 hover:bg-[#F7F6FC]"
                 >
-                  <Download className="h-3.5 w-3.5 text-[#4B5B54]" />
+                  <Download className="h-3.5 w-3.5 text-[#524E6E]" />
                   Full CSV
                 </button>
                 <button
                   type="button"
                   onClick={handlePrintReport}
-                  className="hidden h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#DCE6E0] bg-white px-2.5 text-xs font-semibold text-[#0E1B16] whitespace-nowrap shrink-0 hover:bg-[#F4F7F5] sm:inline-flex"
+                  className="hidden h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#E5E2F5] bg-white px-2.5 text-xs font-semibold text-[#16132B] whitespace-nowrap shrink-0 hover:bg-[#F7F6FC] sm:inline-flex"
                 >
-                  <Printer className="h-3.5 w-3.5 text-[#4B5B54]" />
+                  <Printer className="h-3.5 w-3.5 text-[#524E6E]" />
                   Print
                 </button>
               </div>
             </div>
 
             {/* Sub-tabs */}
-            <div className="flex gap-1 border-b border-[#E7EFEA] bg-[#F4F7F5] px-4 pt-2 sm:px-5 overflow-x-auto">
+            <div className="flex gap-1 border-b border-[#E5E2F5] bg-[#F7F6FC] px-4 pt-2 sm:px-5 overflow-x-auto">
               {(
                 [
                   { id: "money", label: "Where your money is" },
@@ -1107,8 +1103,8 @@ function InsightsPage() {
                   onClick={() => setAnalysisTab(tab.id)}
                   className={`cursor-pointer border-b-2 px-3 py-2.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                     analysisTab === tab.id
-                      ? "border-[#08392C] text-[#08392C]"
-                      : "border-transparent text-[#4B5B54] hover:text-[#0E1B16]"
+                      ? "border-[#16132B] text-[#16132B]"
+                      : "border-transparent text-[#524E6E] hover:text-[#16132B]"
                   }`}
                 >
                   {tab.label}
@@ -1117,14 +1113,14 @@ function InsightsPage() {
             </div>
 
             {analysisTab === "money" && (
-              <div className="grid grid-cols-1 divide-y divide-[#E7EFEA] lg:grid-cols-12 lg:divide-x lg:divide-y-0">
+              <div className="grid grid-cols-1 divide-y divide-[#E5E2F5] lg:grid-cols-12 lg:divide-x lg:divide-y-0">
                 {/* Best sellers */}
                 <div className="p-4 sm:p-5 lg:col-span-7">
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-sm font-bold text-[#0E1B16]">Top-performing products</h3>
+                    <h3 className="text-sm font-bold text-[#16132B]">Top-performing products</h3>
                     <Link
                       to="/catalog"
-                      className="text-xs font-semibold text-[#0B7A5A] hover:underline whitespace-nowrap shrink-0"
+                      className="text-xs font-semibold text-[#6039F5] hover:underline whitespace-nowrap shrink-0"
                     >
                       Manage Catalog
                     </Link>
@@ -1140,7 +1136,7 @@ function InsightsPage() {
                       <div className="mt-3 hidden md:block overflow-x-auto">
                         <table className="w-full text-left text-xs">
                           <thead>
-                            <tr className="border-b border-[#E7EFEA] text-[11px] font-semibold uppercase tracking-wide text-[#4B5B54]">
+                            <tr className="border-b border-[#E5E2F5] text-[11px] font-semibold uppercase tracking-wide text-[#524E6E]">
                               <th className="!bg-transparent !py-2 !pl-0 !pr-3 !text-left !text-[11px]">
                                 Item
                               </th>
@@ -1155,27 +1151,27 @@ function InsightsPage() {
                               </th>
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-[#E7EFEA]">
+                          <tbody className="divide-y divide-[#E5E2F5]">
                             {workspace.bestSellers.map((item) => (
                               <tr key={item.name}>
                                 <td className="!py-2.5 !pl-0 !pr-3 !text-xs">
-                                  <div className="font-semibold text-[#0E1B16]">{item.name}</div>
-                                  <div className="text-[11px] text-[#4B5B54]">
+                                  <div className="font-semibold text-[#16132B]">{item.name}</div>
+                                  <div className="text-[11px] text-[#524E6E]">
                                     {item.channels.join(" · ")}
                                   </div>
                                 </td>
-                                <td className="!py-2.5 !px-3 !text-right !text-xs text-[#4B5B54] tabular-nums">
+                                <td className="!py-2.5 !px-3 !text-right !text-xs text-[#524E6E] tabular-nums">
                                   {item.paidOrders} paid
                                   {item.unpaidOrders > 0 ? ` · ${item.unpaidOrders} unpaid` : ""}
                                 </td>
-                                <td className="!py-2.5 !px-3 !text-right !text-xs text-[#4B5B54] tabular-nums">
+                                <td className="!py-2.5 !px-3 !text-right !text-xs text-[#524E6E] tabular-nums">
                                   {item.stockLeft === null
                                     ? "—"
                                     : item.stockLeft <= 0
                                       ? "Out of stock"
                                       : `${item.stockLeft} left`}
                                 </td>
-                                <td className="!py-2.5 !pl-3 !pr-0 !text-right !text-xs font-semibold text-[#0E1B16] tabular-nums">
+                                <td className="!py-2.5 !pl-3 !pr-0 !text-right !text-xs font-semibold text-[#16132B] tabular-nums">
                                   {naira(item.revenue)}
                                 </td>
                               </tr>
@@ -1185,23 +1181,23 @@ function InsightsPage() {
                       </div>
 
                       {/* Mobile list */}
-                      <ul className="mt-3 divide-y divide-[#E7EFEA] md:hidden">
+                      <ul className="mt-3 divide-y divide-[#E5E2F5] md:hidden">
                         {workspace.bestSellers.map((item) => (
                           <li
                             key={item.name}
                             className="flex items-start justify-between gap-3 py-2.5"
                           >
                             <div className="min-w-0">
-                              <div className="truncate text-xs font-semibold text-[#0E1B16]">
+                              <div className="truncate text-xs font-semibold text-[#16132B]">
                                 {item.name}
                               </div>
-                              <div className="mt-0.5 text-[11px] text-[#4B5B54] tabular-nums">
+                              <div className="mt-0.5 text-[11px] text-[#524E6E] tabular-nums">
                                 {item.paidOrders} paid
                                 {item.unpaidOrders > 0 ? ` · ${item.unpaidOrders} unpaid` : ""}
                                 {item.stockLeft !== null ? ` · ${item.stockLeft} in stock` : ""}
                               </div>
                             </div>
-                            <span className="shrink-0 text-xs font-bold text-[#0E1B16] tabular-nums">
+                            <span className="shrink-0 text-xs font-bold text-[#16132B] tabular-nums">
                               {naira(item.revenue)}
                             </span>
                           </li>
@@ -1214,10 +1210,10 @@ function InsightsPage() {
                 {/* Top paying buyers */}
                 <div className="p-4 sm:p-5 lg:col-span-5">
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-sm font-bold text-[#0E1B16]">Top customers by spend</h3>
+                    <h3 className="text-sm font-bold text-[#16132B]">Top customers by spend</h3>
                     <Link
                       to="/customers"
-                      className="text-xs font-semibold text-[#0B7A5A] hover:underline whitespace-nowrap shrink-0"
+                      className="text-xs font-semibold text-[#6039F5] hover:underline whitespace-nowrap shrink-0"
                     >
                       All customers
                     </Link>
@@ -1228,19 +1224,19 @@ function InsightsPage() {
                       <Empty>Paid customer totals will appear here after completed orders.</Empty>
                     </div>
                   ) : (
-                    <ul className="mt-3 divide-y divide-[#E7EFEA]">
+                    <ul className="mt-3 divide-y divide-[#E5E2F5]">
                       {workspace.topCustomers.map((c) => (
                         <li key={c.id} className="flex items-center justify-between gap-3 py-2.5">
                           <div className="min-w-0">
-                            <div className="truncate text-xs font-semibold text-[#0E1B16]">
+                            <div className="truncate text-xs font-semibold text-[#16132B]">
                               {c.name}
                             </div>
-                            <div className="mt-0.5 text-[11px] text-[#4B5B54] tabular-nums">
+                            <div className="mt-0.5 text-[11px] text-[#524E6E] tabular-nums">
                               {c.paidOrderCount} paid order{c.paidOrderCount === 1 ? "" : "s"} ·{" "}
                               {c.channel} · {c.segmentLabel}
                             </div>
                           </div>
-                          <span className="shrink-0 text-xs font-bold text-[#0E1B16] tabular-nums">
+                          <span className="shrink-0 text-xs font-bold text-[#16132B] tabular-nums">
                             {naira(c.totalSpent)}
                           </span>
                         </li>
@@ -1252,15 +1248,15 @@ function InsightsPage() {
             )}
 
             {analysisTab === "retention" && (
-              <div className="grid grid-cols-1 divide-y divide-[#E7EFEA] lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+              <div className="grid grid-cols-1 divide-y divide-[#E5E2F5] lg:grid-cols-2 lg:divide-x lg:divide-y-0">
                 {/* Unpaid customers */}
                 <div className="p-4 sm:p-5">
                   <div className="flex items-center justify-between gap-2">
                     <div>
-                      <h3 className="text-sm font-bold text-[#0E1B16]">
+                      <h3 className="text-sm font-bold text-[#16132B]">
                         Unpaid balances to collect
                       </h3>
-                      <p className="text-xs text-[#4B5B54]">
+                      <p className="text-xs text-[#524E6E]">
                         {naira(summary.unpaidTotal)} pending across {summary.unpaidOrdersCount}{" "}
                         order
                         {summary.unpaidOrdersCount === 1 ? "" : "s"}
@@ -1268,7 +1264,7 @@ function InsightsPage() {
                     </div>
                     <Link
                       to="/payments"
-                      className="text-xs font-semibold text-[#0B7A5A] hover:underline whitespace-nowrap shrink-0"
+                      className="text-xs font-semibold text-[#6039F5] hover:underline whitespace-nowrap shrink-0"
                     >
                       Open Payments
                     </Link>
@@ -1279,14 +1275,14 @@ function InsightsPage() {
                       <Empty>No outstanding unpaid customer balances right now.</Empty>
                     </div>
                   ) : (
-                    <ul className="mt-3 divide-y divide-[#E7EFEA]">
+                    <ul className="mt-3 divide-y divide-[#E5E2F5]">
                       {workspace.unpaidCustomers.map((c) => (
                         <li key={c.id} className="flex items-center justify-between gap-3 py-2.5">
                           <div className="min-w-0">
-                            <div className="truncate text-xs font-semibold text-[#0E1B16]">
+                            <div className="truncate text-xs font-semibold text-[#16132B]">
                               {c.name}
                             </div>
-                            <div className="mt-0.5 text-[11px] text-[#4B5B54] tabular-nums">
+                            <div className="mt-0.5 text-[11px] text-[#524E6E] tabular-nums">
                               {c.channel}
                               {c.phone ? ` · ${c.phone}` : ""}
                               {c.daysSinceLastPurchase !== null
@@ -1307,16 +1303,16 @@ function InsightsPage() {
                 <div className="p-4 sm:p-5">
                   <div className="flex items-center justify-between gap-2">
                     <div>
-                      <h3 className="text-sm font-bold text-[#0E1B16]">
+                      <h3 className="text-sm font-bold text-[#16132B]">
                         Lapsed buyers (30+ days quiet)
                       </h3>
-                      <p className="text-xs text-[#4B5B54]">
+                      <p className="text-xs text-[#524E6E]">
                         Past spend worth {naira(summary.lapsedAtRiskSpend)} ready for win-back
                       </p>
                     </div>
                     <Link
                       to="/follow-ups"
-                      className="text-xs font-semibold text-[#0B7A5A] hover:underline whitespace-nowrap shrink-0"
+                      className="text-xs font-semibold text-[#6039F5] hover:underline whitespace-nowrap shrink-0"
                     >
                       Open Follow-ups
                     </Link>
@@ -1327,19 +1323,19 @@ function InsightsPage() {
                       <Empty>No lapsed customers right now — retention is healthy.</Empty>
                     </div>
                   ) : (
-                    <ul className="mt-3 divide-y divide-[#E7EFEA]">
+                    <ul className="mt-3 divide-y divide-[#E5E2F5]">
                       {workspace.lapsedCustomers.map((c) => (
                         <li key={c.id} className="flex items-center justify-between gap-3 py-2.5">
                           <div className="min-w-0">
-                            <div className="truncate text-xs font-semibold text-[#0E1B16]">
+                            <div className="truncate text-xs font-semibold text-[#16132B]">
                               {c.name}
                             </div>
-                            <div className="mt-0.5 text-[11px] text-[#4B5B54] tabular-nums">
+                            <div className="mt-0.5 text-[11px] text-[#524E6E] tabular-nums">
                               {c.channel} · {c.paidOrderCount} paid ·{" "}
                               {c.daysSinceLastPurchase ?? "30+"}d since last order
                             </div>
                           </div>
-                          <span className="shrink-0 text-xs font-semibold text-[#0E1B16] tabular-nums">
+                          <span className="shrink-0 text-xs font-semibold text-[#16132B] tabular-nums">
                             {naira(c.totalSpent)} spent
                           </span>
                         </li>
@@ -1351,13 +1347,13 @@ function InsightsPage() {
             )}
 
             {analysisTab === "channels" && (
-              <div className="grid grid-cols-1 divide-y divide-[#E7EFEA] lg:grid-cols-12 lg:divide-x lg:divide-y-0">
+              <div className="grid grid-cols-1 divide-y divide-[#E5E2F5] lg:grid-cols-12 lg:divide-x lg:divide-y-0">
                 {/* Channel metrics */}
                 <div className="p-4 sm:p-5 lg:col-span-7">
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-sm font-bold text-[#0E1B16]">Performance by channel</h3>
-                    <span className="inline-flex items-center gap-1 text-xs text-[#4B5B54]">
-                      <TrendingUp className="h-3.5 w-3.5 text-[#0B7A5A]" />
+                    <h3 className="text-sm font-bold text-[#16132B]">Performance by channel</h3>
+                    <span className="inline-flex items-center gap-1 text-xs text-[#524E6E]">
+                      <TrendingUp className="h-3.5 w-3.5 text-[#6039F5]" />
                       Last {days} days
                     </span>
                   </div>
@@ -1371,7 +1367,7 @@ function InsightsPage() {
                       <div className="mt-3 hidden md:block overflow-x-auto">
                         <table className="w-full text-left text-xs">
                           <thead>
-                            <tr className="border-b border-[#E7EFEA] text-[11px] font-semibold uppercase tracking-wide text-[#4B5B54]">
+                            <tr className="border-b border-[#E5E2F5] text-[11px] font-semibold uppercase tracking-wide text-[#524E6E]">
                               <th className="!bg-transparent !py-2 !pl-0 !pr-3 !text-left !text-[11px]">
                                 Channel
                               </th>
@@ -1389,25 +1385,25 @@ function InsightsPage() {
                               </th>
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-[#E7EFEA]">
+                          <tbody className="divide-y divide-[#E5E2F5]">
                             {workspace.channels.map((ch) => (
                               <tr key={ch.channel}>
                                 <td className="!py-2.5 !pl-0 !pr-3 !text-xs">
-                                  <div className="font-semibold text-[#0E1B16]">{ch.channel}</div>
-                                  <div className="text-[11px] text-[#4B5B54] tabular-nums">
+                                  <div className="font-semibold text-[#16132B]">{ch.channel}</div>
+                                  <div className="text-[11px] text-[#524E6E] tabular-nums">
                                     {ch.inquiriesCount} chats · {ch.revenueSharePct}% of sales
                                   </div>
                                 </td>
-                                <td className="!py-2.5 !px-3 !text-right !text-xs text-[#4B5B54] tabular-nums">
+                                <td className="!py-2.5 !px-3 !text-right !text-xs text-[#524E6E] tabular-nums">
                                   {ch.ordersCount} ({ch.paidCount} paid)
                                 </td>
-                                <td className="!py-2.5 !px-3 !text-right !text-xs text-[#0E1B16] tabular-nums">
+                                <td className="!py-2.5 !px-3 !text-right !text-xs text-[#16132B] tabular-nums">
                                   {ch.conversionRatePct}%
                                 </td>
-                                <td className="!py-2.5 !px-3 !text-right !text-xs text-[#4B5B54] tabular-nums">
+                                <td className="!py-2.5 !px-3 !text-right !text-xs text-[#524E6E] tabular-nums">
                                   {formatDurationHours(ch.avgTimeToPaymentHours)}
                                 </td>
-                                <td className="!py-2.5 !pl-3 !pr-0 !text-right !text-xs font-semibold text-[#0E1B16] tabular-nums">
+                                <td className="!py-2.5 !pl-3 !pr-0 !text-right !text-xs font-semibold text-[#16132B] tabular-nums">
                                   {naira(ch.revenue)}
                                 </td>
                               </tr>
@@ -1416,22 +1412,22 @@ function InsightsPage() {
                         </table>
                       </div>
 
-                      <ul className="mt-3 divide-y divide-[#E7EFEA] md:hidden">
+                      <ul className="mt-3 divide-y divide-[#E5E2F5] md:hidden">
                         {workspace.channels.map((ch) => (
                           <li
                             key={ch.channel}
                             className="flex items-start justify-between gap-3 py-2.5"
                           >
                             <div className="min-w-0">
-                              <div className="text-xs font-semibold text-[#0E1B16]">
+                              <div className="text-xs font-semibold text-[#16132B]">
                                 {ch.channel}
                               </div>
-                              <div className="mt-0.5 text-[11px] text-[#4B5B54] tabular-nums">
+                              <div className="mt-0.5 text-[11px] text-[#524E6E] tabular-nums">
                                 {ch.paidCount}/{ch.ordersCount} paid ({ch.conversionRatePct}%) ·{" "}
                                 {ch.inquiriesCount} chats
                               </div>
                             </div>
-                            <span className="shrink-0 text-xs font-bold text-[#0E1B16] tabular-nums">
+                            <span className="shrink-0 text-xs font-bold text-[#16132B] tabular-nums">
                               {naira(ch.revenue)}
                             </span>
                           </li>
@@ -1444,51 +1440,51 @@ function InsightsPage() {
                 {/* Chat history signals */}
                 <div className="p-4 sm:p-5 lg:col-span-5">
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#0E1B16]">
-                      <MessageSquare className="h-4 w-4 text-[#0B7A5A]" />
+                    <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#16132B]">
+                      <MessageSquare className="h-4 w-4 text-[#6039F5]" />
                       Chat history signals
                     </h3>
                     <Link
                       to="/inbox"
-                      className="text-xs font-semibold text-[#0B7A5A] hover:underline whitespace-nowrap shrink-0"
+                      className="text-xs font-semibold text-[#6039F5] hover:underline whitespace-nowrap shrink-0"
                     >
                       Open Inbox
                     </Link>
                   </div>
 
-                  <div className="mt-3 grid grid-cols-2 gap-2 rounded-lg bg-[#F4F7F5] p-3 text-xs tabular-nums">
+                  <div className="mt-3 grid grid-cols-2 gap-2 rounded-lg bg-[#F7F6FC] p-3 text-xs tabular-nums">
                     <div>
-                      <span className="text-[#4B5B54]">Waiting for reply</span>
-                      <div className="mt-0.5 font-bold text-[#0E1B16]">
+                      <span className="text-[#524E6E]">Waiting for reply</span>
+                      <div className="mt-0.5 font-bold text-[#16132B]">
                         {workspace.chatSignals.unansweredCount} of{" "}
                         {workspace.chatSignals.totalConversations}
                       </div>
                     </div>
                     <div>
-                      <span className="text-[#4B5B54]">Peak chat window</span>
-                      <div className="mt-0.5 font-bold text-[#0E1B16]">
+                      <span className="text-[#524E6E]">Peak chat window</span>
+                      <div className="mt-0.5 font-bold text-[#16132B]">
                         {workspace.chatSignals.peakHourLabel}
                       </div>
                     </div>
                   </div>
 
                   <div className="mt-3">
-                    <div className="text-xs font-semibold text-[#0E1B16]">
+                    <div className="text-xs font-semibold text-[#16132B]">
                       Most asked customer topics
                     </div>
                     {workspace.chatSignals.topTopics.length === 0 ? (
-                      <p className="mt-1 text-xs text-[#4B5B54]">
+                      <p className="mt-1 text-xs text-[#524E6E]">
                         Customer chat topics will appear as buyers message you in Inbox.
                       </p>
                     ) : (
-                      <ul className="mt-1.5 divide-y divide-[#E7EFEA] text-xs">
+                      <ul className="mt-1.5 divide-y divide-[#E5E2F5] text-xs">
                         {workspace.chatSignals.topTopics.map((topic) => (
                           <li
                             key={topic.topic}
                             className="flex items-center justify-between py-1.5"
                           >
-                            <span className="text-[#0E1B16]">{topic.topic}</span>
-                            <span className="font-semibold text-[#4B5B54] tabular-nums">
+                            <span className="text-[#16132B]">{topic.topic}</span>
+                            <span className="font-semibold text-[#524E6E] tabular-nums">
                               {topic.mentions} mention{topic.mentions === 1 ? "" : "s"}
                             </span>
                           </li>

@@ -209,7 +209,7 @@ export function buildAutomaticReceiptMessage(params: {
   receiptUrl?: string | undefined;
 }): string {
   const tag = params.orderNumber ? `#${params.orderNumber}` : "Order";
-  const shop = params.businessName.trim() || "Oja Store";
+  const shop = params.businessName.trim() || "selliboo Store";
   const paidDate = params.paidAt
     ? new Date(params.paidAt).toLocaleString("en-GB", {
         day: "numeric",

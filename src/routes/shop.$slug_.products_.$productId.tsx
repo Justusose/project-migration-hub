@@ -31,7 +31,7 @@ import { formatNaira, isSafeHttpOrLocalUrl } from "@/lib/storefront-types";
 export const Route = createFileRoute("/shop/$slug_/products_/$productId")({
   head: () => ({
     meta: [
-      { title: "Product details · Oja Shop" },
+      { title: "Product details · selliboo Shop" },
       {
         name: "description",
         content: "Inspect photos, variants, delivery fees, and order online.",
@@ -566,7 +566,8 @@ function StorefrontProductDetailPage() {
                     >
                       {deliveryAreas.map((area) => (
                         <option key={area.id} value={area.id}>
-                          {area.zone} — {area.fee === 0 ? "Free" : formatNaira(area.fee)} ({area.eta})
+                          {area.zone} — {area.fee === 0 ? "Free" : formatNaira(area.fee)} (
+                          {area.eta})
                         </option>
                       ))}
                       <option value="pickup">Store Pickup — ₦0</option>
@@ -696,9 +697,12 @@ function StorefrontProductDetailPage() {
               </div>
             </div>
 
-            {/* Description, Sizing/Care & Approved Buyer Protection */}
+            {/* Description, Product Proof, Sizing/Care & Lead Time */}
             {(product.description ||
               product.quoteNotes ||
+              store.trust?.productProof?.sizeAndUsageGuide ||
+              store.trust?.productProof?.storageAndCareNote ||
+              store.trust?.productProof?.preOrderLeadTime ||
               store.trust?.trackRecordAndFaq?.careAndSizingNote) && (
               <div className="space-y-3 border-t border-[#EBEEEC] pt-4 text-sm leading-relaxed text-[#4A5550]">
                 {product.description && <p>{product.description}</p>}
@@ -707,17 +711,39 @@ function StorefrontProductDetailPage() {
                     {product.quoteNotes}
                   </div>
                 )}
-                {store.trust?.trackRecordAndFaq?.careAndSizingNote && (
-                  <p className="text-xs leading-relaxed text-[#53605A]">
-                    {store.trust.trackRecordAndFaq.careAndSizingNote}
-                  </p>
+                {(store.trust?.productProof?.sizeAndUsageGuide ||
+                  store.trust?.trackRecordAndFaq?.careAndSizingNote) && (
+                  <div className="space-y-0.5 text-xs text-[#53605A]">
+                    <p className="font-semibold text-[#111815]">Sizing, usage &amp; measurements</p>
+                    <p>
+                      {store.trust?.productProof?.sizeAndUsageGuide ||
+                        store.trust?.trackRecordAndFaq?.careAndSizingNote}
+                    </p>
+                  </div>
+                )}
+                {store.trust?.productProof?.storageAndCareNote && (
+                  <div className="space-y-0.5 text-xs text-[#53605A]">
+                    <p className="font-semibold text-[#111815]">Care, storage &amp; shelf life</p>
+                    <p>{store.trust.productProof.storageAndCareNote}</p>
+                  </div>
+                )}
+                {store.trust?.productProof?.preOrderLeadTime && (
+                  <div className="space-y-0.5 text-xs text-[#53605A]">
+                    <p className="font-semibold text-[#111815]">Lead time &amp; dispatch</p>
+                    <p className="font-medium text-[#0B5D46]">
+                      {store.trust.productProof.preOrderLeadTime}
+                    </p>
+                  </div>
                 )}
               </div>
             )}
 
             <div className="space-y-2 border-t border-[#EBEEEC] pt-4 text-xs text-[#53605A]">
               <p className="flex items-start gap-2">
-                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#0B5D46]" aria-hidden="true" />
+                <ShieldCheck
+                  className="mt-0.5 h-4 w-4 shrink-0 text-[#0B5D46]"
+                  aria-hidden="true"
+                />
                 <span>
                   Verified store: {store.officialDomain}
                   {store.trust?.identity?.registrationLabel
@@ -726,13 +752,17 @@ function StorefrontProductDetailPage() {
                 </span>
               </p>
 
-              {store.trust?.trackRecordAndFaq?.authenticityGuarantee && (
+              {(store.trust?.productProof?.authenticityGuarantee ||
+                store.trust?.trackRecordAndFaq?.authenticityGuarantee) && (
                 <p className="flex items-start gap-2">
                   <BadgeCheck
                     className="mt-0.5 h-4 w-4 shrink-0 text-[#0B5D46]"
                     aria-hidden="true"
                   />
-                  <span>{store.trust.trackRecordAndFaq.authenticityGuarantee}</span>
+                  <span>
+                    {store.trust?.productProof?.authenticityGuarantee ||
+                      store.trust?.trackRecordAndFaq?.authenticityGuarantee}
+                  </span>
                 </p>
               )}
 

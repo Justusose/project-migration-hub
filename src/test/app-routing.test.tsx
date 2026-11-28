@@ -188,8 +188,67 @@ describe("Storefront helpers & validation", () => {
     const publicTrust = sanitizeApprovedStorefrontTrust(mixed);
     expect(publicTrust?.identity?.physicalAddress).toBe("14 Admiralty Way, Lekki");
     expect(publicTrust?.returnsPolicy).toBeUndefined();
+    expect(publicTrust?.productProof).toBeUndefined();
     expect(publicTrust?.trackRecordAndFaq?.faqs).toHaveLength(1);
     expect(publicTrust?.trackRecordAndFaq?.faqs[0]?.question).toBe("Do you deliver nationwide?");
+  });
+
+  it("supports all 6 trust modules including brand story, product proof, and sanitized photo testimonials", () => {
+    const empty = createEmptyStorefrontTrustConfig();
+    const full = {
+      ...empty,
+      identity: {
+        ...empty.identity,
+        physicalAddress: "14 Admiralty Way, Lekki",
+        brandStory: "Crafted in Lagos since 2021.",
+        founderPhotoUrl: "javascript:alert(1)",
+        approved: true,
+      },
+      productProof: {
+        ...empty.productProof,
+        authenticityGuarantee: "100% original small-batch stock",
+        sizeAndUsageGuide: "UK 8–16 sizing guide included",
+        storageAndCareNote: "Keep cool and dry",
+        preOrderLeadTime: "Made-to-order takes 3 days",
+        approved: true,
+      },
+      trackRecordAndFaq: {
+        ...empty.trackRecordAndFaq,
+        ordersFulfilledLabel: "750+ orders delivered",
+        testimonials: [
+          {
+            id: "t1",
+            customerName: "Chidinma O.",
+            quote: "Delivered fast and packed neatly.",
+            caption: "WhatsApp feedback",
+            mediaUrl: "/api/catalog/media/cat_123456",
+          },
+          {
+            id: "t2",
+            customerName: "Unsafe entry",
+            quote: "",
+            caption: "",
+            mediaUrl: "javascript:alert(2)",
+          },
+        ],
+        approved: true,
+      },
+    };
+
+    const completion = getTrustModuleCompletion(full);
+    expect(completion.totalModules).toBe(6);
+    expect(completion.productProof.isLive).toBe(true);
+    expect(completion.liveCount).toBe(3);
+
+    const publicTrust = sanitizeApprovedStorefrontTrust(full);
+    expect(publicTrust?.identity?.brandStory).toBe("Crafted in Lagos since 2021.");
+    expect(publicTrust?.identity?.founderPhotoUrl).toBe("");
+    expect(publicTrust?.productProof?.preOrderLeadTime).toBe("Made-to-order takes 3 days");
+    expect(publicTrust?.productProof?.storageAndCareNote).toBe("Keep cool and dry");
+    expect(publicTrust?.trackRecordAndFaq?.testimonials).toHaveLength(1);
+    expect(publicTrust?.trackRecordAndFaq?.testimonials[0]?.mediaUrl).toBe(
+      "/api/catalog/media/cat_123456",
+    );
   });
 
   it("builds safe social profile URLs and rejects unsafe schemes", () => {

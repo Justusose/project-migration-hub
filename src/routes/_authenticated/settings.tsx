@@ -100,13 +100,13 @@ export const Route = createFileRoute("/_authenticated/settings")({
   },
   head: () => ({
     meta: [
-      { title: "Settings · Oja" },
+      { title: "Settings · selliboo" },
       {
         name: "description",
         content:
           "Manage your business profile, one-click WhatsApp & Instagram connections, Paystack payouts, templates, billing, privacy, and account security.",
       },
-      { property: "og:title", content: "Settings · Oja" },
+      { property: "og:title", content: "Settings · selliboo" },
       {
         property: "og:description",
         content:
@@ -193,17 +193,17 @@ function SettingsPage() {
         <div
           role="status"
           aria-live="polite"
-          className="mb-5 flex items-center justify-between gap-3 rounded-xl border border-[#B7D8C9] bg-[#F4FAF7] px-4 py-3 text-sm font-medium text-[#08392C]"
+          className="mb-5 flex items-center justify-between gap-3 rounded-xl border border-[#C6C0DE] bg-[#F7F6FC] px-4 py-3 text-sm font-medium text-[#16132B]"
         >
           <div className="flex items-center gap-2.5">
-            <CheckCircle2 size={17} className="shrink-0 text-[#0B7A5A]" aria-hidden="true" />
+            <CheckCircle2 size={17} className="shrink-0 text-[#6039F5]" aria-hidden="true" />
             <span>{toast}</span>
           </div>
           <button
             type="button"
             aria-label="Dismiss notification"
             onClick={() => setToast("")}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#3B5248] hover:bg-black/5"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#28234A] hover:bg-black/5"
           >
             <X size={15} />
           </button>
@@ -224,8 +224,8 @@ function SettingsPage() {
                 onClick={() => handleSelectTab(item.id)}
                 className={`inline-flex min-h-[42px] shrink-0 items-center gap-2 rounded-lg border px-3.5 text-sm font-semibold whitespace-nowrap transition-colors ${
                   selected
-                    ? "border-[#0B7A5A] bg-[#0B7A5A] text-white"
-                    : "border-[#DCE6E0] bg-white text-[#253B32] hover:bg-[#EDF5F1]"
+                    ? "border-[#6039F5] bg-[#6039F5] text-white"
+                    : "border-[#E5E2F5] bg-white text-[#28234A] hover:bg-[#F2EEFE]"
                 }`}
               >
                 <Icon size={15} aria-hidden="true" />
@@ -243,10 +243,10 @@ function SettingsPage() {
           aria-label="Settings sections"
           className="hidden lg:block lg:w-[232px] lg:shrink-0 lg:sticky lg:top-8"
         >
-          <div className="rounded-xl border border-[#DCE6E0] bg-white p-3 space-y-5">
+          <div className="rounded-xl border border-[#E5E2F5] bg-white p-3 space-y-5">
             {NAV_GROUPS.map((group) => (
               <div key={group.heading}>
-                <p className="px-2.5 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-[#62736B]">
+                <p className="px-2.5 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-[#524E6E]">
                   {group.heading}
                 </p>
                 <div className="space-y-0.5">
@@ -261,14 +261,14 @@ function SettingsPage() {
                         onClick={() => handleSelectTab(item.id)}
                         className={`flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-sm transition-colors ${
                           selected
-                            ? "bg-[#EDF5F1] font-semibold text-[#08392C]"
-                            : "font-medium text-[#33423B] hover:bg-[#F4F7F5] hover:text-[#0E1B16]"
+                            ? "bg-[#F2EEFE] font-semibold text-[#16132B]"
+                            : "font-medium text-[#28234A] hover:bg-[#F7F6FC] hover:text-[#16132B]"
                         }`}
                       >
                         <Icon
                           size={16}
                           aria-hidden="true"
-                          className={selected ? "text-[#0B7A5A]" : "text-[#62736B]"}
+                          className={selected ? "text-[#6039F5]" : "text-[#524E6E]"}
                         />
                         <span className="truncate">{item.label}</span>
                       </button>
@@ -287,22 +287,22 @@ function SettingsPage() {
         >
           {isLoading ? (
             <div className="space-y-4">
-              <div className="h-44 animate-pulse rounded-xl border border-[#DCE6E0] bg-white" />
-              <div className="h-64 animate-pulse rounded-xl border border-[#DCE6E0] bg-white" />
+              <div className="h-44 animate-pulse rounded-xl border border-[#E5E2F5] bg-white" />
+              <div className="h-64 animate-pulse rounded-xl border border-[#E5E2F5] bg-white" />
             </div>
           ) : isError || !workspace ? (
-            <div className="rounded-xl border border-[#DCE6E0] bg-white p-6 text-center space-y-3">
-              <p className="text-base font-bold text-[#0E1B16]">
+            <div className="rounded-xl border border-[#E5E2F5] bg-white p-6 text-center space-y-3">
+              <p className="text-base font-bold text-[#16132B]">
                 Could not load your settings workspace
               </p>
-              <p className="text-sm text-[#4B5B54]">
+              <p className="text-sm text-[#524E6E]">
                 Check your connection and retry to fetch your channels, templates, and billing
                 state.
               </p>
               <button
                 type="button"
                 onClick={() => void refetch()}
-                className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#0B7A5A] px-4 text-sm font-semibold text-white hover:bg-[#08614A]"
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC]"
               >
                 <RefreshCw size={15} />
                 <span>Retry</span>

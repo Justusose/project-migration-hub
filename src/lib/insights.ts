@@ -857,7 +857,7 @@ export function buildInsightsCsvExport(snapshot: InsightsAnalyticsSnapshot): str
   };
 
   push(
-    "Oja Business Insights Export",
+    "selliboo Business Insights Export",
     snapshot.businessName,
     snapshot.businessType,
     `Last ${snapshot.summary.rangeDays} days`,

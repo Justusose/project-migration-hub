@@ -51,13 +51,13 @@ export const Route = createFileRoute("/_authenticated/customers")({
   }),
   head: () => ({
     meta: [
-      { title: "Customers | Oja" },
+      { title: "Customers · selliboo" },
       {
         name: "description",
         content:
           "Customer database with automatic profiles, orders, tags, preferences, opt-out protection, segments, CSV import, and duplicate merging.",
       },
-      { property: "og:title", content: "Customers | Oja" },
+      { property: "og:title", content: "Customers · selliboo" },
       {
         property: "og:description",
         content:
@@ -363,16 +363,16 @@ function CustomersPage() {
               )}
             </button>
             {moreMenuOpen && (
-              <div className="absolute left-0 top-full z-30 mt-1.5 w-56 rounded-xl border border-[#DCE6E0] bg-white p-1.5 shadow-xl">
+              <div className="absolute left-0 top-full z-30 mt-1.5 w-56 rounded-xl border border-[#E5E2F5] bg-white p-1.5 shadow-xl">
                 <button
                   type="button"
                   onClick={() => {
                     setMoreMenuOpen(false);
                     setImportOpen(true);
                   }}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-[#0E1B16] hover:bg-[#F4F7F5]"
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-[#16132B] hover:bg-[#F7F6FC]"
                 >
-                  <Upload size={15} className="text-[#4B5B54]" aria-hidden="true" />
+                  <Upload size={15} className="text-[#524E6E]" aria-hidden="true" />
                   <span>Import CSV contacts</span>
                 </button>
                 <button
@@ -381,10 +381,10 @@ function CustomersPage() {
                     setMoreMenuOpen(false);
                     setMergeOpen(true);
                   }}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-[#0E1B16] hover:bg-[#F4F7F5]"
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-[#16132B] hover:bg-[#F7F6FC]"
                 >
                   <span className="inline-flex items-center gap-2.5">
-                    <GitMerge size={15} className="text-[#4B5B54]" aria-hidden="true" />
+                    <GitMerge size={15} className="text-[#524E6E]" aria-hidden="true" />
                     <span>Merge duplicates</span>
                   </span>
                   {duplicateGroups.length > 0 && (
@@ -399,11 +399,11 @@ function CustomersPage() {
                     setMoreMenuOpen(false);
                     void refetch();
                   }}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-[#0E1B16] hover:bg-[#F4F7F5]"
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-[#16132B] hover:bg-[#F7F6FC]"
                 >
                   <RefreshCw
                     size={15}
-                    className={`text-[#4B5B54] ${isFetching ? "animate-spin" : ""}`}
+                    className={`text-[#524E6E] ${isFetching ? "animate-spin" : ""}`}
                     aria-hidden="true"
                   />
                   <span>Sync directory</span>
@@ -426,14 +426,14 @@ function CustomersPage() {
       {toast && (
         <div
           role="status"
-          className="mb-3 sm:mb-4 flex items-center justify-between gap-3 rounded-xl border border-[#0B7A5A]/30 bg-[#E5F2EC] px-4 py-2.5 text-xs sm:text-sm font-medium text-[#08392C]"
+          className="mb-3 sm:mb-4 flex items-center justify-between gap-3 rounded-xl border border-[#6039F5]/30 bg-[#F2EEFE] px-4 py-2.5 text-xs sm:text-sm font-medium text-[#16132B]"
         >
           <span>{toast}</span>
           <button
             type="button"
             onClick={() => setToast("")}
             aria-label="Dismiss notification"
-            className="text-[#08392C]/70 hover:text-[#08392C]"
+            className="text-[#16132B]/70 hover:text-[#16132B]"
           >
             <X size={15} />
           </button>
@@ -445,48 +445,48 @@ function CustomersPage() {
         aria-label="Customer overview"
         className="mb-3.5 sm:mb-4 grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4"
       >
-        <div className="rounded-xl border border-[#DCE6E0] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
-          <p className="text-[11px] sm:text-xs font-semibold text-[#4B5B54]">Customers</p>
-          <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#0E1B16] tabular-nums">
+        <div className="rounded-xl border border-[#E5E2F5] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
+          <p className="text-[11px] sm:text-xs font-semibold text-[#524E6E]">Customers</p>
+          <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#16132B] tabular-nums">
             {kpis.total}
           </p>
-          <p className="mt-0.5 hidden text-xs text-[#4B5B54] sm:block">
+          <p className="mt-0.5 hidden text-xs text-[#524E6E] sm:block">
             {(workspace?.autoCreatedCount ?? 0) > 0
               ? `${workspace?.autoCreatedCount} auto-added this sync`
               : "Synced from orders & chats"}
           </p>
         </div>
 
-        <div className="rounded-xl border border-[#DCE6E0] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
-          <p className="text-[11px] sm:text-xs font-semibold text-[#4B5B54]">VIP & repeat</p>
-          <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#0B7A5A] tabular-nums">
+        <div className="rounded-xl border border-[#E5E2F5] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
+          <p className="text-[11px] sm:text-xs font-semibold text-[#524E6E]">VIP & repeat</p>
+          <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#6039F5] tabular-nums">
             {kpis.vipCount}{" "}
-            <span className="text-xs sm:text-sm font-semibold text-[#4B5B54]">
+            <span className="text-xs sm:text-sm font-semibold text-[#524E6E]">
               · {kpis.repeatCount} repeat
             </span>
           </p>
-          <p className="mt-0.5 hidden text-xs text-[#4B5B54] sm:block">High-value & 2+ orders</p>
+          <p className="mt-0.5 hidden text-xs text-[#524E6E] sm:block">High-value & 2+ orders</p>
         </div>
 
-        <div className="rounded-xl border border-[#DCE6E0] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
-          <p className="text-[11px] sm:text-xs font-semibold text-[#4B5B54]">Unpaid balance</p>
-          <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#0E1B16] tabular-nums">
+        <div className="rounded-xl border border-[#E5E2F5] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
+          <p className="text-[11px] sm:text-xs font-semibold text-[#524E6E]">Unpaid balance</p>
+          <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#16132B] tabular-nums">
             {naira(kpis.unpaidTotal)}
           </p>
-          <p className="mt-0.5 hidden text-xs text-[#4B5B54] tabular-nums sm:block">
+          <p className="mt-0.5 hidden text-xs text-[#524E6E] tabular-nums sm:block">
             {kpis.unpaidCustomersCount} customer{kpis.unpaidCustomersCount === 1 ? "" : "s"} owing
           </p>
         </div>
 
-        <div className="rounded-xl border border-[#DCE6E0] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
-          <p className="text-[11px] sm:text-xs font-semibold text-[#4B5B54]">Lapsed / Opted out</p>
+        <div className="rounded-xl border border-[#E5E2F5] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
+          <p className="text-[11px] sm:text-xs font-semibold text-[#524E6E]">Lapsed / Opted out</p>
           <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#8A5300] tabular-nums">
             {kpis.lapsedCount}{" "}
             <span className="text-xs sm:text-sm font-semibold text-[#B42318]">
               · {kpis.optedOutCount} opt-out
             </span>
           </p>
-          <p className="mt-0.5 hidden text-xs text-[#4B5B54] sm:block">
+          <p className="mt-0.5 hidden text-xs text-[#524E6E] sm:block">
             30+d inactive · suppressed
           </p>
         </div>
@@ -517,12 +517,12 @@ function CustomersPage() {
       )}
 
       {/* Modern Unified Search, Filter & Options Toolbar */}
-      <div className="mb-4 overflow-hidden rounded-xl border border-[#DCE6E0] bg-white">
+      <div className="mb-4 overflow-hidden rounded-xl border border-[#E5E2F5] bg-white">
         <div className="flex items-center gap-2 p-2.5 sm:px-3.5 sm:py-3">
           <div className="relative flex-1 min-w-0">
             <Search
               size={15}
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#4B5B54]"
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#524E6E]"
               aria-hidden="true"
             />
             <input
@@ -530,7 +530,7 @@ function CustomersPage() {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search name, phone, tag, or #order..."
-              className="w-full min-h-[40px] rounded-lg border border-[#DCE6E0] bg-[#F7FAF8] pl-9 pr-8 text-sm text-[#0E1B16] placeholder:text-[#6B7B74] focus:border-[#0B7A5A] focus:bg-white focus:outline-none"
+              className="w-full min-h-[40px] rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] pl-9 pr-8 text-sm text-[#16132B] placeholder:text-[#6B7B74] focus:border-[#6039F5] focus:bg-white focus:outline-none"
               aria-label="Search customers"
             />
             {searchQuery && (
@@ -538,7 +538,7 @@ function CustomersPage() {
                 type="button"
                 onClick={() => setSearchQuery("")}
                 aria-label="Clear search"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#4B5B54] hover:text-[#0E1B16]"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#524E6E] hover:text-[#16132B]"
               >
                 <X size={14} />
               </button>
@@ -552,8 +552,8 @@ function CustomersPage() {
             aria-expanded={filtersOpen}
             className={`inline-flex md:hidden min-h-[40px] items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
               filtersOpen || channelFilter !== "all" || sortBy !== "recent"
-                ? "border-[#0B7A5A] bg-[#E5F2EC] text-[#08392C]"
-                : "border-[#DCE6E0] bg-white text-[#0E1B16]"
+                ? "border-[#6039F5] bg-[#F2EEFE] text-[#16132B]"
+                : "border-[#E5E2F5] bg-white text-[#16132B]"
             }`}
           >
             <SlidersHorizontal size={14} aria-hidden="true" />
@@ -572,7 +572,7 @@ function CustomersPage() {
               aria-label="Filter by channel"
               value={channelFilter}
               onChange={(e) => setChannelFilter(e.target.value)}
-              className="min-h-[40px] rounded-lg border border-[#DCE6E0] bg-[#F7FAF8] px-3 text-xs font-semibold text-[#0E1B16] focus:border-[#0B7A5A] focus:bg-white focus:outline-none"
+              className="min-h-[40px] rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 text-xs font-semibold text-[#16132B] focus:border-[#6039F5] focus:bg-white focus:outline-none"
             >
               <option value="all">All channels</option>
               {channelOptions.map((ch) => (
@@ -584,14 +584,14 @@ function CustomersPage() {
             <div className="relative flex items-center">
               <ArrowUpDown
                 size={13}
-                className="pointer-events-none absolute left-2.5 text-[#4B5B54]"
+                className="pointer-events-none absolute left-2.5 text-[#524E6E]"
                 aria-hidden="true"
               />
               <select
                 aria-label="Sort customers"
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as CustomerSort)}
-                className="min-h-[40px] rounded-lg border border-[#DCE6E0] bg-[#F7FAF8] pl-8 pr-3 text-xs font-semibold text-[#0E1B16] focus:border-[#0B7A5A] focus:bg-white focus:outline-none"
+                className="min-h-[40px] rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] pl-8 pr-3 text-xs font-semibold text-[#16132B] focus:border-[#6039F5] focus:bg-white focus:outline-none"
               >
                 <option value="recent">Recent activity</option>
                 <option value="top_spend">Highest spend</option>
@@ -607,7 +607,7 @@ function CustomersPage() {
                   setChannelFilter("all");
                   setSortBy("recent");
                 }}
-                className="px-2 py-1 text-xs font-semibold text-[#0B7A5A] hover:underline whitespace-nowrap"
+                className="px-2 py-1 text-xs font-semibold text-[#6039F5] hover:underline whitespace-nowrap"
               >
                 Reset
               </button>
@@ -617,13 +617,13 @@ function CustomersPage() {
 
         {/* Mobile collapsible Channel & Sort options */}
         {filtersOpen && (
-          <div className="grid grid-cols-2 gap-2 border-t border-[#EEF3F0] bg-[#FAFCFB] p-2.5 md:hidden">
+          <div className="grid grid-cols-2 gap-2 border-t border-[#F2EEFE] bg-[#F7F6FC] p-2.5 md:hidden">
             <div>
-              <label className="mb-1 block text-[11px] font-semibold text-[#4B5B54]">Channel</label>
+              <label className="mb-1 block text-[11px] font-semibold text-[#524E6E]">Channel</label>
               <select
                 value={channelFilter}
                 onChange={(e) => setChannelFilter(e.target.value)}
-                className="min-h-[38px] w-full rounded-lg border border-[#DCE6E0] bg-white px-2.5 text-xs font-semibold text-[#0E1B16]"
+                className="min-h-[38px] w-full rounded-lg border border-[#E5E2F5] bg-white px-2.5 text-xs font-semibold text-[#16132B]"
               >
                 <option value="all">All channels</option>
                 {channelOptions.map((ch) => (
@@ -634,11 +634,11 @@ function CustomersPage() {
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-[11px] font-semibold text-[#4B5B54]">Sort by</label>
+              <label className="mb-1 block text-[11px] font-semibold text-[#524E6E]">Sort by</label>
               <select
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as CustomerSort)}
-                className="min-h-[38px] w-full rounded-lg border border-[#DCE6E0] bg-white px-2.5 text-xs font-semibold text-[#0E1B16]"
+                className="min-h-[38px] w-full rounded-lg border border-[#E5E2F5] bg-white px-2.5 text-xs font-semibold text-[#16132B]"
               >
                 <option value="recent">Recent activity</option>
                 <option value="top_spend">Highest spend</option>
@@ -651,7 +651,7 @@ function CustomersPage() {
 
         {/* Horizontal scrollable segment bar */}
         <div
-          className="flex items-center gap-1 overflow-x-auto border-t border-[#EEF3F0] px-2.5 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:px-3.5"
+          className="flex items-center gap-1 overflow-x-auto border-t border-[#F2EEFE] px-2.5 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:px-3.5"
           role="tablist"
           aria-label="Customer segments"
         >
@@ -666,12 +666,12 @@ function CustomersPage() {
                 onClick={() => setSegment(t.id)}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   active
-                    ? "bg-[#08392C] text-white"
-                    : "text-[#4B5B54] hover:bg-[#F4F7F5] hover:text-[#0E1B16]"
+                    ? "bg-[#16132B] text-white"
+                    : "text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B]"
                 }`}
               >
                 <span>{t.label}</span>
-                <span className={`tabular-nums ${active ? "text-[#B4C8BF]" : "text-[#6B7B74]"}`}>
+                <span className={`tabular-nums ${active ? "text-[#C8C3E6]" : "text-[#6B7B74]"}`}>
                   {segmentCounts[t.id]}
                 </span>
               </button>
@@ -682,7 +682,7 @@ function CustomersPage() {
 
       {/* Directory Content */}
       {isLoading ? (
-        <div className="rounded-xl border border-[#DCE6E0] bg-white p-8 text-sm text-[#4B5B54]">
+        <div className="rounded-xl border border-[#E5E2F5] bg-white p-8 text-sm text-[#524E6E]">
           Loading customer directory...
         </div>
       ) : error ? (
@@ -690,7 +690,7 @@ function CustomersPage() {
           {error instanceof Error ? error.message : "Could not load customers."}
         </div>
       ) : filteredCustomers.length === 0 ? (
-        <div className="rounded-xl border border-[#DCE6E0] bg-white">
+        <div className="rounded-xl border border-[#E5E2F5] bg-white">
           <Empty>
             {customers.length === 0
               ? "No customers yet. Profiles are created automatically whenever someone messages you or places an order, or you can import a CSV list."
@@ -700,7 +700,7 @@ function CustomersPage() {
       ) : (
         <>
           {/* Desktop table */}
-          <div className="hidden overflow-hidden rounded-xl border border-[#DCE6E0] bg-white lg:block">
+          <div className="hidden overflow-hidden rounded-xl border border-[#E5E2F5] bg-white lg:block">
             <div className="overflow-x-auto">
               <table>
                 <thead>
@@ -726,12 +726,12 @@ function CustomersPage() {
                     return (
                       <tr
                         key={c.id}
-                        className="cursor-pointer transition-colors hover:bg-[#F7FAF8]"
+                        className="cursor-pointer transition-colors hover:bg-[#F7F6FC]"
                         onClick={() => setSelectedId(c.id)}
                       >
                         <td>
                           <div className="flex items-center gap-2">
-                            <span className="font-semibold text-[#0E1B16]">{c.name}</span>
+                            <span className="font-semibold text-[#16132B]">{c.name}</span>
                             {c.optedOut && (
                               <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#B42318]">
                                 <Ban size={12} aria-hidden="true" />
@@ -739,27 +739,27 @@ function CustomersPage() {
                               </span>
                             )}
                           </div>
-                          <div className="mt-0.5 text-xs text-[#4B5B54] tabular-nums">
+                          <div className="mt-0.5 text-xs text-[#524E6E] tabular-nums">
                             {c.phone || "No phone"}
                             {c.email ? ` · ${c.email}` : ""}
                           </div>
                           {segLabels.length > 0 && (
-                            <div className="mt-1 text-[11px] font-semibold text-[#0B7A5A]">
+                            <div className="mt-1 text-[11px] font-semibold text-[#6039F5]">
                               {segLabels.join(" · ")}
                             </div>
                           )}
                         </td>
 
                         <td>
-                          <div className="text-sm font-medium text-[#0E1B16]">{c.channel}</div>
-                          <div className="mt-0.5 text-xs text-[#4B5B54]">
+                          <div className="text-sm font-medium text-[#16132B]">{c.channel}</div>
+                          <div className="mt-0.5 text-xs text-[#524E6E]">
                             {c.preferences.deliveryArea || "Area not set"}
                           </div>
                         </td>
 
                         <td className="tabular-nums">
-                          <div className="font-semibold text-[#0E1B16]">{naira(c.totalSpent)}</div>
-                          <div className="mt-0.5 text-xs text-[#4B5B54]">
+                          <div className="font-semibold text-[#16132B]">{naira(c.totalSpent)}</div>
+                          <div className="mt-0.5 text-xs text-[#524E6E]">
                             {c.orderCount} order{c.orderCount === 1 ? "" : "s"}
                             {c.owesAmount > 0 && (
                               <span className="font-semibold text-[#B4690E]">
@@ -771,10 +771,10 @@ function CustomersPage() {
                         </td>
 
                         <td className="tabular-nums">
-                          <div className="text-sm text-[#0E1B16]">
+                          <div className="text-sm text-[#16132B]">
                             {formatShortDate(c.lastPurchaseAt)}
                           </div>
-                          <div className="mt-0.5 text-xs text-[#4B5B54]">
+                          <div className="mt-0.5 text-xs text-[#524E6E]">
                             {c.daysSinceLastPurchase !== null
                               ? c.daysSinceLastPurchase === 0
                                 ? "Today"
@@ -786,7 +786,7 @@ function CustomersPage() {
                         <td className="tabular-nums">
                           {c.averageRating !== null ? (
                             <div>
-                              <span className="inline-flex items-center gap-1 text-sm font-semibold text-[#0E1B16]">
+                              <span className="inline-flex items-center gap-1 text-sm font-semibold text-[#16132B]">
                                 <Star
                                   size={13}
                                   className="fill-[#F4B63F] text-[#D99B1C]"
@@ -794,25 +794,25 @@ function CustomersPage() {
                                 />
                                 {c.averageRating}/5
                               </span>
-                              <div className="mt-0.5 text-xs text-[#4B5B54]">
+                              <div className="mt-0.5 text-xs text-[#524E6E]">
                                 {c.feedbacks.length} review{c.feedbacks.length === 1 ? "" : "s"}
                               </div>
                             </div>
                           ) : (
-                            <span className="text-xs text-[#4B5B54]">No reviews</span>
+                            <span className="text-xs text-[#524E6E]">No reviews</span>
                           )}
                         </td>
 
                         <td className="max-w-[240px]">
                           {c.tags.length > 0 ? (
-                            <div className="text-xs font-medium text-[#08392C] truncate">
+                            <div className="text-xs font-medium text-[#16132B] truncate">
                               {c.tags.map((t) => `#${t}`).join(" · ")}
                             </div>
                           ) : (
-                            <div className="text-xs text-[#4B5B54]">No tags</div>
+                            <div className="text-xs text-[#524E6E]">No tags</div>
                           )}
                           {c.notes && (
-                            <div className="mt-0.5 truncate text-xs text-[#4B5B54]">{c.notes}</div>
+                            <div className="mt-0.5 truncate text-xs text-[#524E6E]">{c.notes}</div>
                           )}
                         </td>
 
@@ -837,17 +837,17 @@ function CustomersPage() {
           </div>
 
           {/* Sleek Mobile Card List */}
-          <div className="divide-y divide-[#EEF3F0] overflow-hidden rounded-xl border border-[#DCE6E0] bg-white lg:hidden">
+          <div className="divide-y divide-[#F2EEFE] overflow-hidden rounded-xl border border-[#E5E2F5] bg-white lg:hidden">
             {filteredCustomers.map((c) => (
               <button
                 key={c.id}
                 type="button"
                 onClick={() => setSelectedId(c.id)}
-                className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-[#F7FAF8] active:bg-[#EEF5F1]"
+                className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-[#F7F6FC] active:bg-[#F2EEFE]"
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
-                    <span className="truncate text-[15px] font-semibold text-[#0E1B16]">
+                    <span className="truncate text-[15px] font-semibold text-[#16132B]">
                       {c.name}
                     </span>
                     {c.optedOut ? (
@@ -855,10 +855,10 @@ function CustomersPage() {
                         Opted out
                       </span>
                     ) : c.segments.vip ? (
-                      <span className="text-[11px] font-semibold text-[#0B7A5A] shrink-0">VIP</span>
+                      <span className="text-[11px] font-semibold text-[#6039F5] shrink-0">VIP</span>
                     ) : null}
                   </div>
-                  <p className="mt-0.5 truncate text-xs text-[#4B5B54] tabular-nums">
+                  <p className="mt-0.5 truncate text-xs text-[#524E6E] tabular-nums">
                     {c.phone || c.channel} · {c.orderCount} order{c.orderCount === 1 ? "" : "s"}
                     {c.lastPurchaseAt ? ` · ${formatShortDate(c.lastPurchaseAt)}` : ""}
                   </p>
@@ -870,10 +870,10 @@ function CustomersPage() {
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className="text-sm font-bold text-[#0E1B16] tabular-nums">
+                  <span className="text-sm font-bold text-[#16132B] tabular-nums">
                     {naira(c.totalSpent)}
                   </span>
-                  <ChevronRight size={16} className="text-[#8DA197]" aria-hidden="true" />
+                  <ChevronRight size={16} className="text-[#7A7499]" aria-hidden="true" />
                 </div>
               </button>
             ))}
@@ -1131,15 +1131,15 @@ function CustomerProfileDrawer({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="space-y-3 border-b border-[#DCE6E0] px-4 py-3.5 sm:px-6 sm:py-4">
+        <div className="space-y-3 border-b border-[#E5E2F5] px-4 py-3.5 sm:px-6 sm:py-4">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-lg sm:text-xl font-bold text-[#0E1B16] truncate">
+                <h2 className="text-lg sm:text-xl font-bold text-[#16132B] truncate">
                   {customer.name}
                 </h2>
                 {customer.segments.vip && (
-                  <span className="text-xs font-bold uppercase tracking-wide text-[#0B7A5A]">
+                  <span className="text-xs font-bold uppercase tracking-wide text-[#6039F5]">
                     VIP
                   </span>
                 )}
@@ -1150,7 +1150,7 @@ function CustomerProfileDrawer({
                   </span>
                 )}
               </div>
-              <p className="mt-0.5 text-xs text-[#4B5B54] tabular-nums">
+              <p className="mt-0.5 text-xs text-[#524E6E] tabular-nums">
                 {customer.orderCount} orders · {naira(customer.totalSpent)}
                 {customer.owesAmount > 0 ? ` · ${naira(customer.owesAmount)} unpaid` : ""}
                 {customer.averageRating !== null ? ` · ★ ${customer.averageRating}/5` : ""}
@@ -1160,7 +1160,7 @@ function CustomerProfileDrawer({
               type="button"
               onClick={onClose}
               aria-label="Close profile"
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#DCE6E0] text-[#4B5B54] hover:bg-[#F4F7F5]"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E5E2F5] text-[#524E6E] hover:bg-[#F7F6FC]"
             >
               <X size={18} />
             </button>
@@ -1196,9 +1196,9 @@ function CustomerProfileDrawer({
 
           {/* Quick follow-up composer */}
           {fuOpen && !optedOut && (
-            <div className="rounded-xl border border-[#0B7A5A]/30 bg-[#F4F9F6] p-4 space-y-3">
+            <div className="rounded-xl border border-[#6039F5]/30 bg-[#F7F6FC] p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-bold text-[#08392C]">Send quick follow-up</h3>
+                <h3 className="text-sm font-bold text-[#16132B]">Send quick follow-up</h3>
                 <select
                   value={fuChannel}
                   onChange={(e) =>
@@ -1219,19 +1219,19 @@ function CustomerProfileDrawer({
                 className="field text-sm"
               />
               {customer.owesAmount > 0 && (
-                <label className="flex items-center gap-2 text-xs font-medium text-[#0E1B16]">
+                <label className="flex items-center gap-2 text-xs font-medium text-[#16132B]">
                   <input
                     type="checkbox"
                     checked={fuAttachPaystack}
                     onChange={(e) => setFuAttachPaystack(e.target.checked)}
-                    className="h-4 w-4 accent-[#0B7A5A]"
+                    className="h-4 w-4 accent-[#6039F5]"
                   />
                   <span>Attach Paystack payment link ({naira(customer.owesAmount)})</span>
                 </label>
               )}
               {pendingWaUrl ? (
-                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[#DCE6E0] bg-white p-3 text-xs">
-                  <span className="flex-1 text-[#0E1B16]">
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[#E5E2F5] bg-white p-3 text-xs">
+                  <span className="flex-1 text-[#16132B]">
                     WhatsApp Cloud API is in Easy Link mode. Open WhatsApp to send, then confirm:
                   </span>
                   <a
@@ -1278,10 +1278,10 @@ function CustomerProfileDrawer({
           {/* Profile Form: Contact, Opt-out, Tags, Notes, Preferences */}
           <form onSubmit={(e) => void handleSaveProfile(e)} className="space-y-5">
             <div className="space-y-3">
-              <h3 className="text-sm font-bold text-[#0E1B16]">Contact & channel</h3>
+              <h3 className="text-sm font-bold text-[#16132B]">Contact & channel</h3>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                  <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                     Customer name
                   </label>
                   <input
@@ -1292,7 +1292,7 @@ function CustomerProfileDrawer({
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                  <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                     Primary channel
                   </label>
                   <select
@@ -1309,7 +1309,7 @@ function CustomerProfileDrawer({
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 flex items-center gap-1 text-xs font-semibold text-[#4B5B54]">
+                  <label className="mb-1 flex items-center gap-1 text-xs font-semibold text-[#524E6E]">
                     <Phone size={12} aria-hidden="true" /> WhatsApp / Phone
                   </label>
                   <input
@@ -1320,7 +1320,7 @@ function CustomerProfileDrawer({
                   />
                 </div>
                 <div>
-                  <label className="mb-1 flex items-center gap-1 text-xs font-semibold text-[#4B5B54]">
+                  <label className="mb-1 flex items-center gap-1 text-xs font-semibold text-[#524E6E]">
                     <Mail size={12} aria-hidden="true" /> Email
                   </label>
                   <input
@@ -1335,7 +1335,7 @@ function CustomerProfileDrawer({
             </div>
 
             {/* Opt-out governance */}
-            <div className="rounded-xl border border-[#DCE6E0] bg-[#FAFCFB] p-4 space-y-2.5">
+            <div className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-4 space-y-2.5">
               <label className="flex items-start gap-2.5 cursor-pointer">
                 <input
                   type="checkbox"
@@ -1344,10 +1344,10 @@ function CustomerProfileDrawer({
                   className="mt-0.5 h-4 w-4 accent-[#B42318]"
                 />
                 <div>
-                  <span className="text-sm font-semibold text-[#0E1B16]">
+                  <span className="text-sm font-semibold text-[#16132B]">
                     Opted out of automated follow-ups & promos
                   </span>
-                  <p className="text-xs text-[#4B5B54]">
+                  <p className="text-xs text-[#524E6E]">
                     Automatically triggered when a customer replies STOP / UNSUBSCRIBE in chat, and
                     synced with Settings privacy suppression list.
                   </p>
@@ -1355,7 +1355,7 @@ function CustomerProfileDrawer({
               </label>
               {optedOut && (
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                  <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                     Opt-out reason
                   </label>
                   <input
@@ -1370,21 +1370,21 @@ function CustomerProfileDrawer({
 
             {/* Tags & Notes */}
             <div className="space-y-3">
-              <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#0E1B16]">
+              <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#16132B]">
                 <Tag size={14} aria-hidden="true" /> Tags & notes
               </h3>
               <div className="flex flex-wrap items-center gap-2">
                 {tags.map((t) => (
                   <span
                     key={t}
-                    className="inline-flex items-center gap-1 rounded-md border border-[#DCE6E0] bg-[#F4F7F5] px-2.5 py-1 text-xs font-semibold text-[#08392C]"
+                    className="inline-flex items-center gap-1 rounded-md border border-[#E5E2F5] bg-[#F7F6FC] px-2.5 py-1 text-xs font-semibold text-[#16132B]"
                   >
                     <span>#{t}</span>
                     <button
                       type="button"
                       onClick={() => setTags((prev) => prev.filter((x) => x !== t))}
                       aria-label={`Remove tag ${t}`}
-                      className="text-[#4B5B54] hover:text-[#B42318]"
+                      className="text-[#524E6E] hover:text-[#B42318]"
                     >
                       <X size={12} />
                     </button>
@@ -1412,7 +1412,7 @@ function CustomerProfileDrawer({
                   </button>
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#4B5B54]">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#524E6E]">
                 <span>Quick add:</span>
                 {QUICK_TAG_SUGGESTIONS.filter(
                   (sug) => !tags.some((t) => t.toLowerCase() === sug.toLowerCase()),
@@ -1421,14 +1421,14 @@ function CustomerProfileDrawer({
                     key={sug}
                     type="button"
                     onClick={() => addTagValue(sug)}
-                    className="rounded-md border border-[#DCE6E0] px-2 py-0.5 text-[11px] font-medium text-[#0E1B16] hover:bg-[#EEF5F1]"
+                    className="rounded-md border border-[#E5E2F5] px-2 py-0.5 text-[11px] font-medium text-[#16132B] hover:bg-[#F2EEFE]"
                   >
                     + {sug}
                   </button>
                 ))}
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                   Seller notes
                 </label>
                 <textarea
@@ -1443,12 +1443,12 @@ function CustomerProfileDrawer({
 
             {/* Preferences */}
             <div className="space-y-3">
-              <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#0E1B16]">
+              <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#16132B]">
                 <MapPin size={14} aria-hidden="true" /> Customer preferences
               </h3>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                  <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                     Preferred channel
                   </label>
                   <select
@@ -1468,7 +1468,7 @@ function CustomerProfileDrawer({
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                  <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                     Payment preference
                   </label>
                   <select
@@ -1488,7 +1488,7 @@ function CustomerProfileDrawer({
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                  <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                     Delivery area
                   </label>
                   <input
@@ -1499,7 +1499,7 @@ function CustomerProfileDrawer({
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                  <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                     Favorite items / sizes
                   </label>
                   <input
@@ -1510,7 +1510,7 @@ function CustomerProfileDrawer({
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+                  <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                     Saved delivery address
                   </label>
                   <input
@@ -1536,40 +1536,40 @@ function CustomerProfileDrawer({
           </form>
 
           {/* Orders with status */}
-          <section className="space-y-2.5 border-t border-[#DCE6E0] pt-5">
+          <section className="space-y-2.5 border-t border-[#E5E2F5] pt-5">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#0E1B16]">
+              <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#16132B]">
                 <ShoppingBag size={14} aria-hidden="true" /> Orders ({customer.orders.length})
               </h3>
               <Link
                 to="/orders"
                 search={{ q: customer.name }}
-                className="text-xs font-semibold text-[#0B7A5A] hover:underline"
+                className="text-xs font-semibold text-[#6039F5] hover:underline"
               >
                 Open in Orders pipeline
               </Link>
             </div>
             {customer.orders.length === 0 ? (
-              <p className="text-xs text-[#4B5B54]">
+              <p className="text-xs text-[#524E6E]">
                 No orders yet — profile was created from an inquiry or contact import.
               </p>
             ) : (
-              <div className="divide-y divide-[#EEF3F0] rounded-xl border border-[#DCE6E0]">
+              <div className="divide-y divide-[#F2EEFE] rounded-xl border border-[#E5E2F5]">
                 {customer.orders.map((ord) => (
                   <div
                     key={ord.id}
                     className="flex items-start justify-between gap-3 px-4 py-3 text-sm"
                   >
                     <div className="min-w-0">
-                      <div className="font-semibold text-[#0E1B16] tabular-nums">
+                      <div className="font-semibold text-[#16132B] tabular-nums">
                         #{ord.orderNumber} · {ord.items || "Order items"}
                       </div>
-                      <div className="mt-0.5 text-xs text-[#4B5B54]">
+                      <div className="mt-0.5 text-xs text-[#524E6E]">
                         {orderStageLabel(ord.effectiveStage)} · {ord.channel} ·{" "}
                         {formatShortDate(ord.createdAt)}
                       </div>
                     </div>
-                    <div className="shrink-0 text-right font-semibold text-[#0E1B16] tabular-nums">
+                    <div className="shrink-0 text-right font-semibold text-[#16132B] tabular-nums">
                       {naira(ord.total)}
                     </div>
                   </div>
@@ -1579,8 +1579,8 @@ function CustomerProfileDrawer({
           </section>
 
           {/* Feedbacks & reviews */}
-          <section className="space-y-3 border-t border-[#DCE6E0] pt-5">
-            <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#0E1B16]">
+          <section className="space-y-3 border-t border-[#E5E2F5] pt-5">
+            <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#16132B]">
               <Star size={14} aria-hidden="true" /> Feedback & reviews ({customer.feedbacks.length})
             </h3>
             {customer.feedbacks.length > 0 ? (
@@ -1588,24 +1588,24 @@ function CustomerProfileDrawer({
                 {customer.feedbacks.map((fb) => (
                   <div
                     key={fb.id}
-                    className="rounded-xl border border-[#DCE6E0] bg-[#FAFCFB] px-3.5 py-3 text-sm"
+                    className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] px-3.5 py-3 text-sm"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1 text-xs font-bold text-[#8A5300] tabular-nums">
                         {"★".repeat(fb.rating)}
                         {"☆".repeat(5 - fb.rating)} ({fb.rating}/5)
                       </span>
-                      <span className="text-xs text-[#4B5B54] tabular-nums">
+                      <span className="text-xs text-[#524E6E] tabular-nums">
                         {fb.orderNumber ? `Order #${fb.orderNumber} · ` : ""}
                         {fb.source.replace("_", " ")} · {formatShortDate(fb.createdAt)}
                       </span>
                     </div>
-                    <p className="mt-1.5 text-sm text-[#0E1B16]">{fb.comment}</p>
+                    <p className="mt-1.5 text-sm text-[#16132B]">{fb.comment}</p>
                   </div>
                 ))}
               </div>
             ) : (
-              <p className="text-xs text-[#4B5B54]">
+              <p className="text-xs text-[#524E6E]">
                 No feedback logged yet. Record replies from thank-you follow-ups or storefront
                 reviews below.
               </p>
@@ -1613,9 +1613,9 @@ function CustomerProfileDrawer({
 
             <form
               onSubmit={(e) => void handleAddFeedback(e)}
-              className="rounded-xl border border-[#DCE6E0] bg-white p-3.5 space-y-2.5"
+              className="rounded-xl border border-[#E5E2F5] bg-white p-3.5 space-y-2.5"
             >
-              <p className="text-xs font-bold text-[#0E1B16]">Log feedback or review</p>
+              <p className="text-xs font-bold text-[#16132B]">Log feedback or review</p>
               <div className="grid gap-2.5 sm:grid-cols-3">
                 <select
                   value={fbRating}
@@ -1745,15 +1745,15 @@ function AddCustomerModal({
       <form
         onSubmit={(e) => void submit(e)}
         onClick={(e) => e.stopPropagation()}
-        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-[#DCE6E0] bg-white p-4 sm:p-6 shadow-2xl space-y-4"
+        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-[#E5E2F5] bg-white p-4 sm:p-6 shadow-2xl space-y-4"
       >
         <div className="flex items-center justify-between">
-          <h2 className="text-lg font-bold text-[#0E1B16]">Add customer</h2>
+          <h2 className="text-lg font-bold text-[#16132B]">Add customer</h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#4B5B54] hover:bg-[#F4F7F5]"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#524E6E] hover:bg-[#F7F6FC]"
           >
             <X size={18} />
           </button>
@@ -1767,7 +1767,7 @@ function AddCustomerModal({
 
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="sm:col-span-2">
-            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">Full name *</label>
+            <label className="mb-1 block text-xs font-semibold text-[#524E6E]">Full name *</label>
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -1778,7 +1778,7 @@ function AddCustomerModal({
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+            <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
               WhatsApp / Phone
             </label>
             <input
@@ -1789,7 +1789,7 @@ function AddCustomerModal({
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">Email</label>
+            <label className="mb-1 block text-xs font-semibold text-[#524E6E]">Email</label>
             <input
               type="email"
               value={email}
@@ -1799,7 +1799,7 @@ function AddCustomerModal({
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">Channel</label>
+            <label className="mb-1 block text-xs font-semibold text-[#524E6E]">Channel</label>
             <select
               value={channel}
               onChange={(e) => setChannel(e.target.value)}
@@ -1813,7 +1813,7 @@ function AddCustomerModal({
             </select>
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">Delivery area</label>
+            <label className="mb-1 block text-xs font-semibold text-[#524E6E]">Delivery area</label>
             <input
               value={deliveryArea}
               onChange={(e) => setDeliveryArea(e.target.value)}
@@ -1822,7 +1822,7 @@ function AddCustomerModal({
             />
           </div>
           <div className="sm:col-span-2">
-            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+            <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
               Tags (comma separated)
             </label>
             <input
@@ -1833,7 +1833,7 @@ function AddCustomerModal({
             />
           </div>
           <div className="sm:col-span-2">
-            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">Notes</label>
+            <label className="mb-1 block text-xs font-semibold text-[#524E6E]">Notes</label>
             <textarea
               rows={2}
               value={notes}
@@ -1930,12 +1930,12 @@ function ImportContactsModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-[#DCE6E0] bg-white p-4 sm:p-6 shadow-2xl space-y-4"
+        className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-[#E5E2F5] bg-white p-4 sm:p-6 shadow-2xl space-y-4"
       >
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 className="text-lg font-bold text-[#0E1B16]">Import contacts (CSV or paste)</h2>
-            <p className="mt-0.5 text-xs text-[#4B5B54]">
+            <h2 className="text-lg font-bold text-[#16132B]">Import contacts (CSV or paste)</h2>
+            <p className="mt-0.5 text-xs text-[#524E6E]">
               Supports columns: name, phone, email, channel, tags (separated by |), notes.
             </p>
           </div>
@@ -1943,7 +1943,7 @@ function ImportContactsModal({
             type="button"
             onClick={onClose}
             aria-label="Close import modal"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#4B5B54] hover:bg-[#F4F7F5]"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#524E6E] hover:bg-[#F7F6FC]"
           >
             <X size={18} />
           </button>
@@ -1970,14 +1970,14 @@ function ImportContactsModal({
             <button
               type="button"
               onClick={() => setRawText(SAMPLE_IMPORT_CSV)}
-              className="text-xs font-semibold text-[#0B7A5A] hover:underline"
+              className="text-xs font-semibold text-[#6039F5] hover:underline"
             >
               Load sample rows
             </button>
             <button
               type="button"
               onClick={downloadSample}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-[#4B5B54] hover:text-[#0E1B16]"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[#524E6E] hover:text-[#16132B]"
             >
               <Download size={13} aria-hidden="true" /> Sample CSV
             </button>
@@ -1993,31 +1993,31 @@ function ImportContactsModal({
         />
 
         {rawText.trim() && (
-          <div className="rounded-xl border border-[#DCE6E0] bg-[#FAFCFB] p-3.5 text-xs space-y-2">
-            <div className="flex items-center justify-between font-semibold text-[#0E1B16] tabular-nums">
+          <div className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3.5 text-xs space-y-2">
+            <div className="flex items-center justify-between font-semibold text-[#16132B] tabular-nums">
               <span>Ready to import: {parsed.rows.length} contacts</span>
               {parsed.errors.length > 0 && (
                 <span className="text-[#B42318]">{parsed.errors.length} skipped lines</span>
               )}
             </div>
             {parsed.rows.slice(0, 4).map((row, idx) => (
-              <div key={idx} className="truncate text-[#4B5B54]">
+              <div key={idx} className="truncate text-[#524E6E]">
                 {row.name} · {row.phone || "No phone"} · {row.channel}
                 {row.tags.length > 0 ? ` · #${row.tags.join(" #")}` : ""}
               </div>
             ))}
             {parsed.rows.length > 4 && (
-              <div className="text-[#4B5B54]">+ {parsed.rows.length - 4} more contacts</div>
+              <div className="text-[#524E6E]">+ {parsed.rows.length - 4} more contacts</div>
             )}
           </div>
         )}
 
-        <label className="flex items-center gap-2 text-xs font-medium text-[#0E1B16]">
+        <label className="flex items-center gap-2 text-xs font-medium text-[#16132B]">
           <input
             type="checkbox"
             checked={updateExisting}
             onChange={(e) => setUpdateExisting(e.target.checked)}
-            className="h-4 w-4 accent-[#0B7A5A]"
+            className="h-4 w-4 accent-[#6039F5]"
           />
           <span>Update existing customers when WhatsApp phone or name matches</span>
         </label>
@@ -2107,12 +2107,12 @@ function MergeDuplicatesModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-2xl border border-[#DCE6E0] bg-white shadow-2xl"
+        className="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-2xl border border-[#E5E2F5] bg-white shadow-2xl"
       >
-        <div className="flex items-start justify-between gap-3 border-b border-[#DCE6E0] px-4 py-3.5 sm:px-6 sm:py-4">
+        <div className="flex items-start justify-between gap-3 border-b border-[#E5E2F5] px-4 py-3.5 sm:px-6 sm:py-4">
           <div>
-            <h2 className="text-lg font-bold text-[#0E1B16]">Duplicate customer detection</h2>
-            <p className="mt-0.5 text-xs text-[#4B5B54]">
+            <h2 className="text-lg font-bold text-[#16132B]">Duplicate customer detection</h2>
+            <p className="mt-0.5 text-xs text-[#524E6E]">
               Choose the primary profile to keep. Tags, notes, preferences, orders, and inbox
               history are combined automatically.
             </p>
@@ -2121,7 +2121,7 @@ function MergeDuplicatesModal({
             type="button"
             onClick={onClose}
             aria-label="Close duplicates modal"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#4B5B54] hover:bg-[#F4F7F5]"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#524E6E] hover:bg-[#F7F6FC]"
           >
             <X size={18} />
           </button>
@@ -2135,7 +2135,7 @@ function MergeDuplicatesModal({
           )}
 
           {groups.length === 0 ? (
-            <div className="rounded-xl border border-[#DCE6E0] bg-[#FAFCFB] p-6 text-center text-sm text-[#4B5B54]">
+            <div className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-6 text-center text-sm text-[#524E6E]">
               No duplicate customer profiles detected. All phone numbers and names are unique.
             </div>
           ) : (
@@ -2144,7 +2144,7 @@ function MergeDuplicatesModal({
               return (
                 <div
                   key={group.key}
-                  className="rounded-xl border border-[#DCE6E0] bg-[#FAFCFB] p-4 space-y-3"
+                  className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-4 space-y-3"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-bold uppercase tracking-wide text-[#8A5300]">
@@ -2168,8 +2168,8 @@ function MergeDuplicatesModal({
                         key={c.id}
                         className={`flex cursor-pointer items-start justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-sm ${
                           primaryId === c.id
-                            ? "border-[#0B7A5A] bg-white"
-                            : "border-[#DCE6E0] bg-white/70"
+                            ? "border-[#6039F5] bg-white"
+                            : "border-[#E5E2F5] bg-white/70"
                         }`}
                       >
                         <div className="flex items-start gap-2.5">
@@ -2180,26 +2180,26 @@ function MergeDuplicatesModal({
                             onChange={() =>
                               setSelectedPrimary((prev) => ({ ...prev, [group.key]: c.id }))
                             }
-                            className="mt-1 accent-[#0B7A5A]"
+                            className="mt-1 accent-[#6039F5]"
                           />
                           <div>
-                            <div className="font-semibold text-[#0E1B16]">
+                            <div className="font-semibold text-[#16132B]">
                               {c.name}{" "}
                               {primaryId === c.id && (
-                                <span className="text-xs font-semibold text-[#0B7A5A]">
+                                <span className="text-xs font-semibold text-[#6039F5]">
                                   (Primary)
                                 </span>
                               )}
                             </div>
-                            <div className="text-xs text-[#4B5B54] tabular-nums">
+                            <div className="text-xs text-[#524E6E] tabular-nums">
                               {c.phone || "No phone"} · {c.channel}
                               {c.tags.length > 0 ? ` · #${c.tags.join(" #")}` : ""}
                             </div>
                           </div>
                         </div>
                         <div className="text-right text-xs tabular-nums">
-                          <div className="font-semibold text-[#0E1B16]">{naira(c.totalSpent)}</div>
-                          <div className="text-[#4B5B54]">
+                          <div className="font-semibold text-[#16132B]">{naira(c.totalSpent)}</div>
+                          <div className="text-[#524E6E]">
                             {c.orderCount} order{c.orderCount === 1 ? "" : "s"}
                           </div>
                         </div>
@@ -2212,7 +2212,7 @@ function MergeDuplicatesModal({
           )}
         </div>
 
-        <div className="flex justify-end border-t border-[#DCE6E0] px-6 py-3.5">
+        <div className="flex justify-end border-t border-[#E5E2F5] px-6 py-3.5">
           <button type="button" onClick={onClose} className="btn btn-ghost btn-sm">
             Done
           </button>

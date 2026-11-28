@@ -54,13 +54,13 @@ import { buildCatalogQuoteText, computePriceRange } from "@/lib/catalog";
 export const Route = createFileRoute("/_authenticated/inbox")({
   head: () => ({
     meta: [
-      { title: "Oja inbox" },
+      { title: "Inbox · selliboo" },
       {
         name: "description",
         content:
           "Reply to customers on WhatsApp, Instagram, and Facebook in one place alongside their orders.",
       },
-      { property: "og:title", content: "Oja inbox" },
+      { property: "og:title", content: "Inbox · selliboo" },
       {
         property: "og:description",
         content:
@@ -676,7 +676,7 @@ function InboxPage() {
       }
       const caption = draft.trim();
       const fullBody = caption ? `${uploaded.token}\n${caption}` : uploaded.token;
-      await sendMessageBody(fullBody, composerMode, caption || "[Image attached in Oja]");
+      await sendMessageBody(fullBody, composerMode, caption || "[Image attached in selliboo]");
     } finally {
       setUploadingMedia(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
@@ -946,20 +946,20 @@ function InboxPage() {
 
   return (
     <AppShell title="Inbox" fullBleed>
-      <div className="flex flex-col min-h-[calc(100vh-56px)] lg:h-screen bg-[#F4F7F5]">
+      <div className="flex flex-col min-h-[calc(100vh-56px)] lg:h-screen bg-[#F7F6FC]">
         {/* Top Inbox Toolbar */}
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DCE6E0] bg-white px-4 py-3 sm:px-6">
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E2F5] bg-white px-4 py-3 sm:px-6">
           <div className="min-w-0">
             <div className="flex items-center gap-2.5">
-              <h1 className="text-lg sm:text-xl font-bold tracking-tight text-[#0E1B16]">Inbox</h1>
-              <span className="text-xs font-medium text-[#4B5B54] tabular-nums">
+              <h1 className="text-lg sm:text-xl font-bold tracking-tight text-[#16132B]">Inbox</h1>
+              <span className="text-xs font-medium text-[#524E6E] tabular-nums">
                 {needsActionCount} needs action · {convs.length} total
               </span>
             </div>
-            <p className="mt-0.5 text-xs text-[#4B5B54] truncate">
-              Replying as <span className="font-semibold text-[#0E1B16]">{sellerIdentityLine}</span>{" "}
+            <p className="mt-0.5 text-xs text-[#524E6E] truncate">
+              Replying as <span className="font-semibold text-[#16132B]">{sellerIdentityLine}</span>{" "}
               ·{" "}
-              <Link to="/settings" className="font-medium text-[#0B7A5A] hover:underline">
+              <Link to="/settings" className="font-medium text-[#6039F5] hover:underline">
                 Channel settings
               </Link>
             </p>
@@ -969,7 +969,7 @@ function InboxPage() {
             <button
               type="button"
               onClick={() => setTeamModalOpen(true)}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#C6D5CD] bg-white px-3 text-xs font-semibold text-[#0E1B16] hover:bg-[#EEF5F1] whitespace-nowrap"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F2EEFE] whitespace-nowrap"
             >
               <Users size={14} aria-hidden="true" />
               <span>Team ({staffList.length})</span>
@@ -980,7 +980,7 @@ function InboxPage() {
               onClick={() => {
                 void handleSyncNow();
               }}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#C6D5CD] bg-white px-3 text-xs font-semibold text-[#0E1B16] hover:bg-[#EEF5F1] disabled:opacity-60 whitespace-nowrap"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F2EEFE] disabled:opacity-60 whitespace-nowrap"
             >
               <RefreshCw size={14} className={syncing ? "animate-spin" : ""} aria-hidden="true" />
               <span>{syncing ? "Syncing…" : "Sync"}</span>
@@ -988,7 +988,7 @@ function InboxPage() {
             <button
               type="button"
               onClick={() => setNewChatOpen(true)}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#0B7A5A] px-3.5 text-xs font-semibold text-white hover:bg-[#08614A] whitespace-nowrap"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] whitespace-nowrap"
             >
               <Plus size={14} aria-hidden="true" />
               <span>New chat</span>
@@ -999,7 +999,7 @@ function InboxPage() {
         {toast && (
           <div
             role="status"
-            className="border-b border-[#08392C] bg-[#0E1B16] px-4 py-2 text-xs font-medium text-white sm:px-6"
+            className="border-b border-[#16132B] bg-[#16132B] px-4 py-2 text-xs font-medium text-white sm:px-6"
           >
             {toast}
           </div>
@@ -1012,14 +1012,14 @@ function InboxPage() {
             aria-label="Conversation threads"
             className={`${
               mobilePane === "chat" ? "hidden md:flex" : "flex"
-            } flex-col min-h-0 border-r border-[#DCE6E0] bg-white`}
+            } flex-col min-h-0 border-r border-[#E5E2F5] bg-white`}
           >
-            <div className="border-b border-[#E5ECE8] p-3 space-y-2.5">
+            <div className="border-b border-[#E5E2F5] p-3 space-y-2.5">
               {/* Search */}
               <div className="relative">
                 <Search
                   size={15}
-                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#64756D]"
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#524E6E]"
                   aria-hidden="true"
                 />
                 <input
@@ -1028,7 +1028,7 @@ function InboxPage() {
                   placeholder="Search name, message, #order…"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full min-h-[38px] rounded-lg border border-[#C6D5CD] bg-[#F8FBF9] pl-9 pr-3 text-sm text-[#0E1B16] placeholder:text-[#64756D] focus:border-[#0B7A5A] focus:bg-white focus:outline-none"
+                  className="w-full min-h-[38px] rounded-lg border border-[#C6C0DE] bg-[#F7F6FC] pl-9 pr-3 text-sm text-[#16132B] placeholder:text-[#524E6E] focus:border-[#6039F5] focus:bg-white focus:outline-none"
                 />
               </div>
 
@@ -1049,8 +1049,8 @@ function InboxPage() {
                     onClick={() => setFilterTab(key)}
                     className={`px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                       filterTab === key
-                        ? "bg-[#0B7A5A] text-white"
-                        : "bg-[#F1F5F3] text-[#33423B] hover:bg-[#E4EDE8]"
+                        ? "bg-[#6039F5] text-white"
+                        : "bg-[#F7F6FC] text-[#28234A] hover:bg-[#E5E2F5]"
                     }`}
                   >
                     {label}
@@ -1063,7 +1063,7 @@ function InboxPage() {
                 <div className="flex items-center gap-2">
                   <label
                     htmlFor="assignee-filter"
-                    className="text-[11px] font-medium text-[#4B5B54] shrink-0"
+                    className="text-[11px] font-medium text-[#524E6E] shrink-0"
                   >
                     Assignee:
                   </label>
@@ -1071,7 +1071,7 @@ function InboxPage() {
                     id="assignee-filter"
                     value={assigneeFilter}
                     onChange={(e) => setAssigneeFilter(e.target.value)}
-                    className="flex-1 min-h-[32px] rounded-md border border-[#C6D5CD] bg-white px-2 text-xs text-[#0E1B16]"
+                    className="flex-1 min-h-[32px] rounded-md border border-[#C6C0DE] bg-white px-2 text-xs text-[#16132B]"
                   >
                     <option value="all">All team</option>
                     <option value="unassigned">Unassigned</option>
@@ -1085,11 +1085,11 @@ function InboxPage() {
               )}
             </div>
 
-            <div className="flex-1 overflow-y-auto divide-y divide-[#EDF3EF]">
+            <div className="flex-1 overflow-y-auto divide-y divide-[#F2EEFE]">
               {convsLoading ? (
                 <div className="p-4 space-y-3">
                   {[1, 2, 3].map((n) => (
-                    <div key={n} className="h-16 animate-pulse rounded-lg bg-[#EEF3F0]" />
+                    <div key={n} className="h-16 animate-pulse rounded-lg bg-[#F2EEFE]" />
                   ))}
                 </div>
               ) : filteredThreads.length === 0 ? (
@@ -1124,25 +1124,25 @@ function InboxPage() {
                         setMobilePane("chat");
                         setLastWaUrl(null);
                       }}
-                      className={`w-full text-left px-4 py-3.5 transition-colors hover:bg-[#F5FAF7] ${
-                        isSelected ? "bg-[#EAF4EF]" : "bg-white"
+                      className={`w-full text-left px-4 py-3.5 transition-colors hover:bg-[#F7F6FC] ${
+                        isSelected ? "bg-[#F2EEFE]" : "bg-white"
                       }`}
                     >
                       <div className="flex items-baseline justify-between gap-2">
-                        <span className="font-semibold text-sm text-[#0E1B16] truncate">
+                        <span className="font-semibold text-sm text-[#16132B] truncate">
                           {t.convo.customer_name}
                         </span>
-                        <span className="font-mono text-[11px] text-[#4B5B54] tabular-nums shrink-0">
+                        <span className="font-mono text-[11px] text-[#524E6E] tabular-nums shrink-0">
                           {formatRelativeTime(t.convo.updated_at)}
                         </span>
                       </div>
 
-                      <p className="mt-1 text-xs text-[#4B5B54] truncate">{previewText}</p>
+                      <p className="mt-1 text-xs text-[#524E6E] truncate">{previewText}</p>
 
                       {/* Clean zero-pill metadata line */}
                       <div className="mt-1.5 flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[11px]">
-                        <span className="font-medium text-[#2E4239]">{t.convo.channel}</span>
-                        <span aria-hidden="true" className="text-[#9DB0A6]">
+                        <span className="font-medium text-[#28234A]">{t.convo.channel}</span>
+                        <span aria-hidden="true" className="text-[#7A7499]">
                           ·
                         </span>
                         <span
@@ -1150,15 +1150,15 @@ function InboxPage() {
                             t.status === "needs_action"
                               ? "font-semibold text-[#B45309]"
                               : t.status === "waiting_customer"
-                                ? "font-medium text-[#0B7A5A]"
-                                : "text-[#4B5B54]"
+                                ? "font-medium text-[#6039F5]"
+                                : "text-[#524E6E]"
                           }
                         >
                           {THREAD_STATUS_LABEL[t.status]}
                         </span>
                         {t.stats.waitingMin !== null && t.status === "needs_action" && (
                           <>
-                            <span aria-hidden="true" className="text-[#9DB0A6]">
+                            <span aria-hidden="true" className="text-[#7A7499]">
                               ·
                             </span>
                             <span className="font-mono text-[#B45309] tabular-nums">
@@ -1168,10 +1168,10 @@ function InboxPage() {
                         )}
                         {assignedMember && (
                           <>
-                            <span aria-hidden="true" className="text-[#9DB0A6]">
+                            <span aria-hidden="true" className="text-[#7A7499]">
                               ·
                             </span>
-                            <span className="text-[#33423B]">{assignedMember.name}</span>
+                            <span className="text-[#28234A]">{assignedMember.name}</span>
                           </>
                         )}
                       </div>
@@ -1187,12 +1187,12 @@ function InboxPage() {
             aria-label="Active conversation"
             className={`${
               mobilePane === "list" ? "hidden md:flex" : "flex"
-            } flex-col min-h-0 min-w-0 bg-[#F9FBFA] xl:border-r xl:border-[#DCE6E0]`}
+            } flex-col min-h-0 min-w-0 bg-[#F9FBFA] xl:border-r xl:border-[#E5E2F5]`}
           >
             {!activeConvo || !activeThread ? (
               <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-                <p className="text-base font-semibold text-[#0E1B16]">Select a customer thread</p>
-                <p className="mt-1 max-w-sm text-sm text-[#4B5B54]">
+                <p className="text-base font-semibold text-[#16132B]">Select a customer thread</p>
+                <p className="mt-1 max-w-sm text-sm text-[#524E6E]">
                   Choose a conversation on the left or start a new chat to reply on WhatsApp or
                   Instagram.
                 </p>
@@ -1200,22 +1200,22 @@ function InboxPage() {
             ) : (
               <>
                 {/* Thread Header */}
-                <div className="border-b border-[#DCE6E0] bg-white px-4 py-3 sm:px-5">
+                <div className="border-b border-[#E5E2F5] bg-white px-4 py-3 sm:px-5">
                   <div className="flex flex-wrap items-center justify-between gap-2.5">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <button
                         type="button"
                         aria-label="Back to threads"
                         onClick={() => setMobilePane("list")}
-                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#C6D5CD] text-[#0E1B16] md:hidden shrink-0"
+                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#C6C0DE] text-[#16132B] md:hidden shrink-0"
                       >
                         <ArrowLeft size={16} />
                       </button>
                       <div className="min-w-0">
-                        <h2 className="text-base sm:text-lg font-bold text-[#0E1B16] truncate">
+                        <h2 className="text-base sm:text-lg font-bold text-[#16132B] truncate">
                           {activeConvo.customer_name}
                         </h2>
-                        <div className="flex items-center flex-wrap gap-x-2 text-xs text-[#4B5B54]">
+                        <div className="flex items-center flex-wrap gap-x-2 text-xs text-[#524E6E]">
                           <span>{activeConvo.channel}</span>
                           {activePhone && (
                             <>
@@ -1243,7 +1243,7 @@ function InboxPage() {
                           onChange={(e) => {
                             void handleSetThreadStatus(e.target.value as ThreadStatusLabel);
                           }}
-                          className="min-h-[36px] appearance-none rounded-lg border border-[#C6D5CD] bg-white pl-2.5 pr-7 text-xs font-semibold text-[#0E1B16]"
+                          className="min-h-[36px] appearance-none rounded-lg border border-[#C6C0DE] bg-white pl-2.5 pr-7 text-xs font-semibold text-[#16132B]"
                         >
                           <option value="needs_action">Needs action</option>
                           <option value="waiting_customer">Waiting customer</option>
@@ -1251,7 +1251,7 @@ function InboxPage() {
                         </select>
                         <ChevronDown
                           size={13}
-                          className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[#4B5B54]"
+                          className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[#524E6E]"
                         />
                       </div>
 
@@ -1263,7 +1263,7 @@ function InboxPage() {
                           onChange={(e) => {
                             void handleAssignStaff(e.target.value);
                           }}
-                          className="min-h-[36px] appearance-none rounded-lg border border-[#C6D5CD] bg-white pl-2.5 pr-7 text-xs font-medium text-[#0E1B16]"
+                          className="min-h-[36px] appearance-none rounded-lg border border-[#C6C0DE] bg-white pl-2.5 pr-7 text-xs font-medium text-[#16132B]"
                         >
                           <option value="">Unassigned</option>
                           {staffList.map((st) => (
@@ -1274,7 +1274,7 @@ function InboxPage() {
                         </select>
                         <ChevronDown
                           size={13}
-                          className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[#4B5B54]"
+                          className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[#524E6E]"
                         />
                       </div>
 
@@ -1282,7 +1282,7 @@ function InboxPage() {
                       <button
                         type="button"
                         onClick={() => setMobileOrderDrawerOpen(true)}
-                        className="inline-flex xl:hidden min-h-[36px] items-center gap-1.5 rounded-lg border border-[#0B7A5A]/30 bg-[#EEF7F3] px-3 text-xs font-semibold text-[#08392C]"
+                        className="inline-flex xl:hidden min-h-[36px] items-center gap-1.5 rounded-lg border border-[#6039F5]/30 bg-[#EEF7F3] px-3 text-xs font-semibold text-[#16132B]"
                       >
                         <PanelRightOpen size={14} aria-hidden="true" />
                         <span>Orders ({activeOrders.length})</span>
@@ -1294,7 +1294,7 @@ function InboxPage() {
                 {/* Message Feed */}
                 <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6 space-y-4">
                   {activeMsgs.length === 0 ? (
-                    <p className="text-center text-sm text-[#4B5B54] py-8">
+                    <p className="text-center text-sm text-[#524E6E] py-8">
                       No messages in this thread yet. Send a reply or log the customer&apos;s
                       message below.
                     </p>
@@ -1307,8 +1307,8 @@ function InboxPage() {
                           key={m.id}
                           className={`flex flex-col ${isCust ? "items-start" : "items-end"}`}
                         >
-                          <div className="mb-1 flex items-center gap-2 text-[11px] text-[#4B5B54]">
-                            <span className="font-semibold text-[#2E4239]">
+                          <div className="mb-1 flex items-center gap-2 text-[11px] text-[#524E6E]">
+                            <span className="font-semibold text-[#28234A]">
                               {isCust ? activeConvo.customer_name : profile?.business_name || "You"}
                             </span>
                             <span className="font-mono tabular-nums">
@@ -1319,8 +1319,8 @@ function InboxPage() {
                           <div
                             className={`max-w-[88%] sm:max-w-[75%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed space-y-2.5 ${
                               isCust
-                                ? "bg-white border border-[#DCE6E0] text-[#0E1B16]"
-                                : "bg-[#0B7A5A] text-white"
+                                ? "bg-white border border-[#E5E2F5] text-[#16132B]"
+                                : "bg-[#6039F5] text-white"
                             }`}
                           >
                             {parsed.media.map((item, idx) =>
@@ -1385,32 +1385,32 @@ function InboxPage() {
                           onClick={() => {
                             void handleApproveSuggestion();
                           }}
-                          className="inline-flex items-center gap-1 rounded-md bg-[#0B7A5A] px-3 py-1 text-xs font-semibold text-white hover:bg-[#08614A]"
+                          className="inline-flex items-center gap-1 rounded-md bg-[#6039F5] px-3 py-1 text-xs font-semibold text-white hover:bg-[#4C26DC]"
                         >
                           <Check size={13} />
                           <span>Approve &amp; send</span>
                         </button>
                       </div>
                     </div>
-                    <p className="mt-2 whitespace-pre-wrap text-sm text-[#0E1B16]">
+                    <p className="mt-2 whitespace-pre-wrap text-sm text-[#16132B]">
                       {activePendingSuggestion.draft}
                     </p>
                   </div>
                 )}
 
                 {/* Composer */}
-                <div className="border-t border-[#DCE6E0] bg-white px-3 py-3 sm:px-5 sm:py-4">
+                <div className="border-t border-[#E5E2F5] bg-white px-3 py-3 sm:px-5 sm:py-4">
                   {/* Quick Replies Strip */}
                   {quickPanelOpen && (
-                    <div className="mb-3 rounded-xl border border-[#DCE6E0] bg-[#F8FBF9] p-3">
+                    <div className="mb-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3">
                       <div className="flex items-center justify-between gap-2 mb-2">
-                        <span className="text-xs font-bold text-[#0E1B16]">
+                        <span className="text-xs font-bold text-[#16132B]">
                           Saved quick replies
                         </span>
                         <button
                           type="button"
                           onClick={() => setQuickPanelOpen(false)}
-                          className="text-xs text-[#4B5B54] hover:text-[#0E1B16]"
+                          className="text-xs text-[#524E6E] hover:text-[#16132B]"
                         >
                           Hide
                         </button>
@@ -1419,7 +1419,7 @@ function InboxPage() {
                         {quickReplies.map((qr) => (
                           <div
                             key={qr.id}
-                            className="flex items-start justify-between gap-2 rounded-lg border border-[#DCE6E0] bg-white p-2.5"
+                            className="flex items-start justify-between gap-2 rounded-lg border border-[#E5E2F5] bg-white p-2.5"
                           >
                             <button
                               type="button"
@@ -1430,10 +1430,10 @@ function InboxPage() {
                               }}
                               className="text-left flex-1 min-w-0"
                             >
-                              <p className="text-xs font-semibold text-[#0B7A5A] truncate">
+                              <p className="text-xs font-semibold text-[#6039F5] truncate">
                                 {qr.title}
                               </p>
-                              <p className="mt-0.5 text-xs text-[#4B5B54] line-clamp-2">
+                              <p className="mt-0.5 text-xs text-[#524E6E] line-clamp-2">
                                 {qr.body}
                               </p>
                             </button>
@@ -1443,34 +1443,34 @@ function InboxPage() {
                               onClick={() => {
                                 void handleDeleteQuickReply(qr.id);
                               }}
-                              className="p-1 text-[#7C8F86] hover:text-[#B42318]"
+                              className="p-1 text-[#524E6E] hover:text-[#B42318]"
                             >
                               <Trash2 size={13} />
                             </button>
                           </div>
                         ))}
                       </div>
-                      <div className="mt-2.5 flex flex-wrap gap-2 border-t border-[#E5ECE8] pt-2.5">
+                      <div className="mt-2.5 flex flex-wrap gap-2 border-t border-[#E5E2F5] pt-2.5">
                         <input
                           type="text"
                           placeholder="Title (e.g. Pickup hours)"
                           value={qrTitle}
                           onChange={(e) => setQrTitle(e.target.value)}
-                          className="min-h-[34px] flex-1 min-w-[120px] rounded-md border border-[#C6D5CD] bg-white px-2.5 text-xs"
+                          className="min-h-[34px] flex-1 min-w-[120px] rounded-md border border-[#C6C0DE] bg-white px-2.5 text-xs"
                         />
                         <input
                           type="text"
                           placeholder="Reply text…"
                           value={qrBody}
                           onChange={(e) => setQrBody(e.target.value)}
-                          className="min-h-[34px] flex-[2] min-w-[180px] rounded-md border border-[#C6D5CD] bg-white px-2.5 text-xs"
+                          className="min-h-[34px] flex-[2] min-w-[180px] rounded-md border border-[#C6C0DE] bg-white px-2.5 text-xs"
                         />
                         <button
                           type="button"
                           onClick={() => {
                             void handleAddQuickReply();
                           }}
-                          className="min-h-[34px] rounded-md bg-[#0B7A5A] px-3 text-xs font-semibold text-white hover:bg-[#08614A]"
+                          className="min-h-[34px] rounded-md bg-[#6039F5] px-3 text-xs font-semibold text-white hover:bg-[#4C26DC]"
                         >
                           Save reply
                         </button>
@@ -1480,15 +1480,15 @@ function InboxPage() {
 
                   {/* Catalog Quote Picker Panel */}
                   {quotePanelOpen && (
-                    <div className="mb-3 rounded-xl border border-[#DCE6E0] bg-[#F8FBF9] p-3">
+                    <div className="mb-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3">
                       <div className="flex items-center justify-between mb-2">
-                        <span className="text-xs font-bold uppercase tracking-wide text-[#08392C]">
+                        <span className="text-xs font-bold uppercase tracking-wide text-[#16132B]">
                           Insert catalog quote
                         </span>
                         <div className="flex items-center gap-3">
                           <Link
                             to="/catalog"
-                            className="text-[11px] font-semibold text-[#0B7A5A] hover:underline"
+                            className="text-[11px] font-semibold text-[#6039F5] hover:underline"
                           >
                             Manage Catalog
                           </Link>
@@ -1496,16 +1496,16 @@ function InboxPage() {
                             type="button"
                             onClick={() => setQuotePanelOpen(false)}
                             aria-label="Close catalog quote picker"
-                            className="text-xs text-[#4B5B54] hover:text-[#0E1B16]"
+                            className="text-xs text-[#524E6E] hover:text-[#16132B]"
                           >
                             <X size={14} />
                           </button>
                         </div>
                       </div>
                       {catalogProducts.length === 0 ? (
-                        <p className="text-xs text-[#4B5B54]">
+                        <p className="text-xs text-[#524E6E]">
                           Add available items on the{" "}
-                          <Link to="/catalog" className="font-semibold text-[#0B7A5A] underline">
+                          <Link to="/catalog" className="font-semibold text-[#6039F5] underline">
                             Catalog page
                           </Link>{" "}
                           to insert accurate quotes.
@@ -1524,7 +1524,7 @@ function InboxPage() {
                                   nextP?.variants.find((v) => v.available)?.id || "",
                                 );
                               }}
-                              className="min-h-[34px] rounded-md border border-[#C6D5CD] bg-white px-2.5 text-xs"
+                              className="min-h-[34px] rounded-md border border-[#C6C0DE] bg-white px-2.5 text-xs"
                             >
                               {catalogProducts.map((p) => (
                                 <option key={p.id} value={p.id}>
@@ -1546,7 +1546,7 @@ function InboxPage() {
                                     value={quoteQty}
                                     onChange={(e) => setQuoteQty(e.target.value)}
                                     placeholder="Qty"
-                                    className="min-h-[34px] rounded-md border border-[#C6D5CD] bg-white px-2.5 text-xs tabular-nums"
+                                    className="min-h-[34px] rounded-md border border-[#C6C0DE] bg-white px-2.5 text-xs tabular-nums"
                                   />
                                 );
                               }
@@ -1555,7 +1555,7 @@ function InboxPage() {
                                   aria-label="Product variant"
                                   value={quoteVariantId || activeVars[0]?.id || ""}
                                   onChange={(e) => setQuoteVariantId(e.target.value)}
-                                  className="min-h-[34px] rounded-md border border-[#C6D5CD] bg-white px-2.5 text-xs"
+                                  className="min-h-[34px] rounded-md border border-[#C6C0DE] bg-white px-2.5 text-xs"
                                 >
                                   {activeVars.map((v) => (
                                     <option key={v.id} value={v.id}>
@@ -1574,7 +1574,7 @@ function InboxPage() {
                               aria-label="Quantity"
                               value={quoteQty}
                               onChange={(e) => setQuoteQty(e.target.value)}
-                              className="w-16 min-h-[34px] rounded-md border border-[#C6D5CD] bg-white px-2 text-xs tabular-nums"
+                              className="w-16 min-h-[34px] rounded-md border border-[#C6C0DE] bg-white px-2 text-xs tabular-nums"
                             />
                             <select
                               aria-label="Delivery method"
@@ -1582,7 +1582,7 @@ function InboxPage() {
                               onChange={(e) =>
                                 setQuoteDeliveryMethod(e.target.value as "delivery" | "pickup")
                               }
-                              className="min-h-[34px] rounded-md border border-[#C6D5CD] bg-white px-2 text-xs"
+                              className="min-h-[34px] rounded-md border border-[#C6C0DE] bg-white px-2 text-xs"
                             >
                               <option value="delivery">Delivery</option>
                               <option value="pickup">Store pickup (₦0)</option>
@@ -1593,7 +1593,7 @@ function InboxPage() {
                                   aria-label="Delivery area"
                                   value={quoteZoneId || catalogDeliveryAreas[0]?.id || ""}
                                   onChange={(e) => setQuoteZoneId(e.target.value)}
-                                  className="flex-1 min-w-[140px] min-h-[34px] rounded-md border border-[#C6D5CD] bg-white px-2 text-xs"
+                                  className="flex-1 min-w-[140px] min-h-[34px] rounded-md border border-[#C6C0DE] bg-white px-2 text-xs"
                                 >
                                   {catalogDeliveryAreas.map((d) => (
                                     <option key={d.id} value={d.id}>
@@ -1635,7 +1635,7 @@ function InboxPage() {
                                 setComposerMode("you");
                                 setQuotePanelOpen(false);
                               }}
-                              className="min-h-[34px] rounded-md bg-[#0B7A5A] px-3 text-xs font-semibold text-white hover:bg-[#08614A] whitespace-nowrap"
+                              className="min-h-[34px] rounded-md bg-[#6039F5] px-3 text-xs font-semibold text-white hover:bg-[#4C26DC] whitespace-nowrap"
                             >
                               Insert quote
                             </button>
@@ -1647,14 +1647,14 @@ function InboxPage() {
 
                   {/* Top Composer Toolbar */}
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-                    <div className="flex items-center gap-1 rounded-lg bg-[#EEF3F0] p-1">
+                    <div className="flex items-center gap-1 rounded-lg bg-[#F2EEFE] p-1">
                       <button
                         type="button"
                         onClick={() => setComposerMode("you")}
                         className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
                           composerMode === "you"
-                            ? "bg-white text-[#0E1B16] shadow-xs"
-                            : "text-[#4B5B54]"
+                            ? "bg-white text-[#16132B] shadow-xs"
+                            : "text-[#524E6E]"
                         }`}
                       >
                         My reply
@@ -1664,8 +1664,8 @@ function InboxPage() {
                         onClick={() => setComposerMode("customer")}
                         className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
                           composerMode === "customer"
-                            ? "bg-white text-[#0E1B16] shadow-xs"
-                            : "text-[#4B5B54]"
+                            ? "bg-white text-[#16132B] shadow-xs"
+                            : "text-[#524E6E]"
                         }`}
                       >
                         Log customer note
@@ -1679,9 +1679,9 @@ function InboxPage() {
                           setQuotePanelOpen((o) => !o);
                           setQuickPanelOpen(false);
                         }}
-                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#C6D5CD] bg-white px-2.5 text-xs font-semibold text-[#0E1B16] hover:bg-[#F1F7F4]"
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
                       >
-                        <FileText size={13} className="text-[#0B7A5A]" />
+                        <FileText size={13} className="text-[#6039F5]" />
                         <span>Quote</span>
                       </button>
 
@@ -1691,9 +1691,9 @@ function InboxPage() {
                           setQuickPanelOpen((o) => !o);
                           setQuotePanelOpen(false);
                         }}
-                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#C6D5CD] bg-white px-2.5 text-xs font-semibold text-[#0E1B16] hover:bg-[#F1F7F4]"
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
                       >
-                        <Zap size={13} className="text-[#0B7A5A]" />
+                        <Zap size={13} className="text-[#6039F5]" />
                         <span>Quick replies</span>
                       </button>
 
@@ -1703,9 +1703,9 @@ function InboxPage() {
                         onClick={() => {
                           void handleGenerateAiDraft();
                         }}
-                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#C6D5CD] bg-white px-2.5 text-xs font-semibold text-[#0E1B16] hover:bg-[#F1F7F4] disabled:opacity-60"
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60"
                       >
-                        <Sparkles size={13} className="text-[#0B7A5A]" />
+                        <Sparkles size={13} className="text-[#6039F5]" />
                         <span>{suggestingAi ? "Drafting…" : "Draft AI reply"}</span>
                       </button>
                     </div>
@@ -1727,7 +1727,7 @@ function InboxPage() {
                         void sendMessageBody(draft);
                       }
                     }}
-                    className="w-full rounded-xl border border-[#9DB0A6] bg-white px-3.5 py-2.5 text-sm text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none focus:ring-2 focus:ring-[#0B7A5A]/20 resize-y"
+                    className="w-full rounded-xl border border-[#7A7499] bg-white px-3.5 py-2.5 text-sm text-[#16132B] focus:border-[#6039F5] focus:outline-none focus:ring-2 focus:ring-[#6039F5]/20 resize-y"
                   />
 
                   <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -1746,7 +1746,7 @@ function InboxPage() {
                         type="button"
                         disabled={uploadingMedia || recordingAudio}
                         onClick={() => fileInputRef.current?.click()}
-                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#C6D5CD] bg-white px-2.5 text-xs font-medium text-[#0E1B16] hover:bg-[#F1F7F4] disabled:opacity-50"
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-medium text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-50"
                       >
                         <ImageIcon size={14} />
                         <span>{uploadingMedia ? "Uploading…" : "Photo"}</span>
@@ -1761,7 +1761,7 @@ function InboxPage() {
                         className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
                           recordingAudio
                             ? "border-[#B42318] bg-[#FEF3F2] text-[#B42318]"
-                            : "border-[#C6D5CD] bg-white text-[#0E1B16] hover:bg-[#F1F7F4]"
+                            : "border-[#C6C0DE] bg-white text-[#16132B] hover:bg-[#F7F6FC]"
                         }`}
                       >
                         {recordingAudio ? <Square size={12} /> : <Mic size={14} />}
@@ -1781,7 +1781,7 @@ function InboxPage() {
                           onClick={() => {
                             void sendMessageBody(draft);
                           }}
-                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#0B7A5A] bg-white px-3 text-xs font-semibold text-[#0B7A5A] hover:bg-[#EEF7F3]"
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#6039F5] bg-white px-3 text-xs font-semibold text-[#6039F5] hover:bg-[#EEF7F3]"
                         >
                           <span>Send on WhatsApp</span>
                         </a>
@@ -1791,7 +1791,7 @@ function InboxPage() {
                           href={lastWaUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#0B7A5A] bg-white px-3 text-xs font-semibold text-[#0B7A5A] hover:bg-[#EEF7F3]"
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#6039F5] bg-white px-3 text-xs font-semibold text-[#6039F5] hover:bg-[#EEF7F3]"
                         >
                           <span>Open WhatsApp</span>
                         </a>
@@ -1802,7 +1802,7 @@ function InboxPage() {
                         onClick={() => {
                           void sendMessageBody(draft);
                         }}
-                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#0B7A5A] px-4 text-xs font-semibold text-white hover:bg-[#08614A] disabled:opacity-60"
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-4 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
                       >
                         <Send size={13} />
                         <span>
@@ -1835,23 +1835,23 @@ function InboxPage() {
                 onClick={(e) => e.stopPropagation()}
                 className="flex h-full w-full max-w-[360px] flex-col overflow-y-auto bg-white xl:max-w-none"
               >
-                <div className="flex items-center justify-between border-b border-[#E5ECE8] px-4 py-3 xl:hidden">
-                  <span className="text-sm font-bold text-[#0E1B16]">Order card &amp; notes</span>
+                <div className="flex items-center justify-between border-b border-[#E5E2F5] px-4 py-3 xl:hidden">
+                  <span className="text-sm font-bold text-[#16132B]">Order card &amp; notes</span>
                   <button
                     type="button"
                     aria-label="Close order drawer"
                     onClick={() => setMobileOrderDrawerOpen(false)}
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#C6D5CD]"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#C6C0DE]"
                   >
                     <X size={16} />
                   </button>
                 </div>
 
                 {/* Order Card Section */}
-                <div className="border-b border-[#E5ECE8] p-4">
+                <div className="border-b border-[#E5E2F5] p-4">
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#0E1B16]">
-                      <ShoppingBag size={15} className="text-[#0B7A5A]" />
+                    <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#16132B]">
+                      <ShoppingBag size={15} className="text-[#6039F5]" />
                       <span>Customer orders ({activeOrders.length})</span>
                     </h3>
                     <button
@@ -1860,7 +1860,7 @@ function InboxPage() {
                         setOrderProdId(products[0]?.id ?? "");
                         setNewOrderOpen((v) => !v);
                       }}
-                      className="text-xs font-semibold text-[#0B7A5A] hover:underline"
+                      className="text-xs font-semibold text-[#6039F5] hover:underline"
                     >
                       {newOrderOpen ? "Cancel" : "+ New order"}
                     </button>
@@ -1868,9 +1868,9 @@ function InboxPage() {
 
                   {/* Inline Order Builder */}
                   {newOrderOpen && (
-                    <div className="mt-3 rounded-xl border border-[#DCE6E0] bg-[#F8FBF9] p-3 space-y-2.5">
+                    <div className="mt-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3 space-y-2.5">
                       {products.length === 0 ? (
-                        <p className="text-xs text-[#4B5B54]">
+                        <p className="text-xs text-[#524E6E]">
                           Add products on the{" "}
                           <Link to="/catalog" className="font-semibold underline">
                             Catalog page
@@ -1883,7 +1883,7 @@ function InboxPage() {
                             aria-label="Select product"
                             value={orderProdId}
                             onChange={(e) => setOrderProdId(e.target.value)}
-                            className="w-full min-h-[36px] rounded-lg border border-[#C6D5CD] bg-white px-2.5 text-xs"
+                            className="w-full min-h-[36px] rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs"
                           >
                             {products.map((p) => (
                               <option key={p.id} value={p.id}>
@@ -1898,9 +1898,9 @@ function InboxPage() {
                               aria-label="Quantity"
                               value={orderQty}
                               onChange={(e) => setOrderQty(e.target.value)}
-                              className="w-20 min-h-[36px] rounded-lg border border-[#C6D5CD] bg-white px-2.5 text-xs font-mono tabular-nums"
+                              className="w-20 min-h-[36px] rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-mono tabular-nums"
                             />
-                            <span className="flex-1 text-right text-xs font-bold text-[#0E1B16] font-mono tabular-nums">
+                            <span className="flex-1 text-right text-xs font-bold text-[#16132B] font-mono tabular-nums">
                               {naira(
                                 (products.find((p) => p.id === orderProdId)?.price ?? 0) *
                                   Math.max(1, parseInt(orderQty, 10) || 1),
@@ -1912,7 +1912,7 @@ function InboxPage() {
                             onClick={() => {
                               void handleCreateOrderFromSidebar();
                             }}
-                            className="w-full min-h-[36px] rounded-lg bg-[#0B7A5A] text-xs font-semibold text-white hover:bg-[#08614A]"
+                            className="w-full min-h-[36px] rounded-lg bg-[#6039F5] text-xs font-semibold text-white hover:bg-[#4C26DC]"
                           >
                             Create order
                           </button>
@@ -1922,7 +1922,7 @@ function InboxPage() {
                   )}
 
                   {activeOrders.length === 0 ? (
-                    <p className="mt-2.5 text-xs text-[#4B5B54]">
+                    <p className="mt-2.5 text-xs text-[#524E6E]">
                       No orders yet for {activeConvo.customer_name}. Create one above when they are
                       ready to buy.
                     </p>
@@ -1931,17 +1931,17 @@ function InboxPage() {
                       {activeOrders.slice(0, 4).map((ord) => (
                         <div
                           key={ord.id}
-                          className="rounded-xl border border-[#DCE6E0] bg-[#F9FBFA] p-3 space-y-2"
+                          className="rounded-xl border border-[#E5E2F5] bg-[#F9FBFA] p-3 space-y-2"
                         >
                           <div className="flex items-baseline justify-between gap-2">
-                            <span className="font-mono text-xs font-bold text-[#0E1B16] tabular-nums">
+                            <span className="font-mono text-xs font-bold text-[#16132B] tabular-nums">
                               #{ord.order_number}
                             </span>
-                            <span className="font-mono text-sm font-bold text-[#0E1B16] tabular-nums">
+                            <span className="font-mono text-sm font-bold text-[#16132B] tabular-nums">
                               {naira(ord.total)}
                             </span>
                           </div>
-                          <p className="text-xs text-[#33423B] leading-snug">{ord.items}</p>
+                          <p className="text-xs text-[#28234A] leading-snug">{ord.items}</p>
 
                           <div className="flex items-center justify-between gap-2 pt-1">
                             <select
@@ -1953,7 +1953,7 @@ function InboxPage() {
                               className={`min-h-[30px] rounded-md border px-2 text-[11px] font-semibold ${
                                 ord.status === "awaiting"
                                   ? "border-[#F4B63F] bg-[#FFFBEB] text-[#7A4A00]"
-                                  : "border-[#B7D8C9] bg-[#EAF4EF] text-[#0B6048]"
+                                  : "border-[#C6C0DE] bg-[#F2EEFE] text-[#4C26DC]"
                               }`}
                             >
                               <option value="awaiting">Awaiting payment</option>
@@ -1969,7 +1969,7 @@ function InboxPage() {
                                 onClick={() => {
                                   void handleSendOrderPaystackLink(ord);
                                 }}
-                                className="inline-flex min-h-[30px] items-center gap-1 rounded-md bg-[#0B7A5A] px-2.5 text-[11px] font-semibold text-white hover:bg-[#08614A] disabled:opacity-60"
+                                className="inline-flex min-h-[30px] items-center gap-1 rounded-md bg-[#6039F5] px-2.5 text-[11px] font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
                               >
                                 <CreditCard size={12} />
                                 <span>
@@ -1985,15 +1985,15 @@ function InboxPage() {
                 </div>
 
                 {/* Contact Number & Total Spend */}
-                <div className="border-b border-[#E5ECE8] p-4 space-y-2.5">
+                <div className="border-b border-[#E5E2F5] p-4 space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-bold uppercase tracking-wide text-[#4B5B54]">
+                    <h3 className="text-xs font-bold uppercase tracking-wide text-[#524E6E]">
                       Customer details
                     </h3>
                     <button
                       type="button"
                       onClick={() => setEditingPhone((v) => !v)}
-                      className="text-xs font-semibold text-[#0B7A5A] hover:underline"
+                      className="text-xs font-semibold text-[#6039F5] hover:underline"
                     >
                       {activePhone ? (editingPhone ? "Cancel" : "Edit") : "Add WhatsApp"}
                     </button>
@@ -2001,8 +2001,8 @@ function InboxPage() {
 
                   <div className="grid grid-cols-2 gap-2 text-xs">
                     <div>
-                      <span className="text-[#4B5B54] block">Total spent</span>
-                      <span className="font-mono font-bold text-sm text-[#0E1B16] tabular-nums">
+                      <span className="text-[#524E6E] block">Total spent</span>
+                      <span className="font-mono font-bold text-sm text-[#16132B] tabular-nums">
                         {naira(
                           activeOrders
                             .filter((o) => isPaidRevenueStatus(o.status))
@@ -2011,8 +2011,8 @@ function InboxPage() {
                       </span>
                     </div>
                     <div>
-                      <span className="text-[#4B5B54] block">First reply</span>
-                      <span className="font-mono font-bold text-sm text-[#0E1B16] tabular-nums">
+                      <span className="text-[#524E6E] block">First reply</span>
+                      <span className="font-mono font-bold text-sm text-[#16132B] tabular-nums">
                         {formatDurationMinutes(activeThread.stats.firstReplyMin)}
                       </span>
                     </div>
@@ -2025,14 +2025,14 @@ function InboxPage() {
                         placeholder="0803 000 0000"
                         value={phoneInput}
                         onChange={(e) => setPhoneInput(e.target.value)}
-                        className="flex-1 min-h-[34px] rounded-lg border border-[#C6D5CD] px-2.5 text-xs font-mono"
+                        className="flex-1 min-h-[34px] rounded-lg border border-[#C6C0DE] px-2.5 text-xs font-mono"
                       />
                       <button
                         type="button"
                         onClick={() => {
                           void handleSaveCustomerPhone();
                         }}
-                        className="min-h-[34px] rounded-lg bg-[#0B7A5A] px-3 text-xs font-semibold text-white hover:bg-[#08614A]"
+                        className="min-h-[34px] rounded-lg bg-[#6039F5] px-3 text-xs font-semibold text-white hover:bg-[#4C26DC]"
                       >
                         Save
                       </button>
@@ -2043,11 +2043,11 @@ function InboxPage() {
                 {/* Internal Team Notes (Never sent to customer) */}
                 <div className="p-4 space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-[#4B5B54]">
+                    <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-[#524E6E]">
                       <Lock size={12} aria-hidden="true" />
                       <span>Internal notes</span>
                     </h3>
-                    <span className="text-[11px] text-[#64756D]">Team only</span>
+                    <span className="text-[11px] text-[#524E6E]">Team only</span>
                   </div>
                   <textarea
                     rows={4}
@@ -2055,7 +2055,7 @@ function InboxPage() {
                     placeholder="Private note about delivery preference, size, or follow-up… Never sent to the customer."
                     value={noteBuffer}
                     onChange={(e) => setNoteBuffer(e.target.value)}
-                    className="w-full rounded-xl border border-[#C6D5CD] bg-[#FFFDF7] p-2.5 text-xs text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none"
+                    className="w-full rounded-xl border border-[#C6C0DE] bg-[#FFFDF7] p-2.5 text-xs text-[#16132B] focus:border-[#6039F5] focus:outline-none"
                   />
                   <button
                     type="button"
@@ -2063,7 +2063,7 @@ function InboxPage() {
                     onClick={() => {
                       void handleSaveInternalNote();
                     }}
-                    className="w-full min-h-[36px] rounded-lg border border-[#C6D5CD] bg-white text-xs font-semibold text-[#0E1B16] hover:bg-[#F1F7F4] disabled:opacity-60"
+                    className="w-full min-h-[36px] rounded-lg border border-[#C6C0DE] bg-white text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60"
                   >
                     {savingNote ? "Saving note…" : "Save internal note"}
                   </button>
@@ -2111,39 +2111,39 @@ function InboxPage() {
             className="w-full max-w-md rounded-2xl bg-white p-6 space-y-4 shadow-lg"
           >
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-[#0E1B16]">New conversation</h2>
+              <h2 className="text-lg font-bold text-[#16132B]">New conversation</h2>
               <button
                 type="button"
                 aria-label="Close modal"
                 onClick={() => setNewChatOpen(false)}
-                className="rounded-lg p-1.5 text-[#4B5B54] hover:bg-[#F1F5F3]"
+                className="rounded-lg p-1.5 text-[#524E6E] hover:bg-[#F7F6FC]"
               >
                 <X size={18} />
               </button>
             </div>
-            <label className="block text-xs font-semibold text-[#0E1B16]">
+            <label className="block text-xs font-semibold text-[#16132B]">
               Customer name
               <input
-                className="mt-1 w-full min-h-[42px] rounded-lg border border-[#9DB0A6] px-3 text-sm"
+                className="mt-1 w-full min-h-[42px] rounded-lg border border-[#7A7499] px-3 text-sm"
                 placeholder="e.g. Chidi Okonkwo"
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
               />
             </label>
-            <label className="block text-xs font-semibold text-[#0E1B16]">
+            <label className="block text-xs font-semibold text-[#16132B]">
               WhatsApp / phone (optional)
               <input
                 type="tel"
-                className="mt-1 w-full min-h-[42px] rounded-lg border border-[#9DB0A6] px-3 text-sm font-mono"
+                className="mt-1 w-full min-h-[42px] rounded-lg border border-[#7A7499] px-3 text-sm font-mono"
                 placeholder="0803 123 4567"
                 value={newPhone}
                 onChange={(e) => setNewPhone(e.target.value)}
               />
             </label>
-            <label className="block text-xs font-semibold text-[#0E1B16]">
+            <label className="block text-xs font-semibold text-[#16132B]">
               Channel
               <select
-                className="mt-1 w-full min-h-[42px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm"
+                className="mt-1 w-full min-h-[42px] rounded-lg border border-[#7A7499] bg-white px-3 text-sm"
                 value={newChannel}
                 onChange={(e) => setNewChannel(e.target.value)}
               >
@@ -2153,11 +2153,11 @@ function InboxPage() {
                 <option>Website</option>
               </select>
             </label>
-            <label className="block text-xs font-semibold text-[#0E1B16]">
+            <label className="block text-xs font-semibold text-[#16132B]">
               First message from customer (optional)
               <textarea
                 rows={3}
-                className="mt-1 w-full rounded-lg border border-[#9DB0A6] p-3 text-sm"
+                className="mt-1 w-full rounded-lg border border-[#7A7499] p-3 text-sm"
                 value={newFirstMsg}
                 onChange={(e) => setNewFirstMsg(e.target.value)}
               />
@@ -2167,7 +2167,7 @@ function InboxPage() {
               onClick={() => {
                 void handleCreateConversation();
               }}
-              className="w-full min-h-[44px] rounded-lg bg-[#0B7A5A] text-sm font-semibold text-white hover:bg-[#08614A]"
+              className="w-full min-h-[44px] rounded-lg bg-[#6039F5] text-sm font-semibold text-white hover:bg-[#4C26DC]"
             >
               Add conversation
             </button>
@@ -2189,34 +2189,34 @@ function InboxPage() {
             className="w-full max-w-md rounded-2xl bg-white p-6 space-y-4 shadow-lg"
           >
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-[#0E1B16]">Staff &amp; assignment</h2>
+              <h2 className="text-lg font-bold text-[#16132B]">Staff &amp; assignment</h2>
               <button
                 type="button"
                 aria-label="Close modal"
                 onClick={() => setTeamModalOpen(false)}
-                className="rounded-lg p-1.5 text-[#4B5B54] hover:bg-[#F1F5F3]"
+                className="rounded-lg p-1.5 text-[#524E6E] hover:bg-[#F7F6FC]"
               >
                 <X size={18} />
               </button>
             </div>
-            <p className="text-xs text-[#4B5B54]">
+            <p className="text-xs text-[#524E6E]">
               Add teammates so you can assign customer conversations and track response speed.
             </p>
 
             <div className="space-y-2 max-h-48 overflow-y-auto">
               {staffList.length === 0 ? (
-                <p className="rounded-lg bg-[#F8FBF9] p-3 text-xs text-[#4B5B54]">
+                <p className="rounded-lg bg-[#F7F6FC] p-3 text-xs text-[#524E6E]">
                   No staff added yet. Add your first team member below.
                 </p>
               ) : (
                 staffList.map((st) => (
                   <div
                     key={st.id}
-                    className="flex items-center justify-between rounded-lg border border-[#DCE6E0] px-3 py-2"
+                    className="flex items-center justify-between rounded-lg border border-[#E5E2F5] px-3 py-2"
                   >
                     <div>
-                      <p className="text-sm font-semibold text-[#0E1B16]">{st.name}</p>
-                      <p className="text-xs text-[#4B5B54]">{st.role}</p>
+                      <p className="text-sm font-semibold text-[#16132B]">{st.name}</p>
+                      <p className="text-xs text-[#524E6E]">{st.role}</p>
                     </div>
                     <button
                       type="button"
@@ -2224,7 +2224,7 @@ function InboxPage() {
                       onClick={() => {
                         void handleRemoveStaffMember(st.id);
                       }}
-                      className="rounded p-1.5 text-[#7C8F86] hover:text-[#B42318]"
+                      className="rounded p-1.5 text-[#524E6E] hover:text-[#B42318]"
                     >
                       <Trash2 size={14} />
                     </button>
@@ -2233,27 +2233,27 @@ function InboxPage() {
               )}
             </div>
 
-            <div className="border-t border-[#E5ECE8] pt-3 space-y-2.5">
+            <div className="border-t border-[#E5E2F5] pt-3 space-y-2.5">
               <input
                 type="text"
                 placeholder="Staff name (e.g. Tunde)"
                 value={staffName}
                 onChange={(e) => setStaffName(e.target.value)}
-                className="w-full min-h-[40px] rounded-lg border border-[#9DB0A6] px-3 text-sm"
+                className="w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 text-sm"
               />
               <input
                 type="text"
                 placeholder="Role (e.g. Sales rep, Dispatch)"
                 value={staffRole}
                 onChange={(e) => setStaffRole(e.target.value)}
-                className="w-full min-h-[40px] rounded-lg border border-[#9DB0A6] px-3 text-sm"
+                className="w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 text-sm"
               />
               <button
                 type="button"
                 onClick={() => {
                   void handleAddStaffMember();
                 }}
-                className="inline-flex w-full min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-[#0B7A5A] text-xs font-semibold text-white hover:bg-[#08614A]"
+                className="inline-flex w-full min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-[#6039F5] text-xs font-semibold text-white hover:bg-[#4C26DC]"
               >
                 <UserPlus size={14} />
                 <span>Add team member</span>

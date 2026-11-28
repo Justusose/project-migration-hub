@@ -28,7 +28,7 @@ export const Route = createFileRoute("/shop/$slug_/products")({
   },
   head: () => ({
     meta: [
-      { title: "Products · Oja Shop" },
+      { title: "Products · selliboo Shop" },
       { name: "description", content: "Browse all available products, prices, and options." },
     ],
   }),

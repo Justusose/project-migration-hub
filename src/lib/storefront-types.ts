@@ -151,6 +151,16 @@ export const StorefrontFaqItemSchema = z.object({
 
 export type StorefrontFaqItem = z.infer<typeof StorefrontFaqItemSchema>;
 
+export const StorefrontTrustTestimonialSchema = z.object({
+  id: z.string().min(1).max(80),
+  customerName: z.string().max(100).default(""),
+  quote: z.string().max(420).default(""),
+  caption: z.string().max(120).default(""),
+  mediaUrl: z.string().max(1000).default(""),
+});
+
+export type StorefrontTrustTestimonial = z.infer<typeof StorefrontTrustTestimonialSchema>;
+
 export const StorefrontTrustIdentitySchema = z.object({
   physicalAddress: z.string().max(240).default(""),
   pickupHours: z.string().max(160).default(""),
@@ -162,6 +172,8 @@ export const StorefrontTrustIdentitySchema = z.object({
   instagramHandle: z.string().max(140).default(""),
   facebookHandle: z.string().max(140).default(""),
   tiktokHandle: z.string().max(140).default(""),
+  brandStory: z.string().max(700).default(""),
+  founderPhotoUrl: z.string().max(1000).default(""),
   approved: z.boolean().default(false),
 });
 
@@ -189,11 +201,20 @@ export const StorefrontTrustPaymentSchema = z.object({
   approved: z.boolean().default(false),
 });
 
+export const StorefrontTrustProductProofSchema = z.object({
+  authenticityGuarantee: z.string().max(280).default(""),
+  sizeAndUsageGuide: z.string().max(360).default(""),
+  storageAndCareNote: z.string().max(360).default(""),
+  preOrderLeadTime: z.string().max(220).default(""),
+  approved: z.boolean().default(false),
+});
+
 export const StorefrontTrustTrackRecordSchema = z.object({
   ordersFulfilledLabel: z.string().max(140).default(""),
   authenticityGuarantee: z.string().max(280).default(""),
   careAndSizingNote: z.string().max(320).default(""),
   faqs: z.array(StorefrontFaqItemSchema).max(12).default([]),
+  testimonials: z.array(StorefrontTrustTestimonialSchema).max(8).default([]),
   approved: z.boolean().default(false),
 });
 
@@ -209,6 +230,8 @@ export const StorefrontTrustConfigSchema = z.object({
     instagramHandle: "",
     facebookHandle: "",
     tiktokHandle: "",
+    brandStory: "",
+    founderPhotoUrl: "",
     approved: false,
   })),
   returnsPolicy: StorefrontTrustReturnsSchema.default(() => ({
@@ -232,11 +255,19 @@ export const StorefrontTrustConfigSchema = z.object({
     noHiddenFeesNote: "",
     approved: false,
   })),
+  productProof: StorefrontTrustProductProofSchema.default(() => ({
+    authenticityGuarantee: "",
+    sizeAndUsageGuide: "",
+    storageAndCareNote: "",
+    preOrderLeadTime: "",
+    approved: false,
+  })),
   trackRecordAndFaq: StorefrontTrustTrackRecordSchema.default(() => ({
     ordersFulfilledLabel: "",
     authenticityGuarantee: "",
     careAndSizingNote: "",
     faqs: [],
+    testimonials: [],
     approved: false,
   })),
 });
@@ -245,6 +276,7 @@ export type StorefrontTrustIdentity = z.infer<typeof StorefrontTrustIdentitySche
 export type StorefrontTrustReturns = z.infer<typeof StorefrontTrustReturnsSchema>;
 export type StorefrontTrustDispatch = z.infer<typeof StorefrontTrustDispatchSchema>;
 export type StorefrontTrustPayment = z.infer<typeof StorefrontTrustPaymentSchema>;
+export type StorefrontTrustProductProof = z.infer<typeof StorefrontTrustProductProofSchema>;
 export type StorefrontTrustTrackRecord = z.infer<typeof StorefrontTrustTrackRecordSchema>;
 export type StorefrontTrustConfig = z.infer<typeof StorefrontTrustConfigSchema>;
 export type StorefrontTrustModuleKey = keyof StorefrontTrustConfig;
@@ -254,6 +286,7 @@ export interface PublicStorefrontTrustPayload {
   returnsPolicy?: Omit<StorefrontTrustReturns, "approved"> | undefined;
   dispatchPolicy?: Omit<StorefrontTrustDispatch, "approved"> | undefined;
   paymentTrust?: Omit<StorefrontTrustPayment, "approved"> | undefined;
+  productProof?: Omit<StorefrontTrustProductProof, "approved"> | undefined;
   trackRecordAndFaq?: Omit<StorefrontTrustTrackRecord, "approved"> | undefined;
 }
 
@@ -975,6 +1008,7 @@ export function normalizeStorefrontTrustConfig(
   const parsed = StorefrontTrustConfigSchema.safeParse(raw ?? {});
   const base = parsed.success ? parsed.data : createEmptyStorefrontTrustConfig();
 
+  const rawFounderUrl = cleanStr(base.identity.founderPhotoUrl);
   const identity = {
     physicalAddress: cleanStr(base.identity.physicalAddress),
     pickupHours: cleanStr(base.identity.pickupHours),
@@ -986,6 +1020,8 @@ export function normalizeStorefrontTrustConfig(
     instagramHandle: cleanStr(base.identity.instagramHandle),
     facebookHandle: cleanStr(base.identity.facebookHandle),
     tiktokHandle: cleanStr(base.identity.tiktokHandle),
+    brandStory: cleanStr(base.identity.brandStory),
+    founderPhotoUrl: isSafeHttpOrLocalUrl(rawFounderUrl) ? rawFounderUrl : "",
     approved: Boolean(base.identity.approved),
   };
 
@@ -1013,6 +1049,14 @@ export function normalizeStorefrontTrustConfig(
     approved: Boolean(base.paymentTrust.approved),
   };
 
+  const productProof = {
+    authenticityGuarantee: cleanStr(base.productProof.authenticityGuarantee),
+    sizeAndUsageGuide: cleanStr(base.productProof.sizeAndUsageGuide),
+    storageAndCareNote: cleanStr(base.productProof.storageAndCareNote),
+    preOrderLeadTime: cleanStr(base.productProof.preOrderLeadTime),
+    approved: Boolean(base.productProof.approved),
+  };
+
   const faqs = (base.trackRecordAndFaq.faqs ?? [])
     .map((item) => ({
       id: cleanStr(item.id) || `faq_${Math.random().toString(36).slice(2, 8)}`,
@@ -1021,11 +1065,27 @@ export function normalizeStorefrontTrustConfig(
     }))
     .filter((item) => item.question.length > 0 || item.answer.length > 0);
 
+  const testimonials = (base.trackRecordAndFaq.testimonials ?? [])
+    .map((item) => {
+      const cleanMedia = cleanStr(item.mediaUrl);
+      return {
+        id: cleanStr(item.id) || `testi_${Math.random().toString(36).slice(2, 8)}`,
+        customerName: cleanStr(item.customerName),
+        quote: cleanStr(item.quote),
+        caption: cleanStr(item.caption),
+        mediaUrl: isSafeHttpOrLocalUrl(cleanMedia) ? cleanMedia : "",
+      };
+    })
+    .filter(
+      (item) => item.customerName.length > 0 || item.quote.length > 0 || item.mediaUrl.length > 0,
+    );
+
   const trackRecordAndFaq = {
     ordersFulfilledLabel: cleanStr(base.trackRecordAndFaq.ordersFulfilledLabel),
     authenticityGuarantee: cleanStr(base.trackRecordAndFaq.authenticityGuarantee),
     careAndSizingNote: cleanStr(base.trackRecordAndFaq.careAndSizingNote),
     faqs,
+    testimonials,
     approved: Boolean(base.trackRecordAndFaq.approved),
   };
 
@@ -1034,6 +1094,7 @@ export function normalizeStorefrontTrustConfig(
     returnsPolicy,
     dispatchPolicy,
     paymentTrust,
+    productProof,
     trackRecordAndFaq,
   };
 }
@@ -1046,9 +1107,13 @@ export interface TrustModuleCompletionStatus {
   isLive: boolean;
 }
 
-export type TrustCompletionSummary = Record<StorefrontTrustModuleKey, TrustModuleCompletionStatus> & {
+export type TrustCompletionSummary = Record<
+  StorefrontTrustModuleKey,
+  TrustModuleCompletionStatus
+> & {
   completedCount: number;
   liveCount: number;
+  totalModules: number;
 };
 
 export function getTrustModuleCompletion(
@@ -1067,6 +1132,8 @@ export function getTrustModuleCompletion(
     trust.identity.instagramHandle,
     trust.identity.facebookHandle,
     trust.identity.tiktokHandle,
+    trust.identity.brandStory,
+    trust.identity.founderPhotoUrl,
   ].filter((v) => v.length > 0).length;
 
   const returnsFields = [
@@ -1090,19 +1157,32 @@ export function getTrustModuleCompletion(
     trust.paymentTrust.noHiddenFeesNote,
   ].filter((v) => v.length > 0).length;
 
+  const productProofFields = [
+    trust.productProof.authenticityGuarantee,
+    trust.productProof.sizeAndUsageGuide,
+    trust.productProof.storageAndCareNote,
+    trust.productProof.preOrderLeadTime,
+  ].filter((v) => v.length > 0).length;
+
   const validFaqsCount = trust.trackRecordAndFaq.faqs.filter(
     (f) => f.question.trim().length > 0 && f.answer.trim().length > 0,
   ).length;
-  const trackFields =
-    [
-      trust.trackRecordAndFaq.ordersFulfilledLabel,
-      trust.trackRecordAndFaq.authenticityGuarantee,
-      trust.trackRecordAndFaq.careAndSizingNote,
-    ].filter((v) => v.length > 0).length + (validFaqsCount > 0 ? 1 : 0);
+  const validTestimonialsCount = trust.trackRecordAndFaq.testimonials.filter(
+    (t) => t.quote.trim().length > 0 || isSafeHttpOrLocalUrl(t.mediaUrl),
+  ).length;
+  const legacyTrackFields = [
+    trust.trackRecordAndFaq.authenticityGuarantee,
+    trust.trackRecordAndFaq.careAndSizingNote,
+  ].filter((v) => v.length > 0).length;
+  const trackCoreFields =
+    (trust.trackRecordAndFaq.ordersFulfilledLabel.length > 0 ? 1 : 0) +
+    (validFaqsCount > 0 ? 1 : 0) +
+    (validTestimonialsCount > 0 ? 1 : 0);
+  const trackTotalFilled = trackCoreFields + (legacyTrackFields > 0 ? 1 : 0);
 
   const identity: TrustModuleCompletionStatus = {
     filledCount: identityFields,
-    totalFields: 10,
+    totalFields: 12,
     isComplete: identityFields > 0,
     approved: trust.identity.approved,
     isLive: identityFields > 0 && trust.identity.approved,
@@ -1132,23 +1212,40 @@ export function getTrustModuleCompletion(
     isLive: paymentFields > 0 && trust.paymentTrust.approved,
   };
 
-  const trackRecordAndFaq: TrustModuleCompletionStatus = {
-    filledCount: trackFields,
+  const productProof: TrustModuleCompletionStatus = {
+    filledCount: productProofFields,
     totalFields: 4,
-    isComplete: trackFields > 0,
-    approved: trust.trackRecordAndFaq.approved,
-    isLive: trackFields > 0 && trust.trackRecordAndFaq.approved,
+    isComplete: productProofFields > 0,
+    approved: trust.productProof.approved,
+    isLive: productProofFields > 0 && trust.productProof.approved,
   };
 
-  const modules = [identity, returnsPolicy, dispatchPolicy, paymentTrust, trackRecordAndFaq];
+  const trackRecordAndFaq: TrustModuleCompletionStatus = {
+    filledCount: Math.min(3, trackTotalFilled),
+    totalFields: 3,
+    isComplete: trackTotalFilled > 0,
+    approved: trust.trackRecordAndFaq.approved,
+    isLive: trackTotalFilled > 0 && trust.trackRecordAndFaq.approved,
+  };
+
+  const modules = [
+    identity,
+    returnsPolicy,
+    dispatchPolicy,
+    paymentTrust,
+    productProof,
+    trackRecordAndFaq,
+  ];
   return {
     identity,
     returnsPolicy,
     dispatchPolicy,
     paymentTrust,
+    productProof,
     trackRecordAndFaq,
     completedCount: modules.filter((m) => m.isComplete).length,
     liveCount: modules.filter((m) => m.isLive).length,
+    totalModules: modules.length,
   };
 }
 
@@ -1164,6 +1261,7 @@ export function sanitizeApprovedStorefrontTrust(
     const { approved: _approved, ...fields } = trust.identity;
     out.identity = {
       ...fields,
+      founderPhotoUrl: isSafeHttpOrLocalUrl(fields.founderPhotoUrl) ? fields.founderPhotoUrl : "",
       instagramHandle: buildSafeSocialProfileUrl("instagram", fields.instagramHandle)
         ? fields.instagramHandle
         : "",
@@ -1191,14 +1289,24 @@ export function sanitizeApprovedStorefrontTrust(
     out.paymentTrust = fields;
   }
 
+  if (completion.productProof.isLive) {
+    const { approved: _approved, ...fields } = trust.productProof;
+    out.productProof = fields;
+  }
+
   if (completion.trackRecordAndFaq.isLive) {
-    const { approved: _approved, faqs, ...fields } = trust.trackRecordAndFaq;
+    const { approved: _approved, faqs, testimonials, ...fields } = trust.trackRecordAndFaq;
     out.trackRecordAndFaq = {
       ...fields,
       faqs: faqs.filter((f) => f.question.trim().length > 0 && f.answer.trim().length > 0),
+      testimonials: testimonials
+        .map((t) => ({
+          ...t,
+          mediaUrl: isSafeHttpOrLocalUrl(t.mediaUrl) ? t.mediaUrl : "",
+        }))
+        .filter((t) => t.quote.trim().length > 0 || t.mediaUrl.length > 0),
     };
   }
 
   return Object.keys(out).length > 0 ? out : undefined;
 }
-

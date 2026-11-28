@@ -56,13 +56,13 @@ export const Route = createFileRoute("/_authenticated/follow-ups")({
   }),
   head: () => ({
     meta: [
-      { title: "Follow-ups | Oja" },
+      { title: "Follow-ups · selliboo" },
       {
         name: "description",
         content:
           "Automated-but-approved nurturing: starter rules, editable draft queue, templates, frequency caps, opt-out protection, and reply & repeat-order results.",
       },
-      { property: "og:title", content: "Follow-ups | Oja" },
+      { property: "og:title", content: "Follow-ups · selliboo" },
       {
         property: "og:description",
         content:
@@ -521,7 +521,7 @@ function FollowUpsPage() {
               <span>Options</span>
             </button>
             {moreMenuOpen && (
-              <div className="absolute left-0 top-full z-30 mt-1.5 w-60 rounded-xl border border-[#DCE6E0] bg-white p-1.5 shadow-xl">
+              <div className="absolute left-0 top-full z-30 mt-1.5 w-60 rounded-xl border border-[#E5E2F5] bg-white p-1.5 shadow-xl">
                 <button
                   type="button"
                   onClick={() => {
@@ -529,9 +529,9 @@ function FollowUpsPage() {
                     void handleRunAllEnabledRules();
                   }}
                   disabled={busyAction === "run-all"}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-[#0E1B16] hover:bg-[#F4F7F5]"
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-[#16132B] hover:bg-[#F7F6FC]"
                 >
-                  <Zap size={15} className="text-[#0B7A5A]" aria-hidden="true" />
+                  <Zap size={15} className="text-[#6039F5]" aria-hidden="true" />
                   <span>{busyAction === "run-all" ? "Checking rules..." : "Run active rules"}</span>
                 </button>
                 <button
@@ -541,9 +541,9 @@ function FollowUpsPage() {
                     setRuleModalSeedTemplate(null);
                     setRuleModalTarget("new");
                   }}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-[#0E1B16] hover:bg-[#F4F7F5]"
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-[#16132B] hover:bg-[#F7F6FC]"
                 >
-                  <Plus size={15} className="text-[#4B5B54]" aria-hidden="true" />
+                  <Plus size={15} className="text-[#524E6E]" aria-hidden="true" />
                   <span>Create new rule</span>
                 </button>
                 <button
@@ -553,7 +553,7 @@ function FollowUpsPage() {
                     void handleLoadSampleDrafts();
                   }}
                   disabled={busyAction === "load-samples"}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-[#0E1B16] hover:bg-[#F4F7F5]"
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-[#16132B] hover:bg-[#F7F6FC]"
                 >
                   <Sparkles size={15} className="text-[#8A5300]" aria-hidden="true" />
                   <span>Restore 5 sample drafts</span>
@@ -564,11 +564,11 @@ function FollowUpsPage() {
                     setMoreMenuOpen(false);
                     void refetch();
                   }}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-[#0E1B16] hover:bg-[#F4F7F5]"
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-[#16132B] hover:bg-[#F7F6FC]"
                 >
                   <RefreshCw
                     size={15}
-                    className={`text-[#4B5B54] ${isFetching ? "animate-spin" : ""}`}
+                    className={`text-[#524E6E] ${isFetching ? "animate-spin" : ""}`}
                     aria-hidden="true"
                   />
                   <span>Sync follow-ups</span>
@@ -594,14 +594,14 @@ function FollowUpsPage() {
       {toast && (
         <div
           role="status"
-          className="mb-3 sm:mb-4 flex items-center justify-between gap-3 rounded-xl border border-[#0B7A5A]/30 bg-[#E5F2EC] px-4 py-2.5 text-xs sm:text-sm font-medium text-[#08392C]"
+          className="mb-3 sm:mb-4 flex items-center justify-between gap-3 rounded-xl border border-[#6039F5]/30 bg-[#F2EEFE] px-4 py-2.5 text-xs sm:text-sm font-medium text-[#16132B]"
         >
           <span>{toast}</span>
           <button
             type="button"
             onClick={() => setToast("")}
             aria-label="Dismiss notification"
-            className="text-[#08392C]/70 hover:text-[#08392C]"
+            className="text-[#16132B]/70 hover:text-[#16132B]"
           >
             <X size={15} />
           </button>
@@ -613,44 +613,44 @@ function FollowUpsPage() {
         aria-label="Follow-up performance"
         className="mb-3.5 sm:mb-4 grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4"
       >
-        <div className="rounded-xl border border-[#DCE6E0] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
-          <p className="text-[11px] sm:text-xs font-semibold text-[#4B5B54]">Pending approval</p>
-          <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#0E1B16] tabular-nums">
+        <div className="rounded-xl border border-[#E5E2F5] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
+          <p className="text-[11px] sm:text-xs font-semibold text-[#524E6E]">Pending approval</p>
+          <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#16132B] tabular-nums">
             {kpis.pendingCount}
           </p>
-          <p className="mt-0.5 hidden text-xs text-[#4B5B54] tabular-nums sm:block">
+          <p className="mt-0.5 hidden text-xs text-[#524E6E] tabular-nums sm:block">
             {rules.filter((r) => r.enabled).length} active rules · {workspace?.optOutCount ?? 0}{" "}
             opted out
           </p>
         </div>
 
-        <div className="rounded-xl border border-[#DCE6E0] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
-          <p className="text-[11px] sm:text-xs font-semibold text-[#4B5B54]">Sent</p>
-          <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#0B7A5A] tabular-nums">
+        <div className="rounded-xl border border-[#E5E2F5] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
+          <p className="text-[11px] sm:text-xs font-semibold text-[#524E6E]">Sent</p>
+          <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#6039F5] tabular-nums">
             {kpis.sentCount}
           </p>
-          <p className="mt-0.5 hidden text-xs text-[#4B5B54] tabular-nums sm:block">
+          <p className="mt-0.5 hidden text-xs text-[#524E6E] tabular-nums sm:block">
             {kpis.apiSentCount} via messaging API
           </p>
         </div>
 
-        <div className="rounded-xl border border-[#DCE6E0] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
-          <p className="text-[11px] sm:text-xs font-semibold text-[#4B5B54]">Replies</p>
-          <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#0E1B16] tabular-nums">
+        <div className="rounded-xl border border-[#E5E2F5] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
+          <p className="text-[11px] sm:text-xs font-semibold text-[#524E6E]">Replies</p>
+          <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#16132B] tabular-nums">
             {kpis.totalReplies}{" "}
-            <span className="text-xs sm:text-sm font-semibold text-[#0B7A5A]">
+            <span className="text-xs sm:text-sm font-semibold text-[#6039F5]">
               ({kpis.replyRate}%)
             </span>
           </p>
-          <p className="mt-0.5 hidden text-xs text-[#4B5B54] sm:block">From Inbox within 14 days</p>
+          <p className="mt-0.5 hidden text-xs text-[#524E6E] sm:block">From Inbox within 14 days</p>
         </div>
 
-        <div className="rounded-xl border border-[#DCE6E0] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
-          <p className="text-[11px] sm:text-xs font-semibold text-[#4B5B54]">Recovered</p>
-          <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#0E1B16] tabular-nums">
+        <div className="rounded-xl border border-[#E5E2F5] bg-white px-3.5 py-2.5 sm:px-4 sm:py-3.5">
+          <p className="text-[11px] sm:text-xs font-semibold text-[#524E6E]">Recovered</p>
+          <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#16132B] tabular-nums">
             {naira(kpis.totalRecoveredRevenue)}
           </p>
-          <p className="mt-0.5 hidden text-xs text-[#4B5B54] tabular-nums sm:block">
+          <p className="mt-0.5 hidden text-xs text-[#524E6E] tabular-nums sm:block">
             {kpis.totalRepeatOrders} repeat order{kpis.totalRepeatOrders === 1 ? "" : "s"}
           </p>
         </div>
@@ -671,14 +671,14 @@ function FollowUpsPage() {
         role="tablist"
         aria-label="Follow-up workspace views"
       >
-        <div className="grid w-full grid-cols-3 gap-1 rounded-xl border border-[#DCE6E0] bg-white p-1 sm:inline-flex sm:w-auto">
+        <div className="grid w-full grid-cols-3 gap-1 rounded-xl border border-[#E5E2F5] bg-white p-1 sm:inline-flex sm:w-auto">
           <button
             type="button"
             role="tab"
             aria-selected={mainTab === "queue"}
             onClick={() => setMainTab("queue")}
             className={`rounded-lg px-2.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap sm:px-4 ${
-              mainTab === "queue" ? "bg-[#08392C] text-white" : "text-[#0E1B16] hover:bg-[#F4F7F5]"
+              mainTab === "queue" ? "bg-[#16132B] text-white" : "text-[#16132B] hover:bg-[#F7F6FC]"
             }`}
           >
             Queue <span className="tabular-nums">({kpis.pendingCount})</span>
@@ -689,7 +689,7 @@ function FollowUpsPage() {
             aria-selected={mainTab === "rules"}
             onClick={() => setMainTab("rules")}
             className={`rounded-lg px-2.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap sm:px-4 ${
-              mainTab === "rules" ? "bg-[#08392C] text-white" : "text-[#0E1B16] hover:bg-[#F4F7F5]"
+              mainTab === "rules" ? "bg-[#16132B] text-white" : "text-[#16132B] hover:bg-[#F7F6FC]"
             }`}
           >
             Rules <span className="tabular-nums">({rules.length})</span>
@@ -701,8 +701,8 @@ function FollowUpsPage() {
             onClick={() => setMainTab("templates")}
             className={`rounded-lg px-2.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap sm:px-4 ${
               mainTab === "templates"
-                ? "bg-[#08392C] text-white"
-                : "text-[#0E1B16] hover:bg-[#F4F7F5]"
+                ? "bg-[#16132B] text-white"
+                : "text-[#16132B] hover:bg-[#F7F6FC]"
             }`}
           >
             <span className="sm:hidden">Templates</span>
@@ -715,7 +715,7 @@ function FollowUpsPage() {
             type="button"
             onClick={() => void handleLoadSampleDrafts()}
             disabled={busyAction === "load-samples"}
-            className="hidden sm:inline-block text-xs font-semibold text-[#0B7A5A] hover:underline whitespace-nowrap shrink-0"
+            className="hidden sm:inline-block text-xs font-semibold text-[#6039F5] hover:underline whitespace-nowrap shrink-0"
           >
             {busyAction === "load-samples"
               ? "Restoring samples..."
@@ -726,12 +726,12 @@ function FollowUpsPage() {
 
       {/* Unified Search, Filter & Options Toolbar for Queue and Rules */}
       {mainTab !== "templates" && !isLoading && !error && (
-        <div className="mb-4 overflow-hidden rounded-xl border border-[#DCE6E0] bg-white">
+        <div className="mb-4 overflow-hidden rounded-xl border border-[#E5E2F5] bg-white">
           <div className="flex items-center gap-2 p-2.5 sm:px-3.5 sm:py-3">
             <div className="relative flex-1 min-w-0">
               <Search
                 size={15}
-                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#4B5B54]"
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#524E6E]"
                 aria-hidden="true"
               />
               <input
@@ -743,7 +743,7 @@ function FollowUpsPage() {
                     ? "Search customer, rule, message, or #order..."
                     : "Search rules, triggers, or templates..."
                 }
-                className="w-full min-h-[40px] rounded-lg border border-[#DCE6E0] bg-[#F7FAF8] pl-9 pr-8 text-sm text-[#0E1B16] placeholder:text-[#6B7B74] focus:border-[#0B7A5A] focus:bg-white focus:outline-none"
+                className="w-full min-h-[40px] rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] pl-9 pr-8 text-sm text-[#16132B] placeholder:text-[#6B7B74] focus:border-[#6039F5] focus:bg-white focus:outline-none"
                 aria-label="Search follow-ups"
               />
               {searchQuery && (
@@ -751,7 +751,7 @@ function FollowUpsPage() {
                   type="button"
                   onClick={() => setSearchQuery("")}
                   aria-label="Clear search"
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#4B5B54] hover:text-[#0E1B16]"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#524E6E] hover:text-[#16132B]"
                 >
                   <X size={14} />
                 </button>
@@ -764,8 +764,8 @@ function FollowUpsPage() {
               aria-expanded={filtersOpen}
               className={`inline-flex md:hidden min-h-[40px] items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                 filtersOpen || activeFilterCount > 0
-                  ? "border-[#0B7A5A] bg-[#E5F2EC] text-[#08392C]"
-                  : "border-[#DCE6E0] bg-white text-[#0E1B16]"
+                  ? "border-[#6039F5] bg-[#F2EEFE] text-[#16132B]"
+                  : "border-[#E5E2F5] bg-white text-[#16132B]"
               }`}
             >
               <SlidersHorizontal size={14} aria-hidden="true" />
@@ -778,7 +778,7 @@ function FollowUpsPage() {
                 aria-label="Filter by channel"
                 value={channelFilter}
                 onChange={(e) => setChannelFilter(e.target.value)}
-                className="min-h-[40px] rounded-lg border border-[#DCE6E0] bg-[#F7FAF8] px-3 text-xs font-semibold text-[#0E1B16] focus:border-[#0B7A5A] focus:bg-white focus:outline-none"
+                className="min-h-[40px] rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 text-xs font-semibold text-[#16132B] focus:border-[#6039F5] focus:bg-white focus:outline-none"
               >
                 <option value="all">All channels</option>
                 <option value="WhatsApp">WhatsApp</option>
@@ -789,7 +789,7 @@ function FollowUpsPage() {
                 aria-label="Filter by rule type"
                 value={categoryFilter}
                 onChange={(e) => setCategoryFilter(e.target.value)}
-                className="min-h-[40px] rounded-lg border border-[#DCE6E0] bg-[#F7FAF8] px-3 text-xs font-semibold text-[#0E1B16] focus:border-[#0B7A5A] focus:bg-white focus:outline-none"
+                className="min-h-[40px] rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 text-xs font-semibold text-[#16132B] focus:border-[#6039F5] focus:bg-white focus:outline-none"
               >
                 <option value="all">All types</option>
                 <option value="thank_you_review">Thank-you & review</option>
@@ -806,7 +806,7 @@ function FollowUpsPage() {
                     setChannelFilter("all");
                     setCategoryFilter("all");
                   }}
-                  className="px-2 py-1 text-xs font-semibold text-[#0B7A5A] hover:underline whitespace-nowrap"
+                  className="px-2 py-1 text-xs font-semibold text-[#6039F5] hover:underline whitespace-nowrap"
                 >
                   Reset
                 </button>
@@ -815,15 +815,15 @@ function FollowUpsPage() {
           </div>
 
           {filtersOpen && (
-            <div className="grid grid-cols-2 gap-2 border-t border-[#EEF3F0] bg-[#FAFCFB] p-2.5 md:hidden">
+            <div className="grid grid-cols-2 gap-2 border-t border-[#F2EEFE] bg-[#F7F6FC] p-2.5 md:hidden">
               <div>
-                <label className="mb-1 block text-[11px] font-semibold text-[#4B5B54]">
+                <label className="mb-1 block text-[11px] font-semibold text-[#524E6E]">
                   Channel
                 </label>
                 <select
                   value={channelFilter}
                   onChange={(e) => setChannelFilter(e.target.value)}
-                  className="min-h-[38px] w-full rounded-lg border border-[#DCE6E0] bg-white px-2.5 text-xs font-semibold text-[#0E1B16]"
+                  className="min-h-[38px] w-full rounded-lg border border-[#E5E2F5] bg-white px-2.5 text-xs font-semibold text-[#16132B]"
                 >
                   <option value="all">All channels</option>
                   <option value="WhatsApp">WhatsApp</option>
@@ -832,11 +832,11 @@ function FollowUpsPage() {
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-[11px] font-semibold text-[#4B5B54]">Type</label>
+                <label className="mb-1 block text-[11px] font-semibold text-[#524E6E]">Type</label>
                 <select
                   value={categoryFilter}
                   onChange={(e) => setCategoryFilter(e.target.value)}
-                  className="min-h-[38px] w-full rounded-lg border border-[#DCE6E0] bg-white px-2.5 text-xs font-semibold text-[#0E1B16]"
+                  className="min-h-[38px] w-full rounded-lg border border-[#E5E2F5] bg-white px-2.5 text-xs font-semibold text-[#16132B]"
                 >
                   <option value="all">All types</option>
                   <option value="thank_you_review">Thank-you</option>
@@ -850,7 +850,7 @@ function FollowUpsPage() {
           )}
 
           {mainTab === "queue" && (
-            <div className="flex items-center gap-1 overflow-x-auto border-t border-[#EEF3F0] px-2.5 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:px-3.5">
+            <div className="flex items-center gap-1 overflow-x-auto border-t border-[#F2EEFE] px-2.5 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:px-3.5">
               {(
                 [
                   ["pending", "Needs approval"],
@@ -868,13 +868,13 @@ function FollowUpsPage() {
                     onClick={() => setQueueFilter(id)}
                     className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                       active
-                        ? "bg-[#08392C] text-white"
-                        : "text-[#4B5B54] hover:bg-[#F4F7F5] hover:text-[#0E1B16]"
+                        ? "bg-[#16132B] text-white"
+                        : "text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B]"
                     }`}
                   >
                     <span>{label}</span>
                     <span
-                      className={`tabular-nums ${active ? "text-[#B4C8BF]" : "text-[#6B7B74]"}`}
+                      className={`tabular-nums ${active ? "text-[#C8C3E6]" : "text-[#6B7B74]"}`}
                     >
                       {queueCounts[id]}
                     </span>
@@ -887,7 +887,7 @@ function FollowUpsPage() {
       )}
 
       {isLoading ? (
-        <div className="rounded-xl border border-[#DCE6E0] bg-white p-8 text-sm text-[#4B5B54]">
+        <div className="rounded-xl border border-[#E5E2F5] bg-white p-8 text-sm text-[#524E6E]">
           Loading follow-up rules, draft queue, and attribution metrics...
         </div>
       ) : error ? (
@@ -898,15 +898,15 @@ function FollowUpsPage() {
         /* ──────────────────── TAB 1: APPROVAL DRAFT QUEUE ──────────────────── */
         <section className="space-y-3">
           {selectedDraftIds.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#0B7A5A]/30 bg-[#E5F2EC] px-3.5 py-2.5 text-xs">
-              <span className="font-semibold text-[#08392C] tabular-nums">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#6039F5]/30 bg-[#F2EEFE] px-3.5 py-2.5 text-xs">
+              <span className="font-semibold text-[#16132B] tabular-nums">
                 {selectedDraftIds.length} selected for approval
               </span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setSelectedDraftIds([])}
-                  className="px-2 py-1 font-semibold text-[#4B5B54] hover:text-[#0E1B16]"
+                  className="px-2 py-1 font-semibold text-[#524E6E] hover:text-[#16132B]"
                 >
                   Clear
                 </button>
@@ -923,7 +923,7 @@ function FollowUpsPage() {
           )}
 
           {visibleDrafts.length === 0 ? (
-            <div className="rounded-xl border border-[#DCE6E0] bg-white">
+            <div className="rounded-xl border border-[#E5E2F5] bg-white">
               <Empty>
                 {queueFilter === "pending" && !searchQuery && activeFilterCount === 0
                   ? "Your approval queue is clear. Use 'Run rules' to generate drafts or restore the 5 sample drafts."
@@ -957,7 +957,7 @@ function FollowUpsPage() {
         /* ──────────────────── TAB 2: RULES & RESULTS ──────────────────── */
         <section className="space-y-3">
           {filteredRules.length === 0 ? (
-            <div className="rounded-xl border border-[#DCE6E0] bg-white">
+            <div className="rounded-xl border border-[#E5E2F5] bg-white">
               <Empty>No follow-up rules match your current filter.</Empty>
             </div>
           ) : (
@@ -979,23 +979,23 @@ function FollowUpsPage() {
                 return (
                   <article
                     key={rule.id}
-                    className="rounded-xl border border-[#DCE6E0] bg-white p-4 sm:p-5 space-y-3.5"
+                    className="rounded-xl border border-[#E5E2F5] bg-white p-4 sm:p-5 space-y-3.5"
                   >
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                       <div className="min-w-0 space-y-1">
                         <div className="flex items-center gap-2">
-                          <h3 className="text-base font-bold text-[#0E1B16] truncate">
+                          <h3 className="text-base font-bold text-[#16132B] truncate">
                             {rule.name}
                           </h3>
                           <span
                             className={`text-xs font-semibold shrink-0 ${
-                              rule.enabled ? "text-[#0B7A5A]" : "text-[#4B5B54]"
+                              rule.enabled ? "text-[#6039F5]" : "text-[#524E6E]"
                             }`}
                           >
                             {rule.enabled ? "Active" : "Paused"}
                           </span>
                         </div>
-                        <p className="text-xs text-[#4B5B54] tabular-nums">
+                        <p className="text-xs text-[#524E6E] tabular-nums">
                           {catMeta.shortLabel} · {rule.triggerLabel} ·{" "}
                           {rule.channel === "auto" ? "Customer channel" : rule.channel}
                         </p>
@@ -1047,51 +1047,51 @@ function FollowUpsPage() {
                           onClick={() => void handleDeleteRule(rule)}
                           disabled={busyAction === `del-rule:${rule.id}`}
                           aria-label={`Delete rule ${rule.name}`}
-                          className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#DCE6E0] text-[#4B5B54] hover:border-[#F2C6C2] hover:bg-[#FEF3F2] hover:text-[#B42318]"
+                          className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E2F5] text-[#524E6E] hover:border-[#F2C6C2] hover:bg-[#FEF3F2] hover:text-[#B42318]"
                         >
                           <Trash2 size={14} />
                         </button>
                       </div>
                     </div>
 
-                    <p className="rounded-lg bg-[#F7FAF8] px-3.5 py-2.5 text-xs sm:text-sm text-[#0E1B16] leading-relaxed">
+                    <p className="rounded-lg bg-[#F7F6FC] px-3.5 py-2.5 text-xs sm:text-sm text-[#16132B] leading-relaxed">
                       {rule.templateBody}
                     </p>
 
                     {/* Results per rule */}
-                    <div className="grid grid-cols-2 gap-3 border-t border-[#EEF3F0] pt-3 sm:grid-cols-5">
+                    <div className="grid grid-cols-2 gap-3 border-t border-[#F2EEFE] pt-3 sm:grid-cols-5">
                       <div>
-                        <span className="text-[11px] font-semibold text-[#4B5B54]">In queue</span>
-                        <p className="text-sm font-bold text-[#0E1B16] tabular-nums">
+                        <span className="text-[11px] font-semibold text-[#524E6E]">In queue</span>
+                        <p className="text-sm font-bold text-[#16132B] tabular-nums">
                           {stats.draftCount + stats.scheduledCount}
                         </p>
                       </div>
                       <div>
-                        <span className="text-[11px] font-semibold text-[#4B5B54]">Sent</span>
-                        <p className="text-sm font-bold text-[#0E1B16] tabular-nums">
+                        <span className="text-[11px] font-semibold text-[#524E6E]">Sent</span>
+                        <p className="text-sm font-bold text-[#16132B] tabular-nums">
                           {stats.sentCount}
                         </p>
                       </div>
                       <div>
-                        <span className="text-[11px] font-semibold text-[#4B5B54]">Replies</span>
-                        <p className="text-sm font-bold text-[#0B7A5A] tabular-nums">
+                        <span className="text-[11px] font-semibold text-[#524E6E]">Replies</span>
+                        <p className="text-sm font-bold text-[#6039F5] tabular-nums">
                           {stats.repliesCount}{" "}
-                          <span className="text-xs font-medium text-[#4B5B54]">
+                          <span className="text-xs font-medium text-[#524E6E]">
                             ({stats.replyRatePercent}%)
                           </span>
                         </p>
                       </div>
                       <div>
-                        <span className="text-[11px] font-semibold text-[#4B5B54]">
+                        <span className="text-[11px] font-semibold text-[#524E6E]">
                           Repeat orders
                         </span>
-                        <p className="text-sm font-bold text-[#0E1B16] tabular-nums">
+                        <p className="text-sm font-bold text-[#16132B] tabular-nums">
                           {stats.repeatOrdersCount}
                         </p>
                       </div>
                       <div className="col-span-2 sm:col-span-1">
-                        <span className="text-[11px] font-semibold text-[#4B5B54]">Recovered</span>
-                        <p className="text-sm font-bold text-[#0E1B16] tabular-nums">
+                        <span className="text-[11px] font-semibold text-[#524E6E]">Recovered</span>
+                        <p className="text-sm font-bold text-[#16132B] tabular-nums">
                           {naira(stats.recoveredRevenue)}
                         </p>
                       </div>
@@ -1107,23 +1107,23 @@ function FollowUpsPage() {
         <section className="grid gap-5 lg:grid-cols-[1.2fr_1fr]">
           {/* Templates column */}
           <div className="space-y-4">
-            <div className="rounded-xl border border-[#DCE6E0] bg-white p-4 sm:p-5 space-y-3">
+            <div className="rounded-xl border border-[#E5E2F5] bg-white p-4 sm:p-5 space-y-3">
               <div>
-                <h2 className="text-base font-bold text-[#0E1B16]">5 starter message templates</h2>
-                <p className="mt-0.5 text-xs text-[#4B5B54]">
+                <h2 className="text-base font-bold text-[#16132B]">5 starter message templates</h2>
+                <p className="mt-0.5 text-xs text-[#524E6E]">
                   Use any template in a draft or turn it into an automated rule. Placeholders{" "}
                   <code className="font-mono">{"{{first_name}}"}</code>,{" "}
                   <code className="font-mono">{"{{order_number}}"}</code>, and{" "}
                   <code className="font-mono">{"{{amount}}"}</code> auto-fill.
                 </p>
               </div>
-              <div className="divide-y divide-[#EEF3F0]">
+              <div className="divide-y divide-[#F2EEFE]">
                 {starterTemplates.map((tpl) => (
                   <div key={tpl.id} className="py-3.5 first:pt-1 last:pb-0 space-y-2">
                     <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                       <div className="min-w-0">
-                        <p className="text-sm font-semibold text-[#0E1B16]">{tpl.title}</p>
-                        <p className="text-xs text-[#4B5B54]">
+                        <p className="text-sm font-semibold text-[#16132B]">{tpl.title}</p>
+                        <p className="text-xs text-[#524E6E]">
                           {FOLLOW_UP_CATEGORY_META[tpl.category].shortLabel} · {tpl.channel}
                         </p>
                       </div>
@@ -1150,7 +1150,7 @@ function FollowUpsPage() {
                         </button>
                       </div>
                     </div>
-                    <p className="rounded-lg bg-[#F7FAF8] px-3 py-2 text-xs text-[#0E1B16] leading-relaxed">
+                    <p className="rounded-lg bg-[#F7F6FC] px-3 py-2 text-xs text-[#16132B] leading-relaxed">
                       {tpl.body}
                     </p>
                   </div>
@@ -1159,14 +1159,14 @@ function FollowUpsPage() {
             </div>
 
             {whatsappTemplates.length > 0 && (
-              <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 space-y-3">
+              <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 space-y-3">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-[#0E1B16]">
+                  <h3 className="text-sm font-bold text-[#16132B]">
                     Synced WhatsApp Cloud API templates ({whatsappTemplates.length})
                   </h3>
                   <Link
                     to="/settings"
-                    className="text-xs font-semibold text-[#0B7A5A] hover:underline"
+                    className="text-xs font-semibold text-[#6039F5] hover:underline"
                   >
                     Manage in Settings
                   </Link>
@@ -1175,13 +1175,13 @@ function FollowUpsPage() {
                   {whatsappTemplates.slice(0, 6).map((wt) => (
                     <div
                       key={wt.id}
-                      className="rounded-lg border border-[#EEF3F0] px-3 py-2 text-xs"
+                      className="rounded-lg border border-[#F2EEFE] px-3 py-2 text-xs"
                     >
-                      <div className="flex items-center justify-between font-semibold text-[#0E1B16]">
+                      <div className="flex items-center justify-between font-semibold text-[#16132B]">
                         <span>{wt.name}</span>
-                        <span className="text-[#0B7A5A]">{wt.status}</span>
+                        <span className="text-[#6039F5]">{wt.status}</span>
                       </div>
-                      <p className="mt-1 text-[#4B5B54]">{wt.body}</p>
+                      <p className="mt-1 text-[#524E6E]">{wt.body}</p>
                     </div>
                   ))}
                 </div>
@@ -1214,17 +1214,17 @@ function FollowUpsPage() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl border border-[#DCE6E0] bg-white p-4 sm:p-6 shadow-2xl space-y-4"
+            className="w-full max-w-md rounded-2xl border border-[#E5E2F5] bg-white p-4 sm:p-6 shadow-2xl space-y-4"
           >
-            <h2 className="text-lg font-bold text-[#0E1B16]">
+            <h2 className="text-lg font-bold text-[#16132B]">
               Send to {waConfirmModal.customerName} on WhatsApp
             </h2>
-            <p className="text-xs text-[#4B5B54]">
+            <p className="text-xs text-[#524E6E]">
               Your account is using Easy Link mode (connect WhatsApp Cloud API in Settings for
-              automatic 1-click delivery). Open WhatsApp to send, then confirm below so Oja logs the
-              send for reply & repeat-order tracking.
+              automatic 1-click delivery). Open WhatsApp to send, then confirm below so selliboo
+              logs the send for reply & repeat-order tracking.
             </p>
-            <div className="rounded-lg bg-[#F7FAF8] p-3 text-xs text-[#0E1B16] whitespace-pre-wrap">
+            <div className="rounded-lg bg-[#F7F6FC] p-3 text-xs text-[#16132B] whitespace-pre-wrap">
               {waConfirmModal.message}
             </div>
             <div className="flex flex-wrap items-center justify-end gap-2">
@@ -1264,17 +1264,17 @@ function FollowUpsPage() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-2xl border border-[#DCE6E0] bg-white p-4 sm:p-6 shadow-2xl space-y-4"
+            className="w-full max-w-lg rounded-2xl border border-[#E5E2F5] bg-white p-4 sm:p-6 shadow-2xl space-y-4"
           >
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-[#0E1B16]">
+              <h2 className="text-lg font-bold text-[#16132B]">
                 Open WhatsApp & confirm ({bulkWaLinks.length})
               </h2>
               <button
                 type="button"
                 onClick={() => setBulkWaLinks([])}
                 aria-label="Close"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#4B5B54] hover:bg-[#F4F7F5]"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#524E6E] hover:bg-[#F7F6FC]"
               >
                 <X size={18} />
               </button>
@@ -1283,9 +1283,9 @@ function FollowUpsPage() {
               {bulkWaLinks.map((item) => (
                 <div
                   key={item.id}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-[#DCE6E0] px-3 py-2.5 text-sm"
+                  className="flex items-center justify-between gap-2 rounded-lg border border-[#E5E2F5] px-3 py-2.5 text-sm"
                 >
-                  <span className="font-semibold text-[#0E1B16]">{item.customerName}</span>
+                  <span className="font-semibold text-[#16132B]">{item.customerName}</span>
                   <div className="flex items-center gap-2">
                     <a
                       href={item.whatsappUrl}
@@ -1500,7 +1500,7 @@ function DraftQueueCard({
   };
 
   return (
-    <article className="rounded-xl border border-[#DCE6E0] bg-white p-3.5 sm:p-5 space-y-3">
+    <article className="rounded-xl border border-[#E5E2F5] bg-white p-3.5 sm:p-5 space-y-3">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="flex items-start gap-2.5 sm:gap-3 min-w-0">
           {isActionable && !isOptedOut && (
@@ -1509,12 +1509,12 @@ function DraftQueueCard({
               checked={selected}
               onChange={onToggleSelect}
               aria-label={`Select follow-up for ${draft.customerName}`}
-              className="mt-1 h-4 w-4 shrink-0 accent-[#0B7A5A]"
+              className="mt-1 h-4 w-4 shrink-0 accent-[#6039F5]"
             />
           )}
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-              <h3 className="text-[15px] sm:text-base font-bold text-[#0E1B16]">
+              <h3 className="text-[15px] sm:text-base font-bold text-[#16132B]">
                 {draft.customerName}
               </h3>
               {draft.isSample && (
@@ -1530,19 +1530,19 @@ function DraftQueueCard({
                 </span>
               )}
               {draft.status === "sent" && (
-                <span className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-semibold text-[#0B7A5A]">
+                <span className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-semibold text-[#6039F5]">
                   <CheckCircle2 size={11} aria-hidden="true" />
                   {providerLabel(draft.providerUsed)}
                 </span>
               )}
               {draft.status === "scheduled" && (
-                <span className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-semibold text-[#08392C] tabular-nums">
+                <span className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-semibold text-[#16132B] tabular-nums">
                   <CalendarClock size={11} aria-hidden="true" />
                   {formatDateTime(draft.scheduledFor)}
                 </span>
               )}
             </div>
-            <p className="mt-0.5 truncate text-xs text-[#4B5B54] tabular-nums">
+            <p className="mt-0.5 truncate text-xs text-[#524E6E] tabular-nums">
               {draft.ruleName || catLabel} · {draft.channel}
               {draft.orderNumber ? ` · #${draft.orderNumber}` : ""}
               {draft.orderAmount ? ` (${naira(draft.orderAmount)})` : ""}
@@ -1579,7 +1579,7 @@ function DraftQueueCard({
             onClick={() => void handleDismiss()}
             disabled={busy}
             aria-label={`Remove draft for ${draft.customerName}`}
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#DCE6E0] text-[#4B5B54] hover:border-[#F2C6C2] hover:bg-[#FEF3F2] hover:text-[#B42318]"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E5E2F5] text-[#524E6E] hover:border-[#F2C6C2] hover:bg-[#FEF3F2] hover:text-[#B42318]"
           >
             <Trash2 size={14} />
           </button>
@@ -1607,10 +1607,10 @@ function DraftQueueCard({
       )}
 
       {editing && isActionable ? (
-        <div className="space-y-3 rounded-xl border border-[#DCE6E0] bg-[#FAFCFB] p-3.5">
+        <div className="space-y-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3.5">
           <div className="grid gap-2.5 sm:grid-cols-3">
             <div>
-              <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+              <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                 WhatsApp / Phone
               </label>
               <input
@@ -1621,7 +1621,7 @@ function DraftQueueCard({
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">Channel</label>
+              <label className="mb-1 block text-xs font-semibold text-[#524E6E]">Channel</label>
               <select
                 value={channel}
                 onChange={(e) =>
@@ -1635,7 +1635,7 @@ function DraftQueueCard({
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+              <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                 Schedule send (optional)
               </label>
               <input
@@ -1648,7 +1648,7 @@ function DraftQueueCard({
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+            <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
               Editable message copy
             </label>
             <textarea
@@ -1660,12 +1660,12 @@ function DraftQueueCard({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="flex items-center gap-2 text-xs font-medium text-[#0E1B16]">
+            <label className="flex items-center gap-2 text-xs font-medium text-[#16132B]">
               <input
                 type="checkbox"
                 checked={attachPaystack}
                 onChange={(e) => setAttachPaystack(e.target.checked)}
-                className="h-4 w-4 accent-[#0B7A5A]"
+                className="h-4 w-4 accent-[#6039F5]"
               />
               <span>Attach Paystack payment link on send</span>
             </label>
@@ -1696,14 +1696,14 @@ function DraftQueueCard({
           onClick={() => {
             if (isActionable) onStartEdit();
           }}
-          className={`rounded-lg bg-[#F7FAF8] px-3.5 py-2.5 text-sm text-[#0E1B16] whitespace-pre-wrap leading-relaxed ${
-            isActionable ? "cursor-pointer hover:bg-[#EEF5F1]" : ""
+          className={`rounded-lg bg-[#F7F6FC] px-3.5 py-2.5 text-sm text-[#16132B] whitespace-pre-wrap leading-relaxed ${
+            isActionable ? "cursor-pointer hover:bg-[#F2EEFE]" : ""
           }`}
           title={isActionable ? "Click to edit this message" : undefined}
         >
           {draft.message}
           {draft.paymentUrl && (
-            <div className="mt-1.5 text-xs font-medium text-[#0B7A5A]">
+            <div className="mt-1.5 text-xs font-medium text-[#6039F5]">
               Paystack link attached: {draft.paymentUrl}
             </div>
           )}
@@ -1749,11 +1749,11 @@ function PolicyEditorCard({
     <>
       <form
         onSubmit={(e) => void submit(e)}
-        className="rounded-xl border border-[#DCE6E0] bg-white p-4 sm:p-5 space-y-4"
+        className="rounded-xl border border-[#E5E2F5] bg-white p-4 sm:p-5 space-y-4"
       >
         <div>
-          <h2 className="text-base font-bold text-[#0E1B16]">Scheduling & frequency caps</h2>
-          <p className="mt-0.5 text-xs text-[#4B5B54]">
+          <h2 className="text-base font-bold text-[#16132B]">Scheduling & frequency caps</h2>
+          <p className="mt-0.5 text-xs text-[#524E6E]">
             Prevent over-messaging by enforcing a cooldown between follow-ups and Lagos quiet hours.
           </p>
         </div>
@@ -1766,7 +1766,7 @@ function PolicyEditorCard({
 
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
-            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+            <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
               Minimum days between messages
             </label>
             <input
@@ -1781,7 +1781,7 @@ function PolicyEditorCard({
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+            <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
               Max messages per 30 days
             </label>
             <input
@@ -1805,13 +1805,13 @@ function PolicyEditorCard({
             type="checkbox"
             checked={form.respectQuietHours}
             onChange={(e) => setForm((p) => ({ ...p, respectQuietHours: e.target.checked }))}
-            className="mt-0.5 h-4 w-4 accent-[#0B7A5A]"
+            className="mt-0.5 h-4 w-4 accent-[#6039F5]"
           />
           <div>
-            <span className="text-sm font-semibold text-[#0E1B16]">
+            <span className="text-sm font-semibold text-[#16132B]">
               Respect Africa/Lagos quiet hours
             </span>
-            <p className="text-xs text-[#4B5B54]">
+            <p className="text-xs text-[#524E6E]">
               Synced with your Settings privacy hours so promotions do not disturb customers late at
               night.
             </p>
@@ -1821,7 +1821,7 @@ function PolicyEditorCard({
         {form.respectQuietHours && (
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+              <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                 Quiet hours start
               </label>
               <input
@@ -1832,7 +1832,7 @@ function PolicyEditorCard({
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+              <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                 Quiet hours end
               </label>
               <input
@@ -1850,13 +1850,13 @@ function PolicyEditorCard({
             type="checkbox"
             checked={form.appendOptOutFooter}
             onChange={(e) => setForm((p) => ({ ...p, appendOptOutFooter: e.target.checked }))}
-            className="mt-0.5 h-4 w-4 accent-[#0B7A5A]"
+            className="mt-0.5 h-4 w-4 accent-[#6039F5]"
           />
           <div>
-            <span className="text-sm font-semibold text-[#0E1B16]">
+            <span className="text-sm font-semibold text-[#16132B]">
               Include opt-out line on promos & updates
             </span>
-            <p className="text-xs text-[#4B5B54]">
+            <p className="text-xs text-[#524E6E]">
               Automatically appends &ldquo;Reply STOP to opt out.&rdquo; on marketing follow-ups.
             </p>
           </div>
@@ -1869,9 +1869,9 @@ function PolicyEditorCard({
         </div>
       </form>
 
-      <div className="rounded-xl border border-[#DCE6E0] bg-white p-4 sm:p-5 space-y-2.5">
+      <div className="rounded-xl border border-[#E5E2F5] bg-white p-4 sm:p-5 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#0E1B16]">
+          <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#16132B]">
             <ShieldAlert size={15} className="text-[#B42318]" aria-hidden="true" />
             Opt-out protection
           </h3>
@@ -1879,7 +1879,7 @@ function PolicyEditorCard({
             {optOutCount} opted out
           </span>
         </div>
-        <p className="text-xs text-[#4B5B54] leading-relaxed">
+        <p className="text-xs text-[#524E6E] leading-relaxed">
           Contacts who reply <strong>STOP</strong>, <strong>UNSUBSCRIBE</strong>, or{" "}
           <strong>DO NOT MESSAGE</strong> in WhatsApp, Instagram, or Facebook are automatically
           opted out and excluded from every follow-up rule and send action.
@@ -1888,11 +1888,11 @@ function PolicyEditorCard({
           <Link
             to="/customers"
             search={{ segment: "opted_out" }}
-            className="text-[#0B7A5A] hover:underline"
+            className="text-[#6039F5] hover:underline"
           >
             View opted-out customers
           </Link>
-          <Link to="/settings" className="text-[#4B5B54] hover:text-[#0E1B16]">
+          <Link to="/settings" className="text-[#524E6E] hover:text-[#16132B]">
             Settings suppression list
           </Link>
         </div>
@@ -1997,17 +1997,17 @@ function RuleEditorModal({
       <form
         onSubmit={(e) => void submit(e)}
         onClick={(e) => e.stopPropagation()}
-        className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-[#DCE6E0] bg-white p-4 sm:p-6 shadow-2xl space-y-4"
+        className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-[#E5E2F5] bg-white p-4 sm:p-6 shadow-2xl space-y-4"
       >
         <div className="flex items-center justify-between">
-          <h2 className="text-lg font-bold text-[#0E1B16]">
+          <h2 className="text-lg font-bold text-[#16132B]">
             {initialRule ? "Edit follow-up rule" : "Create follow-up rule"}
           </h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#4B5B54] hover:bg-[#F4F7F5]"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#524E6E] hover:bg-[#F7F6FC]"
           >
             <X size={18} />
           </button>
@@ -2021,7 +2021,7 @@ function RuleEditorModal({
 
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
-            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">Rule name</label>
+            <label className="mb-1 block text-xs font-semibold text-[#524E6E]">Rule name</label>
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -2030,7 +2030,7 @@ function RuleEditorModal({
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">Rule type</label>
+            <label className="mb-1 block text-xs font-semibold text-[#524E6E]">Rule type</label>
             <select
               value={category}
               onChange={(e) => setCategory(e.target.value as FollowUpRuleCategory)}
@@ -2044,7 +2044,7 @@ function RuleEditorModal({
             </select>
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+            <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
               Target segment
             </label>
             <select
@@ -2061,7 +2061,7 @@ function RuleEditorModal({
             </select>
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+            <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
               Delivery channel
             </label>
             <select
@@ -2078,7 +2078,7 @@ function RuleEditorModal({
             </select>
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+            <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
               Trigger timing
             </label>
             <div className="flex gap-2">
@@ -2102,7 +2102,7 @@ function RuleEditorModal({
           </div>
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+              <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                 Cooldown (days)
               </label>
               <input
@@ -2115,7 +2115,7 @@ function RuleEditorModal({
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+              <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
                 Max sends/buyer
               </label>
               <input
@@ -2132,14 +2132,14 @@ function RuleEditorModal({
 
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="text-xs font-semibold text-[#4B5B54]">Message template</label>
+            <label className="text-xs font-semibold text-[#524E6E]">Message template</label>
             <div className="flex flex-wrap items-center gap-1">
               {TEMPLATE_TOKENS.map((tok) => (
                 <button
                   key={tok}
                   type="button"
                   onClick={() => insertToken(tok)}
-                  className="rounded border border-[#DCE6E0] bg-[#FAFCFB] px-2 py-0.5 font-mono text-[11px] text-[#08392C] hover:bg-[#EEF5F1]"
+                  className="rounded border border-[#E5E2F5] bg-[#F7F6FC] px-2 py-0.5 font-mono text-[11px] text-[#16132B] hover:bg-[#F2EEFE]"
                 >
                   {tok}
                 </button>
@@ -2156,21 +2156,21 @@ function RuleEditorModal({
         </div>
 
         <div className="flex flex-wrap items-center gap-5">
-          <label className="flex items-center gap-2 text-xs font-medium text-[#0E1B16]">
+          <label className="flex items-center gap-2 text-xs font-medium text-[#16132B]">
             <input
               type="checkbox"
               checked={attachPaystackLink}
               onChange={(e) => setAttachPaystackLink(e.target.checked)}
-              className="h-4 w-4 accent-[#0B7A5A]"
+              className="h-4 w-4 accent-[#6039F5]"
             />
             <span>Attach Paystack checkout link when unpaid balance exists</span>
           </label>
-          <label className="flex items-center gap-2 text-xs font-medium text-[#0E1B16]">
+          <label className="flex items-center gap-2 text-xs font-medium text-[#16132B]">
             <input
               type="checkbox"
               checked={enabled}
               onChange={(e) => setEnabled(e.target.checked)}
-              className="h-4 w-4 accent-[#0B7A5A]"
+              className="h-4 w-4 accent-[#6039F5]"
             />
             <span>Rule enabled</span>
           </label>
@@ -2313,15 +2313,15 @@ function NewFollowUpModal({
       <form
         onSubmit={(e) => void submit(e)}
         onClick={(e) => e.stopPropagation()}
-        className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-[#DCE6E0] bg-white p-4 sm:p-6 shadow-2xl space-y-4"
+        className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-[#E5E2F5] bg-white p-4 sm:p-6 shadow-2xl space-y-4"
       >
         <div className="flex items-center justify-between">
-          <h2 className="text-lg font-bold text-[#0E1B16]">New follow-up draft</h2>
+          <h2 className="text-lg font-bold text-[#16132B]">New follow-up draft</h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#4B5B54] hover:bg-[#F4F7F5]"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#524E6E] hover:bg-[#F7F6FC]"
           >
             <X size={18} />
           </button>
@@ -2334,14 +2334,14 @@ function NewFollowUpModal({
         )}
 
         <div className="space-y-1.5">
-          <span className="block text-xs font-semibold text-[#4B5B54]">Quick template</span>
+          <span className="block text-xs font-semibold text-[#524E6E]">Quick template</span>
           <div className="flex flex-wrap gap-1.5">
             {starterTemplates.map((tpl) => (
               <button
                 key={tpl.id}
                 type="button"
                 onClick={() => applyTemplate(tpl)}
-                className="rounded-md border border-[#DCE6E0] bg-[#FAFCFB] px-2.5 py-1 text-xs font-medium text-[#0E1B16] hover:bg-[#EEF5F1]"
+                className="rounded-md border border-[#E5E2F5] bg-[#F7F6FC] px-2.5 py-1 text-xs font-medium text-[#16132B] hover:bg-[#F2EEFE]"
               >
                 {tpl.title}
               </button>
@@ -2351,7 +2351,7 @@ function NewFollowUpModal({
 
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
-            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">Customer *</label>
+            <label className="mb-1 block text-xs font-semibold text-[#524E6E]">Customer *</label>
             <input
               list="follow-up-customers-list"
               value={customerName}
@@ -2374,7 +2374,7 @@ function NewFollowUpModal({
             )}
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+            <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
               WhatsApp / Phone
             </label>
             <input
@@ -2385,7 +2385,7 @@ function NewFollowUpModal({
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">Channel</label>
+            <label className="mb-1 block text-xs font-semibold text-[#524E6E]">Channel</label>
             <select
               value={channel}
               onChange={(e) => setChannel(e.target.value as "WhatsApp" | "Instagram" | "Facebook")}
@@ -2397,7 +2397,7 @@ function NewFollowUpModal({
             </select>
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">
+            <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
               Schedule (optional)
             </label>
             <input
@@ -2410,7 +2410,7 @@ function NewFollowUpModal({
         </div>
 
         <div>
-          <label className="mb-1 block text-xs font-semibold text-[#4B5B54]">Message *</label>
+          <label className="mb-1 block text-xs font-semibold text-[#524E6E]">Message *</label>
           <textarea
             rows={4}
             value={message}
@@ -2420,12 +2420,12 @@ function NewFollowUpModal({
           />
         </div>
 
-        <label className="flex items-center gap-2 text-xs font-medium text-[#0E1B16]">
+        <label className="flex items-center gap-2 text-xs font-medium text-[#16132B]">
           <input
             type="checkbox"
             checked={attachPaystackLink}
             onChange={(e) => setAttachPaystackLink(e.target.checked)}
-            className="h-4 w-4 accent-[#0B7A5A]"
+            className="h-4 w-4 accent-[#6039F5]"
           />
           <span>Attach Paystack payment link when sending</span>
         </label>

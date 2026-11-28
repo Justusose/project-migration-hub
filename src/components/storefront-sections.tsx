@@ -30,22 +30,20 @@ function PromoBannerCard({
   return (
     <section
       id={`section-${section.id}`}
-      className="rounded-2xl border border-[#DCE6E0] bg-[#08392C] p-6 text-white sm:p-8"
+      className="rounded-2xl border border-[#E5E2F5] bg-[#16132B] p-6 text-white sm:p-8"
     >
       <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
         <div className="max-w-2xl space-y-2">
           {eyebrow && (
-            <p className="text-xs font-semibold uppercase tracking-[0.08em] text-[#F4B63F]">
+            <p className="text-xs font-semibold uppercase tracking-[0.08em] text-[#D8FA78]">
               {eyebrow}
             </p>
           )}
-          <h2 className="font-['Space_Grotesk',sans-serif] text-2xl font-bold tracking-tight text-white sm:text-3xl">
-            {headline}
-          </h2>
-          {body && <p className="text-sm leading-relaxed text-[#D3E4DC] sm:text-base">{body}</p>}
+          <h2 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">{headline}</h2>
+          {body && <p className="text-sm leading-relaxed text-[#C8C3E6] sm:text-base">{body}</p>}
         </div>
         {previewMode ? (
-          <span className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-[10px] bg-[#F4B63F] px-5 text-sm font-semibold text-[#0E1B16]">
+          <span className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-[10px] bg-[#D8FA78] px-5 text-sm font-semibold text-[#16132B]">
             {ctaLabel}
           </span>
         ) : (
@@ -53,7 +51,7 @@ function PromoBannerCard({
             href={href}
             target={isExternal ? "_blank" : undefined}
             rel={isExternal ? "noopener noreferrer" : undefined}
-            className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-[10px] bg-[#F4B63F] px-5 text-sm font-semibold text-[#0E1B16] transition-transform duration-150 hover:-translate-y-0.5 hover:bg-[#f7c259]"
+            className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-[10px] bg-[#D8FA78] px-5 text-sm font-semibold text-[#16132B] transition-transform duration-150 hover:-translate-y-0.5 hover:bg-[#ccf55c]"
           >
             <span>{ctaLabel}</span>
             {isExternal && <ExternalLink className="h-4 w-4" aria-hidden="true" />}
@@ -70,34 +68,34 @@ function InfoTableCard({ section }: { section: Extract<StoreSection, { type: "in
   return (
     <section
       id={`section-${section.id}`}
-      className="rounded-2xl border border-[#DCE6E0] bg-white p-6 sm:p-8"
+      className="rounded-2xl border border-[#E5E2F5] bg-white p-6 sm:p-8"
     >
       <div className="mb-5">
-        <h2 className="font-['Space_Grotesk',sans-serif] text-xl font-bold tracking-tight text-[#0E1B16] sm:text-2xl">
+        <h2 className="text-xl font-bold tracking-tight text-[#16132B] sm:text-2xl">
           {section.title}
         </h2>
-        {subtitle && <p className="mt-1.5 text-sm text-[#4B5B54]">{subtitle}</p>}
+        {subtitle && <p className="mt-1.5 text-sm text-[#524E6E]">{subtitle}</p>}
       </div>
-      <div className="overflow-x-auto rounded-xl border border-[#DCE6E0]">
+      <div className="overflow-x-auto rounded-xl border border-[#E5E2F5]">
         <table className="w-full border-collapse text-left">
           <thead>
-            <tr className="border-b border-[#E5ECE8] bg-[#F6FAF8]">
-              <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-[#4B5B54]">
+            <tr className="border-b border-[#E5E2F5] bg-[#F7F6FC]">
+              <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-[#524E6E]">
                 {col1Label}
               </th>
-              <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-[#4B5B54]">
+              <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-[#524E6E]">
                 {col2Label}
               </th>
             </tr>
           </thead>
           <tbody>
             {rows.map((row, idx) => (
-              <tr key={idx} className="border-b border-[#EEF3F0] last:border-b-0">
-                <td className="px-4 py-3.5 text-sm font-semibold text-[#0E1B16]">{row.label}</td>
-                <td className="px-4 py-3.5 text-sm text-[#33423B] tabular-nums">
+              <tr key={idx} className="border-b border-[#F2EEFE] last:border-b-0">
+                <td className="px-4 py-3.5 text-sm font-semibold text-[#16132B]">{row.label}</td>
+                <td className="px-4 py-3.5 text-sm text-[#28234A] tabular-nums">
                   <span>{row.detail}</span>
                   {row.note && (
-                    <span className="mt-0.5 block text-xs text-[#4B5B54]">{row.note}</span>
+                    <span className="mt-0.5 block text-xs text-[#524E6E]">{row.note}</span>
                   )}
                 </td>
               </tr>
@@ -120,15 +118,15 @@ function FaqAccordionCard({
   return (
     <section
       id={`section-${section.id}`}
-      className="rounded-2xl border border-[#DCE6E0] bg-white p-6 sm:p-8"
+      className="rounded-2xl border border-[#E5E2F5] bg-white p-6 sm:p-8"
     >
       <div className="mb-5">
-        <h2 className="font-['Space_Grotesk',sans-serif] text-xl font-bold tracking-tight text-[#0E1B16] sm:text-2xl">
+        <h2 className="text-xl font-bold tracking-tight text-[#16132B] sm:text-2xl">
           {section.title}
         </h2>
-        {subtitle && <p className="mt-1.5 text-sm text-[#4B5B54]">{subtitle}</p>}
+        {subtitle && <p className="mt-1.5 text-sm text-[#524E6E]">{subtitle}</p>}
       </div>
-      <div className="divide-y divide-[#E5ECE8] rounded-xl border border-[#DCE6E0]">
+      <div className="divide-y divide-[#E5E2F5] rounded-xl border border-[#E5E2F5]">
         {items.map((item, idx) => {
           const isOpen = openIdx === idx;
           return (
@@ -137,18 +135,18 @@ function FaqAccordionCard({
                 type="button"
                 aria-expanded={isOpen}
                 onClick={() => setOpenIdx(isOpen ? null : idx)}
-                className="flex min-h-[52px] w-full items-center justify-between gap-4 px-4 py-3.5 text-left text-sm font-semibold text-[#0E1B16] transition-colors hover:bg-[#F6FAF8] sm:px-5 sm:text-base"
+                className="flex min-h-[52px] w-full items-center justify-between gap-4 px-4 py-3.5 text-left text-sm font-semibold text-[#16132B] transition-colors hover:bg-[#F7F6FC] sm:px-5 sm:text-base"
               >
                 <span>{item.question}</span>
                 <ChevronDown
-                  className={`h-4 w-4 shrink-0 text-[#4B5B54] transition-transform duration-150 ${
+                  className={`h-4 w-4 shrink-0 text-[#524E6E] transition-transform duration-150 ${
                     isOpen ? "rotate-180" : ""
                   }`}
                   aria-hidden="true"
                 />
               </button>
               {isOpen && (
-                <div className="px-4 pb-4 text-sm leading-relaxed text-[#33423B] sm:px-5">
+                <div className="px-4 pb-4 text-sm leading-relaxed text-[#28234A] sm:px-5">
                   {item.answer}
                 </div>
               )}
@@ -170,24 +168,22 @@ function HighlightGridCard({
   return (
     <section
       id={`section-${section.id}`}
-      className="rounded-2xl border border-[#DCE6E0] bg-white p-6 sm:p-8"
+      className="rounded-2xl border border-[#E5E2F5] bg-white p-6 sm:p-8"
     >
       <div className="mb-5">
-        <h2 className="font-['Space_Grotesk',sans-serif] text-xl font-bold tracking-tight text-[#0E1B16] sm:text-2xl">
+        <h2 className="text-xl font-bold tracking-tight text-[#16132B] sm:text-2xl">
           {section.title}
         </h2>
-        {subtitle && <p className="mt-1.5 text-sm text-[#4B5B54]">{subtitle}</p>}
+        {subtitle && <p className="mt-1.5 text-sm text-[#524E6E]">{subtitle}</p>}
       </div>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {items.map((item, idx) => (
-          <div key={idx} className="rounded-xl border border-[#E5ECE8] bg-[#F8FBF9] p-4 sm:p-5">
-            <p className="text-xs font-semibold uppercase tracking-wider text-[#0B7A5A] tabular-nums">
+          <div key={idx} className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-4 sm:p-5">
+            <p className="text-xs font-semibold uppercase tracking-wider text-[#6039F5] tabular-nums">
               0{idx + 1}
             </p>
-            <h3 className="mt-1.5 font-['Space_Grotesk',sans-serif] text-base font-bold text-[#0E1B16]">
-              {item.heading}
-            </h3>
-            <p className="mt-1.5 text-sm leading-relaxed text-[#4B5B54]">{item.description}</p>
+            <h3 className="mt-1.5 text-base font-bold text-[#16132B]">{item.heading}</h3>
+            <p className="mt-1.5 text-sm leading-relaxed text-[#524E6E]">{item.description}</p>
           </div>
         ))}
       </div>
@@ -273,25 +269,25 @@ function InquiryFormCard({
   return (
     <section
       id={`section-${section.id}`}
-      className="rounded-2xl border border-[#DCE6E0] bg-white p-6 sm:p-8"
+      className="rounded-2xl border border-[#E5E2F5] bg-white p-6 sm:p-8"
     >
       <div className="mb-5 max-w-2xl">
-        <h2 className="font-['Space_Grotesk',sans-serif] text-xl font-bold tracking-tight text-[#0E1B16] sm:text-2xl">
+        <h2 className="text-xl font-bold tracking-tight text-[#16132B] sm:text-2xl">
           {section.title}
         </h2>
-        {subtitle && <p className="mt-1.5 text-sm text-[#4B5B54]">{subtitle}</p>}
+        {subtitle && <p className="mt-1.5 text-sm text-[#524E6E]">{subtitle}</p>}
       </div>
 
       {submittedMsg ? (
-        <div className="rounded-xl border border-[#9FD0BD] bg-[#F1F7F4] p-5">
-          <p className="text-sm font-semibold text-[#08392C]">{submittedMsg}</p>
+        <div className="rounded-xl border border-[#C6C0DE] bg-[#F7F6FC] p-5">
+          <p className="text-sm font-semibold text-[#16132B]">{submittedMsg}</p>
           <div className="mt-3 flex flex-wrap gap-3">
             {whatsappUrl && (
               <a
                 href={whatsappUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-[10px] bg-[#0B7A5A] px-4 text-sm font-semibold text-white hover:bg-[#08614A]"
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-[10px] bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC]"
               >
                 <MessageCircle className="h-4 w-4" aria-hidden="true" />
                 Continue on WhatsApp
@@ -303,7 +299,7 @@ function InquiryFormCard({
                 setSubmittedMsg("");
                 setWhatsappUrl(null);
               }}
-              className="inline-flex min-h-[44px] items-center rounded-[10px] border border-[#B7C6BE] bg-white px-4 text-sm font-semibold text-[#0E1B16] hover:bg-[#EEF5F1]"
+              className="inline-flex min-h-[44px] items-center rounded-[10px] border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B] hover:bg-[#F2EEFE]"
             >
               Send another request
             </button>
@@ -311,7 +307,7 @@ function InquiryFormCard({
         </div>
       ) : (
         <form onSubmit={handleSubmit} className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <label className="flex flex-col gap-1.5 text-sm font-medium text-[#0E1B16]">
+          <label className="flex flex-col gap-1.5 text-sm font-medium text-[#16132B]">
             <span>Your name *</span>
             <input
               type="text"
@@ -319,23 +315,23 @@ function InquiryFormCard({
               value={customerName}
               onChange={(e) => setCustomerName(e.target.value)}
               placeholder="e.g. Chidi Okafor"
-              className="min-h-[44px] rounded-[10px] border border-[#7C8F86] bg-white px-3.5 text-sm text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none focus:ring-2 focus:ring-[#0B7A5A]/25"
+              className="min-h-[44px] rounded-[10px] border border-[#524E6E] bg-white px-3.5 text-sm text-[#16132B] focus:border-[#6039F5] focus:outline-none focus:ring-2 focus:ring-[#6039F5]/25"
             />
           </label>
-          <label className="flex flex-col gap-1.5 text-sm font-medium text-[#0E1B16]">
+          <label className="flex flex-col gap-1.5 text-sm font-medium text-[#16132B]">
             <span>WhatsApp / Phone number</span>
             <input
               type="tel"
               value={contact}
               onChange={(e) => setContact(e.target.value)}
               placeholder="e.g. 0803 000 0000"
-              className="min-h-[44px] rounded-[10px] border border-[#7C8F86] bg-white px-3.5 text-sm text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none focus:ring-2 focus:ring-[#0B7A5A]/25"
+              className="min-h-[44px] rounded-[10px] border border-[#524E6E] bg-white px-3.5 text-sm text-[#16132B] focus:border-[#6039F5] focus:outline-none focus:ring-2 focus:ring-[#6039F5]/25"
             />
           </label>
           {fields.map((field, idx) => (
             <label
               key={idx}
-              className="flex flex-col gap-1.5 text-sm font-medium text-[#0E1B16] sm:col-span-1"
+              className="flex flex-col gap-1.5 text-sm font-medium text-[#16132B] sm:col-span-1"
             >
               <span>
                 {field.label}
@@ -347,7 +343,7 @@ function InquiryFormCard({
                 value={answers[field.label] ?? ""}
                 onChange={(e) => setAnswers((prev) => ({ ...prev, [field.label]: e.target.value }))}
                 placeholder={field.placeholder || `Enter ${field.label.toLowerCase()}`}
-                className="min-h-[44px] rounded-[10px] border border-[#7C8F86] bg-white px-3.5 text-sm text-[#0E1B16] focus:border-[#0B7A5A] focus:outline-none focus:ring-2 focus:ring-[#0B7A5A]/25"
+                className="min-h-[44px] rounded-[10px] border border-[#524E6E] bg-white px-3.5 text-sm text-[#16132B] focus:border-[#6039F5] focus:outline-none focus:ring-2 focus:ring-[#6039F5]/25"
               />
             </label>
           ))}
@@ -360,7 +356,7 @@ function InquiryFormCard({
             <button
               type="submit"
               disabled={submitting}
-              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-[10px] bg-[#0B7A5A] px-5 text-sm font-semibold text-white transition-colors hover:bg-[#08614A] disabled:opacity-60"
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-[10px] bg-[#6039F5] px-5 text-sm font-semibold text-white transition-colors hover:bg-[#4C26DC] disabled:opacity-60"
             >
               <Send className="h-4 w-4" aria-hidden="true" />
               <span>{submitting ? "Sending…" : submitLabel}</span>
@@ -386,18 +382,18 @@ function AnnouncementStripCard({
   return (
     <section
       id={`section-${section.id}`}
-      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#DCE6E0] bg-[#F1F7F4] px-5 py-3.5"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] px-5 py-3.5"
     >
-      <p className="text-sm font-medium text-[#0E1B16]">{message}</p>
+      <p className="text-sm font-medium text-[#16132B]">{message}</p>
       {linkLabel &&
         (previewMode ? (
-          <span className="text-sm font-semibold text-[#0B7A5A]">{linkLabel} →</span>
+          <span className="text-sm font-semibold text-[#6039F5]">{linkLabel} →</span>
         ) : (
           <a
             href={href}
             target={isExternal ? "_blank" : undefined}
             rel={isExternal ? "noopener noreferrer" : undefined}
-            className="text-sm font-semibold text-[#0B7A5A] underline-offset-4 hover:underline"
+            className="text-sm font-semibold text-[#6039F5] underline-offset-4 hover:underline"
           >
             {linkLabel} →
           </a>

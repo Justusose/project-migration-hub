@@ -1037,6 +1037,10 @@ async function handleSyncStorefront(request: Request): Promise<Response> {
         ...normalizedTrust.paymentTrust,
         approved: completion.paymentTrust.isLive,
       },
+      productProof: {
+        ...normalizedTrust.productProof,
+        approved: completion.productProof.isLive,
+      },
       trackRecordAndFaq: {
         ...normalizedTrust.trackRecordAndFaq,
         approved: completion.trackRecordAndFaq.isLive,

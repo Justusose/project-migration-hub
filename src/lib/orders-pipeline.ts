@@ -50,9 +50,9 @@ export const PIPELINE_STAGES: PipelineStageMeta[] = [
     label: "Paid",
     shortLabel: "Paid",
     description: "Payment matched — ready to pack and mark delivered",
-    accentDot: "bg-[#0B7A5A]",
-    badgeBg: "bg-[#E5F2EC]",
-    badgeText: "text-[#0B6048]",
+    accentDot: "bg-[#16A34A]",
+    badgeBg: "bg-[#DCFCE7]",
+    badgeText: "text-[#166534]",
   },
   {
     id: "delivered",

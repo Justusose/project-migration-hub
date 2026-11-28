@@ -82,11 +82,19 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "Oja" },
-      { name: "description", content: "Run your whole business from one chat." },
-      { name: "author", content: "Lovable" },
-      { property: "og:title", content: "Oja" },
-      { property: "og:description", content: "Run your whole business from one chat." },
+      { title: "selliboo — Where conversations become commerce" },
+      {
+        name: "description",
+        content:
+          "All your conversations. All your sales. Turn WhatsApp and Instagram chats into confirmed orders and repeat buyers.",
+      },
+      { name: "author", content: "selliboo" },
+      { property: "og:title", content: "selliboo — Where conversations become commerce" },
+      {
+        property: "og:description",
+        content:
+          "All your conversations. All your sales. Turn WhatsApp and Instagram chats into confirmed orders and repeat buyers.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
@@ -98,7 +106,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
       {
         rel: "stylesheet",
-        href: "https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&display=swap",
+        href: "https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap",
       },
       { rel: "icon", href: "/favicon.ico", type: "image/x-icon" },
     ],

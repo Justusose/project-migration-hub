@@ -209,14 +209,14 @@ export function BusinessProfileSubPage({
   return (
     <div className="space-y-6">
       {/* Core Identity & Logo */}
-      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6">
-        <h2 className="text-lg font-bold text-[#0E1B16]">Business identity</h2>
-        <p className="mt-1 text-sm text-[#4B5B54]">
+      <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6">
+        <h2 className="text-lg font-bold text-[#16132B]">Business identity</h2>
+        <p className="mt-1 text-sm text-[#524E6E]">
           Shown on your storefront, Paystack receipts, and customer WhatsApp replies.
         </p>
 
         <div className="mt-5 flex flex-col gap-4 sm:flex-row sm:items-center">
-          <div className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-[#DCE6E0] bg-[#F4F7F5]">
+          <div className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-[#E5E2F5] bg-[#F7F6FC]">
             {draft.logoUrl ? (
               <AuthenticatedImage
                 url={draft.logoUrl}
@@ -224,12 +224,12 @@ export function BusinessProfileSubPage({
                 className="h-full w-full object-cover"
               />
             ) : (
-              <Building2 size={28} className="text-[#6B7D74]" aria-hidden="true" />
+              <Building2 size={28} className="text-[#524E6E]" aria-hidden="true" />
             )}
           </div>
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2.5">
-              <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-lg border border-[#C6D5CD] bg-white px-3.5 text-sm font-semibold text-[#0E1B16] hover:bg-[#F4F7F5]">
+              <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC]">
                 <Upload size={15} aria-hidden="true" />
                 <span>{uploadingLogo ? "Uploading…" : "Upload logo"}</span>
                 <input
@@ -249,13 +249,13 @@ export function BusinessProfileSubPage({
                 </button>
               )}
             </div>
-            <p className="text-xs text-[#5A6C63]">Square PNG, JPG, or WebP up to 5 MB.</p>
+            <p className="text-xs text-[#524E6E]">Square PNG, JPG, or WebP up to 5 MB.</p>
           </div>
         </div>
 
         <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
-            <label htmlFor="bp-name" className="block text-sm font-semibold text-[#0E1B16]">
+            <label htmlFor="bp-name" className="block text-sm font-semibold text-[#16132B]">
               Business name
             </label>
             <input
@@ -263,11 +263,11 @@ export function BusinessProfileSubPage({
               type="text"
               value={bizName}
               onChange={(e) => setBizName(e.target.value)}
-              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] px-3.5 text-sm"
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#7A7499] px-3.5 text-sm"
             />
           </div>
           <div>
-            <label htmlFor="bp-phone" className="block text-sm font-semibold text-[#0E1B16]">
+            <label htmlFor="bp-phone" className="block text-sm font-semibold text-[#16132B]">
               Primary WhatsApp number
             </label>
             <input
@@ -276,11 +276,11 @@ export function BusinessProfileSubPage({
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
               placeholder="e.g. 0803 123 4567"
-              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] px-3.5 text-sm"
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#7A7499] px-3.5 text-sm"
             />
           </div>
           <div>
-            <label htmlFor="bp-city" className="block text-sm font-semibold text-[#0E1B16]">
+            <label htmlFor="bp-city" className="block text-sm font-semibold text-[#16132B]">
               City / State
             </label>
             <input
@@ -289,11 +289,11 @@ export function BusinessProfileSubPage({
               value={draft.city}
               onChange={(e) => setDraft((prev) => ({ ...prev, city: e.target.value }))}
               placeholder="e.g. Lagos, Abuja, Port Harcourt"
-              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] px-3.5 text-sm"
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#7A7499] px-3.5 text-sm"
             />
           </div>
           <div>
-            <label htmlFor="bp-tagline" className="block text-sm font-semibold text-[#0E1B16]">
+            <label htmlFor="bp-tagline" className="block text-sm font-semibold text-[#16132B]">
               Short tagline
             </label>
             <input
@@ -302,31 +302,31 @@ export function BusinessProfileSubPage({
               value={draft.tagline}
               onChange={(e) => setDraft((prev) => ({ ...prev, tagline: e.target.value }))}
               placeholder="e.g. Same-day Lagos delivery on skincare & wellness"
-              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] px-3.5 text-sm"
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#7A7499] px-3.5 text-sm"
             />
           </div>
         </div>
       </div>
 
       {/* Business Hours */}
-      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6">
+      <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-lg font-bold text-[#0E1B16]">Opening hours</h2>
-            <p className="mt-1 text-sm text-[#4B5B54]">
+            <h2 className="text-lg font-bold text-[#16132B]">Opening hours</h2>
+            <p className="mt-1 text-sm text-[#524E6E]">
               Customers and suggested replies use these hours to set reply expectations.
             </p>
           </div>
           <button
             type="button"
             onClick={applyWeekdayPreset}
-            className="min-h-[38px] rounded-lg border border-[#C6D5CD] bg-white px-3.5 text-xs font-semibold text-[#0E1B16] hover:bg-[#F4F7F5]"
+            className="min-h-[38px] rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
           >
             Set Mon–Sat 08:30–18:30
           </button>
         </div>
 
-        <div className="mt-4 divide-y divide-[#EEF3F0]">
+        <div className="mt-4 divide-y divide-[#F2EEFE]">
           {draft.hours.map((row, idx) => (
             <div key={row.day} className="flex flex-wrap items-center justify-between gap-3 py-3">
               <div className="flex items-center gap-3 min-w-[140px]">
@@ -342,15 +342,15 @@ export function BusinessProfileSubPage({
                       ),
                     }))
                   }
-                  className="h-4 w-4 accent-[#0B7A5A]"
+                  className="h-4 w-4 accent-[#6039F5]"
                 />
                 <label
                   htmlFor={`hr-${row.day}`}
-                  className="text-sm font-semibold text-[#0E1B16] w-10"
+                  className="text-sm font-semibold text-[#16132B] w-10"
                 >
                   {row.day}
                 </label>
-                <span className="text-xs text-[#5A6C63]">{row.open ? "Open" : "Closed"}</span>
+                <span className="text-xs text-[#524E6E]">{row.open ? "Open" : "Closed"}</span>
               </div>
 
               {row.open && (
@@ -366,9 +366,9 @@ export function BusinessProfileSubPage({
                         ),
                       }))
                     }
-                    className="min-h-[38px] rounded-lg border border-[#C6D5CD] px-2.5 text-xs"
+                    className="min-h-[38px] rounded-lg border border-[#C6C0DE] px-2.5 text-xs"
                   />
-                  <span className="text-[#5A6C63]">to</span>
+                  <span className="text-[#524E6E]">to</span>
                   <input
                     type="time"
                     value={row.to}
@@ -380,7 +380,7 @@ export function BusinessProfileSubPage({
                         ),
                       }))
                     }
-                    className="min-h-[38px] rounded-lg border border-[#C6D5CD] px-2.5 text-xs"
+                    className="min-h-[38px] rounded-lg border border-[#C6C0DE] px-2.5 text-xs"
                   />
                 </div>
               )}
@@ -390,21 +390,21 @@ export function BusinessProfileSubPage({
       </div>
 
       {/* Delivery Areas */}
-      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6">
-        <h2 className="text-lg font-bold text-[#0E1B16]">Delivery areas & fees</h2>
-        <p className="mt-1 text-sm text-[#4B5B54]">
+      <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6">
+        <h2 className="text-lg font-bold text-[#16132B]">Delivery areas & fees</h2>
+        <p className="mt-1 text-sm text-[#524E6E]">
           Keep your shipping zones clear for your storefront and quick replies.
         </p>
 
-        <div className="mt-4 divide-y divide-[#EEF3F0] border-t border-[#EEF3F0]">
+        <div className="mt-4 divide-y divide-[#F2EEFE] border-t border-[#F2EEFE]">
           {draft.deliveryAreas.length === 0 && (
-            <p className="py-4 text-sm text-[#5A6C63]">No delivery areas added yet.</p>
+            <p className="py-4 text-sm text-[#524E6E]">No delivery areas added yet.</p>
           )}
           {draft.deliveryAreas.map((area) => (
             <div key={area.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
               <div>
-                <p className="text-sm font-semibold text-[#0E1B16]">{area.zone}</p>
-                <p className="text-xs text-[#5A6C63] tabular-nums">
+                <p className="text-sm font-semibold text-[#16132B]">{area.zone}</p>
+                <p className="text-xs text-[#524E6E] tabular-nums">
                   {formatNaira(area.fee)} · {area.eta}
                 </p>
               </div>
@@ -432,7 +432,7 @@ export function BusinessProfileSubPage({
             placeholder="Zone name (e.g. Lekki Phase 1)"
             value={newZone}
             onChange={(e) => setNewZone(e.target.value)}
-            className="sm:col-span-5 min-h-[42px] rounded-lg border border-[#9DB0A6] px-3 text-sm"
+            className="sm:col-span-5 min-h-[42px] rounded-lg border border-[#7A7499] px-3 text-sm"
           />
           <input
             type="number"
@@ -440,19 +440,19 @@ export function BusinessProfileSubPage({
             placeholder="Fee (₦)"
             value={newFee}
             onChange={(e) => setNewFee(e.target.value)}
-            className="sm:col-span-3 min-h-[42px] rounded-lg border border-[#9DB0A6] px-3 text-sm tabular-nums"
+            className="sm:col-span-3 min-h-[42px] rounded-lg border border-[#7A7499] px-3 text-sm tabular-nums"
           />
           <input
             type="text"
             placeholder="ETA (e.g. 24h)"
             value={newEta}
             onChange={(e) => setNewEta(e.target.value)}
-            className="sm:col-span-2 min-h-[42px] rounded-lg border border-[#9DB0A6] px-3 text-sm"
+            className="sm:col-span-2 min-h-[42px] rounded-lg border border-[#7A7499] px-3 text-sm"
           />
           <button
             type="button"
             onClick={addDeliveryArea}
-            className="sm:col-span-2 inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-[#C6D5CD] bg-white px-3 text-sm font-semibold text-[#0E1B16] hover:bg-[#F4F7F5]"
+            className="sm:col-span-2 inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
           >
             <Plus size={15} />
             <span>Add</span>
@@ -465,7 +465,7 @@ export function BusinessProfileSubPage({
           type="button"
           disabled={saving}
           onClick={() => void handleSave()}
-          className="min-h-[44px] rounded-lg bg-[#0B7A5A] px-6 text-sm font-semibold text-white hover:bg-[#08614A] disabled:opacity-60"
+          className="min-h-[44px] rounded-lg bg-[#6039F5] px-6 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
         >
           {saving ? "Saving…" : "Save business profile"}
         </button>
@@ -516,20 +516,20 @@ export function PaymentsSetupSubPage({
 
   return (
     <div className="space-y-6">
-      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6">
+      <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-3">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#E7F6EF] text-[#0B7A5A]">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#F2EEFE] text-[#6039F5]">
               <CreditCard size={20} aria-hidden="true" />
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-lg font-bold text-[#0E1B16]">Paystack Checkout</h2>
-                <span aria-hidden="true" className="text-[#B7C6BE]">
+                <h2 className="text-lg font-bold text-[#16132B]">Paystack Checkout</h2>
+                <span aria-hidden="true" className="text-[#C6C0DE]">
                   ·
                 </span>
                 {paystackConfigured ? (
-                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#0B6048]">
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#4C26DC]">
                     <CheckCircle2 size={14} />
                     <span>Live & active</span>
                   </span>
@@ -540,7 +540,7 @@ export function PaymentsSetupSubPage({
                   </span>
                 )}
               </div>
-              <p className="mt-1 text-sm text-[#4B5B54]">
+              <p className="mt-1 text-sm text-[#524E6E]">
                 Powers card, bank transfer, and USSD payment links sent from your storefront and
                 Inbox.
               </p>
@@ -548,9 +548,9 @@ export function PaymentsSetupSubPage({
           </div>
         </div>
 
-        <div className="mt-5 grid grid-cols-1 gap-4 border-t border-[#EEF3F0] pt-5 sm:grid-cols-2">
+        <div className="mt-5 grid grid-cols-1 gap-4 border-t border-[#F2EEFE] pt-5 sm:grid-cols-2">
           <div>
-            <label htmlFor="pay-curr" className="block text-sm font-semibold text-[#0E1B16]">
+            <label htmlFor="pay-curr" className="block text-sm font-semibold text-[#16132B]">
               Checkout currency
             </label>
             <select
@@ -562,7 +562,7 @@ export function PaymentsSetupSubPage({
                   checkoutCurrency: e.target.value as PaymentsSetupConfig["checkoutCurrency"],
                 }))
               }
-              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm"
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#7A7499] bg-white px-3 text-sm"
             >
               <option value="NGN">NGN (Nigerian Naira)</option>
               <option value="GHS">GHS (Ghanaian Cedi)</option>
@@ -572,10 +572,10 @@ export function PaymentsSetupSubPage({
             </select>
           </div>
 
-          <div className="flex items-center justify-between rounded-xl border border-[#E5ECE8] bg-[#F8FAF9] px-4 py-3">
+          <div className="flex items-center justify-between rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] px-4 py-3">
             <div>
-              <p className="text-sm font-semibold text-[#0E1B16]">Auto-send payment receipts</p>
-              <p className="text-xs text-[#5A6C63]">
+              <p className="text-sm font-semibold text-[#16132B]">Auto-send payment receipts</p>
+              <p className="text-xs text-[#524E6E]">
                 Confirm immediately when Paystack matches payment.
               </p>
             </div>
@@ -583,22 +583,22 @@ export function PaymentsSetupSubPage({
               type="checkbox"
               checked={draft.autoSendReceipt}
               onChange={(e) => setDraft((prev) => ({ ...prev, autoSendReceipt: e.target.checked }))}
-              className="h-5 w-5 accent-[#0B7A5A]"
+              className="h-5 w-5 accent-[#6039F5]"
             />
           </div>
         </div>
       </div>
 
       {/* Bank Payout Details */}
-      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6">
-        <h2 className="text-lg font-bold text-[#0E1B16]">Settlement & payout bank account</h2>
-        <p className="mt-1 text-sm text-[#4B5B54]">
+      <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6">
+        <h2 className="text-lg font-bold text-[#16132B]">Settlement & payout bank account</h2>
+        <p className="mt-1 text-sm text-[#524E6E]">
           Where your storefront and payment-link settlements are deposited.
         </p>
 
         <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
-            <label htmlFor="pay-bank" className="block text-sm font-semibold text-[#0E1B16]">
+            <label htmlFor="pay-bank" className="block text-sm font-semibold text-[#16132B]">
               Bank name
             </label>
             <select
@@ -610,7 +610,7 @@ export function PaymentsSetupSubPage({
                   bankName: e.target.value === "Other bank" ? "" : e.target.value,
                 }))
               }
-              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm"
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#7A7499] bg-white px-3 text-sm"
             >
               <option value="">Select settlement bank…</option>
               {NIGERIAN_BANKS.map((b) => (
@@ -622,7 +622,7 @@ export function PaymentsSetupSubPage({
           </div>
 
           <div>
-            <label htmlFor="pay-acct-num" className="block text-sm font-semibold text-[#0E1B16]">
+            <label htmlFor="pay-acct-num" className="block text-sm font-semibold text-[#16132B]">
               Account number (10 digits)
             </label>
             <input
@@ -638,12 +638,12 @@ export function PaymentsSetupSubPage({
                   accountNumber: e.target.value.replace(/\D/g, "").slice(0, 10),
                 }))
               }
-              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] px-3.5 font-mono text-sm tabular-nums"
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#7A7499] px-3.5 font-mono text-sm tabular-nums"
             />
           </div>
 
           <div>
-            <label htmlFor="pay-acct-name" className="block text-sm font-semibold text-[#0E1B16]">
+            <label htmlFor="pay-acct-name" className="block text-sm font-semibold text-[#16132B]">
               Account name
             </label>
             <input
@@ -652,12 +652,12 @@ export function PaymentsSetupSubPage({
               placeholder="e.g. Adanna Beauty Enterprises"
               value={draft.accountName}
               onChange={(e) => setDraft((prev) => ({ ...prev, accountName: e.target.value }))}
-              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] px-3.5 text-sm"
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#7A7499] px-3.5 text-sm"
             />
           </div>
 
           <div>
-            <label htmlFor="pay-sched" className="block text-sm font-semibold text-[#0E1B16]">
+            <label htmlFor="pay-sched" className="block text-sm font-semibold text-[#16132B]">
               Payout schedule
             </label>
             <select
@@ -669,7 +669,7 @@ export function PaymentsSetupSubPage({
                   payoutSchedule: e.target.value as PaymentsSetupConfig["payoutSchedule"],
                 }))
               }
-              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm"
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#7A7499] bg-white px-3 text-sm"
             >
               <option value="daily">Daily automatic payout (T+1)</option>
               <option value="weekly">Weekly payout (Fridays)</option>
@@ -678,7 +678,7 @@ export function PaymentsSetupSubPage({
           </div>
 
           <div className="sm:col-span-2">
-            <label htmlFor="pay-subacct" className="block text-sm font-semibold text-[#0E1B16]">
+            <label htmlFor="pay-subacct" className="block text-sm font-semibold text-[#16132B]">
               Paystack Subaccount Code (optional, for split settlements)
             </label>
             <input
@@ -687,7 +687,7 @@ export function PaymentsSetupSubPage({
               placeholder="e.g. ACCT_xxxxxxxxxxxx"
               value={draft.subaccountCode}
               onChange={(e) => setDraft((prev) => ({ ...prev, subaccountCode: e.target.value }))}
-              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] px-3.5 font-mono text-xs"
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#7A7499] px-3.5 font-mono text-xs"
             />
           </div>
         </div>
@@ -697,7 +697,7 @@ export function PaymentsSetupSubPage({
             type="button"
             disabled={saving}
             onClick={() => void handleSave()}
-            className="min-h-[44px] rounded-lg bg-[#0B7A5A] px-6 text-sm font-semibold text-white hover:bg-[#08614A] disabled:opacity-60"
+            className="min-h-[44px] rounded-lg bg-[#6039F5] px-6 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
           >
             {saving ? "Saving…" : "Save payment details"}
           </button>
@@ -782,7 +782,7 @@ export function TemplatesSubPage({
   function statusBadge(st: WhatsAppTemplateItem["status"]) {
     if (st === "approved") {
       return (
-        <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#0B6048]">
+        <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#4C26DC]">
           <CheckCircle2 size={14} />
           <span>Approved</span>
         </span>
@@ -805,7 +805,7 @@ export function TemplatesSubPage({
       );
     }
     return (
-      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#33423B]">
+      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#28234A]">
         <CheckCircle2 size={14} />
         <span>Ready (Link mode)</span>
       </span>
@@ -814,11 +814,11 @@ export function TemplatesSubPage({
 
   return (
     <div className="space-y-6">
-      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6">
+      <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 className="text-lg font-bold text-[#0E1B16]">WhatsApp message templates</h2>
-            <p className="mt-1 text-sm text-[#4B5B54]">
+            <h2 className="text-lg font-bold text-[#16132B]">WhatsApp message templates</h2>
+            <p className="mt-1 text-sm text-[#524E6E]">
               Check approval status of the order, payment, and dispatch templates used across your
               business.
             </p>
@@ -828,7 +828,7 @@ export function TemplatesSubPage({
               type="button"
               disabled={syncing}
               onClick={() => void handleSyncFromMeta()}
-              className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-[#C6D5CD] bg-white px-3.5 text-sm font-semibold text-[#0E1B16] hover:bg-[#F4F7F5] disabled:opacity-60"
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60"
             >
               <RefreshCw size={14} className={syncing ? "animate-spin" : ""} />
               <span>{syncing ? "Syncing…" : "Sync from Meta"}</span>
@@ -846,7 +846,7 @@ export function TemplatesSubPage({
                   updatedAt: new Date().toISOString(),
                 })
               }
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#0B7A5A] px-4 text-sm font-semibold text-white hover:bg-[#08614A]"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC]"
             >
               <Plus size={15} />
               <span>New template</span>
@@ -855,7 +855,7 @@ export function TemplatesSubPage({
         </div>
 
         {/* Filter bar */}
-        <div className="mt-4 flex flex-wrap gap-1.5 border-t border-[#EEF3F0] pt-4">
+        <div className="mt-4 flex flex-wrap gap-1.5 border-t border-[#F2EEFE] pt-4">
           {(
             [
               ["all", "All templates"],
@@ -871,8 +871,8 @@ export function TemplatesSubPage({
               onClick={() => setFilterStatus(key)}
               className={`min-h-[34px] rounded-lg px-3 text-xs font-semibold transition-colors ${
                 filterStatus === key
-                  ? "bg-[#0B7A5A] text-white"
-                  : "bg-[#F4F7F5] text-[#33423B] hover:bg-[#E7EFEA]"
+                  ? "bg-[#6039F5] text-white"
+                  : "bg-[#F7F6FC] text-[#28234A] hover:bg-[#E5E2F5]"
               }`}
             >
               {label}
@@ -880,31 +880,31 @@ export function TemplatesSubPage({
           ))}
         </div>
 
-        <div className="mt-4 divide-y divide-[#EEF3F0]">
+        <div className="mt-4 divide-y divide-[#F2EEFE]">
           {visible.length === 0 && (
-            <p className="py-6 text-sm text-[#5A6C63]">No templates match that status filter.</p>
+            <p className="py-6 text-sm text-[#524E6E]">No templates match that status filter.</p>
           )}
           {visible.map((tpl) => (
             <div key={tpl.id} className="py-4 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2 text-sm">
-                  <span className="font-mono font-semibold text-[#0E1B16]">{tpl.name}</span>
-                  <span className="text-[#B7C6BE]">·</span>
-                  <span className="text-xs text-[#5A6C63]">{tpl.category}</span>
-                  <span className="text-[#B7C6BE]">·</span>
-                  <span className="text-xs text-[#5A6C63] uppercase">{tpl.language}</span>
-                  <span className="text-[#B7C6BE]">·</span>
+                  <span className="font-mono font-semibold text-[#16132B]">{tpl.name}</span>
+                  <span className="text-[#C6C0DE]">·</span>
+                  <span className="text-xs text-[#524E6E]">{tpl.category}</span>
+                  <span className="text-[#C6C0DE]">·</span>
+                  <span className="text-xs text-[#524E6E] uppercase">{tpl.language}</span>
+                  <span className="text-[#C6C0DE]">·</span>
                   {statusBadge(tpl.status)}
                 </div>
                 <button
                   type="button"
                   onClick={() => setEditing(tpl)}
-                  className="min-h-[34px] rounded-lg border border-[#C6D5CD] bg-white px-3 text-xs font-semibold text-[#0E1B16] hover:bg-[#F4F7F5]"
+                  className="min-h-[34px] rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
                 >
                   Edit
                 </button>
               </div>
-              <p className="rounded-lg bg-[#F8FAF9] px-3.5 py-2.5 text-sm leading-relaxed text-[#253B32]">
+              <p className="rounded-lg bg-[#F7F6FC] px-3.5 py-2.5 text-sm leading-relaxed text-[#28234A]">
                 {tpl.body}
               </p>
             </div>
@@ -922,34 +922,34 @@ export function TemplatesSubPage({
             aria-modal="true"
             aria-label="Edit message template"
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[500px] rounded-2xl border border-[#DCE6E0] bg-white p-6 shadow-xl space-y-4"
+            className="w-full max-w-[500px] rounded-2xl border border-[#E5E2F5] bg-white p-6 shadow-xl space-y-4"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-[#0E1B16]">Message template</h3>
+              <h3 className="text-lg font-bold text-[#16132B]">Message template</h3>
               <button
                 type="button"
                 aria-label="Close"
                 onClick={() => setEditing(null)}
-                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#DCE6E0]"
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E2F5]"
               >
                 <X size={16} />
               </button>
             </div>
 
             <div>
-              <label className="block text-sm font-semibold text-[#0E1B16]">Template key</label>
+              <label className="block text-sm font-semibold text-[#16132B]">Template key</label>
               <input
                 type="text"
                 placeholder="e.g. dispatch_rider_update"
                 value={editing.name}
                 onChange={(e) => setEditing({ ...editing, name: e.target.value })}
-                className="mt-1.5 w-full min-h-[42px] rounded-lg border border-[#9DB0A6] px-3 font-mono text-sm"
+                className="mt-1.5 w-full min-h-[42px] rounded-lg border border-[#7A7499] px-3 font-mono text-sm"
               />
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-sm font-semibold text-[#0E1B16]">Category</label>
+                <label className="block text-sm font-semibold text-[#16132B]">Category</label>
                 <select
                   value={editing.category}
                   onChange={(e) =>
@@ -958,7 +958,7 @@ export function TemplatesSubPage({
                       category: e.target.value as WhatsAppTemplateItem["category"],
                     })
                   }
-                  className="mt-1.5 w-full min-h-[42px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm"
+                  className="mt-1.5 w-full min-h-[42px] rounded-lg border border-[#7A7499] bg-white px-3 text-sm"
                 >
                   <option value="UTILITY">Utility</option>
                   <option value="MARKETING">Marketing</option>
@@ -966,11 +966,11 @@ export function TemplatesSubPage({
                 </select>
               </div>
               <div>
-                <label className="block text-sm font-semibold text-[#0E1B16]">Language</label>
+                <label className="block text-sm font-semibold text-[#16132B]">Language</label>
                 <select
                   value={editing.language}
                   onChange={(e) => setEditing({ ...editing, language: e.target.value })}
-                  className="mt-1.5 w-full min-h-[42px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm"
+                  className="mt-1.5 w-full min-h-[42px] rounded-lg border border-[#7A7499] bg-white px-3 text-sm"
                 >
                   <option value="en">English (en)</option>
                   <option value="en_GB">English UK (en_GB)</option>
@@ -980,14 +980,14 @@ export function TemplatesSubPage({
             </div>
 
             <div>
-              <label className="block text-sm font-semibold text-[#0E1B16]">
+              <label className="block text-sm font-semibold text-[#16132B]">
                 Message body (use {"{{1}}"}, {"{{2}}"} for variables)
               </label>
               <textarea
                 rows={4}
                 value={editing.body}
                 onChange={(e) => setEditing({ ...editing, body: e.target.value })}
-                className="mt-1.5 w-full rounded-lg border border-[#9DB0A6] p-3 text-sm"
+                className="mt-1.5 w-full rounded-lg border border-[#7A7499] p-3 text-sm"
               />
             </div>
 
@@ -995,7 +995,7 @@ export function TemplatesSubPage({
               <button
                 type="button"
                 onClick={() => setEditing(null)}
-                className="min-h-[40px] rounded-lg border border-[#C6D5CD] bg-white px-4 text-sm font-semibold"
+                className="min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold"
               >
                 Cancel
               </button>
@@ -1003,7 +1003,7 @@ export function TemplatesSubPage({
                 type="button"
                 disabled={saving}
                 onClick={() => void handleSaveTemplate()}
-                className="min-h-[40px] rounded-lg bg-[#0B7A5A] px-5 text-sm font-semibold text-white"
+                className="min-h-[40px] rounded-lg bg-[#6039F5] px-5 text-sm font-semibold text-white"
               >
                 {saving ? "Saving…" : "Save template"}
               </button>
@@ -1046,7 +1046,7 @@ export function NotificationsSubPage({
     setPerm(result);
     if (result === "granted") {
       setDraft((prev) => ({ ...prev, pushEnabled: true }));
-      new Notification("Oja notifications active", {
+      new Notification("selliboo notifications active", {
         body: "You will now see live alerts for new customer chats and paid orders.",
       });
       onToast("Browser push notifications enabled.");
@@ -1109,17 +1109,17 @@ export function NotificationsSubPage({
 
   return (
     <div className="space-y-6">
-      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6">
+      <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EDF5F1] text-[#0B7A5A]">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#F2EEFE] text-[#6039F5]">
               <Bell size={18} />
             </div>
             <div>
-              <h2 className="text-lg font-bold text-[#0E1B16]">Browser push notifications</h2>
-              <p className="mt-0.5 text-sm text-[#4B5B54]">
+              <h2 className="text-lg font-bold text-[#16132B]">Browser push notifications</h2>
+              <p className="mt-0.5 text-sm text-[#524E6E]">
                 Browser status:{" "}
-                <span className="font-semibold text-[#0E1B16]">
+                <span className="font-semibold text-[#16132B]">
                   {perm === "granted"
                     ? "Allowed"
                     : perm === "denied"
@@ -1135,38 +1135,38 @@ export function NotificationsSubPage({
           <button
             type="button"
             onClick={() => void requestPushPermission()}
-            className="min-h-[40px] shrink-0 rounded-lg border border-[#C6D5CD] bg-white px-4 text-sm font-semibold text-[#0E1B16] hover:bg-[#F4F7F5]"
+            className="min-h-[40px] shrink-0 rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
           >
             {perm === "granted" ? "Send test notification" : "Enable push notifications"}
           </button>
         </div>
       </div>
 
-      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6">
-        <h2 className="text-lg font-bold text-[#0E1B16]">In-app alert preferences</h2>
-        <div className="mt-4 divide-y divide-[#EEF3F0]">
+      <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6">
+        <h2 className="text-lg font-bold text-[#16132B]">In-app alert preferences</h2>
+        <div className="mt-4 divide-y divide-[#F2EEFE]">
           {toggleRows.map((row) => (
             <label
               key={row.key}
               className="flex cursor-pointer items-center justify-between gap-4 py-3.5"
             >
               <div>
-                <p className="text-sm font-semibold text-[#0E1B16]">{row.title}</p>
-                <p className="text-xs text-[#5A6C63]">{row.desc}</p>
+                <p className="text-sm font-semibold text-[#16132B]">{row.title}</p>
+                <p className="text-xs text-[#524E6E]">{row.desc}</p>
               </div>
               <input
                 type="checkbox"
                 checked={Boolean(draft[row.key])}
                 onChange={(e) => setDraft((prev) => ({ ...prev, [row.key]: e.target.checked }))}
-                className="h-5 w-5 shrink-0 accent-[#0B7A5A]"
+                className="h-5 w-5 shrink-0 accent-[#6039F5]"
               />
             </label>
           ))}
 
           <div className="flex flex-wrap items-center justify-between gap-4 pt-4">
             <div>
-              <p className="text-sm font-semibold text-[#0E1B16]">Daily summary time</p>
-              <p className="text-xs text-[#5A6C63]">
+              <p className="text-sm font-semibold text-[#16132B]">Daily summary time</p>
+              <p className="text-xs text-[#524E6E]">
                 End-of-day recap of paid orders and pending chats.
               </p>
             </div>
@@ -1174,7 +1174,7 @@ export function NotificationsSubPage({
               type="time"
               value={draft.dailySummaryHour}
               onChange={(e) => setDraft((prev) => ({ ...prev, dailySummaryHour: e.target.value }))}
-              className="min-h-[40px] rounded-lg border border-[#9DB0A6] px-3 font-mono text-sm"
+              className="min-h-[40px] rounded-lg border border-[#7A7499] px-3 font-mono text-sm"
             />
           </div>
         </div>
@@ -1184,7 +1184,7 @@ export function NotificationsSubPage({
             type="button"
             disabled={saving}
             onClick={() => void handleSave()}
-            className="min-h-[44px] rounded-lg bg-[#0B7A5A] px-6 text-sm font-semibold text-white hover:bg-[#08614A] disabled:opacity-60"
+            className="min-h-[44px] rounded-lg bg-[#6039F5] px-6 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
           >
             {saving ? "Saving…" : "Save notification preferences"}
           </button>
@@ -1336,10 +1336,10 @@ export function BillingSubPage({
   return (
     <div className="space-y-6">
       {activeCheckout && (
-        <div className="rounded-xl border border-[#B7D8C9] bg-[#F4FAF7] p-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="rounded-xl border border-[#C6C0DE] bg-[#F7F6FC] p-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <p className="text-sm font-bold text-[#08392C]">Complete Paystack payment</p>
-            <p className="mt-0.5 text-xs text-[#33423B]">
+            <p className="text-sm font-bold text-[#16132B]">Complete Paystack payment</p>
+            <p className="mt-0.5 text-xs text-[#28234A]">
               Reference <code className="font-mono">{activeCheckout.reference}</code> · Open
               checkout in a new tab, then verify here.
             </p>
@@ -1349,7 +1349,7 @@ export function BillingSubPage({
               href={activeCheckout.url}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#0B7A5A] px-4 text-sm font-semibold text-white hover:bg-[#08614A]"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC]"
             >
               <span>Pay on Paystack</span>
               <ExternalLink size={14} />
@@ -1358,7 +1358,7 @@ export function BillingSubPage({
               type="button"
               disabled={busyKey === activeCheckout.reference}
               onClick={() => void handleVerifyRef(activeCheckout.reference)}
-              className="min-h-[40px] rounded-lg border border-[#0B7A5A] bg-white px-4 text-sm font-semibold text-[#0B7A5A]"
+              className="min-h-[40px] rounded-lg border border-[#6039F5] bg-white px-4 text-sm font-semibold text-[#6039F5]"
             >
               {busyKey === activeCheckout.reference ? "Verifying…" : "Verify payment"}
             </button>
@@ -1367,53 +1367,53 @@ export function BillingSubPage({
       )}
 
       {/* Credits meter */}
-      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6">
+      <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <h2 className="text-lg font-bold text-[#0E1B16]">Message credits</h2>
-            <p className="mt-1 text-sm text-[#4B5B54]">
+            <h2 className="text-lg font-bold text-[#16132B]">Message credits</h2>
+            <p className="mt-1 text-sm text-[#524E6E]">
               Used for outbound WhatsApp templates, automated reminders, and AI reply drafts.
             </p>
           </div>
           <div className="text-right tabular-nums">
-            <p className="font-mono text-2xl font-bold text-[#0E1B16]">
+            <p className="font-mono text-2xl font-bold text-[#16132B]">
               {billing.messageCredits.toLocaleString("en-US")}
             </p>
-            <p className="text-xs text-[#5A6C63]">credits remaining</p>
+            <p className="text-xs text-[#524E6E]">credits remaining</p>
           </div>
         </div>
 
-        <div className="mt-4 h-2.5 w-full overflow-hidden rounded-full bg-[#E5ECE8]">
+        <div className="mt-4 h-2.5 w-full overflow-hidden rounded-full bg-[#E5E2F5]">
           <div
-            className="h-full rounded-full bg-[#0B7A5A] transition-all"
+            className="h-full rounded-full bg-[#6039F5] transition-all"
             style={{ width: `${creditPct}%` }}
           />
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[#4B5B54] tabular-nums">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[#524E6E] tabular-nums">
           <span>
             Included monthly:{" "}
-            <strong className="text-[#0E1B16]">
+            <strong className="text-[#16132B]">
               {billing.monthlyIncludedCredits.toLocaleString("en-US")}
             </strong>{" "}
             · Used this cycle:{" "}
-            <strong className="text-[#0E1B16]">
+            <strong className="text-[#16132B]">
               {billing.creditsUsedThisMonth.toLocaleString("en-US")}
             </strong>
           </span>
-          <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#0E1B16]">
+          <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#16132B]">
             <input
               type="checkbox"
               checked={billing.autoTopUp}
               onChange={(e) => void toggleAutoTopUp(e.target.checked)}
-              className="h-4 w-4 accent-[#0B7A5A]"
+              className="h-4 w-4 accent-[#6039F5]"
             />
             <span>Alert me when credits drop below 50</span>
           </label>
         </div>
 
         {/* Top-up packs */}
-        <div className="mt-5 grid grid-cols-1 gap-3 border-t border-[#EEF3F0] pt-5 sm:grid-cols-3">
+        <div className="mt-5 grid grid-cols-1 gap-3 border-t border-[#F2EEFE] pt-5 sm:grid-cols-3">
           {(
             [
               ["pack_500", "500 credits", 3500],
@@ -1426,13 +1426,13 @@ export function BillingSubPage({
               type="button"
               disabled={busyKey !== null}
               onClick={() => void handleTopup(packId)}
-              className="flex flex-col items-start rounded-xl border border-[#DCE6E0] bg-[#F8FAF9] p-4 text-left hover:border-[#0B7A5A] hover:bg-white disabled:opacity-60"
+              className="flex flex-col items-start rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-4 text-left hover:border-[#6039F5] hover:bg-white disabled:opacity-60"
             >
-              <span className="text-sm font-bold text-[#0E1B16] tabular-nums">{label}</span>
-              <span className="mt-1 font-mono text-base font-semibold text-[#0B7A5A] tabular-nums">
+              <span className="text-sm font-bold text-[#16132B] tabular-nums">{label}</span>
+              <span className="mt-1 font-mono text-base font-semibold text-[#6039F5] tabular-nums">
                 {formatNaira(price)}
               </span>
-              <span className="mt-2 text-xs font-semibold text-[#33423B]">
+              <span className="mt-2 text-xs font-semibold text-[#28234A]">
                 {busyKey === packId ? "Preparing checkout…" : "Top up now →"}
               </span>
             </button>
@@ -1448,21 +1448,21 @@ export function BillingSubPage({
             <div
               key={plan.id}
               className={`flex flex-col justify-between rounded-xl border p-5 ${
-                isCurrent ? "border-[#0B7A5A] bg-[#F4FAF7]" : "border-[#DCE6E0] bg-white"
+                isCurrent ? "border-[#6039F5] bg-[#F7F6FC]" : "border-[#E5E2F5] bg-white"
               }`}
             >
               <div>
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-base font-bold text-[#0E1B16]">{plan.name}</h3>
+                  <h3 className="text-base font-bold text-[#16132B]">{plan.name}</h3>
                   {isCurrent && (
-                    <span className="text-xs font-semibold text-[#0B6048]">Current plan</span>
+                    <span className="text-xs font-semibold text-[#4C26DC]">Current plan</span>
                   )}
                 </div>
-                <p className="mt-1 text-xs text-[#4B5B54]">{plan.audience}</p>
-                <p className="mt-4 font-mono text-xl font-bold text-[#0E1B16] tabular-nums">
+                <p className="mt-1 text-xs text-[#524E6E]">{plan.audience}</p>
+                <p className="mt-4 font-mono text-xl font-bold text-[#16132B] tabular-nums">
                   {plan.priceLabel}
                 </p>
-                <ul className="mt-4 space-y-2 border-t border-[#E5ECE8] pt-3 text-xs text-[#33423B] tabular-nums">
+                <ul className="mt-4 space-y-2 border-t border-[#E5E2F5] pt-3 text-xs text-[#28234A] tabular-nums">
                   <li>{plan.credits}</li>
                   <li>{plan.seats}</li>
                   <li>{plan.channels}</li>
@@ -1475,8 +1475,8 @@ export function BillingSubPage({
                 onClick={() => void handlePlanSelect(plan.id)}
                 className={`mt-5 min-h-[42px] w-full rounded-lg text-sm font-semibold ${
                   isCurrent
-                    ? "border border-[#B7D8C9] bg-white text-[#0B6048] cursor-default"
-                    : "bg-[#0B7A5A] text-white hover:bg-[#08614A]"
+                    ? "border border-[#C6C0DE] bg-white text-[#4C26DC] cursor-default"
+                    : "bg-[#6039F5] text-white hover:bg-[#4C26DC]"
                 }`}
               >
                 {isCurrent
@@ -1493,17 +1493,17 @@ export function BillingSubPage({
       </div>
 
       {/* Invoices */}
-      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6">
-        <h2 className="text-lg font-bold text-[#0E1B16]">Invoices & payment history</h2>
+      <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6">
+        <h2 className="text-lg font-bold text-[#16132B]">Invoices & payment history</h2>
         {billing.invoices.length === 0 ? (
-          <p className="mt-3 text-sm text-[#5A6C63]">
+          <p className="mt-3 text-sm text-[#524E6E]">
             No billing invoices yet. Plan upgrades and credit top-ups appear here automatically.
           </p>
         ) : (
           <div className="mt-4 overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead>
-                <tr className="border-b border-[#E5ECE8] text-xs font-semibold text-[#5A6C63]">
+                <tr className="border-b border-[#E5E2F5] text-xs font-semibold text-[#524E6E]">
                   <th className="py-2.5 pr-4">Date</th>
                   <th className="py-2.5 pr-4">Description</th>
                   <th className="py-2.5 pr-4 text-right">Amount</th>
@@ -1511,20 +1511,20 @@ export function BillingSubPage({
                   <th className="py-2.5 text-right">Action</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#EEF3F0] tabular-nums">
+              <tbody className="divide-y divide-[#F2EEFE] tabular-nums">
                 {billing.invoices.map((inv) => (
                   <tr key={inv.id}>
-                    <td className="py-3 pr-4 text-xs text-[#4B5B54] whitespace-nowrap">
+                    <td className="py-3 pr-4 text-xs text-[#524E6E] whitespace-nowrap">
                       {new Date(inv.date).toLocaleDateString()}
                     </td>
-                    <td className="py-3 pr-4 font-medium text-[#0E1B16]">{inv.description}</td>
-                    <td className="py-3 pr-4 text-right font-mono font-semibold text-[#0E1B16]">
+                    <td className="py-3 pr-4 font-medium text-[#16132B]">{inv.description}</td>
+                    <td className="py-3 pr-4 text-right font-mono font-semibold text-[#16132B]">
                       {formatNaira(inv.amount)}
                     </td>
                     <td className="py-3 pr-4">
                       <span
                         className={`text-xs font-semibold ${
-                          inv.status === "paid" ? "text-[#0B6048]" : "text-[#8A5300]"
+                          inv.status === "paid" ? "text-[#4C26DC]" : "text-[#8A5300]"
                         }`}
                       >
                         {inv.status === "paid" ? "Paid" : "Pending"}
@@ -1535,7 +1535,7 @@ export function BillingSubPage({
                         <button
                           type="button"
                           onClick={() => void handleVerifyRef(inv.reference!)}
-                          className="text-xs font-semibold text-[#0B7A5A] hover:underline"
+                          className="text-xs font-semibold text-[#6039F5] hover:underline"
                         >
                           Verify
                         </button>
@@ -1543,7 +1543,7 @@ export function BillingSubPage({
                         <button
                           type="button"
                           onClick={() => setReceiptInvoice(inv)}
-                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#0B7A5A] hover:underline"
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#6039F5] hover:underline"
                         >
                           <FileText size={13} />
                           <span>Receipt</span>
@@ -1568,37 +1568,37 @@ export function BillingSubPage({
             aria-modal="true"
             aria-label="Invoice receipt"
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[440px] rounded-2xl border border-[#DCE6E0] bg-white p-6 shadow-xl space-y-4"
+            className="w-full max-w-[440px] rounded-2xl border border-[#E5E2F5] bg-white p-6 shadow-xl space-y-4"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-[#0E1B16]">Oja Payment Receipt</h3>
+              <h3 className="text-lg font-bold text-[#16132B]">selliboo Payment Receipt</h3>
               <button
                 type="button"
                 aria-label="Close"
                 onClick={() => setReceiptInvoice(null)}
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#DCE6E0]"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E2F5]"
               >
                 <X size={15} />
               </button>
             </div>
-            <div className="space-y-2 border-y border-[#EEF3F0] py-4 text-sm tabular-nums">
+            <div className="space-y-2 border-y border-[#F2EEFE] py-4 text-sm tabular-nums">
               <div className="flex justify-between">
-                <span className="text-[#5A6C63]">Invoice</span>
+                <span className="text-[#524E6E]">Invoice</span>
                 <span className="font-mono text-xs">
                   {receiptInvoice.reference || receiptInvoice.id}
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-[#5A6C63]">Date</span>
+                <span className="text-[#524E6E]">Date</span>
                 <span>{new Date(receiptInvoice.date).toLocaleString()}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-[#5A6C63]">Item</span>
+                <span className="text-[#524E6E]">Item</span>
                 <span className="font-semibold">{receiptInvoice.description}</span>
               </div>
               <div className="flex justify-between pt-2 text-base font-bold">
                 <span>Total paid</span>
-                <span className="font-mono text-[#0B7A5A]">
+                <span className="font-mono text-[#6039F5]">
                   {formatNaira(receiptInvoice.amount)}
                 </span>
               </div>
@@ -1607,7 +1607,7 @@ export function BillingSubPage({
               <button
                 type="button"
                 onClick={() => window.print()}
-                className="min-h-[40px] rounded-lg bg-[#0B7A5A] px-4 text-sm font-semibold text-white"
+                className="min-h-[40px] rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white"
               >
                 Print / Save PDF
               </button>
@@ -1654,14 +1654,14 @@ export function RegionSubPage({
   }
 
   return (
-    <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6 space-y-5">
+    <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6 space-y-5">
       <div className="flex items-start gap-3">
-        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EDF5F1] text-[#0B7A5A]">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#F2EEFE] text-[#6039F5]">
           <Globe2 size={18} />
         </div>
         <div>
-          <h2 className="text-lg font-bold text-[#0E1B16]">Language & region</h2>
-          <p className="mt-0.5 text-sm text-[#4B5B54]">
+          <h2 className="text-lg font-bold text-[#16132B]">Language & region</h2>
+          <p className="mt-0.5 text-sm text-[#524E6E]">
             Controls currency display, reply tone, timezone timestamps, and phone formatting.
           </p>
         </div>
@@ -1669,7 +1669,7 @@ export function RegionSubPage({
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div>
-          <label htmlFor="reg-lang" className="block text-sm font-semibold text-[#0E1B16]">
+          <label htmlFor="reg-lang" className="block text-sm font-semibold text-[#16132B]">
             Workspace & reply language
           </label>
           <select
@@ -1681,7 +1681,7 @@ export function RegionSubPage({
                 language: e.target.value as RegionPreferences["language"],
               }))
             }
-            className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm"
+            className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#7A7499] bg-white px-3 text-sm"
           >
             <option value="en-NG">English (Nigeria)</option>
             <option value="en">English (International)</option>
@@ -1690,7 +1690,7 @@ export function RegionSubPage({
         </div>
 
         <div>
-          <label htmlFor="reg-country" className="block text-sm font-semibold text-[#0E1B16]">
+          <label htmlFor="reg-country" className="block text-sm font-semibold text-[#16132B]">
             Primary country
           </label>
           <select
@@ -1702,7 +1702,7 @@ export function RegionSubPage({
                 country: e.target.value as RegionPreferences["country"],
               }))
             }
-            className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm"
+            className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#7A7499] bg-white px-3 text-sm"
           >
             <option value="NG">Nigeria (+234)</option>
             <option value="GH">Ghana (+233)</option>
@@ -1714,7 +1714,7 @@ export function RegionSubPage({
         </div>
 
         <div>
-          <label htmlFor="reg-curr" className="block text-sm font-semibold text-[#0E1B16]">
+          <label htmlFor="reg-curr" className="block text-sm font-semibold text-[#16132B]">
             Default currency
           </label>
           <select
@@ -1726,7 +1726,7 @@ export function RegionSubPage({
                 currency: e.target.value as RegionPreferences["currency"],
               }))
             }
-            className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm"
+            className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#7A7499] bg-white px-3 text-sm"
           >
             <option value="NGN">Nigerian Naira (₦)</option>
             <option value="GHS">Ghanaian Cedi (₵)</option>
@@ -1738,14 +1738,14 @@ export function RegionSubPage({
         </div>
 
         <div>
-          <label htmlFor="reg-tz" className="block text-sm font-semibold text-[#0E1B16]">
+          <label htmlFor="reg-tz" className="block text-sm font-semibold text-[#16132B]">
             Timezone
           </label>
           <select
             id="reg-tz"
             value={draft.timezone}
             onChange={(e) => setDraft((prev) => ({ ...prev, timezone: e.target.value }))}
-            className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm"
+            className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#7A7499] bg-white px-3 text-sm"
           >
             <option value="Africa/Lagos">Africa/Lagos (WAT · UTC+1)</option>
             <option value="Africa/Accra">Africa/Accra (GMT · UTC+0)</option>
@@ -1757,7 +1757,7 @@ export function RegionSubPage({
         </div>
 
         <div>
-          <label htmlFor="reg-date" className="block text-sm font-semibold text-[#0E1B16]">
+          <label htmlFor="reg-date" className="block text-sm font-semibold text-[#16132B]">
             Date format
           </label>
           <select
@@ -1769,7 +1769,7 @@ export function RegionSubPage({
                 dateFormat: e.target.value as RegionPreferences["dateFormat"],
               }))
             }
-            className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm"
+            className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#7A7499] bg-white px-3 text-sm"
           >
             <option value="DD/MM/YYYY">DD/MM/YYYY (25/11/2026)</option>
             <option value="MM/DD/YYYY">MM/DD/YYYY (11/25/2026)</option>
@@ -1778,7 +1778,7 @@ export function RegionSubPage({
         </div>
 
         <div>
-          <label htmlFor="reg-time" className="block text-sm font-semibold text-[#0E1B16]">
+          <label htmlFor="reg-time" className="block text-sm font-semibold text-[#16132B]">
             Time format
           </label>
           <select
@@ -1790,7 +1790,7 @@ export function RegionSubPage({
                 timeFormat: e.target.value as RegionPreferences["timeFormat"],
               }))
             }
-            className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#9DB0A6] bg-white px-3 text-sm"
+            className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#7A7499] bg-white px-3 text-sm"
           >
             <option value="12h">12-hour (2:30 PM)</option>
             <option value="24h">24-hour (14:30)</option>
@@ -1798,12 +1798,12 @@ export function RegionSubPage({
         </div>
       </div>
 
-      <label className="flex cursor-pointer items-center justify-between gap-4 border-t border-[#EEF3F0] pt-4">
+      <label className="flex cursor-pointer items-center justify-between gap-4 border-t border-[#F2EEFE] pt-4">
         <div>
-          <p className="text-sm font-semibold text-[#0E1B16]">
+          <p className="text-sm font-semibold text-[#16132B]">
             Auto-format local phone numbers to international WhatsApp format
           </p>
-          <p className="text-xs text-[#5A6C63]">
+          <p className="text-xs text-[#524E6E]">
             Automatically turns 0803... into +234 803... for reliable WhatsApp delivery.
           </p>
         </div>
@@ -1811,7 +1811,7 @@ export function RegionSubPage({
           type="checkbox"
           checked={draft.autoFormatPhones}
           onChange={(e) => setDraft((prev) => ({ ...prev, autoFormatPhones: e.target.checked }))}
-          className="h-5 w-5 accent-[#0B7A5A]"
+          className="h-5 w-5 accent-[#6039F5]"
         />
       </label>
 
@@ -1820,7 +1820,7 @@ export function RegionSubPage({
           type="button"
           disabled={saving}
           onClick={() => void handleSave()}
-          className="min-h-[44px] rounded-lg bg-[#0B7A5A] px-6 text-sm font-semibold text-white hover:bg-[#08614A] disabled:opacity-60"
+          className="min-h-[44px] rounded-lg bg-[#6039F5] px-6 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
         >
           {saving ? "Saving…" : "Save language & region"}
         </button>
@@ -1926,23 +1926,23 @@ export function PrivacySubPage({
   return (
     <div className="space-y-6">
       {/* Customer Opt-Out Rules */}
-      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6 space-y-5">
+      <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6 space-y-5">
         <div className="flex items-start gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EDF5F1] text-[#0B7A5A]">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#F2EEFE] text-[#6039F5]">
             <Shield size={18} />
           </div>
           <div>
-            <h2 className="text-lg font-bold text-[#0E1B16]">Customer opt-out rules</h2>
-            <p className="mt-0.5 text-sm text-[#4B5B54]">
+            <h2 className="text-lg font-bold text-[#16132B]">Customer opt-out rules</h2>
+            <p className="mt-0.5 text-sm text-[#524E6E]">
               Automatically respect customer unsubscribe requests and quiet hours for follow-ups.
             </p>
           </div>
         </div>
 
-        <label className="flex cursor-pointer items-center justify-between gap-4 border-t border-[#EEF3F0] pt-4">
+        <label className="flex cursor-pointer items-center justify-between gap-4 border-t border-[#F2EEFE] pt-4">
           <div>
-            <p className="text-sm font-semibold text-[#0E1B16]">Auto-honor opt-out keywords</p>
-            <p className="text-xs text-[#5A6C63]">
+            <p className="text-sm font-semibold text-[#16132B]">Auto-honor opt-out keywords</p>
+            <p className="text-xs text-[#524E6E]">
               Pause promotional follow-ups automatically when a customer replies with a stop word.
             </p>
           </div>
@@ -1950,22 +1950,22 @@ export function PrivacySubPage({
             type="checkbox"
             checked={draft.autoHonorOptOut}
             onChange={(e) => setDraft((prev) => ({ ...prev, autoHonorOptOut: e.target.checked }))}
-            className="h-5 w-5 accent-[#0B7A5A]"
+            className="h-5 w-5 accent-[#6039F5]"
           />
         </label>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
-            <label className="block text-sm font-semibold text-[#0E1B16]">Opt-out keywords</label>
+            <label className="block text-sm font-semibold text-[#16132B]">Opt-out keywords</label>
             <input
               type="text"
               value={draft.optOutKeywords}
               onChange={(e) => setDraft((prev) => ({ ...prev, optOutKeywords: e.target.value }))}
-              className="mt-1.5 w-full min-h-[42px] rounded-lg border border-[#9DB0A6] px-3 text-sm"
+              className="mt-1.5 w-full min-h-[42px] rounded-lg border border-[#7A7499] px-3 text-sm"
             />
           </div>
           <div>
-            <label className="block text-sm font-semibold text-[#0E1B16]">
+            <label className="block text-sm font-semibold text-[#16132B]">
               Quiet hours (no automated messages)
             </label>
             <div className="mt-1.5 flex items-center gap-2 font-mono text-xs">
@@ -1975,14 +1975,14 @@ export function PrivacySubPage({
                 onChange={(e) =>
                   setDraft((prev) => ({ ...prev, quietHoursEnabled: e.target.checked }))
                 }
-                className="h-4 w-4 accent-[#0B7A5A]"
+                className="h-4 w-4 accent-[#6039F5]"
               />
               <input
                 type="time"
                 disabled={!draft.quietHoursEnabled}
                 value={draft.quietHoursStart}
                 onChange={(e) => setDraft((prev) => ({ ...prev, quietHoursStart: e.target.value }))}
-                className="min-h-[40px] rounded-lg border border-[#9DB0A6] px-2.5"
+                className="min-h-[40px] rounded-lg border border-[#7A7499] px-2.5"
               />
               <span>to</span>
               <input
@@ -1990,54 +1990,54 @@ export function PrivacySubPage({
                 disabled={!draft.quietHoursEnabled}
                 value={draft.quietHoursEnd}
                 onChange={(e) => setDraft((prev) => ({ ...prev, quietHoursEnd: e.target.value }))}
-                className="min-h-[40px] rounded-lg border border-[#9DB0A6] px-2.5"
+                className="min-h-[40px] rounded-lg border border-[#7A7499] px-2.5"
               />
             </div>
           </div>
         </div>
 
         <div>
-          <label className="block text-sm font-semibold text-[#0E1B16]">
+          <label className="block text-sm font-semibold text-[#16132B]">
             Automatic opt-out confirmation message
           </label>
           <textarea
             rows={2}
             value={draft.optOutAutoReply}
             onChange={(e) => setDraft((prev) => ({ ...prev, optOutAutoReply: e.target.value }))}
-            className="mt-1.5 w-full rounded-lg border border-[#9DB0A6] p-3 text-sm"
+            className="mt-1.5 w-full rounded-lg border border-[#7A7499] p-3 text-sm"
           />
         </div>
 
         {/* Suppression list */}
-        <div className="border-t border-[#EEF3F0] pt-4">
-          <p className="text-sm font-semibold text-[#0E1B16]">Suppressed / opted-out contacts</p>
+        <div className="border-t border-[#F2EEFE] pt-4">
+          <p className="text-sm font-semibold text-[#16132B]">Suppressed / opted-out contacts</p>
           <div className="mt-2.5 flex gap-2">
             <input
               type="text"
               placeholder="Phone number or @handle (e.g. 0803...)"
               value={newOptOut}
               onChange={(e) => setNewOptOut(e.target.value)}
-              className="flex-1 min-h-[40px] rounded-lg border border-[#9DB0A6] px-3 text-sm"
+              className="flex-1 min-h-[40px] rounded-lg border border-[#7A7499] px-3 text-sm"
             />
             <button
               type="button"
               onClick={addSuppressed}
-              className="min-h-[40px] rounded-lg border border-[#C6D5CD] bg-white px-4 text-sm font-semibold text-[#0E1B16]"
+              className="min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B]"
             >
               Add
             </button>
           </div>
 
           {draft.suppressedContacts.length > 0 && (
-            <div className="mt-3 divide-y divide-[#EEF3F0] rounded-lg border border-[#E5ECE8]">
+            <div className="mt-3 divide-y divide-[#F2EEFE] rounded-lg border border-[#E5E2F5]">
               {draft.suppressedContacts.map((item) => (
                 <div
                   key={item.id}
                   className="flex items-center justify-between px-3.5 py-2.5 text-sm"
                 >
                   <div>
-                    <span className="font-mono font-semibold text-[#0E1B16]">{item.contact}</span>
-                    <span className="ml-2 text-xs text-[#5A6C63]">· {item.reason}</span>
+                    <span className="font-mono font-semibold text-[#16132B]">{item.contact}</span>
+                    <span className="ml-2 text-xs text-[#524E6E]">· {item.reason}</span>
                   </div>
                   <button
                     type="button"
@@ -2062,7 +2062,7 @@ export function PrivacySubPage({
             type="button"
             disabled={saving}
             onClick={() => void handleSavePrivacy()}
-            className="min-h-[42px] rounded-lg bg-[#0B7A5A] px-5 text-sm font-semibold text-white hover:bg-[#08614A]"
+            className="min-h-[42px] rounded-lg bg-[#6039F5] px-5 text-sm font-semibold text-white hover:bg-[#4C26DC]"
           >
             {saving ? "Saving…" : "Save opt-out rules"}
           </button>
@@ -2070,11 +2070,11 @@ export function PrivacySubPage({
       </div>
 
       {/* Export & Deletion */}
-      <div className="rounded-xl border border-[#DCE6E0] bg-white p-5 sm:p-6 space-y-4">
+      <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6 space-y-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 className="text-lg font-bold text-[#0E1B16]">Data export</h2>
-            <p className="mt-0.5 text-sm text-[#4B5B54]">
+            <h2 className="text-lg font-bold text-[#16132B]">Data export</h2>
+            <p className="mt-0.5 text-sm text-[#524E6E]">
               Download a full JSON archive of your products, customers, orders, messages, and
               settings. Private channel secrets are omitted automatically.
             </p>
@@ -2083,17 +2083,17 @@ export function PrivacySubPage({
             type="button"
             disabled={exporting}
             onClick={() => void handleExport()}
-            className="inline-flex min-h-[42px] shrink-0 items-center gap-2 rounded-lg border border-[#C6D5CD] bg-white px-4 text-sm font-semibold text-[#0E1B16] hover:bg-[#F4F7F5]"
+            className="inline-flex min-h-[42px] shrink-0 items-center gap-2 rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
           >
             <Download size={15} />
             <span>{exporting ? "Preparing export…" : "Download JSON export"}</span>
           </button>
         </div>
 
-        <div className="flex flex-col gap-3 border-t border-[#EEF3F0] pt-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-3 border-t border-[#F2EEFE] pt-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h3 className="text-base font-bold text-[#B42318]">Delete account & business data</h3>
-            <p className="mt-0.5 text-sm text-[#4B5B54]">
+            <p className="mt-0.5 text-sm text-[#524E6E]">
               Permanently erases your storefront, orders, connected channels, Inbox notes, and
               account data.
             </p>
@@ -2126,10 +2126,10 @@ export function PrivacySubPage({
             <div className="flex items-start gap-3 text-[#B42318]">
               <Lock size={20} className="mt-0.5 shrink-0" />
               <div>
-                <h3 className="text-lg font-bold">Permanently delete your Oja account?</h3>
-                <p className="mt-1 text-sm text-[#4B5B54]">
+                <h3 className="text-lg font-bold">Permanently delete your selliboo account?</h3>
+                <p className="mt-1 text-sm text-[#524E6E]">
                   This cannot be undone. Export your data first if you want a backup. Type{" "}
-                  <code className="font-mono font-bold text-[#0E1B16]">DELETE MY ACCOUNT</code>{" "}
+                  <code className="font-mono font-bold text-[#16132B]">DELETE MY ACCOUNT</code>{" "}
                   below to proceed.
                 </p>
               </div>
@@ -2147,7 +2147,7 @@ export function PrivacySubPage({
               <button
                 type="button"
                 onClick={() => setDeleteOpen(false)}
-                className="min-h-[40px] rounded-lg border border-[#C6D5CD] bg-white px-4 text-sm font-semibold"
+                className="min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold"
               >
                 Cancel
               </button>

@@ -1,107 +1,329 @@
-import { Link } from '@tanstack/react-router'
-import type { ReactNode } from 'react'
-import { PLANS, naira } from '@/lib/plans'
-
-export const siteCss = `
-.oja{--g:#0B7A5A;--gd:#08614A;--dk:#08392C;--gold:#F4B63F;--ink:#0E1B16;--mut:#4B5B54;--line:#DCE7E1;--soft:#F1F7F4;font-family:'Inter',system-ui,sans-serif;color:var(--ink);background:#fff}
-.oja h1,.oja h2,.oja h3{font-family:'Space Grotesk','Inter',system-ui,sans-serif;margin:0;letter-spacing:-0.02em}
-.oja p{margin:0}
-.oja a{color:var(--g);text-decoration:none}
-.oja .wrap{max-width:1180px;margin:0 auto;padding:0 24px}
-.oja .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:52px;padding:0 26px;border-radius:10px;font-weight:600;font-size:16px;cursor:pointer;border:0;font-family:inherit}
-.oja .btn-primary{background:var(--g);color:#fff}.oja .btn-primary:hover{background:var(--gd)}
-.oja .btn-ghost{background:#fff;color:var(--ink);border:1.5px solid #B7C6BE}.oja .btn-ghost:hover{background:var(--soft)}
-.oja .btn-gold{background:var(--gold);color:var(--dk)}.oja .btn-gold:hover{filter:brightness(.95)}
-.oja .eyebrow{display:inline-block;font-weight:600;font-size:14px;color:var(--g);background:#E5F2EC;border-radius:999px;padding:6px 12px}
-.oja .dark .eyebrow{background:rgba(255,255,255,.1);color:var(--gold)}
-.oja section{padding:88px 0}
-.oja .h2{font-size:clamp(30px,3.6vw,44px);line-height:1.1;font-weight:700}
-.oja .lead{font-size:18px;line-height:1.6;color:var(--mut)}
-.oja .grid{display:grid;gap:20px;grid-template-columns:repeat(auto-fit,minmax(250px,1fr))}
-.oja .card{border:1.5px solid var(--line);border-radius:16px;padding:26px;background:#fff}
-.oja .dark{background:var(--dk);color:#fff}.oja .dark .lead{color:#C9DDD4}
-.oja .nav a{color:#33423B;font-weight:500;font-size:15px}.oja .nav a:hover,.oja .nav a.active{color:var(--g)}
-.oja .field{width:100%;box-sizing:border-box;min-height:48px;border:1.5px solid #7C8F86;border-radius:10px;padding:0 14px;font-family:inherit;font-size:16px;color:var(--ink);background:#fff}
-.oja .field:focus{border-color:var(--g);outline:3px solid rgba(11,122,90,.28)}
-.oja .field-bad{border-color:#B42318}
-.oja .err{font-size:14px;color:#B42318}
-.oja label.lbl{font-weight:600;font-size:15px}
-.oja :focus-visible{outline:3px solid var(--g);outline-offset:3px}
-@media (max-width:860px){.oja .nav{display:none}.oja section{padding:64px 0}}
-`
+import { Link } from "@tanstack/react-router";
+import { Menu, X } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { PLANS, naira } from "@/lib/plans";
+import { SellibooLogo, Tilt3DStage } from "@/components/selliboo-brand";
+import ctaSuccessImage from "@/assets/images/18_Entrepreneur_Success_CTA_Alternative.webp";
+import brandPatternSvg from "@/assets/images/17_Brand_Pattern.svg";
 
 export function Logo({ light }: { light?: boolean }) {
-  return <Link to="/" aria-label="Oja home" style={{ display: 'flex', alignItems: 'center', gap: 10, color: light ? '#fff' : '#0E1B16' }}>
-    <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="9" fill="#0B7A5A" /><circle cx="17" cy="17" r="7" fill="none" stroke="#fff" strokeWidth="3" /><circle cx="25" cy="9" r="3" fill="#F4B63F" /></svg>
-    <span style={{ fontFamily: "'Space Grotesk',system-ui,sans-serif", fontWeight: 700, fontSize: 24, letterSpacing: '-0.02em' }}>Oja</span>
-  </Link>
+  return (
+    <Link
+      to="/"
+      aria-label="selliboo home"
+      className="inline-flex shrink-0 items-center whitespace-nowrap"
+    >
+      <SellibooLogo light={Boolean(light)} className="h-7 w-auto" />
+    </Link>
+  );
 }
 
-export function PublicLayout({ children }: { children: ReactNode }) {
-  return <div className="oja">
-    <style>{siteCss}</style>
-    <header style={{ position: 'sticky', top: 0, zIndex: 20, background: 'rgba(255,255,255,.94)', backdropFilter: 'blur(8px)', borderBottom: '1px solid #E6EEEA' }}>
-      <div className="wrap" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 72, gap: 16 }}>
-        <Logo />
-        <nav className="nav" style={{ display: 'flex', gap: 28 }}>
-          <Link to="/features" activeProps={{ className: 'active' }}>Features</Link>
-          <Link to="/how-it-works" activeProps={{ className: 'active' }}>How it works</Link>
-          <Link to="/pricing" activeProps={{ className: 'active' }}>Pricing</Link>
-        </nav>
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-          <Link to="/signin" search={{}} style={{ fontWeight: 600, padding: '0 10px' }}>Sign in</Link>
-          <Link to="/signup" className="btn btn-primary" style={{ minHeight: 44, padding: '0 18px', fontSize: 15 }}>Start free</Link>
-        </div>
-      </div>
-    </header>
-    <main>{children}</main>
-    <footer className="dark" style={{ padding: '56px 0 32px' }}>
-      <div className="wrap">
-        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 32 }}>
-          <div style={{ maxWidth: 340 }}><Logo light /><p style={{ marginTop: 14, color: '#C4D2CB', lineHeight: 1.6 }}>Orders, payments, customers and follow-ups for Nigerian social sellers, all from the chats you already use.</p></div>
-          <div style={{ display: 'flex', gap: 48, flexWrap: 'wrap' }}>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}><b>Product</b>
-              <Link to="/features" style={{ color: '#C4D2CB' }}>Features</Link>
-              <Link to="/how-it-works" style={{ color: '#C4D2CB' }}>How it works</Link>
-              <Link to="/pricing" style={{ color: '#C4D2CB' }}>Pricing</Link></div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}><b>Account</b>
-              <Link to="/signup" style={{ color: '#C4D2CB' }}>Create account</Link>
-              <Link to="/signin" search={{}} style={{ color: '#C4D2CB' }}>Sign in</Link></div>
+export function PublicLayout({
+  children,
+  darkHeader = false,
+}: {
+  children: ReactNode;
+  darkHeader?: boolean;
+}) {
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  return (
+    <div className="min-h-screen bg-white font-sans text-[#16132B] antialiased">
+      <header
+        className={`sticky top-0 z-30 border-b backdrop-blur-md transition-colors ${
+          darkHeader
+            ? "border-white/10 bg-[#16132B]/90 text-[#F7F6FC]"
+            : "border-[#E5E2F5] bg-white/92 text-[#16132B]"
+        }`}
+      >
+        <div className="mx-auto flex h-[74px] max-w-[1200px] items-center justify-between gap-8 px-6">
+          <Logo light={darkHeader} />
+
+          <nav aria-label="Primary navigation" className="hidden items-center gap-8 md:flex">
+            <Link
+              to="/how-it-works"
+              activeProps={{ className: darkHeader ? "text-[#D8FA78]" : "text-[#6039F5]" }}
+              className={`shrink-0 whitespace-nowrap text-sm font-medium transition-colors ${
+                darkHeader
+                  ? "text-[#F7F6FC]/85 hover:text-[#D8FA78]"
+                  : "text-[#16132B]/80 hover:text-[#6039F5]"
+              }`}
+            >
+              How it works
+            </Link>
+            <Link
+              to="/features"
+              activeProps={{ className: darkHeader ? "text-[#D8FA78]" : "text-[#6039F5]" }}
+              className={`shrink-0 whitespace-nowrap text-sm font-medium transition-colors ${
+                darkHeader
+                  ? "text-[#F7F6FC]/85 hover:text-[#D8FA78]"
+                  : "text-[#16132B]/80 hover:text-[#6039F5]"
+              }`}
+            >
+              Features
+            </Link>
+            <Link
+              to="/pricing"
+              activeProps={{ className: darkHeader ? "text-[#D8FA78]" : "text-[#6039F5]" }}
+              className={`shrink-0 whitespace-nowrap text-sm font-medium transition-colors ${
+                darkHeader
+                  ? "text-[#F7F6FC]/85 hover:text-[#D8FA78]"
+                  : "text-[#16132B]/80 hover:text-[#6039F5]"
+              }`}
+            >
+              Pricing
+            </Link>
+          </nav>
+
+          <div className="flex items-center gap-3">
+            <Link
+              to="/signin"
+              search={{}}
+              className={`inline-flex h-10 shrink-0 items-center justify-center whitespace-nowrap rounded-xl px-5 text-sm font-semibold transition-colors ${
+                darkHeader
+                  ? "bg-[#D8FA78] text-[#16132B] hover:bg-[#c9f357]"
+                  : "bg-[#6039F5] text-white hover:bg-[#4C26DC]"
+              }`}
+            >
+              Sign in
+            </Link>
+            <button
+              type="button"
+              onClick={() => setMobileOpen((prev) => !prev)}
+              aria-expanded={mobileOpen}
+              aria-label={mobileOpen ? "Close menu" : "Open menu"}
+              className={`inline-flex h-10 w-10 items-center justify-center rounded-xl border md:hidden ${
+                darkHeader ? "border-white/15 text-[#F7F6FC]" : "border-[#E5E2F5] text-[#16132B]"
+              }`}
+            >
+              {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+            </button>
           </div>
         </div>
-        <p style={{ marginTop: 40, paddingTop: 20, borderTop: '1px solid rgba(255,255,255,.12)', fontSize: 14, color: '#9FB6AC' }}>© {new Date().getFullYear()} Oja. Built for Nigerian small businesses.</p>
-      </div>
-    </footer>
-  </div>
+
+        {mobileOpen && (
+          <div
+            className={`border-t px-6 py-4 md:hidden ${
+              darkHeader
+                ? "border-white/10 bg-[#16132B] text-[#F7F6FC]"
+                : "border-[#E5E2F5] bg-white text-[#16132B]"
+            }`}
+          >
+            <div className="flex flex-col gap-3">
+              <Link
+                to="/how-it-works"
+                onClick={() => setMobileOpen(false)}
+                className="py-2 text-base font-medium"
+              >
+                How it works
+              </Link>
+              <Link
+                to="/features"
+                onClick={() => setMobileOpen(false)}
+                className="py-2 text-base font-medium"
+              >
+                Features
+              </Link>
+              <Link
+                to="/pricing"
+                onClick={() => setMobileOpen(false)}
+                className="py-2 text-base font-medium"
+              >
+                Pricing
+              </Link>
+            </div>
+          </div>
+        )}
+      </header>
+
+      <main>{children}</main>
+
+      <footer className="relative overflow-hidden bg-[#16132B] py-16 text-[#F7F6FC]">
+        <img
+          src={brandPatternSvg}
+          alt=""
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-[0.06]"
+          referrerPolicy="no-referrer"
+        />
+        <div className="relative mx-auto max-w-[1200px] px-6">
+          <div className="flex flex-wrap justify-between gap-10">
+            <div className="max-w-sm">
+              <Logo light />
+              <p className="mt-4 text-sm leading-relaxed text-[#C8C3E6]">
+                Where conversations become commerce. WhatsApp and Instagram chats, orders,
+                bank-confirmed payments, and approved follow-ups in one calm workspace.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap gap-14">
+              <div className="flex flex-col gap-2.5 text-sm">
+                <span className="font-semibold text-white">Product</span>
+                <Link to="/features" className="text-[#C8C3E6] hover:text-[#D8FA78]">
+                  Features
+                </Link>
+                <Link to="/how-it-works" className="text-[#C8C3E6] hover:text-[#D8FA78]">
+                  How it works
+                </Link>
+                <Link to="/pricing" className="text-[#C8C3E6] hover:text-[#D8FA78]">
+                  Pricing
+                </Link>
+              </div>
+              <div className="flex flex-col gap-2.5 text-sm">
+                <span className="font-semibold text-white">Account</span>
+                <Link to="/signup" className="text-[#C8C3E6] hover:text-[#D8FA78]">
+                  Create free account
+                </Link>
+                <Link to="/signin" search={{}} className="text-[#C8C3E6] hover:text-[#D8FA78]">
+                  Sign in
+                </Link>
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-12 flex flex-wrap items-center justify-between gap-4 border-t border-white/10 pt-6 text-xs text-[#A7A1CC]">
+            <p>© {new Date().getFullYear()} selliboo. Built for social sellers.</p>
+            <p>Chat · Sell · Get paid</p>
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
 }
 
 export function CtaBand() {
-  return <section className="dark"><div className="wrap" style={{ textAlign: 'center' }}>
-    <h2 className="h2" style={{ maxWidth: 720, margin: '0 auto' }}>Stop losing orders between apps.</h2>
-    <p className="lead" style={{ marginTop: 16, maxWidth: 560, marginInline: 'auto' }}>Start free today. No card needed. Your customers keep chatting with you on the same number.</p>
-    <div style={{ marginTop: 28, display: 'flex', gap: 12, justifyContent: 'center', flexWrap: 'wrap' }}>
-      <Link to="/signup" className="btn btn-gold">Create my free account</Link>
-      <Link to="/pricing" className="btn btn-ghost">See plans</Link>
-    </div>
-  </div></section>
+  return (
+    <section className="relative overflow-hidden bg-[#16132B] py-20 text-[#F7F6FC] lg:py-24">
+      <img
+        src={brandPatternSvg}
+        alt=""
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-[0.07]"
+        referrerPolicy="no-referrer"
+      />
+      <div className="relative mx-auto grid max-w-[1200px] items-center gap-12 px-6 lg:grid-cols-12">
+        <div className="lg:col-span-7">
+          <p className="text-xs font-bold uppercase tracking-[0.14em] text-[#D8FA78]">
+            Chat · Sell · Get paid
+          </p>
+          <h2 className="mt-4 text-balance text-3xl font-bold leading-[1.08] tracking-tight text-white sm:text-5xl">
+            Your next loyal customer is already in your DMs.
+          </h2>
+          <p className="mt-5 max-w-xl text-base leading-relaxed text-[#C8C3E6] sm:text-lg">
+            Start free today in under a minute. Keep your same WhatsApp number and Instagram handle
+            — just stop losing orders in the scroll.
+          </p>
+          <div className="mt-8 flex flex-wrap items-center gap-4">
+            <Link
+              to="/signup"
+              className="inline-flex h-12 items-center justify-center rounded-xl bg-[#D8FA78] px-7 text-base font-bold text-[#16132B] transition-transform hover:-translate-y-0.5 hover:bg-[#ccf55c]"
+            >
+              Create my free account
+            </Link>
+            <Link
+              to="/pricing"
+              className="inline-flex h-12 items-center justify-center rounded-xl border border-white/25 px-6 text-base font-semibold text-white transition-colors hover:border-white/50 hover:bg-white/10"
+            >
+              See plans
+            </Link>
+          </div>
+        </div>
+
+        <div className="lg:col-span-5">
+          <Tilt3DStage maxTilt={7} className="mx-auto max-w-[440px]">
+            <div className="overflow-hidden rounded-2xl border border-white/15 bg-[#201C3D] p-2 shadow-2xl">
+              <img
+                src={ctaSuccessImage}
+                alt="Business owner smiling while reviewing confirmed orders on selliboo"
+                className="aspect-[4/3] w-full rounded-xl object-cover"
+                referrerPolicy="no-referrer"
+              />
+            </div>
+          </Tilt3DStage>
+        </div>
+      </div>
+    </section>
+  );
 }
 
-export const Check = ({ color = '#0B7A5A' }: { color?: string }) => <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flex: '0 0 auto', marginTop: 2 }}><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
-
+export const Check = ({ color = "#6039F5" }: { color?: string }) => (
+  <svg
+    width="20"
+    height="20"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke={color}
+    strokeWidth="2.4"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    className="mt-0.5 shrink-0"
+  >
+    <path d="M5 12.5l4.5 4.5L19 7.5" />
+  </svg>
+);
 
 export function PlanCards() {
-  return <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(240px,1fr))', alignItems: 'stretch' }}>
-    {PLANS.map(p => <div key={p.id} className="card" style={{ display: 'flex', flexDirection: 'column', gap: 16, borderColor: p.highlight ? '#0B7A5A' : undefined, borderWidth: p.highlight ? 2 : undefined, position: 'relative' }}>
-      {p.highlight && <span style={{ position: 'absolute', top: -13, left: 24, background: '#F4B63F', color: '#08392C', fontWeight: 700, fontSize: 13, borderRadius: 999, padding: '4px 12px' }}>Most popular</span>}
-      <div><h3 style={{ fontSize: 22 }}>{p.name}</h3><p style={{ marginTop: 6, color: '#4B5B54', fontSize: 15 }}>{p.tagline}</p></div>
-      <p><span style={{ fontFamily: "'Space Grotesk',system-ui,sans-serif", fontSize: 34, fontWeight: 700 }}>{p.price === 0 ? '₦0' : naira(p.price)}</span><span style={{ color: '#4B5B54', whiteSpace: 'nowrap' }}> /month</span></p>
-      <div style={{ borderRadius: 10, padding: '12px 14px', background: p.adDays ? '#FFF4DA' : '#F1F7F4', fontSize: 15, lineHeight: 1.4 }}>
-        {p.adDays ? <><b>{p.adDays} days</b> of Facebook and Instagram ads run for you, every month</> : <>No ads package. Upgrade any time to get ads.</>}
-      </div>
-      <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 10, flex: 1 }}>
-        {p.features.map(f => <li key={f} style={{ display: 'flex', gap: 10, fontSize: 15, lineHeight: 1.45 }}><Check />{f}</li>)}
-      </ul>
-      <Link to="/signup" className={p.highlight ? 'btn btn-primary' : 'btn btn-ghost'} style={{ width: '100%', boxSizing: 'border-box' }}>{p.price === 0 ? 'Start free' : `Choose ${p.name}`}</Link>
-    </div>)}
-  </div>
+  return (
+    <div className="grid grid-cols-1 items-stretch gap-5 md:grid-cols-2 lg:grid-cols-4">
+      {PLANS.map((p) => (
+        <div
+          key={p.id}
+          className={`relative flex flex-col gap-4 rounded-2xl border p-6 transition-transform duration-200 hover:-translate-y-1 ${
+            p.highlight
+              ? "border-2 border-[#6039F5] bg-white shadow-[0_24px_60px_-24px_rgba(96,57,245,0.35)]"
+              : "border-[#E5E2F5] bg-white"
+          }`}
+        >
+          {p.highlight && (
+            <span className="absolute -top-3 left-6 rounded-lg bg-[#D8FA78] px-3 py-1 text-xs font-bold uppercase tracking-wider text-[#16132B]">
+              Most popular
+            </span>
+          )}
+          <div>
+            <h3 className="text-xl font-bold text-[#16132B]">{p.name}</h3>
+            <p className="mt-1.5 text-sm leading-relaxed text-[#524E6E]">{p.tagline}</p>
+          </div>
+          <p className="tabular-nums">
+            <span className="text-3xl font-bold tracking-tight text-[#16132B]">
+              {p.price === 0 ? "₦0" : naira(p.price)}
+            </span>
+            <span className="text-sm text-[#524E6E]"> /month</span>
+          </p>
+          <div
+            className={`rounded-xl px-3.5 py-3 text-sm leading-snug ${
+              p.adDays ? "bg-[#D8FA78] font-medium text-[#16132B]" : "bg-[#F7F6FC] text-[#524E6E]"
+            }`}
+          >
+            {p.adDays ? (
+              <>
+                <strong>{p.adDays} days</strong> of Facebook and Instagram ads run for you, every
+                month
+              </>
+            ) : (
+              <>No ads package. Upgrade any time to add ads.</>
+            )}
+          </div>
+          <ul className="flex flex-1 flex-col gap-2.5 text-sm text-[#16132B]">
+            {p.features.map((f) => (
+              <li key={f} className="flex items-start gap-2.5 leading-snug">
+                <Check color="#6039F5" />
+                <span>{f}</span>
+              </li>
+            ))}
+          </ul>
+          <Link
+            to="/signup"
+            className={`inline-flex h-11 w-full items-center justify-center rounded-xl text-sm font-semibold transition-colors ${
+              p.highlight
+                ? "bg-[#6039F5] text-white hover:bg-[#4C26DC]"
+                : "border border-[#D3CEEA] bg-[#F7F6FC] text-[#16132B] hover:bg-[#ECE8FA]"
+            }`}
+          >
+            {p.price === 0 ? "Start free" : `Choose ${p.name}`}
+          </Link>
+        </div>
+      ))}
+    </div>
+  );
 }

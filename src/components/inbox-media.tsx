@@ -59,7 +59,7 @@ export function AuthenticatedImage({
         className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${
           isSeller
             ? "border-white/25 bg-white/10 text-white"
-            : "border-[#D0DDD6] bg-white text-[#4B5B54]"
+            : "border-[#E5E2F5] bg-white text-[#524E6E]"
         }`}
       >
         <ImageOff size={15} aria-hidden="true" />
@@ -93,7 +93,7 @@ export function AuthenticatedImage({
     <button
       type="button"
       onClick={() => onZoom(resolvedUrl)}
-      className="block overflow-hidden rounded-lg border border-black/10 focus:outline-none focus:ring-2 focus:ring-[#0B7A5A]"
+      className="block overflow-hidden rounded-lg border border-black/10 focus:outline-none focus:ring-2 focus:ring-[#6039F5]"
     >
       <img
         src={resolvedUrl}
@@ -171,7 +171,7 @@ export function VoiceNotePlayer({
         className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${
           isSeller
             ? "border-white/25 bg-white/10 text-white"
-            : "border-[#D0DDD6] bg-white text-[#4B5B54]"
+            : "border-[#E5E2F5] bg-white text-[#524E6E]"
         }`}
       >
         <Volume2 size={15} aria-hidden="true" />
@@ -185,7 +185,7 @@ export function VoiceNotePlayer({
   return (
     <div
       className={`flex items-center gap-3 rounded-xl px-3 py-2.5 min-w-[210px] sm:min-w-[240px] ${
-        isSeller ? "bg-white/15 text-white" : "bg-white border border-[#D4E0D9] text-[#0E1B16]"
+        isSeller ? "bg-white/15 text-white" : "bg-white border border-[#E5E2F5] text-[#16132B]"
       }`}
     >
       <button
@@ -195,8 +195,8 @@ export function VoiceNotePlayer({
         aria-label={playing ? "Pause voice note" : "Play voice note"}
         className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
           isSeller
-            ? "bg-white text-[#08392C] hover:bg-white/90"
-            : "bg-[#0B7A5A] text-white hover:bg-[#08614A]"
+            ? "bg-white text-[#16132B] hover:bg-white/90"
+            : "bg-[#6039F5] text-white hover:bg-[#4C26DC]"
         }`}
       >
         {playing ? <Pause size={15} /> : <Play size={15} className="ml-0.5" />}
@@ -226,7 +226,9 @@ export function VoiceNotePlayer({
           style={{
             backgroundSize: `${pct}% 100%`,
           }}
-          className="mt-1.5 h-1.5 w-full cursor-pointer accent-[#0B7A5A]"
+          className={`mt-1.5 h-1.5 w-full cursor-pointer ${
+            isSeller ? "accent-[#D8FA78]" : "accent-[#6039F5]"
+          }`}
         />
       </div>
 

@@ -1,14 +1,16 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useState, type FormEvent } from "react";
+import { AlertCircle, ArrowRight, CheckCircle2, Eye, EyeOff, Lock } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { AuthLayout } from "@/components/auth-panel";
 
 export const Route = createFileRoute("/reset-password")({
   head: () => ({
     meta: [
-      { title: "Reset your Oja password" },
-      { name: "description", content: "Choose a new password for your Oja account." },
-      { property: "og:title", content: "Reset your Oja password" },
-      { property: "og:description", content: "Choose a new password for your Oja account." },
+      { title: "Reset your password · selliboo" },
+      { name: "description", content: "Choose a new password for your selliboo account." },
+      { property: "og:title", content: "Reset your password · selliboo" },
+      { property: "og:description", content: "Choose a new password for your selliboo account." },
     ],
   }),
   component: ResetPassword,
@@ -17,29 +19,151 @@ export const Route = createFileRoute("/reset-password")({
 function ResetPassword() {
   const navigate = useNavigate();
   const [pw, setPw] = useState("");
+  const [confirmPw, setConfirmPw] = useState("");
+  const [show, setShow] = useState(false);
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
+
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (pw.length < 8) { setMsg("Use at least 8 characters."); return; }
+    setMsg("");
+    if (pw.length < 8) {
+      setMsg("Use at least 8 characters.");
+      return;
+    }
+    if (pw !== confirmPw) {
+      setMsg("Passwords do not match.");
+      return;
+    }
     setBusy(true);
-    const { error } = await supabase.auth.updateUser({ password: pw });
-    setBusy(false);
-    if (error) { setMsg(error.message); return; }
-    navigate({ to: "/dashboard" });
+    try {
+      const { error } = await supabase.auth.updateUser({ password: pw });
+      if (error) {
+        setMsg(error.message);
+        return;
+      }
+      void navigate({ to: "/dashboard", replace: true });
+    } catch {
+      setMsg("Could not update password right now. Please try again.");
+    } finally {
+      setBusy(false);
+    }
   }
+
+  const inputClass =
+    "min-h-[48px] w-full rounded-xl border border-[#C6C0DE] bg-white pl-10 pr-12 text-base text-[#16132B] placeholder:text-[#8E89A8] transition-colors hover:border-[#9E95C7] focus:border-[#6039F5] focus:outline-none focus:ring-3 focus:ring-[#6039F5]/15";
+
   return (
-    <main style={{ maxWidth: 440, margin: "80px auto", padding: "0 24px", fontFamily: "'Inter',system-ui,sans-serif", color: "#0E1B16" }}>
-      <h1 style={{ fontFamily: "'Space Grotesk',system-ui,sans-serif", fontSize: 32, margin: 0 }}>Choose a new password</h1>
-      <form onSubmit={submit} style={{ marginTop: 24, display: "flex", flexDirection: "column", gap: 14 }}>
-        <label htmlFor="np" style={{ fontWeight: 600 }}>New password</label>
-        <input id="np" type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)}
-          style={{ minHeight: 48, border: "1.5px solid #7C8F86", borderRadius: 10, padding: "0 14px", fontSize: 16 }} />
-        {msg && <p role="alert" style={{ color: "#B42318", fontSize: 14, margin: 0 }}>{msg}</p>}
-        <button type="submit" disabled={busy} style={{ minHeight: 52, borderRadius: 10, border: 0, background: "#0B7A5A", color: "#fff", fontWeight: 600, fontSize: 16, cursor: "pointer" }}>
-          {busy ? "Saving…" : "Save password"}
-        </button>
-      </form>
-    </main>
+    <AuthLayout
+      eyebrow="Account Security"
+      title="Choose a fresh password for your shop."
+      subtitle="Update your password and get straight back to managing orders and customer conversations."
+      points={[
+        "Minimum 8 characters for strong account protection",
+        "Your chats, catalog, and payment records stay safe",
+      ]}
+      top={
+        <span>
+          Remembered it?{" "}
+          <Link to="/signin" search={{}} className="font-semibold text-[#6039F5] hover:underline">
+            Back to sign in
+          </Link>
+        </span>
+      }
+    >
+      <div>
+        <h2 className="text-2xl font-bold tracking-tight text-[#16132B] sm:text-3xl">
+          Choose a new password
+        </h2>
+        <p className="mt-1.5 text-sm leading-relaxed text-[#524E6E] sm:text-base">
+          Enter and confirm your new selliboo password below.
+        </p>
+
+        <form onSubmit={submit} noValidate className="mt-6 flex flex-col gap-4">
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="np" className="text-sm font-semibold text-[#16132B]">
+                New password
+              </label>
+              <span
+                className={`inline-flex items-center gap-1 text-xs font-medium ${
+                  pw.length >= 8 ? "text-[#15803D]" : "text-[#524E6E]"
+                }`}
+              >
+                {pw.length >= 8 && <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />}
+                <span>8+ characters</span>
+              </span>
+            </div>
+            <div className="relative">
+              <Lock
+                className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#7A7499]"
+                aria-hidden="true"
+              />
+              <input
+                id="np"
+                type={show ? "text" : "password"}
+                autoComplete="new-password"
+                placeholder="Create a new password"
+                value={pw}
+                onChange={(e) => setPw(e.target.value)}
+                className={inputClass}
+              />
+              <button
+                type="button"
+                onClick={() => setShow(!show)}
+                aria-label={show ? "Hide password" : "Show password"}
+                className="absolute right-1.5 top-1/2 inline-flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-lg text-[#524E6E] transition-colors hover:bg-[#F7F6FC] hover:text-[#6039F5]"
+              >
+                {show ? (
+                  <EyeOff className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Eye className="h-4 w-4" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="np-confirm" className="text-sm font-semibold text-[#16132B]">
+              Confirm new password
+            </label>
+            <div className="relative">
+              <Lock
+                className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#7A7499]"
+                aria-hidden="true"
+              />
+              <input
+                id="np-confirm"
+                type={show ? "text" : "password"}
+                autoComplete="new-password"
+                placeholder="Re-enter your new password"
+                value={confirmPw}
+                onChange={(e) => setConfirmPw(e.target.value)}
+                className={inputClass}
+              />
+            </div>
+          </div>
+
+          {msg && (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-xl border border-[#FECDCA] bg-[#FEF3F2] px-3.5 py-3 text-sm text-[#B42318]"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{msg}</span>
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={busy}
+            className="mt-2 inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#6039F5] px-5 text-base font-semibold text-white transition-colors hover:bg-[#4C26DC] disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <span>{busy ? "Saving…" : "Save new password"}</span>
+            {!busy && <ArrowRight className="h-4 w-4" aria-hidden="true" />}
+          </button>
+        </form>
+      </div>
+    </AuthLayout>
   );
 }

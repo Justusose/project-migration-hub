@@ -7,9 +7,9 @@ import { isPaidRevenueStatus } from "@/lib/storefront-types";
 export const Route = createFileRoute("/_authenticated/dashboard")({
   head: () => ({
     meta: [
-      { title: "Oja dashboard" },
+      { title: "Dashboard · selliboo" },
       { name: "description", content: "Your sales, orders, chats and customers at a glance." },
-      { property: "og:title", content: "Oja dashboard" },
+      { property: "og:title", content: "Dashboard · selliboo" },
       {
         property: "og:description",
         content: "Your sales, orders, chats and customers at a glance.",
@@ -161,7 +161,7 @@ function Dashboard() {
                 <Empty>Nothing needs you right now.</Empty>
               ) : (
                 needs.slice(0, 6).map((c) => (
-                  <Link key={c.id} to="/inbox" className="convo" style={{ color: "#0E1B16" }}>
+                  <Link key={c.id} to="/inbox" className="convo" style={{ color: "#16132B" }}>
                     <b>{c.customer_name}</b> <span className="tag">{c.channel}</span>
                   </Link>
                 ))

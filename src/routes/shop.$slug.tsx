@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowRight, ChevronDown, MessageCircle, ShieldCheck, Star, ShoppingBag } from "lucide-react";
+import {
+  ArrowRight,
+  ChevronDown,
+  MessageCircle,
+  ShieldCheck,
+  Star,
+  ShoppingBag,
+} from "lucide-react";
 import heroFallbackImg from "@/assets/images/storefront_editorial_hero_1795778735834.jpg";
 import { StorefrontSections } from "@/components/storefront-sections";
 import {
@@ -21,7 +28,7 @@ import { formatNaira, isSafeHttpOrLocalUrl } from "@/lib/storefront-types";
 export const Route = createFileRoute("/shop/$slug")({
   head: () => ({
     meta: [
-      { title: "Shop on Oja" },
+      { title: "Shop on selliboo" },
       { name: "description", content: "Browse products and place your order online." },
     ],
   }),
@@ -33,6 +40,7 @@ function StorefrontLandingPage() {
   const [bagOpen, setBagOpen] = useState(false);
   const [activeCategory, setActiveCategory] = useState("All");
   const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [founderImgFailed, setFounderImgFailed] = useState(false);
   const [openFaqId, setOpenFaqId] = useState<string | null>(null);
 
   const { data: store, isLoading, error } = usePublicStorefrontQuery(slug);
@@ -94,26 +102,44 @@ function StorefrontLandingPage() {
     !heroImgFailed && heroCover && isSafeHttpOrLocalUrl(heroCover),
   );
   const reviews = store.reviews ?? [];
+  const averageRating =
+    reviews.length > 0
+      ? reviews.reduce((sum, r) => sum + Math.max(1, Math.min(5, r.rating)), 0) / reviews.length
+      : null;
+
   const deliveryAreas = store.deliveryAreas ?? [];
   const trust = store.trust;
   const identityTrust = trust?.identity;
   const returnsTrust = trust?.returnsPolicy;
   const dispatchTrust = trust?.dispatchPolicy;
   const paymentTrust = trust?.paymentTrust;
+  const productProofTrust = trust?.productProof;
   const trackTrust = trust?.trackRecordAndFaq;
 
-  const hasDispatchBand = deliveryAreas.length > 0 || Boolean(dispatchTrust);
-  const hasTrustDetailsBand = Boolean(
-    returnsTrust || paymentTrust || identityTrust || trackTrust,
+  const hasFounderPhoto = Boolean(
+    !founderImgFailed &&
+    identityTrust?.founderPhotoUrl &&
+    isSafeHttpOrLocalUrl(identityTrust.founderPhotoUrl),
   );
+  const hasBrandStoryBand = Boolean(identityTrust && (identityTrust.brandStory || hasFounderPhoto));
+  const testimonials = trackTrust?.testimonials ?? [];
+
+  const resolvedAuthenticity =
+    productProofTrust?.authenticityGuarantee || trackTrust?.authenticityGuarantee || "";
+  const resolvedSizingGuide =
+    productProofTrust?.sizeAndUsageGuide || trackTrust?.careAndSizingNote || "";
+  const resolvedStorageCare = productProofTrust?.storageAndCareNote || "";
+  const resolvedLeadTime = productProofTrust?.preOrderLeadTime || "";
+  const hasProductProofDetails = Boolean(
+    resolvedAuthenticity || resolvedSizingGuide || resolvedStorageCare || resolvedLeadTime,
+  );
+
+  const hasDispatchBand = deliveryAreas.length > 0 || Boolean(dispatchTrust);
   const hasLeftPolicies = Boolean(returnsTrust || paymentTrust || identityTrust);
   const hasRightTrackOrFaqs = Boolean(
-    trackTrust &&
-      (trackTrust.ordersFulfilledLabel ||
-        trackTrust.authenticityGuarantee ||
-        trackTrust.careAndSizingNote ||
-        trackTrust.faqs.length > 0),
+    hasProductProofDetails || (trackTrust && trackTrust.faqs.length > 0),
   );
+  const hasTrustDetailsBand = hasLeftPolicies || hasRightTrackOrFaqs;
 
   return (
     <StorefrontShell
@@ -281,11 +307,13 @@ function StorefrontLandingPage() {
             </div>
             <div className="py-2 pl-4 sm:py-0 sm:pl-5">
               <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#64706A]">
-                {trackTrust?.ordersFulfilledLabel ? "Track record" : "Catalog"}
+                {trackTrust?.ordersFulfilledLabel || averageRating ? "Track record" : "Catalog"}
               </p>
               <p className="mt-1 truncate text-sm font-semibold text-[#111815] tabular-nums">
                 {trackTrust?.ordersFulfilledLabel ||
-                  `${store.products.length} ${store.products.length === 1 ? "item" : "items"} live`}
+                  (averageRating
+                    ? `${averageRating.toFixed(1)} ★ (${reviews.length} ${reviews.length === 1 ? "review" : "reviews"})`
+                    : `${store.products.length} ${store.products.length === 1 ? "item" : "items"} live`)}
               </p>
             </div>
           </div>
@@ -377,6 +405,52 @@ function StorefrontLandingPage() {
           )}
         </section>
 
+        {/* Approved Brand Story & Founder / Team Showcase */}
+        {hasBrandStoryBand && identityTrust && (
+          <section
+            aria-labelledby="story-heading"
+            className="grid grid-cols-1 items-center gap-8 border-t border-[#E5E8E6] pt-12 lg:grid-cols-12 lg:gap-12"
+          >
+            {hasFounderPhoto && (
+              <div className="overflow-hidden rounded-2xl border border-[#E5E8E6] bg-[#F2F3F2] lg:col-span-5">
+                <img
+                  src={identityTrust.founderPhotoUrl}
+                  alt={`Inside ${store.businessName}`}
+                  referrerPolicy="no-referrer"
+                  onError={() => setFounderImgFailed(true)}
+                  className="aspect-[4/3] w-full object-cover object-center"
+                />
+              </div>
+            )}
+
+            <div className={hasFounderPhoto ? "lg:col-span-7" : "lg:col-span-12"}>
+              <p className="text-xs font-semibold uppercase tracking-[0.1em] text-[#0B5D46]">
+                Behind {store.businessName}
+                {identityTrust.operatingSince ? ` · ${identityTrust.operatingSince}` : ""}
+              </p>
+              <h2
+                id="story-heading"
+                className="mt-2 font-['Fraunces',serif] text-2xl font-semibold tracking-tight text-[#111815] sm:text-3xl"
+              >
+                Real people, verified operations
+              </h2>
+              {identityTrust.brandStory && (
+                <p className="mt-3 max-w-2xl text-[15px] leading-[1.7] text-[#4A5550]">
+                  {identityTrust.brandStory}
+                </p>
+              )}
+              {(identityTrust.registrationLabel || identityTrust.physicalAddress) && (
+                <div className="mt-5 flex flex-wrap gap-x-6 gap-y-2 border-t border-[#E5E8E6] pt-4 text-xs font-medium text-[#53605A]">
+                  {identityTrust.registrationLabel && (
+                    <span className="text-[#111815]">{identityTrust.registrationLabel}</span>
+                  )}
+                  {identityTrust.physicalAddress && <span>{identityTrust.physicalAddress}</span>}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
         {/* Band 3: Transparent Delivery Rates, Dispatch Standards & Verified Buyer Reviews */}
         {(hasDispatchBand || reviews.length > 0) && (
           <section className="grid grid-cols-1 gap-10 border-t border-[#E5E8E6] pt-12 lg:grid-cols-12 lg:gap-12">
@@ -449,9 +523,17 @@ function StorefrontLandingPage() {
 
             {reviews.length > 0 && (
               <div className={hasDispatchBand ? "lg:col-span-7" : "lg:col-span-12"}>
-                <h2 className="font-['Fraunces',serif] text-2xl font-semibold tracking-tight text-[#111815]">
-                  Verified customer reviews
-                </h2>
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h2 className="font-['Fraunces',serif] text-2xl font-semibold tracking-tight text-[#111815]">
+                    Verified customer reviews
+                  </h2>
+                  {averageRating && (
+                    <span className="text-sm font-semibold text-[#0B5D46] tabular-nums">
+                      {averageRating.toFixed(1)} ★ ({reviews.length}{" "}
+                      {reviews.length === 1 ? "review" : "reviews"})
+                    </span>
+                  )}
+                </div>
                 <p className="mt-1.5 text-sm text-[#53605A]">
                   Feedback from completed orders with {store.businessName}.
                 </p>
@@ -482,6 +564,70 @@ function StorefrontLandingPage() {
                 </div>
               </div>
             )}
+          </section>
+        )}
+
+        {/* Approved Customer Photo & WhatsApp Feedback Proof */}
+        {testimonials.length > 0 && (
+          <section
+            aria-labelledby="proof-gallery-heading"
+            className="border-t border-[#E5E8E6] pt-12"
+          >
+            <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <h2
+                  id="proof-gallery-heading"
+                  className="font-['Fraunces',serif] text-2xl font-semibold tracking-tight text-[#111815]"
+                >
+                  Customer deliveries &amp; feedback
+                </h2>
+                <p className="mt-1.5 text-sm text-[#53605A]">
+                  Real unboxing photos and customer messages shared with {store.businessName}.
+                </p>
+              </div>
+              {trackTrust?.ordersFulfilledLabel && (
+                <span className="text-xs font-semibold uppercase tracking-[0.08em] text-[#0B5D46]">
+                  {trackTrust.ordersFulfilledLabel}
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+              {testimonials.map((t) => {
+                const hasMedia = Boolean(t.mediaUrl && isSafeHttpOrLocalUrl(t.mediaUrl));
+                return (
+                  <figure
+                    key={t.id}
+                    className="overflow-hidden rounded-xl border border-[#E5E8E6] bg-white"
+                  >
+                    {hasMedia && (
+                      <div className="aspect-[4/3] w-full overflow-hidden bg-[#F2F3F2]">
+                        <img
+                          src={t.mediaUrl}
+                          alt={t.customerName || "Customer delivery proof"}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover object-center"
+                        />
+                      </div>
+                    )}
+                    <figcaption className="space-y-1.5 p-4">
+                      {t.quote && (
+                        <blockquote className="text-sm leading-relaxed text-[#111815]">
+                          “{t.quote}”
+                        </blockquote>
+                      )}
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-[#53605A]">
+                        <span className="font-semibold text-[#111815]">
+                          {t.customerName || "Verified Buyer"}
+                        </span>
+                        {t.caption && <span>{t.caption}</span>}
+                      </div>
+                    </figcaption>
+                  </figure>
+                );
+              })}
+            </div>
           </section>
         )}
 
@@ -560,14 +706,10 @@ function StorefrontLandingPage() {
                           </div>
                         )}
                         {paymentTrust.receiptGuarantee && (
-                          <div className="py-3 text-[#111815]">
-                            {paymentTrust.receiptGuarantee}
-                          </div>
+                          <div className="py-3 text-[#111815]">{paymentTrust.receiptGuarantee}</div>
                         )}
                         {paymentTrust.noHiddenFeesNote && (
-                          <div className="py-3 text-[#4A5550]">
-                            {paymentTrust.noHiddenFeesNote}
-                          </div>
+                          <div className="py-3 text-[#4A5550]">{paymentTrust.noHiddenFeesNote}</div>
                         )}
                       </dl>
                     </div>
@@ -628,27 +770,57 @@ function StorefrontLandingPage() {
               </div>
             )}
 
-            {hasRightTrackOrFaqs && trackTrust && (
+            {hasRightTrackOrFaqs && (
               <div className={hasLeftPolicies ? "lg:col-span-6" : "lg:col-span-12"}>
                 <h2 className="font-['Fraunces',serif] text-2xl font-semibold tracking-tight text-[#111815]">
-                  {trackTrust.faqs.length > 0
-                    ? "Frequently asked questions"
-                    : "Quality & authenticity"}
+                  {trackTrust && trackTrust.faqs.length > 0
+                    ? "Product care & frequently asked questions"
+                    : "Quality, care & lead time"}
                 </h2>
 
-                {(trackTrust.authenticityGuarantee || trackTrust.careAndSizingNote) && (
-                  <div className="mt-4 space-y-2.5 border-b border-[#E5E8E6] pb-5 text-sm leading-relaxed text-[#4A5550]">
-                    {trackTrust.authenticityGuarantee && (
-                      <p className="font-medium text-[#111815]">
-                        {trackTrust.authenticityGuarantee}
-                      </p>
+                {hasProductProofDetails && (
+                  <dl className="mt-5 divide-y divide-[#E5E8E6] border-y border-[#E5E8E6] text-sm">
+                    {resolvedAuthenticity && (
+                      <div className="py-3">
+                        <dt className="text-xs font-medium text-[#53605A]">
+                          Authenticity &amp; sourcing
+                        </dt>
+                        <dd className="mt-1 font-medium text-[#111815]">{resolvedAuthenticity}</dd>
+                      </div>
                     )}
-                    {trackTrust.careAndSizingNote && <p>{trackTrust.careAndSizingNote}</p>}
-                  </div>
+                    {resolvedSizingGuide && (
+                      <div className="py-3">
+                        <dt className="text-xs font-medium text-[#53605A]">
+                          Sizing, measurements &amp; usage
+                        </dt>
+                        <dd className="mt-1 leading-relaxed text-[#4A5550]">
+                          {resolvedSizingGuide}
+                        </dd>
+                      </div>
+                    )}
+                    {resolvedStorageCare && (
+                      <div className="py-3">
+                        <dt className="text-xs font-medium text-[#53605A]">
+                          Care, storage &amp; shelf life
+                        </dt>
+                        <dd className="mt-1 leading-relaxed text-[#4A5550]">
+                          {resolvedStorageCare}
+                        </dd>
+                      </div>
+                    )}
+                    {resolvedLeadTime && (
+                      <div className="py-3">
+                        <dt className="text-xs font-medium text-[#53605A]">
+                          Production &amp; pre-order lead time
+                        </dt>
+                        <dd className="mt-1 font-medium text-[#0B5D46]">{resolvedLeadTime}</dd>
+                      </div>
+                    )}
+                  </dl>
                 )}
 
-                {trackTrust.faqs.length > 0 && (
-                  <div className="mt-2 divide-y divide-[#E5E8E6] border-b border-[#E5E8E6]">
+                {trackTrust && trackTrust.faqs.length > 0 && (
+                  <div className="mt-4 divide-y divide-[#E5E8E6] border-b border-[#E5E8E6]">
                     {trackTrust.faqs.map((faq) => {
                       const isOpen = openFaqId === faq.id;
                       return (
