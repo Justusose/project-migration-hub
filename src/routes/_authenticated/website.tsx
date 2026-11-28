@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
@@ -12,6 +12,7 @@ import {
   Eye,
   EyeOff,
   Globe,
+  Info,
   Layers,
   Package,
   Pencil,
@@ -20,6 +21,7 @@ import {
   Sparkles,
   Store,
   Trash2,
+  X,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { AppShell, Empty, naira, useProfile } from "@/components/app-shell";
@@ -35,8 +37,8 @@ import {
   syncStorefrontSnapshotToServer,
 } from "@/lib/storefront-sync";
 import {
-  buildStorefrontCanonicalUrl,
   buildStorefrontHostname,
+  buildStorefrontLiveUrl,
   createEmptyStorefrontTrustConfig,
   getStorefrontBaseDomain,
   getTrustModuleCompletion,
@@ -118,9 +120,12 @@ const SECTION_TYPE_LABELS: Record<StoreSection["type"], string> = {
 
 function StorefrontSettingsPage() {
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const { data: profile } = useProfile();
 
   const [activeTab, setActiveTab] = useState<SetupTab>("overview");
+  const [addressInfoOpen, setAddressInfoOpen] = useState(false);
+  const infoPopoverRef = useRef<HTMLDivElement | null>(null);
   const [toast, setToast] = useState("");
   const [errorBanner, setErrorBanner] = useState("");
   const say = (m: string, isErr = false) => {
@@ -137,7 +142,6 @@ function StorefrontSettingsPage() {
 
   const [headline, setHeadline] = useState("");
   const [about, setAbout] = useState("");
-  const [domain, setDomain] = useState("");
   const [slug, setSlug] = useState("");
   const [deliveryNote, setDeliveryNote] = useState("");
   const [sections, setSections] = useState<StoreSection[]>([]);
@@ -160,6 +164,24 @@ function StorefrontSettingsPage() {
   const [aiError, setAiError] = useState("");
   const [draftSection, setDraftSection] = useState<StoreSection | null>(null);
   const [editingSection, setEditingSection] = useState<StoreSection | null>(null);
+
+  useEffect(() => {
+    if (!addressInfoOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (infoPopoverRef.current && !infoPopoverRef.current.contains(event.target as Node)) {
+        setAddressInfoOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setAddressInfoOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [addressInfoOpen]);
 
   const { data: products = [], isLoading: productsLoading } = useQuery({
     queryKey: ["products"],
@@ -201,8 +223,9 @@ function StorefrontSettingsPage() {
 
     setHeadline(profile.site_headline || profile.business_name || "");
     setAbout(profile.site_about || "");
-    setDomain(profile.site_domain || "");
-    setSlug(slugifyShopName(profile.business_name || profile.site_domain || "my-shop"));
+    const savedSubdomain =
+      profile.site_domain && !profile.site_domain.includes(".") ? profile.site_domain : "";
+    setSlug(slugifyShopName(savedSubdomain || profile.business_name || "my-shop"));
   }, [profile]);
 
   useEffect(() => {
@@ -218,9 +241,6 @@ function StorefrontSettingsPage() {
     setSections(sf.sections || []);
     setTrust(normalizeStorefrontTrustConfig(sf.trust));
     setTrustDirty(false);
-    if (sf.customDomain) {
-      setDomain((prev) => prev || sf.customDomain || "");
-    }
     const meta: ProductMetaMap = {};
     for (const p of sf.products) {
       meta[p.id] = {
@@ -232,17 +252,26 @@ function StorefrontSettingsPage() {
     setProductMeta(meta);
   }, [profile?.id, mineData]);
 
+  const normalizedInputSlug = useMemo(
+    () =>
+      slug
+        .trim()
+        .toLowerCase()
+        .replace(/-+/g, "-")
+        .replace(/^-+|-+$/g, ""),
+    [slug],
+  );
+
   const effectiveSlug = useMemo(() => {
-    const clean = slug.trim().toLowerCase();
-    return SLUG_REGEX.test(clean)
-      ? clean
+    return SLUG_REGEX.test(normalizedInputSlug)
+      ? normalizedInputSlug
       : slugifyShopName(profile?.business_name || "my-oja-shop");
-  }, [slug, profile?.business_name]);
+  }, [normalizedInputSlug, profile?.business_name]);
 
   const baseDomain = mineData?.baseDomain || getStorefrontBaseDomain();
   const officialHost = buildStorefrontHostname(effectiveSlug, baseDomain);
-  const officialHomeUrl = buildStorefrontCanonicalUrl(effectiveSlug, "/", baseDomain);
-  const officialProductsUrl = buildStorefrontCanonicalUrl(effectiveSlug, "/products", baseDomain);
+  const liveHomeUrl = buildStorefrontLiveUrl(effectiveSlug, "/", baseDomain);
+  const liveProductsUrl = buildStorefrontLiveUrl(effectiveSlug, "/products", baseDomain);
 
   const catalogProducts = catalogWs?.products ?? [];
   const activeCatalogCount = catalogProducts.filter((p) => p.available).length;
@@ -270,7 +299,6 @@ function StorefrontSettingsPage() {
     nextHeadline?: string;
     nextAbout?: string;
     nextDeliveryNote?: string;
-    nextDomain?: string;
     nextSections?: StoreSection[];
     nextTrust?: StorefrontTrustConfig;
     nextMeta?: ProductMetaMap;
@@ -291,18 +319,16 @@ function StorefrontSettingsPage() {
       imageUrl: meta[p.id]?.imageUrl || undefined,
     }));
 
-    const targetSlug = (overrides?.nextSlug ?? effectiveSlug).trim().toLowerCase();
+    const targetSlug = (overrides?.nextSlug ?? effectiveSlug)
+      .trim()
+      .toLowerCase()
+      .replace(/-+/g, "-")
+      .replace(/^-+|-+$/g, "");
     if (!SLUG_REGEX.test(targetSlug)) {
       return {
         error: "Store subdomain must be 3-50 lowercase letters, numbers, or hyphens.",
       };
     }
-
-    const cleanCustomDomain = (overrides?.nextDomain ?? domain)
-      .trim()
-      .toLowerCase()
-      .replace(/^https?:\/\//, "")
-      .replace(/\/.*$/, "");
 
     const activeTrust = normalizeStorefrontTrustConfig(overrides?.nextTrust ?? trust);
 
@@ -316,7 +342,6 @@ function StorefrontSettingsPage() {
       about: (overrides?.nextAbout ?? about).trim(),
       whatsappPhone: profile.phone || "",
       deliveryNote: (overrides?.nextDeliveryNote ?? deliveryNote).trim(),
-      ...(cleanCustomDomain ? { customDomain: cleanCustomDomain } : {}),
       published: overrides?.published ?? Boolean(profile.site_published),
       products: mergedProducts,
       sections: overrides?.nextSections ?? sections,
@@ -335,27 +360,33 @@ function StorefrontSettingsPage() {
     patch: {
       site_headline?: string;
       site_about?: string;
-      site_domain?: string;
       site_published?: boolean;
     },
     msg: string,
-  ) {
-    if (!profile) return;
-    const cleanSlug = slug.trim().toLowerCase();
+  ): Promise<string | null> {
+    if (!profile) return null;
+    const cleanSlug = slug
+      .trim()
+      .toLowerCase()
+      .replace(/-+/g, "-")
+      .replace(/^-+|-+$/g, "");
     if (!SLUG_REGEX.test(cleanSlug)) {
       say(
         "Subdomain must be 3-50 lowercase letters, numbers, or hyphens (e.g. zuri-essentials).",
         true,
       );
-      return;
+      return null;
     }
 
     setSavingSite(true);
     try {
-      const { error } = await supabase.from("profiles").update(patch).eq("id", profile.id);
+      const { error } = await supabase
+        .from("profiles")
+        .update({ ...patch, site_domain: cleanSlug })
+        .eq("id", profile.id);
       if (error) {
         say(error.message, true);
-        return;
+        return null;
       }
 
       const syncRes = await syncSnapshot({
@@ -364,19 +395,44 @@ function StorefrontSettingsPage() {
         nextHeadline: patch.site_headline ?? headline,
         nextAbout: patch.site_about ?? about,
         nextDeliveryNote: deliveryNote,
-        nextDomain: patch.site_domain ?? domain,
       });
 
       if (syncRes.error) {
         say(syncRes.error, true);
-        return;
+        return null;
       }
 
+      setSlug(cleanSlug);
       await qc.invalidateQueries({ queryKey: ["profile"] });
-      say(msg);
+      if (msg) say(msg);
+      return cleanSlug;
     } finally {
       setSavingSite(false);
     }
+  }
+
+  async function handleOpenLiveShop() {
+    const cleanSlug = normalizedInputSlug || effectiveSlug;
+    if (!SLUG_REGEX.test(cleanSlug)) {
+      say(
+        "Subdomain must be 3-50 lowercase letters, numbers, or hyphens (e.g. zuri-essentials).",
+        true,
+      );
+      return;
+    }
+    if (!mineData?.storefront || mineData.storefront.slug !== cleanSlug) {
+      const savedSlug = await saveSite(
+        {
+          site_headline: headline,
+          site_about: about,
+        },
+        "",
+      );
+      if (!savedSlug) return;
+      void navigate({ to: "/shop/$slug", params: { slug: savedSlug } });
+      return;
+    }
+    void navigate({ to: "/shop/$slug", params: { slug: cleanSlug } });
   }
 
   async function handleSaveTrustModule(nextTrust: StorefrontTrustConfig, message: string) {
@@ -491,23 +547,216 @@ function StorefrontSettingsPage() {
       title="Storefront Settings"
       intro="Configure your official store link, publish verified buyer trust & policy sections, and manage your 3-page customer storefront."
       headerAction={
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="relative flex flex-wrap items-center gap-2" ref={infoPopoverRef}>
           <button
             type="button"
-            onClick={() => copyUrl("hero_official", officialHomeUrl, "official storefront link")}
+            onClick={() => setAddressInfoOpen((v) => !v)}
+            aria-label="Official storefront address and publishing details"
+            aria-expanded={addressInfoOpen}
+            title="Official storefront address"
+            className={`inline-flex h-[38px] w-[38px] items-center justify-center rounded-lg border transition-colors ${
+              addressInfoOpen
+                ? "border-[#6039F5] bg-[#F2EEFE] text-[#6039F5]"
+                : "border-[#E5E2F5] bg-white text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B]"
+            }`}
+          >
+            <Info size={16} aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => copyUrl("hero_official", liveHomeUrl, "official storefront link")}
             className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap"
           >
             {copiedKey === "hero_official" ? <Check size={14} /> : <Copy size={14} />}
             <span>{copiedKey === "hero_official" ? "Copied" : "Copy URL"}</span>
           </button>
-          <Link
-            to="/shop/$slug"
-            params={{ slug: effectiveSlug }}
+
+          <button
+            type="button"
+            disabled={savingSite}
+            onClick={() => void handleOpenLiveShop()}
             className="btn btn-primary btn-sm gap-1.5 whitespace-nowrap"
           >
             <span>Open live shop</span>
             <ExternalLink size={14} />
-          </Link>
+          </button>
+
+          {/* Official Storefront Address Info Popover */}
+          {addressInfoOpen && (
+            <div
+              role="dialog"
+              aria-label="Official storefront address"
+              className="fixed inset-x-3 top-20 z-50 max-h-[82dvh] overflow-y-auto rounded-xl border border-[#E5E2F5] bg-white p-4 text-left shadow-2xl sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:w-[600px] sm:p-5"
+            >
+              <div className="flex items-start justify-between gap-3 border-b border-[#F1EFF9] pb-3.5">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Globe className="h-4 w-4 shrink-0 text-[#6039F5]" aria-hidden="true" />
+                    <span className="text-xs font-semibold uppercase tracking-wider text-[#524E6E]">
+                      Official storefront address
+                    </span>
+                    <span
+                      className={`text-xs font-bold ${
+                        profile?.site_published ? "text-[#6039F5]" : "text-[#7A4A00]"
+                      }`}
+                    >
+                      · {profile?.site_published ? "Published Live" : "Draft Mode"}
+                    </span>
+                  </div>
+                  <p className="break-all text-base font-bold text-[#16132B] sm:text-lg">
+                    {officialHost}
+                  </p>
+                  <p className="break-all text-xs text-[#524E6E]">
+                    Live URL:{" "}
+                    <a href={liveHomeUrl} className="font-semibold text-[#6039F5] hover:underline">
+                      {liveHomeUrl}
+                    </a>
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  aria-label="Close storefront address info"
+                  onClick={() => setAddressInfoOpen(false)}
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] text-[#524E6E] hover:text-[#16132B]"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+
+              <div className="mt-3.5 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => copyUrl("home", liveHomeUrl, "official storefront link")}
+                  className="btn btn-ghost btn-sm gap-1.5 text-xs whitespace-nowrap"
+                >
+                  {copiedKey === "home" ? <Check size={14} /> : <Copy size={14} />}
+                  <span>Copy store link</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => copyUrl("products", liveProductsUrl, "catalog page link")}
+                  className="btn btn-ghost btn-sm gap-1.5 text-xs whitespace-nowrap"
+                >
+                  {copiedKey === "products" ? <Check size={14} /> : <Copy size={14} />}
+                  <span>Copy catalog link</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={savingSite}
+                  onClick={() =>
+                    void saveSite(
+                      {
+                        site_headline: headline,
+                        site_about: about,
+                        site_published: !profile?.site_published,
+                      },
+                      profile?.site_published
+                        ? "Storefront switched to Draft"
+                        : "Storefront is now live!",
+                    )
+                  }
+                  className={`btn btn-sm whitespace-nowrap text-xs ${
+                    profile?.site_published ? "btn-ghost" : "btn-primary"
+                  }`}
+                >
+                  {profile?.site_published ? "Switch to Draft" : "Publish live"}
+                </button>
+              </div>
+
+              {/* Draft reminder when buyer trust sections are approved */}
+              {trustSummary.liveCount > 0 && profile && !profile.site_published && (
+                <div className="mt-3.5 flex flex-col gap-2.5 rounded-lg border border-[#F4B63F] bg-[#FFF8E6] px-3.5 py-3 text-xs text-[#664100] sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle
+                      className="mt-0.5 h-4 w-4 shrink-0 text-[#7A4A00]"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      You have approved <strong>{trustSummary.liveCount}</strong> buyer trust
+                      section(s), but your store is still in <strong>Draft Mode</strong>. Publish
+                      live so public shoppers can visit your storefront.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={savingSite}
+                    onClick={() =>
+                      void saveSite(
+                        {
+                          site_headline: headline,
+                          site_about: about,
+                          site_published: true,
+                        },
+                        "Storefront is now live!",
+                      )
+                    }
+                    className="btn btn-primary btn-sm shrink-0 whitespace-nowrap text-xs"
+                  >
+                    Publish live now
+                  </button>
+                </div>
+              )}
+
+              {/* 3-Page Live Map */}
+              <div className="mt-4 grid grid-cols-1 gap-2.5 border-t border-[#F2EEFE] pt-3.5 sm:grid-cols-3">
+                <Link
+                  to="/shop/$slug"
+                  params={{ slug: effectiveSlug }}
+                  onClick={() => setAddressInfoOpen(false)}
+                  className="flex items-center justify-between gap-3 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-3 transition-colors hover:border-[#6039F5]"
+                >
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#6039F5]">
+                      Landing Page
+                    </p>
+                    <p className="mt-0.5 truncate text-xs font-bold text-[#16132B]">
+                      {officialHost}/
+                    </p>
+                    <p className="mt-0.5 truncate text-[11px] text-[#524E6E]">
+                      Hero, featured items, trust policies &amp; FAQs
+                    </p>
+                  </div>
+                  <ArrowRight className="h-4 w-4 shrink-0 text-[#6039F5]" aria-hidden="true" />
+                </Link>
+
+                <Link
+                  to="/shop/$slug/products"
+                  params={{ slug: effectiveSlug }}
+                  onClick={() => setAddressInfoOpen(false)}
+                  className="flex items-center justify-between gap-3 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-3 transition-colors hover:border-[#6039F5]"
+                >
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#6039F5]">
+                      Products Catalog
+                    </p>
+                    <p className="mt-0.5 truncate text-xs font-bold text-[#16132B]">
+                      {officialHost}/products
+                    </p>
+                    <p className="mt-0.5 truncate text-[11px] text-[#524E6E]">
+                      Search, category filters &amp; sticky shopping bag
+                    </p>
+                  </div>
+                  <ArrowRight className="h-4 w-4 shrink-0 text-[#6039F5]" aria-hidden="true" />
+                </Link>
+
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-3">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#6039F5]">
+                      Product Details
+                    </p>
+                    <p className="mt-0.5 truncate text-xs font-bold text-[#16132B]">
+                      {officialHost}/products/…
+                    </p>
+                    <p className="mt-0.5 truncate text-[11px] text-[#524E6E]">
+                      Media gallery, variants, care &amp; buyer guarantees
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       }
     >
@@ -538,163 +787,6 @@ function StorefrontSettingsPage() {
           your published storefront persists publicly.
         </div>
       )}
-
-      {/* Official Storefront Address & Publish Control Strip */}
-      <section className="mb-5 rounded-xl border border-[#E5E2F5] bg-white p-4 sm:p-5">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="min-w-0 space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <Globe className="h-4 w-4 text-[#6039F5]" aria-hidden="true" />
-              <span className="text-xs font-semibold uppercase tracking-wider text-[#524E6E]">
-                Official storefront address
-              </span>
-              <span
-                className={`text-xs font-bold ${
-                  profile?.site_published ? "text-[#6039F5]" : "text-[#7A4A00]"
-                }`}
-              >
-                · {profile?.site_published ? "Published Live" : "Draft Mode"}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-              <span className="break-all text-lg font-bold text-[#16132B] sm:text-xl">
-                {officialHost}
-              </span>
-              <span className="text-xs text-[#524E6E]">
-                Preview path:{" "}
-                <code className="font-semibold text-[#16132B]">/shop/{effectiveSlug}</code>
-              </span>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => copyUrl("home", officialHomeUrl, "official storefront link")}
-              className="btn btn-ghost btn-sm gap-1.5 text-xs whitespace-nowrap"
-            >
-              {copiedKey === "home" ? <Check size={14} /> : <Copy size={14} />}
-              <span>Copy store link</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => copyUrl("products", officialProductsUrl, "catalog page link")}
-              className="btn btn-ghost btn-sm gap-1.5 text-xs whitespace-nowrap"
-            >
-              {copiedKey === "products" ? <Check size={14} /> : <Copy size={14} />}
-              <span>Copy catalog link</span>
-            </button>
-            <button
-              type="button"
-              disabled={savingSite}
-              onClick={() =>
-                void saveSite(
-                  {
-                    site_headline: headline,
-                    site_about: about,
-                    site_domain: domain.trim().toLowerCase(),
-                    site_published: !profile?.site_published,
-                  },
-                  profile?.site_published
-                    ? "Storefront switched to Draft"
-                    : "Storefront is now live!",
-                )
-              }
-              className={`btn btn-sm whitespace-nowrap text-xs ${
-                profile?.site_published ? "btn-ghost" : "btn-primary"
-              }`}
-            >
-              {profile?.site_published ? "Switch to Draft" : "Publish live"}
-            </button>
-          </div>
-        </div>
-
-        {/* Draft reminder when buyer trust sections are approved */}
-        {trustSummary.liveCount > 0 && profile && !profile.site_published && (
-          <div className="mt-4 flex flex-col gap-2.5 rounded-lg border border-[#F4B63F] bg-[#FFF8E6] px-3.5 py-3 text-xs text-[#664100] sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-start gap-2">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#7A4A00]" aria-hidden="true" />
-              <span>
-                You have approved <strong>{trustSummary.liveCount}</strong> buyer trust section(s),
-                but your store is still in <strong>Draft Mode</strong>. Publish live so customers
-                can visit your storefront.
-              </span>
-            </div>
-            <button
-              type="button"
-              disabled={savingSite}
-              onClick={() =>
-                void saveSite(
-                  {
-                    site_headline: headline,
-                    site_about: about,
-                    site_domain: domain.trim().toLowerCase(),
-                    site_published: true,
-                  },
-                  "Storefront is now live!",
-                )
-              }
-              className="btn btn-primary btn-sm shrink-0 whitespace-nowrap text-xs"
-            >
-              Publish live now
-            </button>
-          </div>
-        )}
-
-        {/* 3-Page Live Map */}
-        <div className="mt-4 grid grid-cols-1 gap-2.5 border-t border-[#F2EEFE] pt-4 sm:grid-cols-3">
-          <Link
-            to="/shop/$slug"
-            params={{ slug: effectiveSlug }}
-            className="flex items-center justify-between gap-3 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-3 transition-colors hover:border-[#6039F5]"
-          >
-            <div className="min-w-0">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-[#6039F5]">
-                Landing Page
-              </p>
-              <p className="mt-0.5 truncate text-xs font-bold text-[#16132B]">{officialHost}/</p>
-              <p className="mt-0.5 truncate text-[11px] text-[#524E6E]">
-                Hero, featured items, trust policies &amp; FAQs
-              </p>
-            </div>
-            <ArrowRight className="h-4 w-4 shrink-0 text-[#6039F5]" aria-hidden="true" />
-          </Link>
-
-          <Link
-            to="/shop/$slug/products"
-            params={{ slug: effectiveSlug }}
-            className="flex items-center justify-between gap-3 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-3 transition-colors hover:border-[#6039F5]"
-          >
-            <div className="min-w-0">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-[#6039F5]">
-                Products Catalog
-              </p>
-              <p className="mt-0.5 truncate text-xs font-bold text-[#16132B]">
-                {officialHost}/products
-              </p>
-              <p className="mt-0.5 truncate text-[11px] text-[#524E6E]">
-                Search, category filters &amp; sticky shopping bag
-              </p>
-            </div>
-            <ArrowRight className="h-4 w-4 shrink-0 text-[#6039F5]" aria-hidden="true" />
-          </Link>
-
-          <div className="flex items-center justify-between gap-3 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-3">
-            <div className="min-w-0">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-[#6039F5]">
-                Product Details
-              </p>
-              <p className="mt-0.5 truncate text-xs font-bold text-[#16132B]">
-                {officialHost}/products/…
-              </p>
-              <p className="mt-0.5 truncate text-[11px] text-[#524E6E]">
-                Media gallery, variants, care &amp; buyer guarantees
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
 
       {/* Segmented Workspace Navigation */}
       <div className="mb-5 border-b border-[#E5E2F5]">
@@ -759,29 +851,41 @@ function StorefrontSettingsPage() {
           <section className="space-y-4 rounded-xl border border-[#E5E2F5] bg-white p-4 sm:p-6 lg:col-span-5">
             <div>
               <h2 className="text-base font-bold text-[#16132B] sm:text-lg">
-                Storefront details &amp; domain
+                Storefront details &amp; link
               </h2>
               <p className="mt-0.5 text-xs text-[#524E6E]">
                 Set your official subdomain and the headline shoppers see first.
               </p>
             </div>
 
-            <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
-              <span>Official subdomain (storename.{baseDomain})</span>
-              <div className="flex items-center overflow-hidden rounded-lg border border-[#7A7499] bg-white focus-within:border-[#6039F5]">
-                <input
-                  value={slug}
-                  onChange={(e) =>
-                    setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))
-                  }
-                  placeholder="zuri-essentials"
-                  className="min-h-[44px] min-w-0 flex-1 px-3 text-sm font-semibold text-[#16132B] focus:outline-none"
-                />
-                <span className="shrink-0 border-l border-[#E5E2F5] bg-[#F7F6FC] px-3 py-3 text-xs font-bold text-[#16132B]">
-                  .{baseDomain}
-                </span>
-              </div>
-            </label>
+            <div className="space-y-1.5">
+              <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
+                <span>Official subdomain (storename.{baseDomain})</span>
+                <div className="flex items-center overflow-hidden rounded-lg border border-[#7A7499] bg-white focus-within:border-[#6039F5]">
+                  <input
+                    value={slug}
+                    onChange={(e) =>
+                      setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))
+                    }
+                    placeholder="zuri-essentials"
+                    className="min-h-[44px] min-w-0 flex-1 px-3 text-sm font-semibold text-[#16132B] focus:outline-none"
+                  />
+                  <span className="shrink-0 border-l border-[#E5E2F5] bg-[#F7F6FC] px-3 py-3 text-xs font-bold text-[#16132B]">
+                    .{baseDomain}
+                  </span>
+                </div>
+              </label>
+              <p className="truncate text-[11px] text-[#524E6E]">
+                Active store link:{" "}
+                <button
+                  type="button"
+                  onClick={() => void handleOpenLiveShop()}
+                  className="font-semibold text-[#6039F5] hover:underline"
+                >
+                  {liveHomeUrl}
+                </button>
+              </p>
+            </div>
 
             <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
               <span>Storefront headline</span>
@@ -814,16 +918,6 @@ function StorefrontSettingsPage() {
               />
             </label>
 
-            <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
-              <span>Custom domain CNAME (optional)</span>
-              <input
-                value={domain}
-                onChange={(e) => setDomain(e.target.value)}
-                placeholder="shop.mybrand.com"
-                className="field text-sm"
-              />
-            </label>
-
             <div className="flex flex-wrap gap-2.5 pt-2">
               <button
                 type="button"
@@ -834,7 +928,6 @@ function StorefrontSettingsPage() {
                     {
                       site_headline: headline,
                       site_about: about,
-                      site_domain: domain.trim().toLowerCase(),
                     },
                     "Storefront details saved & synced",
                   )
@@ -884,7 +977,7 @@ function StorefrontSettingsPage() {
                   const range = computePriceRange(p);
                   const stock = computeEffectiveStock(p);
                   const cover = p.photos[0]?.url;
-                  const pdpUrl = buildStorefrontCanonicalUrl(
+                  const pdpUrl = buildStorefrontLiveUrl(
                     effectiveSlug,
                     `/products/${p.id}`,
                     baseDomain,

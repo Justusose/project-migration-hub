@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
+import { supabase } from "@/integrations/supabase/client";
 import {
   BadgeCheck,
   Check,
@@ -58,7 +59,11 @@ export function usePublicStorefrontQuery(slug: string) {
   return useQuery({
     queryKey: ["publicStorefront", slug.toLowerCase().trim()],
     queryFn: async () => {
-      const res = await fetch(`/api/storefront/${encodeURIComponent(slug.toLowerCase().trim())}`);
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      const res = await fetch(`/api/storefront/${encodeURIComponent(slug.toLowerCase().trim())}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
       const json = (await res.json()) as PublicStorefrontPayload & { error?: string };
       if (!res.ok) {
         throw new Error(json.error || "Shop not found");

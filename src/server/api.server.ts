@@ -1100,7 +1100,7 @@ async function handleAckPending(request: Request): Promise<Response> {
   return jsonResponse({ ok: true });
 }
 
-async function lookupStorefrontFromSupabasePostgres(cleanSlug: string) {
+async function lookupStorefrontFromSupabasePostgres(cleanSlug: string, viewerUserId?: string) {
   const cfg = getSupabaseAdminConfig();
   if (!cfg) return null;
 
@@ -1108,14 +1108,26 @@ async function lookupStorefrontFromSupabasePostgres(cleanSlug: string) {
     const admin = createClient(cfg.url, cfg.serviceKey, {
       auth: { persistSession: false, autoRefreshToken: false },
     });
-    const { data: profiles } = await admin
+    const { data: publishedProfiles } = await admin
       .from("profiles")
       .select(
         "id,business_name,business_type,phone,site_headline,site_about,site_domain,site_published",
       )
       .eq("site_published", true);
 
-    const matched = (profiles ?? []).find((p) => {
+    const candidates = [...(publishedProfiles ?? [])];
+    if (viewerUserId && !candidates.some((p) => p.id === viewerUserId)) {
+      const { data: ownerProfile } = await admin
+        .from("profiles")
+        .select(
+          "id,business_name,business_type,phone,site_headline,site_about,site_domain,site_published",
+        )
+        .eq("id", viewerUserId)
+        .maybeSingle();
+      if (ownerProfile) candidates.push(ownerProfile);
+    }
+
+    const matched = candidates.find((p) => {
       const bizSlug = slugifyShopName(p.business_name || "");
       const domSlug = slugifyShopName(p.site_domain || "");
       return (
@@ -1143,7 +1155,7 @@ async function lookupStorefrontFromSupabasePostgres(cleanSlug: string) {
       about: matched.site_about || "",
       whatsappPhone: matched.phone || "",
       deliveryNote: "",
-      published: true,
+      published: Boolean(matched.site_published),
       products: (products ?? []).map((p) => ({
         id: p.id,
         name: p.name,
@@ -1158,22 +1170,28 @@ async function lookupStorefrontFromSupabasePostgres(cleanSlug: string) {
   }
 }
 
-async function resolvePublishedStorefront(cleanSlug: string) {
+async function resolvePublishedStorefront(cleanSlug: string, viewerUserId?: string) {
   let snapshot = await getStorefrontBySlug(cleanSlug);
   if (!snapshot) {
-    snapshot = await lookupStorefrontFromSupabasePostgres(cleanSlug);
+    snapshot = await lookupStorefrontFromSupabasePostgres(cleanSlug, viewerUserId);
   }
-  if (!snapshot || !snapshot.published) return null;
+  if (!snapshot) return null;
+  if (!snapshot.published && (!viewerUserId || snapshot.userId !== viewerUserId)) {
+    return null;
+  }
   return snapshot;
 }
 
-async function handlePublicGetStorefront(slug: string): Promise<Response> {
+async function handlePublicGetStorefront(slug: string, request?: Request): Promise<Response> {
   const cleanSlug = slug.toLowerCase().trim();
   if (!SLUG_REGEX.test(cleanSlug)) {
     return jsonResponse({ error: "Shop not found." }, 404);
   }
 
-  const snapshot = await resolvePublishedStorefront(cleanSlug);
+  const hasAuth = Boolean(request?.headers.get("authorization"));
+  const viewer = hasAuth && request ? await verifySupabaseUser(request) : null;
+
+  const snapshot = await resolvePublishedStorefront(cleanSlug, viewer?.id);
   if (!snapshot) {
     return jsonResponse({ error: "This shop is not live yet." }, 404);
   }
@@ -7636,7 +7654,7 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
 
   const storefrontMatch = /^\/api\/storefront\/([^/]+)$/.exec(pathname);
   if (storefrontMatch?.[1] && method === "GET") {
-    return handlePublicGetStorefront(decodeURIComponent(storefrontMatch[1]));
+    return handlePublicGetStorefront(decodeURIComponent(storefrontMatch[1]), request);
   }
 
   const orderMatch = /^\/api\/storefront\/([^/]+)\/order$/.exec(pathname);

@@ -247,7 +247,7 @@ function DashboardPage() {
 
           <Link
             to="/orders"
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#4C26DC] whitespace-nowrap"
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-4 text-xs font-semibold !text-[#ffffff] transition-colors hover:bg-[#4C26DC] whitespace-nowrap"
           >
             <ShoppingBag size={14} />
             <span>View orders</span>

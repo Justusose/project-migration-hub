@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  buildStorefrontCanonicalUrl,
+  buildStorefrontLiveUrl,
   formatNaira,
-  isStoreSubdomainHost,
   type BusinessHourDay,
   type PublicStorefrontProduct,
   type PublicStorefrontVariant,
@@ -237,13 +236,7 @@ export function buildPublicStoreRouteUrl(params: {
   baseDomain?: string;
 }): string {
   const path = params.subPath ?? "/";
-  if (
-    typeof window !== "undefined" &&
-    isStoreSubdomainHost(params.slug, window.location.hostname)
-  ) {
-    return `${window.location.origin}${path === "/" ? "" : path}`;
-  }
-  return buildStorefrontCanonicalUrl(params.slug, path, params.baseDomain);
+  return buildStorefrontLiveUrl(params.slug, path, params.baseDomain);
 }
 
 export function buildPreviewStorePath(

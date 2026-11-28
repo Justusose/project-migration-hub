@@ -51,7 +51,7 @@ import {
   type CatalogProductPayload,
 } from "@/lib/storefront-sync";
 import {
-  buildStorefrontCanonicalUrl,
+  buildStorefrontLiveUrl,
   isSafeHttpOrLocalUrl,
   type DeliveryAreaItem,
 } from "@/lib/storefront-types";
@@ -337,7 +337,7 @@ function CatalogPage() {
 
   const handleCopyProductLink = (product: CatalogProduct) => {
     const slug = workspace?.shopSlug || "my-oja-shop";
-    const officialUrl = buildStorefrontCanonicalUrl(slug, `/products/${product.id}`);
+    const officialUrl = buildStorefrontLiveUrl(slug, `/products/${product.id}`);
     navigator.clipboard.writeText(officialUrl).then(() => {
       showToast(`Copied product link: ${officialUrl}`);
     });

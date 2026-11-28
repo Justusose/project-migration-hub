@@ -714,6 +714,7 @@ const RESERVED_SUBDOMAINS = new Set([
   "docs",
   "status",
   "oja",
+  "selliboo",
 ]);
 
 function normalizeDomainRoot(raw?: string | null): string {
@@ -760,35 +761,74 @@ export function buildStorefrontCanonicalUrl(
   return `https://${host}${cleanPath === "/" ? "" : cleanPath}`;
 }
 
+export function isWildcardSubdomainCapableHost(hostname: string, baseDomain?: string): boolean {
+  const cleanHost = (hostname || "").trim().toLowerCase().replace(/:\d+$/, "");
+  if (!cleanHost) return false;
+  const root = normalizeDomainRoot(baseDomain || getStorefrontBaseDomain());
+  return (
+    cleanHost === root ||
+    cleanHost === `www.${root}` ||
+    cleanHost === `app.${root}` ||
+    cleanHost.endsWith(`.${root}`) ||
+    cleanHost.endsWith(".oja.localhost") ||
+    cleanHost.endsWith(".selliboo.ng") ||
+    cleanHost.endsWith(".selliboo.app") ||
+    cleanHost.endsWith(".selliboo.com")
+  );
+}
+
+export function buildStorefrontLiveUrl(slug: string, subPath = "/", baseDomain?: string): string {
+  const cleanSlug = slug.trim().toLowerCase();
+  const cleanPath = subPath.startsWith("/") ? subPath : `/${subPath}`;
+  const pathSuffix = cleanPath === "/" ? "" : cleanPath;
+
+  if (typeof window !== "undefined") {
+    const { hostname, origin, protocol, port } = window.location;
+    const cleanHost = hostname.toLowerCase();
+    const root = normalizeDomainRoot(baseDomain || getStorefrontBaseDomain());
+
+    if (isStoreSubdomainHost(cleanSlug, cleanHost)) {
+      return `${origin}${pathSuffix}`;
+    }
+    if (cleanHost.endsWith(".oja.localhost")) {
+      const portSuffix = port ? `:${port}` : "";
+      return `${protocol}//${cleanSlug}.oja.localhost${portSuffix}${pathSuffix}`;
+    }
+    if (isWildcardSubdomainCapableHost(cleanHost, root)) {
+      return `https://${cleanSlug}.${root}${pathSuffix}`;
+    }
+    return `${origin}/shop/${encodeURIComponent(cleanSlug)}${pathSuffix}`;
+  }
+
+  return buildStorefrontCanonicalUrl(cleanSlug, cleanPath, baseDomain);
+}
+
 export function extractStoreSlugFromHost(hostHeader: string, baseDomain?: string): string | null {
   const cleanHost =
     (hostHeader || "").split(",")[0]?.trim().toLowerCase().replace(/:\d+$/, "") ?? "";
   if (!cleanHost) return null;
 
   const root = normalizeDomainRoot(baseDomain || getStorefrontBaseDomain());
-  const suffix = `.${root}`;
-  if (cleanHost.endsWith(suffix)) {
-    const candidate = cleanHost.slice(0, -suffix.length);
-    if (
-      candidate &&
-      !candidate.includes(".") &&
-      !RESERVED_SUBDOMAINS.has(candidate) &&
-      SLUG_REGEX.test(candidate)
-    ) {
-      return candidate;
-    }
-  }
+  const suffixes = [
+    `.${root}`,
+    ".oja.localhost",
+    ".localhost",
+    ".selliboo.ng",
+    ".selliboo.app",
+    ".selliboo.com",
+  ];
 
-  // Also allow local subdomain development via `<storename>.oja.localhost`
-  if (cleanHost.endsWith(".oja.localhost")) {
-    const candidate = cleanHost.slice(0, -".oja.localhost".length);
-    if (
-      candidate &&
-      !candidate.includes(".") &&
-      !RESERVED_SUBDOMAINS.has(candidate) &&
-      SLUG_REGEX.test(candidate)
-    ) {
-      return candidate;
+  for (const suffix of suffixes) {
+    if (cleanHost.endsWith(suffix)) {
+      const candidate = cleanHost.slice(0, -suffix.length);
+      if (
+        candidate &&
+        !candidate.includes(".") &&
+        !RESERVED_SUBDOMAINS.has(candidate) &&
+        SLUG_REGEX.test(candidate)
+      ) {
+        return candidate;
+      }
     }
   }
 
