@@ -42,7 +42,11 @@ export const getRouter = () => {
               const prefix = `/shop/${encodeURIComponent(subdomainSlug)}`;
               if (next.pathname === "/" || next.pathname === "") {
                 next.pathname = prefix;
-              } else if (next.pathname === "/products" || next.pathname.startsWith("/products/")) {
+              } else if (
+                next.pathname === "/products" ||
+                next.pathname.startsWith("/products/") ||
+                next.pathname === "/track"
+              ) {
                 next.pathname = `${prefix}${next.pathname}`;
               }
               return next;
@@ -52,7 +56,10 @@ export const getRouter = () => {
               const prefix = `/shop/${encodeURIComponent(subdomainSlug)}`;
               if (next.pathname === prefix || next.pathname === `${prefix}/`) {
                 next.pathname = "/";
-              } else if (next.pathname.startsWith(`${prefix}/products`)) {
+              } else if (
+                next.pathname.startsWith(`${prefix}/products`) ||
+                next.pathname === `${prefix}/track`
+              ) {
                 next.pathname = next.pathname.slice(prefix.length);
               }
               return next;

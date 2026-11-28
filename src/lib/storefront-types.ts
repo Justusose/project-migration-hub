@@ -292,6 +292,110 @@ export interface PublicStorefrontTrustPayload {
 
 export const SLUG_REGEX = /^[a-z0-9](?:[a-z0-9-]{1,48}[a-z0-9])?$/;
 
+export const META_PIXEL_ID_REGEX = /^\d{8,20}$/;
+export const GA4_MEASUREMENT_ID_REGEX = /^G-[A-Z0-9]{6,16}$/;
+
+export const StorefrontThemePresetSchema = z.enum([
+  "botanical",
+  "editorial_dark",
+  "minimal_sand",
+  "royal_violet",
+  "terracotta",
+]);
+export type StorefrontThemePreset = z.infer<typeof StorefrontThemePresetSchema>;
+
+export const StorefrontFontPairSchema = z.enum([
+  "fraunces_jakarta",
+  "jakarta_clean",
+  "playfair_jakarta",
+]);
+export type StorefrontFontPair = z.infer<typeof StorefrontFontPairSchema>;
+
+export const StorefrontThemeConfigSchema = z.object({
+  preset: StorefrontThemePresetSchema.default("botanical"),
+  fontPair: StorefrontFontPairSchema.default("fraunces_jakarta"),
+  accentHex: z
+    .string()
+    .regex(/^#[0-9A-Fa-f]{6}$/)
+    .optional(),
+  heroImageUrl: z.string().max(1000).default(""),
+  announcementText: z.string().max(220).default(""),
+});
+export type StorefrontThemeConfig = z.infer<typeof StorefrontThemeConfigSchema>;
+
+export const StorefrontCouponSchema = z.object({
+  id: z.string().min(1).max(80),
+  code: z
+    .string()
+    .trim()
+    .min(2)
+    .max(32)
+    .transform((v) => v.toUpperCase().replace(/[^A-Z0-9_-]/g, "")),
+  kind: z.enum(["percent", "fixed"]).default("percent"),
+  value: z.number().int().min(1).max(100_000_000),
+  minSubtotal: z.number().int().min(0).max(100_000_000).default(0),
+  maxUses: z.number().int().min(1).max(1_000_000).nullable().optional(),
+  usedCount: z.number().int().min(0).default(0),
+  expiresAt: z.string().max(60).optional(),
+  active: z.boolean().default(true),
+  description: z.string().max(140).default(""),
+  createdAt: z.string(),
+});
+export type StorefrontCoupon = z.infer<typeof StorefrontCouponSchema>;
+
+export const StorefrontPixelsSchema = z.object({
+  metaPixelId: z.string().trim().max(24).default(""),
+  ga4MeasurementId: z.string().trim().max(24).default(""),
+});
+export type StorefrontPixelsConfig = z.infer<typeof StorefrontPixelsSchema>;
+
+export const StorefrontAnalyticsEventTypeSchema = z.enum([
+  "store_view",
+  "product_view",
+  "add_to_bag",
+  "checkout_start",
+  "purchase",
+]);
+export type StorefrontAnalyticsEventType = z.infer<typeof StorefrontAnalyticsEventTypeSchema>;
+
+export interface StorefrontAnalyticsDailyBucket {
+  date: string;
+  storeViews: number;
+  productViews: number;
+  addToBags: number;
+  checkoutStarts: number;
+  purchases: number;
+  revenue: number;
+}
+
+export interface TenantStorefrontAnalytics {
+  storeViews: number;
+  productViews: number;
+  addToBags: number;
+  checkoutStarts: number;
+  purchases: number;
+  revenue: number;
+  productViewCounts: Record<string, number>;
+  daily: Record<string, StorefrontAnalyticsDailyBucket>;
+  updatedAt: string;
+}
+
+export const AbandonedBagRecordSchema = z.object({
+  id: z.string().min(1).max(80),
+  slug: z.string().min(1).max(60),
+  userId: z.string().min(1).max(100),
+  customerName: z.string().max(120).default(""),
+  customerPhone: z.string().max(40).default(""),
+  customerEmail: z.string().max(160).default(""),
+  itemsSummary: z.string().max(600),
+  subtotal: z.number().int().min(0),
+  status: z.enum(["open", "recovered", "dismissed"]).default("open"),
+  recoveryDraftId: z.string().max(100).optional(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type AbandonedBagRecord = z.infer<typeof AbandonedBagRecordSchema>;
+
 export const StorefrontSnapshotSchema = z.object({
   slug: z.string().regex(SLUG_REGEX, "Slug must be 3-50 lowercase letters, numbers, or hyphens"),
   userId: z.string().min(1),
@@ -306,6 +410,9 @@ export const StorefrontSnapshotSchema = z.object({
   products: z.array(StorefrontProductSchema),
   sections: z.array(StoreSectionSchema),
   trust: StorefrontTrustConfigSchema.optional(),
+  theme: StorefrontThemeConfigSchema.optional(),
+  coupons: z.array(StorefrontCouponSchema).max(50).optional(),
+  pixels: StorefrontPixelsSchema.optional(),
   updatedAt: z.string().optional(),
 });
 
@@ -356,6 +463,9 @@ export interface PublicStorefrontReview {
   comment: string;
   authorName: string;
   createdAt: string;
+  productId?: string | undefined;
+  verifiedPurchase?: boolean | undefined;
+  orderNumber?: number | undefined;
 }
 
 export interface PublicStorefrontPayload {
@@ -378,6 +488,9 @@ export interface PublicStorefrontPayload {
   products: PublicStorefrontProduct[];
   sections: StoreSection[];
   trust?: PublicStorefrontTrustPayload | undefined;
+  theme?: StorefrontThemeConfig | undefined;
+  pixels?: StorefrontPixelsConfig | undefined;
+  hasActiveCoupons?: boolean | undefined;
   paystackConfigured: boolean;
 }
 
@@ -1414,3 +1527,304 @@ export function sanitizeApprovedStorefrontTrust(
 
   return Object.keys(out).length > 0 ? out : undefined;
 }
+
+export interface StorefrontThemeTokens {
+  preset: StorefrontThemePreset;
+  label: string;
+  pageBg: string;
+  surfaceBg: string;
+  subtleBg: string;
+  border: string;
+  ink: string;
+  muted: string;
+  softMuted: string;
+  accent: string;
+  accentHover: string;
+  accentSoft: string;
+  accentOnSoft: string;
+  ctaBg: string;
+  ctaText: string;
+  headerBg: string;
+  headerInk: string;
+  headerMuted: string;
+  headerBorder: string;
+  isDarkTheme: boolean;
+  headingFontFamily: string;
+}
+
+export const STOREFRONT_THEME_PRESETS: Record<
+  StorefrontThemePreset,
+  Omit<StorefrontThemeTokens, "preset" | "headingFontFamily">
+> = {
+  botanical: {
+    label: "Botanical Green",
+    pageBg: "#FAFAF9",
+    surfaceBg: "#FFFFFF",
+    subtleBg: "#F2F3F2",
+    border: "#E5E8E6",
+    ink: "#111815",
+    muted: "#53605A",
+    softMuted: "#79847E",
+    accent: "#0B5D46",
+    accentHover: "#084735",
+    accentSoft: "#EEF7F3",
+    accentOnSoft: "#08392C",
+    ctaBg: "#0B5D46",
+    ctaText: "#FFFFFF",
+    headerBg: "#FFFFFF",
+    headerInk: "#111815",
+    headerMuted: "#53605A",
+    headerBorder: "#E5E8E6",
+    isDarkTheme: false,
+  },
+  editorial_dark: {
+    label: "Obsidian & Gold",
+    pageBg: "#F6F5F2",
+    surfaceBg: "#FFFFFF",
+    subtleBg: "#ECEAE4",
+    border: "#DFDDD5",
+    ink: "#141413",
+    muted: "#4F4D47",
+    softMuted: "#6F6D66",
+    accent: "#1F1E1B",
+    accentHover: "#33312C",
+    accentSoft: "#ECEAE4",
+    accentOnSoft: "#141413",
+    ctaBg: "#1F1E1B",
+    ctaText: "#FFFFFF",
+    headerBg: "#141413",
+    headerInk: "#FAF9F6",
+    headerMuted: "#C7C3B8",
+    headerBorder: "#292825",
+    isDarkTheme: true,
+  },
+  minimal_sand: {
+    label: "Warm Linen",
+    pageBg: "#FAF7F2",
+    surfaceBg: "#FFFFFF",
+    subtleBg: "#F2ECE3",
+    border: "#E6DDD0",
+    ink: "#1E1914",
+    muted: "#5D5246",
+    softMuted: "#7C6F62",
+    accent: "#7C4D25",
+    accentHover: "#5E3818",
+    accentSoft: "#F5ECE2",
+    accentOnSoft: "#5E3818",
+    ctaBg: "#7C4D25",
+    ctaText: "#FFFFFF",
+    headerBg: "#FFFFFF",
+    headerInk: "#1E1914",
+    headerMuted: "#5D5246",
+    headerBorder: "#E6DDD0",
+    isDarkTheme: false,
+  },
+  royal_violet: {
+    label: "Studio Plum",
+    pageBg: "#F8F7FC",
+    surfaceBg: "#FFFFFF",
+    subtleBg: "#EFEBF9",
+    border: "#E3DCF5",
+    ink: "#16132B",
+    muted: "#524E6E",
+    softMuted: "#767196",
+    accent: "#512AD8",
+    accentHover: "#3E1CB0",
+    accentSoft: "#F0EBFE",
+    accentOnSoft: "#3E1CB0",
+    ctaBg: "#512AD8",
+    ctaText: "#FFFFFF",
+    headerBg: "#FFFFFF",
+    headerInk: "#16132B",
+    headerMuted: "#524E6E",
+    headerBorder: "#E3DCF5",
+    isDarkTheme: false,
+  },
+  terracotta: {
+    label: "Clay & Espresso",
+    pageBg: "#FBF8F6",
+    surfaceBg: "#FFFFFF",
+    subtleBg: "#F4ECE8",
+    border: "#E8DAD4",
+    ink: "#211512",
+    muted: "#5F4A44",
+    softMuted: "#826A63",
+    accent: "#9E3B21",
+    accentHover: "#7D2C16",
+    accentSoft: "#FBECE8",
+    accentOnSoft: "#7D2C16",
+    ctaBg: "#9E3B21",
+    ctaText: "#FFFFFF",
+    headerBg: "#FFFFFF",
+    headerInk: "#211512",
+    headerMuted: "#5F4A44",
+    headerBorder: "#E8DAD4",
+    isDarkTheme: false,
+  },
+};
+
+function getRelativeLuminance(hex: string): number {
+  const clean = hex.replace("#", "");
+  if (clean.length !== 6) return 0;
+  const rgb = [0, 2, 4].map((idx) => {
+    const val = Number.parseInt(clean.slice(idx, idx + 2), 16) / 255;
+    return val <= 0.03928 ? val / 12.92 : ((val + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * (rgb[0] ?? 0) + 0.7152 * (rgb[1] ?? 0) + 0.0722 * (rgb[2] ?? 0);
+}
+
+export function isAccessibleDarkAccentHex(hex?: string | null): boolean {
+  if (!hex || !/^#[0-9A-Fa-f]{6}$/.test(hex)) return false;
+  const lum = getRelativeLuminance(hex);
+  const contrastOnWhite = 1.05 / (lum + 0.05);
+  return contrastOnWhite >= 4.5;
+}
+
+export function normalizeStorefrontThemeConfig(
+  raw?: Partial<StorefrontThemeConfig> | null,
+): StorefrontThemeConfig {
+  const parsed = StorefrontThemeConfigSchema.safeParse(raw ?? {});
+  const base = parsed.success
+    ? parsed.data
+    : {
+        preset: "botanical" as const,
+        fontPair: "fraunces_jakarta" as const,
+        heroImageUrl: "",
+        announcementText: "",
+      };
+  const safeHero = isSafeHttpOrLocalUrl(base.heroImageUrl) ? base.heroImageUrl.trim() : "";
+  return {
+    preset: base.preset,
+    fontPair: base.fontPair,
+    ...(base.accentHex && isAccessibleDarkAccentHex(base.accentHex)
+      ? { accentHex: base.accentHex.toUpperCase() }
+      : {}),
+    heroImageUrl: safeHero,
+    announcementText: base.announcementText.trim(),
+  };
+}
+
+export function resolveStorefrontThemeTokens(
+  raw?: Partial<StorefrontThemeConfig> | null,
+): StorefrontThemeTokens {
+  const normalized = normalizeStorefrontThemeConfig(raw);
+  const base = STOREFRONT_THEME_PRESETS[normalized.preset] ?? STOREFRONT_THEME_PRESETS.botanical;
+  const accent =
+    normalized.accentHex && isAccessibleDarkAccentHex(normalized.accentHex)
+      ? normalized.accentHex
+      : base.accent;
+  const headingFontFamily =
+    normalized.fontPair === "jakarta_clean"
+      ? "'Plus Jakarta Sans', system-ui, sans-serif"
+      : normalized.fontPair === "playfair_jakarta"
+        ? "'Playfair Display', Georgia, serif"
+        : "'Fraunces', Georgia, serif";
+
+  return {
+    preset: normalized.preset,
+    ...base,
+    accent,
+    ctaBg: normalized.accentHex && isAccessibleDarkAccentHex(normalized.accentHex) ? accent : base.ctaBg,
+    headingFontFamily,
+  };
+}
+
+export function sanitizePublicPixels(
+  raw?: Partial<StorefrontPixelsConfig> | null,
+): StorefrontPixelsConfig | undefined {
+  const metaPixelId = (raw?.metaPixelId ?? "").trim();
+  const ga4MeasurementId = (raw?.ga4MeasurementId ?? "").trim().toUpperCase();
+  const safeMeta = META_PIXEL_ID_REGEX.test(metaPixelId) ? metaPixelId : "";
+  const safeGa4 = GA4_MEASUREMENT_ID_REGEX.test(ga4MeasurementId) ? ga4MeasurementId : "";
+  if (!safeMeta && !safeGa4) return undefined;
+  return {
+    metaPixelId: safeMeta,
+    ga4MeasurementId: safeGa4,
+  };
+}
+
+export interface CouponValidationResult {
+  valid: boolean;
+  code: string;
+  discountAmount: number;
+  coupon?: StorefrontCoupon | undefined;
+  reason?: string | undefined;
+}
+
+export function validateAndApplyCoupon(params: {
+  coupons?: StorefrontCoupon[] | undefined;
+  code: string;
+  itemsSubtotal: number;
+  nowMs?: number | undefined;
+}): CouponValidationResult {
+  const cleanCode = params.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "");
+  if (!cleanCode) {
+    return { valid: false, code: "", discountAmount: 0, reason: "Enter a promo code." };
+  }
+
+  const list = params.coupons ?? [];
+  const matched = list.find((c) => c.code.trim().toUpperCase() === cleanCode);
+  if (!matched) {
+    return {
+      valid: false,
+      code: cleanCode,
+      discountAmount: 0,
+      reason: "That promo code is not valid for this store.",
+    };
+  }
+
+  if (!matched.active) {
+    return {
+      valid: false,
+      code: cleanCode,
+      discountAmount: 0,
+      reason: "This promo code is currently paused.",
+    };
+  }
+
+  const nowMs = params.nowMs ?? Date.now();
+  if (matched.expiresAt) {
+    const expMs = new Date(matched.expiresAt).getTime();
+    if (Number.isFinite(expMs) && nowMs > expMs) {
+      return {
+        valid: false,
+        code: cleanCode,
+        discountAmount: 0,
+        reason: "This promo code has expired.",
+      };
+    }
+  }
+
+  if (typeof matched.maxUses === "number" && matched.usedCount >= matched.maxUses) {
+    return {
+      valid: false,
+      code: cleanCode,
+      discountAmount: 0,
+      reason: "This promo code has reached its usage limit.",
+    };
+  }
+
+  const subtotal = Math.max(0, Math.round(params.itemsSubtotal));
+  if (matched.minSubtotal > 0 && subtotal < matched.minSubtotal) {
+    return {
+      valid: false,
+      code: cleanCode,
+      discountAmount: 0,
+      reason: `Minimum order of ${formatNaira(matched.minSubtotal)} required for ${cleanCode}.`,
+    };
+  }
+
+  const rawDiscount =
+    matched.kind === "percent"
+      ? Math.round((subtotal * Math.min(100, matched.value)) / 100)
+      : matched.value;
+  const discountAmount = Math.max(0, Math.min(subtotal, rawDiscount));
+
+  return {
+    valid: true,
+    code: cleanCode,
+    discountAmount,
+    coupon: matched,
+  };
+}
+

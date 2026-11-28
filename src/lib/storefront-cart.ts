@@ -232,7 +232,7 @@ export function formatProductPriceDisplay(product: PublicStorefrontProduct): str
 
 export function buildPublicStoreRouteUrl(params: {
   slug: string;
-  subPath?: "/" | "/products" | `/products/${string}`;
+  subPath?: "/" | "/products" | "/track" | `/products/${string}`;
   baseDomain?: string;
 }): string {
   const path = params.subPath ?? "/";
@@ -241,7 +241,7 @@ export function buildPublicStoreRouteUrl(params: {
 
 export function buildPreviewStorePath(
   slug: string,
-  subPath: "/" | "/products" | `/products/${string}` = "/",
+  subPath: "/" | "/products" | "/track" | `/products/${string}` = "/",
 ): string {
   const cleanSub = subPath === "/" ? "" : subPath;
   return `/shop/${encodeURIComponent(slug)}${cleanSub}`;

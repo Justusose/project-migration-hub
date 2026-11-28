@@ -65,7 +65,12 @@ async function attachSubdomainStorefrontHeader(request: Request): Promise<Reques
   if (!storeSlug) return request;
 
   const cleanPath = url.pathname.replace(/\/+$/, "") || "/";
-  if (cleanPath === "/" || cleanPath === "/products" || cleanPath.startsWith("/products/")) {
+  if (
+    cleanPath === "/" ||
+    cleanPath === "/products" ||
+    cleanPath.startsWith("/products/") ||
+    cleanPath === "/track"
+  ) {
     const headers = new Headers(request.headers);
     headers.set("x-selliboo-store-slug", storeSlug);
     const hasBody = request.method !== "GET" && request.method !== "HEAD" && request.body !== null;

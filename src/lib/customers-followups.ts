@@ -20,6 +20,8 @@ export const CustomerFeedbackSchema = z.object({
   rating: z.number().int().min(1).max(5),
   comment: z.string().trim().min(1).max(800),
   orderNumber: z.number().int().min(1).optional(),
+  productId: z.string().max(100).optional(),
+  verifiedPurchase: z.boolean().optional(),
   source: z.enum(["follow_up", "storefront", "manual"]).default("manual"),
   createdAt: z.string(),
 });
