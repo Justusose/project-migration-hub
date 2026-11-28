@@ -10,6 +10,7 @@ import {
   Instagram,
   Loader2,
   MessageSquare,
+  Music2,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -22,6 +23,7 @@ import {
   disconnectTenantChannel,
   runChannelsHealthCheck,
   startMetaOAuth,
+  startTikTokOAuth,
 } from "@/lib/storefront-sync";
 import { supabase } from "@/integrations/supabase/client";
 import { Link } from "@tanstack/react-router";
@@ -77,7 +79,8 @@ export function ChannelsSubPage({
   const [checkingHealth, setCheckingHealth] = useState(false);
   const [oauthBusy, setOauthBusy] = useState<SocialKey | "all" | null>(null);
   const [modalChannel, setModalChannel] = useState<SocialKey | null>(null);
-  const [disconnectTarget, setDisconnectTarget] = useState<SocialKey | null>(null);
+  const [disconnectTarget, setDisconnectTarget] = useState<SocialKey | "tiktok" | null>(null);
+  const [tiktokBusy, setTiktokBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
@@ -115,11 +118,13 @@ export function ChannelsSubPage({
       }
       if (event.data?.type === "OJA_META_OAUTH_SUCCESS") {
         setOauthBusy(null);
+        setTiktokBusy(false);
         setModalChannel(null);
         onToast(event.data?.message || "Meta channel connected automatically.");
         void onRefresh();
       } else if (event.data?.type === "OJA_META_OAUTH_ERROR") {
         setOauthBusy(null);
+        setTiktokBusy(false);
         onToast(event.data?.message || "Meta sign-in did not complete.");
       }
     };
@@ -173,6 +178,26 @@ export function ChannelsSubPage({
     } catch {
       setOauthBusy(null);
       onToast("Could not start Meta sign-in. Try Quick Connect below.");
+    }
+  }
+
+  async function handleConnectTikTok() {
+    setTiktokBusy(true);
+    try {
+      const res = await startTikTokOAuth();
+      if (!res.configured || !res.url) {
+        setTiktokBusy(false);
+        onToast(res.error || "TikTok connection is not available yet.");
+        return;
+      }
+      const popup = window.open(res.url, "selliboo_tiktok_oauth", "width=620,height=760");
+      if (!popup) {
+        setTiktokBusy(false);
+        onToast("Please allow popups for this site so you can sign in with TikTok.");
+      }
+    } catch {
+      setTiktokBusy(false);
+      onToast("Could not start TikTok sign-in. Please try again.");
     }
   }
 
@@ -261,7 +286,8 @@ export function ChannelsSubPage({
     }
   }
 
-  function channelLabel(ch: SocialKey): string {
+  function channelLabel(ch: SocialKey | "tiktok"): string {
+    if (ch === "tiktok") return "TikTok";
     if (ch === "whatsapp") return "WhatsApp Business";
     if (ch === "instagram") return "Instagram";
     return "Facebook Page";
@@ -277,6 +303,7 @@ export function ChannelsSubPage({
     channelsStatus?.whatsapp.connected,
     channelsStatus?.instagram.connected,
     channelsStatus?.facebook.connected,
+    channelsStatus?.tiktok?.connected,
     channelsStatus?.websiteChat.connected,
   ].filter(Boolean).length;
 
@@ -320,7 +347,7 @@ export function ChannelsSubPage({
 
         <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-[#F2EEFE] pt-3.5 text-xs text-[#524E6E]">
           <span className="font-semibold text-[#16132B] tabular-nums">
-            {connectedCount} of 4 channels active
+            {connectedCount} of 5 channels active
           </span>
           <span aria-hidden="true">·</span>
           <span>
@@ -493,6 +520,52 @@ export function ChannelsSubPage({
               <button
                 type="button"
                 onClick={() => setDisconnectTarget("facebook")}
+                className="min-h-[42px] rounded-lg border border-[#E5B8B2] bg-white px-3.5 text-sm font-semibold text-[#B42318] hover:bg-[#FEF3F2] whitespace-nowrap"
+              >
+                Disconnect
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* TikTok */}
+        <div className="p-5 sm:p-6 flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+          <div className="flex items-start gap-3.5 min-w-0">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#16132B] text-white">
+              <Music2 size={20} aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                <h3 className="text-base font-semibold text-[#16132B]">TikTok</h3>
+                <span aria-hidden="true" className="text-[#C6C0DE]">
+                  ·
+                </span>
+                <HealthBadge health={channelsStatus?.tiktok?.health} />
+              </div>
+              <p className="mt-1 text-sm text-[#524E6E]">
+                {channelsStatus?.tiktok?.connected
+                  ? `${channelsStatus.tiktok.displayName || "TikTok account"} · Connected with TikTok`
+                  : channelsStatus?.tiktokOAuthAvailable === false
+                    ? "Coming soon — TikTok sign-in opens as soon as our TikTok app is approved."
+                    : "Bring TikTok buyer messages into your Inbox so late-night viewers never wait."}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={tiktokBusy}
+              onClick={() => void handleConnectTikTok()}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap disabled:opacity-60"
+            >
+              {tiktokBusy && <Loader2 size={16} className="animate-spin" aria-hidden="true" />}
+              {channelsStatus?.tiktok?.connected ? "Reconnect" : "Connect TikTok"}
+            </button>
+            {channelsStatus?.tiktok?.connected && (
+              <button
+                type="button"
+                onClick={() => setDisconnectTarget("tiktok")}
                 className="min-h-[42px] rounded-lg border border-[#E5B8B2] bg-white px-3.5 text-sm font-semibold text-[#B42318] hover:bg-[#FEF3F2] whitespace-nowrap"
               >
                 Disconnect

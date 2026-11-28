@@ -148,7 +148,7 @@ function InboxPage() {
   const { data: profile } = useProfile();
 
   const [filterTab, setFilterTab] = useState<
-    "all" | "needs" | "WhatsApp" | "Instagram" | "Facebook"
+    "all" | "needs" | "WhatsApp" | "Instagram" | "Facebook" | "TikTok"
   >("all");
   const [assigneeFilter, setAssigneeFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -377,7 +377,10 @@ function InboxPage() {
     return enrichedThreads.filter((t) => {
       if (filterTab === "needs" && t.status !== "needs_action") return false;
       if (
-        (filterTab === "WhatsApp" || filterTab === "Instagram" || filterTab === "Facebook") &&
+        (filterTab === "WhatsApp" ||
+          filterTab === "Instagram" ||
+          filterTab === "Facebook" ||
+          filterTab === "TikTok") &&
         t.convo.channel !== filterTab
       ) {
         return false;
@@ -1041,6 +1044,7 @@ function InboxPage() {
                     ["WhatsApp", "WhatsApp"],
                     ["Instagram", "Instagram"],
                     ["Facebook", "Facebook"],
+                    ["TikTok", "TikTok"],
                   ] as const
                 ).map(([key, label]) => (
                   <button

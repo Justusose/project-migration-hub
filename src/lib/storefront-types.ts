@@ -564,6 +564,17 @@ export interface TenantChannelsPublicStatus {
     webhookPath: string;
     health?: ChannelHealthStatus | undefined;
   };
+  tiktokOAuthAvailable?: boolean | undefined;
+  tiktok?:
+    | {
+        connected: boolean;
+        openId: string;
+        displayName: string;
+        hasAccessToken: boolean;
+        webhookPath: string;
+        health?: ChannelHealthStatus | undefined;
+      }
+    | undefined;
   websiteChat: {
     connected: boolean;
     shopPath: string;

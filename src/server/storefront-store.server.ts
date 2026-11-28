@@ -71,8 +71,21 @@ export interface TenantFacebookChannel {
   updatedAt: string;
 }
 
+export interface TenantTikTokChannel {
+  connected: boolean;
+  connectionMode?: "oauth" | undefined;
+  openId: string;
+  displayName: string;
+  accessToken?: string | undefined;
+  refreshToken?: string | undefined;
+  tokenExpiresAt?: string | undefined;
+  lastHealthCheck?: ChannelHealthStatus | undefined;
+  updatedAt: string;
+}
+
 export interface TenantSocialChannels {
   userId: string;
+  tiktok?: TenantTikTokChannel | undefined;
   whatsapp?: TenantWhatsAppChannel | undefined;
   instagram?: TenantInstagramChannel | undefined;
   facebook?: TenantFacebookChannel | undefined;
@@ -450,6 +463,22 @@ export async function findTenantByMetaChannelId(
     slug: sf?.slug || "shop",
     channels: matchedCh,
   };
+}
+
+export async function findTenantByTikTokOpenId(openId: string): Promise<{
+  userId: string;
+  slug: string;
+  channels: TenantSocialChannels;
+} | null> {
+  const cleanId = openId.trim();
+  if (!cleanId) return null;
+  const data = await readStoreFile();
+  const matchedCh = Object.values(data.channels).find(
+    (ch) => ch.tiktok?.connected && ch.tiktok.openId.trim() === cleanId,
+  );
+  if (!matchedCh) return null;
+  const sf = Object.values(data.storefronts).find((s) => s.userId === matchedCh.userId);
+  return { userId: matchedCh.userId, slug: sf?.slug || "shop", channels: matchedCh };
 }
 
 export function upsertStorefront(

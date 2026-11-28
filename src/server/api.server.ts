@@ -74,6 +74,7 @@ import {
   addPendingOrder,
   deleteAllTenantData,
   findTenantByMetaChannelId,
+  findTenantByTikTokOpenId,
   findTenantByWhatsAppMetadata,
   getNextOrderNumberForUser,
   getPendingItemsForUser,
@@ -2821,6 +2822,20 @@ async function buildPublicChannelsStatus(userId: string): Promise<TenantChannels
       webhookPath: `/api/webhooks/meta/${encodeURIComponent(slug)}`,
       health: defaultHealthForChannel("facebook", tenantCh),
     },
+    tiktokOAuthAvailable: isTikTokOAuthConfigured(),
+    tiktok: {
+      connected: Boolean(tenantCh?.tiktok?.connected),
+      openId: tenantCh?.tiktok?.openId ?? "",
+      displayName: tenantCh?.tiktok?.displayName ?? "",
+      hasAccessToken: Boolean(tenantCh?.tiktok?.accessToken),
+      webhookPath: "/api/webhooks/tiktok",
+      health: tenantCh?.tiktok?.connected
+        ? tenantCh.tiktok.lastHealthCheck ?? {
+            status: "healthy",
+            detail: "Signed in with TikTok · new messages sync to your Inbox",
+          }
+        : { status: "disconnected", detail: "Not connected" },
+    },
     websiteChat: {
       connected: published,
       shopPath: `/shop/${encodeURIComponent(slug)}`,
@@ -2962,7 +2977,7 @@ async function handleConnectChannel(
 
 async function handleDisconnectChannel(
   request: Request,
-  channel: "whatsapp" | "instagram" | "facebook",
+  channel: "whatsapp" | "instagram" | "facebook" | "tiktok",
 ): Promise<Response> {
   const user = await verifySupabaseUser(request);
   if (!user) return jsonResponse({ error: "Authentication required." }, 401);
@@ -7468,6 +7483,238 @@ async function createPaystackLinkForFollowUp(params: {
   }
 }
 
+// ---------------- TikTok (Login Kit v2 + webhooks) ----------------
+
+function isTikTokOAuthConfigured(): boolean {
+  return Boolean(
+    process.env["TIKTOK_CLIENT_KEY"]?.trim() && process.env["TIKTOK_CLIENT_SECRET"]?.trim(),
+  );
+}
+
+async function handleTikTokOAuthStart(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const reqUrl = new URL(request.url);
+  const clientOrigin = reqUrl.searchParams.get("origin") || "";
+  const envAppUrl = process.env["APP_URL"]?.trim() || "";
+  const baseOrigin =
+    (clientOrigin && isAllowedOAuthOrigin(clientOrigin) ? clientOrigin : "") ||
+    (envAppUrl ? envAppUrl.replace(/\/$/, "") : reqUrl.origin);
+  const redirectUri = `${baseOrigin}/api/oauth/tiktok/callback`;
+
+  const clientKey = process.env["TIKTOK_CLIENT_KEY"]?.trim() || "";
+  if (!isTikTokOAuthConfigured()) {
+    return jsonResponse({
+      configured: false,
+      callbackUrl: redirectUri,
+      error: "TikTok connection opens once your TikTok app is approved and its keys are added.",
+    });
+  }
+
+  const state = signOAuthState({
+    userId: user.id,
+    channel: "tiktok",
+    returnOrigin: baseOrigin,
+    redirectUri,
+    exp: Date.now() + 15 * 60_000,
+  });
+
+  const params = new URLSearchParams({
+    client_key: clientKey,
+    redirect_uri: redirectUri,
+    state,
+    response_type: "code",
+    scope: process.env["TIKTOK_SCOPES"]?.trim() || "user.info.basic",
+  });
+
+  return jsonResponse({
+    configured: true,
+    callbackUrl: redirectUri,
+    url: `https://www.tiktok.com/v2/auth/authorize/?${params.toString()}`,
+  });
+}
+
+async function handleTikTokOAuthCallback(request: Request): Promise<Response> {
+  const reqUrl = new URL(request.url);
+  const code = reqUrl.searchParams.get("code") || "";
+  const oauthErr =
+    reqUrl.searchParams.get("error_description") || reqUrl.searchParams.get("error") || "";
+  const verifiedState = verifyOAuthState(reqUrl.searchParams.get("state") || "");
+  if (!verifiedState || verifiedState.channel !== "tiktok") {
+    return oauthPopupHtml({
+      ok: false,
+      channel: "tiktok",
+      message: "Sign-in session expired. Return to Settings and try again.",
+      targetOrigin: "",
+    });
+  }
+  const fail = (message: string) =>
+    oauthPopupHtml({
+      ok: false,
+      channel: "tiktok",
+      message,
+      targetOrigin: verifiedState.returnOrigin,
+    });
+  if (oauthErr || !code) return fail("TikTok sign-in was cancelled or not approved.");
+
+  const clientKey = process.env["TIKTOK_CLIENT_KEY"]?.trim() || "";
+  const clientSecret = process.env["TIKTOK_CLIENT_SECRET"]?.trim() || "";
+  if (!clientKey || !clientSecret) return fail("TikTok connection is not set up yet.");
+
+  try {
+    const tokenRes = await fetch("https://open.tiktokapis.com/v2/oauth/token/", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_key: clientKey,
+        client_secret: clientSecret,
+        code,
+        grant_type: "authorization_code",
+        redirect_uri: verifiedState.redirectUri,
+      }).toString(),
+    });
+    const tokenJson = (await tokenRes.json()) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+      open_id?: string;
+      error?: string;
+      error_description?: string;
+    };
+    if (!tokenRes.ok || !tokenJson.access_token || !tokenJson.open_id) {
+      console.error("TikTok token exchange failed", tokenJson.error, tokenJson.error_description);
+      return fail("TikTok did not confirm the connection. Please try again.");
+    }
+
+    let displayName = "";
+    try {
+      const infoRes = await fetch(
+        "https://open.tiktokapis.com/v2/user/info/?fields=open_id,display_name",
+        { headers: { Authorization: `Bearer ${tokenJson.access_token}` } },
+      );
+      const infoJson = (await infoRes.json()) as {
+        data?: { user?: { display_name?: string } };
+      };
+      displayName = infoJson.data?.user?.display_name?.trim() || "";
+    } catch {
+      displayName = "";
+    }
+
+    const accessToken = tokenJson.access_token;
+    const openId = tokenJson.open_id;
+    await upsertTenantChannels(verifiedState.userId, (cur) => ({
+      ...cur,
+      tiktok: {
+        connected: true,
+        connectionMode: "oauth",
+        openId,
+        displayName,
+        accessToken,
+        refreshToken: tokenJson.refresh_token,
+        tokenExpiresAt: new Date(Date.now() + (tokenJson.expires_in ?? 86400) * 1000).toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    }));
+
+    return oauthPopupHtml({
+      ok: true,
+      channel: "tiktok",
+      message: displayName ? `TikTok connected as ${displayName}.` : "TikTok connected.",
+      targetOrigin: verifiedState.returnOrigin,
+    });
+  } catch (err) {
+    console.error("TikTok OAuth callback error", err);
+    return fail("Could not reach TikTok. Please try again.");
+  }
+}
+
+function verifyTikTokSignature(header: string, rawBody: string, secret: string): boolean {
+  const parts = Object.fromEntries(
+    header.split(",").map((p) => {
+      const [k, ...rest] = p.trim().split("=");
+      return [k ?? "", rest.join("=")];
+    }),
+  ) as Record<string, string>;
+  const t = parts["t"] ?? "";
+  const sig = parts["s"] ?? "";
+  if (!t || !sig) return false;
+  const ageSec = Math.abs(Date.now() / 1000 - Number(t));
+  if (!Number.isFinite(ageSec) || ageSec > 600) return false;
+  const expected = crypto.createHmac("sha256", secret).update(`${t}.${rawBody}`).digest("hex");
+  return safeTimingEqual(sig, expected);
+}
+
+async function handleTikTokWebhookPost(request: Request): Promise<Response> {
+  const secret = process.env["TIKTOK_CLIENT_SECRET"]?.trim() || "";
+  if (!secret) return jsonResponse({ error: "TikTok webhooks not configured." }, 503);
+  const rawBody = await request.text();
+  const sigHeader = request.headers.get("tiktok-signature") ?? "";
+  if (!verifyTikTokSignature(sigHeader, rawBody, secret)) {
+    return jsonResponse({ error: "Invalid TikTok webhook signature." }, 401);
+  }
+
+  let payload: { event?: string; user_openid?: string; content?: unknown };
+  try {
+    payload = JSON.parse(rawBody) as typeof payload;
+  } catch {
+    return jsonResponse({ error: "Invalid TikTok webhook JSON." }, 400);
+  }
+
+  const event = (payload.event || "").toLowerCase();
+  if (!/(message|msg|comment)/.test(event)) return jsonResponse({ ok: true, ingested: 0 });
+
+  const matched = await findTenantByTikTokOpenId(payload.user_openid || "");
+  if (!matched) return jsonResponse({ ok: true, ingested: 0 });
+
+  let content: Record<string, unknown> = {};
+  if (typeof payload.content === "string") {
+    try {
+      content = JSON.parse(payload.content) as Record<string, unknown>;
+    } catch {
+      content = { text: payload.content };
+    }
+  } else if (payload.content && typeof payload.content === "object") {
+    content = payload.content as Record<string, unknown>;
+  }
+
+  const pickStr = (...vals: unknown[]): string => {
+    for (const v of vals) if (typeof v === "string" && v.trim()) return v.trim();
+    return "";
+  };
+  const nested = (key: string) =>
+    content[key] && typeof content[key] === "object"
+      ? (content[key] as Record<string, unknown>)
+      : {};
+  const text = pickStr(content["text"], content["message"], nested("message")["text"], content["comment"]);
+  if (!text) return jsonResponse({ ok: true, ingested: 0 });
+  const sender = nested("sender");
+  const senderId = pickStr(content["from_user_id"], content["sender_id"], sender["id"], content["conversation_id"]);
+  if (senderId && senderId === matched.channels.tiktok?.openId) {
+    return jsonResponse({ ok: true, ingested: 0 });
+  }
+  const customerName =
+    pickStr(content["from_user_name"], content["display_name"], sender["display_name"], sender["name"]) ||
+    `TikTok ${senderId.slice(-6) || "buyer"}`;
+
+  if (senderId) await saveTenantExternalContact(matched.userId, "TikTok", customerName, senderId);
+
+  const inquiry: PendingStorefrontInquiry = {
+    id: `tiktok_${crypto.randomUUID()}`,
+    slug: matched.slug,
+    userId: matched.userId,
+    customerName,
+    channel: "TikTok",
+    sectionTitle: event.includes("comment") ? "TikTok comment" : "TikTok message",
+    body: text.slice(0, 4000),
+    createdAt: new Date().toISOString(),
+    syncedToSupabase: false,
+  };
+  inquiry.syncedToSupabase = await tryMirrorInquiryToSupabaseAdmin(inquiry);
+  await addPendingInquiry(inquiry);
+  return jsonResponse({ ok: true, ingested: 1 });
+}
+
 export async function handleApiRequest(request: Request): Promise<Response | null> {
   const url = new URL(request.url);
   const { pathname } = url;
@@ -7492,6 +7739,25 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
     method === "GET"
   ) {
     return handleMetaOAuthCallback(request);
+  }
+
+  if (pathname === "/api/oauth/tiktok/start" && method === "GET") {
+    return handleTikTokOAuthStart(request);
+  }
+
+  if (
+    (pathname === "/api/oauth/tiktok/callback" || pathname === "/api/oauth/tiktok/callback/") &&
+    method === "GET"
+  ) {
+    return handleTikTokOAuthCallback(request);
+  }
+
+  if (pathname === "/api/webhooks/tiktok" && method === "POST") {
+    return handleTikTokWebhookPost(request);
+  }
+
+  if (pathname === "/api/channels/tiktok" && method === "DELETE") {
+    return handleDisconnectChannel(request, "tiktok");
   }
 
   if (pathname === "/api/settings/workspace" && method === "GET") {

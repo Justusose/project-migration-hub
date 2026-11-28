@@ -203,7 +203,7 @@ export async function connectTenantChannel(
 }
 
 export async function disconnectTenantChannel(
-  channel: "whatsapp" | "instagram" | "facebook",
+  channel: "whatsapp" | "instagram" | "facebook" | "tiktok",
 ): Promise<{ channels?: TenantChannelsPublicStatus | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to disconnect channels." };
@@ -464,6 +464,27 @@ export async function startMetaOAuth(
   const origin = typeof window !== "undefined" ? window.location.origin : "";
   const params = new URLSearchParams({ channel, origin });
   const res = await fetch(`/api/oauth/meta/start?${params.toString()}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return (await res.json()) as {
+    configured: boolean;
+    url?: string;
+    callbackUrl?: string;
+    error?: string;
+  };
+}
+
+export async function startTikTokOAuth(): Promise<{
+  configured: boolean;
+  url?: string | undefined;
+  callbackUrl?: string | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { configured: false, error: "Sign in to connect channels." };
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  const params = new URLSearchParams({ origin });
+  const res = await fetch(`/api/oauth/tiktok/start?${params.toString()}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   return (await res.json()) as {
