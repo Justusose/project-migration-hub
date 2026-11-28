@@ -7,6 +7,7 @@ import {
   buildStorefrontHostname,
   BusinessProfileSettingsSchema,
   extractStoreSlugFromHost,
+  extractSubdomainSlugFromSavedDomain,
   formatNaira,
   getStorefrontBaseDomain,
   getTrustModuleCompletion,
@@ -490,7 +491,7 @@ function getPlatformSupportInfo() {
   return {
     name: "selliboo",
     supportPhone: process.env["PLATFORM_SUPPORT_PHONE"]?.trim() || "+234 800 652 7467",
-    supportEmail: process.env["PLATFORM_SUPPORT_EMAIL"]?.trim() || "support@selliboo.ng",
+    supportEmail: process.env["PLATFORM_SUPPORT_EMAIL"]?.trim() || "support@selliboo.com.ng",
   };
 }
 
@@ -559,7 +560,7 @@ function resolvePublicPayerEmail(
       .replace(/[^a-z0-9-]/g, "")
       .replace(/^-+|-+$/g, "")
       .slice(0, 24) || "shop";
-  return `orders+${cleanSlugPart}-${orderNum}@selliboo.ng`;
+  return `orders+${cleanSlugPart}-${orderNum}@selliboo.com.ng`;
 }
 
 function buildPaystackSubaccountFields(params: {
@@ -1138,7 +1139,7 @@ async function lookupStorefrontFromSupabasePostgres(cleanSlug: string, viewerUse
 
     const matched =
       candidates.find((p) => {
-        const rawDom = (p.site_domain || "").toLowerCase().trim();
+        const rawDom = extractSubdomainSlugFromSavedDomain(p.site_domain);
         if (!rawDom) return false;
         return rawDom === cleanSlug || slugifyShopName(rawDom) === cleanSlug;
       }) ??
@@ -1544,8 +1545,14 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
     : null;
 
   const reqUrl = new URL(request.url);
-  const hostHeader =
+  const rawHostHeader =
     request.headers.get("x-forwarded-host") || request.headers.get("host") || reqUrl.host;
+  const hostHeader = rawHostHeader.split(",")[0]?.trim() || reqUrl.host;
+  const protoHeader =
+    request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() ||
+    reqUrl.protocol.replace(":", "") ||
+    "https";
+  const publicOrigin = hostHeader ? `${protoHeader}://${hostHeader}` : reqUrl.origin;
   const onSubdomain = extractStoreSlugFromHost(hostHeader) === cleanSlug;
   const feeSplit = computeSharedFeeSplit(authoritativeTotal);
   const expiresAt = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
@@ -1557,7 +1564,7 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
   });
   const invoicePath = `/doc/${encodeURIComponent(documentToken)}?type=invoice`;
   const receiptPath = `/doc/${encodeURIComponent(documentToken)}?type=receipt`;
-  const invoiceFullUrl = `${reqUrl.origin}${invoicePath}`;
+  const invoiceFullUrl = `${publicOrigin}${invoicePath}`;
   let paymentUrl: string | undefined;
 
   if (input.paymentMethod === "paystack") {
@@ -1573,8 +1580,8 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
     }
 
     const callbackUrl = onSubdomain
-      ? `${reqUrl.origin}/?reference=${encodeURIComponent(reference)}`
-      : `${reqUrl.origin}/shop/${encodeURIComponent(cleanSlug)}?reference=${encodeURIComponent(reference)}`;
+      ? `${publicOrigin}/?reference=${encodeURIComponent(reference)}`
+      : `${publicOrigin}/shop/${encodeURIComponent(cleanSlug)}?reference=${encodeURIComponent(reference)}`;
     const payerEmail = resolvePublicPayerEmail(input.customerEmail, cleanSlug, orderNumber);
     const subaccountCode = settingsWs.payments.subaccountCode?.trim() || "";
 
@@ -3521,6 +3528,7 @@ function isAllowedOAuthOrigin(rawOrigin: string): boolean {
       return (
         parsed.hostname.endsWith(".run.app") ||
         parsed.hostname.endsWith(".vercel.app") ||
+        parsed.hostname.endsWith(".selliboo.com.ng") ||
         parsed.hostname.endsWith(".selliboo.ng") ||
         parsed.hostname.endsWith(".selliboo.app") ||
         parsed.hostname.endsWith(".selliboo.com")

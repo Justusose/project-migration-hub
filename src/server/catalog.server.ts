@@ -16,6 +16,7 @@ import {
 } from "../lib/catalog";
 import {
   DeliveryAreaItemSchema,
+  extractSubdomainSlugFromSavedDomain,
   isSafeHttpOrLocalUrl,
   slugifyShopName,
   type StorefrontProduct,
@@ -292,7 +293,8 @@ async function syncProductsToStorefront(
     .maybeSingle();
 
   if (!profile) return;
-  const slug = slugifyShopName(profile.site_domain || profile.business_name || "my-selliboo-shop");
+  const savedSub = extractSubdomainSlugFromSavedDomain(profile.site_domain);
+  const slug = slugifyShopName(savedSub || profile.business_name || "my-selliboo-shop");
   await upsertStorefront({
     slug,
     userId,
@@ -509,7 +511,11 @@ export async function handleCatalogRoute(
       businessName: storefront?.businessName || profile?.business_name || "Your Shop",
       shopSlug:
         storefront?.slug ||
-        slugifyShopName(profile?.site_domain || profile?.business_name || "my-oja-shop"),
+        slugifyShopName(
+          extractSubdomainSlugFromSavedDomain(profile?.site_domain) ||
+            profile?.business_name ||
+            "my-selliboo-shop",
+        ),
       channels: {
         whatsappConnected: Boolean(channels?.whatsapp?.connected),
         whatsappHasApi: Boolean(channels?.whatsapp?.accessToken),

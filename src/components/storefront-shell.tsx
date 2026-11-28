@@ -31,7 +31,9 @@ import {
 } from "@/lib/storefront-cart";
 import {
   buildSafeSocialProfileUrl,
+  extractStoreSlugFromHost,
   formatNaira,
+  getStorefrontBaseDomain,
   isSafeHttpOrLocalUrl,
   type PublicStorefrontPayload,
   type PublicStorefrontProduct,
@@ -95,6 +97,8 @@ export function StorefrontLoadingScreen() {
 }
 
 export function StorefrontNotFoundScreen({ message }: { message?: string | undefined }) {
+  const onSubdomain =
+    typeof window !== "undefined" && Boolean(extractStoreSlugFromHost(window.location.hostname));
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#FAFAF9] px-4 text-[#111815]">
       <div className="w-full max-w-md rounded-2xl border border-[#E5E8E6] bg-white p-8 text-center">
@@ -105,12 +109,21 @@ export function StorefrontNotFoundScreen({ message }: { message?: string | undef
           {message || "This storefront has not been published yet or the address may have changed."}
         </p>
         <div className="mt-6 flex justify-center">
-          <Link
-            to="/"
-            className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-[#0B5D46] px-6 text-sm font-medium text-white transition-colors hover:bg-[#084735]"
-          >
-            Back to selliboo
-          </Link>
+          {onSubdomain ? (
+            <a
+              href={`https://${getStorefrontBaseDomain()}`}
+              className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-[#0B5D46] px-6 text-sm font-medium text-white transition-colors hover:bg-[#084735]"
+            >
+              Back to selliboo
+            </a>
+          ) : (
+            <Link
+              to="/"
+              className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-[#0B5D46] px-6 text-sm font-medium text-white transition-colors hover:bg-[#084735]"
+            >
+              Back to selliboo
+            </Link>
+          )}
         </div>
       </div>
     </div>

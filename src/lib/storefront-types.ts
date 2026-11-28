@@ -699,11 +699,16 @@ export function isSafeHttpOrLocalUrl(url?: string): boolean {
   }
 }
 
-export const DEFAULT_STOREFRONT_BASE_DOMAIN = "selliboo.ng";
+export const DEFAULT_STOREFRONT_BASE_DOMAIN = "selliboo.com.ng";
 
-const LEGACY_BASE_DOMAINS = new Set(["oja.ng"]);
+const LEGACY_BASE_DOMAINS = new Set(["oja.ng", "selliboo.ng"]);
 
-const SELLIBOO_OFFICIAL_ROOTS = ["selliboo.ng", "selliboo.app", "selliboo.com"] as const;
+const SELLIBOO_OFFICIAL_ROOTS = [
+  "selliboo.com.ng",
+  "selliboo.ng",
+  "selliboo.app",
+  "selliboo.com",
+] as const;
 
 const RESERVED_SUBDOMAINS = new Set([
   "www",
@@ -728,6 +733,33 @@ const RESERVED_SUBDOMAINS = new Set([
 
 export function isReservedSubdomain(slug: string): boolean {
   return RESERVED_SUBDOMAINS.has(slug.trim().toLowerCase());
+}
+
+export function extractSubdomainSlugFromSavedDomain(raw?: string | null): string {
+  const cleaned = (raw ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/\/.*$/, "")
+    .replace(/:\d+$/, "");
+  if (!cleaned) return "";
+
+  const knownSuffixes = [
+    ".selliboo.com.ng",
+    ".selliboo.ng",
+    ".selliboo.app",
+    ".selliboo.com",
+    ".oja.ng",
+    ".selliboo.localhost",
+    ".localhost",
+  ];
+  for (const suffix of knownSuffixes) {
+    if (cleaned.endsWith(suffix)) {
+      const candidate = cleaned.slice(0, -suffix.length);
+      return candidate && !candidate.includes(".") ? candidate : "";
+    }
+  }
+  return !cleaned.includes(".") ? cleaned : "";
 }
 
 function normalizeDomainRoot(raw?: string | null): string {
@@ -799,6 +831,7 @@ export function isWildcardSubdomainCapableHost(hostname: string, baseDomain?: st
     cleanHost === `app.${root}` ||
     cleanHost.endsWith(`.${root}`) ||
     cleanHost.endsWith(".selliboo.localhost") ||
+    cleanHost.endsWith(".selliboo.com.ng") ||
     cleanHost.endsWith(".selliboo.ng") ||
     cleanHost.endsWith(".selliboo.app") ||
     cleanHost.endsWith(".selliboo.com")
@@ -840,6 +873,7 @@ export function extractStoreSlugFromHost(hostHeader: string, baseDomain?: string
   const suffixes = Array.from(
     new Set([
       `.${root}`,
+      ".selliboo.com.ng",
       ".selliboo.ng",
       ".selliboo.app",
       ".selliboo.com",

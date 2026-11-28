@@ -75,26 +75,30 @@ describe("Storefront helpers & validation", () => {
   });
 
   it("extracts official subdomain store slugs and rejects reserved hosts", () => {
-    expect(DEFAULT_STOREFRONT_BASE_DOMAIN).toBe("selliboo.ng");
-    expect(extractStoreSlugFromHost("zuri-essentials.selliboo.ng", "selliboo.ng")).toBe(
+    expect(DEFAULT_STOREFRONT_BASE_DOMAIN).toBe("selliboo.com.ng");
+    expect(extractStoreSlugFromHost("zuri-essentials.selliboo.com.ng", "selliboo.com.ng")).toBe(
       "zuri-essentials",
     );
-    expect(extractStoreSlugFromHost("zuri-essentials.selliboo.ng:3000", "selliboo.ng")).toBe(
+    expect(extractStoreSlugFromHost("zuri-essentials.selliboo.com.ng:3000")).toBe(
       "zuri-essentials",
     );
+    expect(extractStoreSlugFromHost("zuri-essentials.selliboo.ng")).toBe("zuri-essentials");
     expect(extractStoreSlugFromHost("zuri-essentials.selliboo.com")).toBe("zuri-essentials");
     expect(extractStoreSlugFromHost("zuri-essentials.selliboo.app")).toBe("zuri-essentials");
-    expect(extractStoreSlugFromHost("www.selliboo.ng", "selliboo.ng")).toBeNull();
-    expect(extractStoreSlugFromHost("app.selliboo.ng", "selliboo.ng")).toBeNull();
-    expect(extractStoreSlugFromHost("api.selliboo.ng", "selliboo.ng")).toBeNull();
+    expect(extractStoreSlugFromHost("www.selliboo.com.ng", "selliboo.com.ng")).toBeNull();
+    expect(extractStoreSlugFromHost("app.selliboo.com.ng", "selliboo.com.ng")).toBeNull();
+    expect(extractStoreSlugFromHost("api.selliboo.com.ng", "selliboo.com.ng")).toBeNull();
     expect(isReservedSubdomain("selliboo")).toBe(true);
     expect(isReservedSubdomain("zuri-essentials")).toBe(false);
     expect(buildStorefrontHostname("zuri-essentials", "oja.ng")).toBe(
-      "zuri-essentials.selliboo.ng",
+      "zuri-essentials.selliboo.com.ng",
     );
-    expect(buildStorefrontHostname("zuri-essentials")).toBe("zuri-essentials.selliboo.ng");
+    expect(buildStorefrontHostname("zuri-essentials", "selliboo.ng")).toBe(
+      "zuri-essentials.selliboo.com.ng",
+    );
+    expect(buildStorefrontHostname("zuri-essentials")).toBe("zuri-essentials.selliboo.com.ng");
     expect(buildStorefrontCanonicalUrl("zuri-essentials", "/products/item-1")).toBe(
-      "https://zuri-essentials.selliboo.ng/products/item-1",
+      "https://zuri-essentials.selliboo.com.ng/products/item-1",
     );
     expect(extractStoreSlugFromHost("zuri-essentials.selliboo.localhost:3000")).toBe(
       "zuri-essentials",

@@ -40,6 +40,7 @@ import {
   buildStorefrontHostname,
   buildStorefrontLiveUrl,
   createEmptyStorefrontTrustConfig,
+  extractSubdomainSlugFromSavedDomain,
   getStorefrontBaseDomain,
   getTrustModuleCompletion,
   isReservedSubdomain,
@@ -224,8 +225,7 @@ function StorefrontSettingsPage() {
 
     setHeadline(profile.site_headline || profile.business_name || "");
     setAbout(profile.site_about || "");
-    const savedSubdomain =
-      profile.site_domain && !profile.site_domain.includes(".") ? profile.site_domain : "";
+    const savedSubdomain = extractSubdomainSlugFromSavedDomain(profile.site_domain);
     setSlug(slugifyShopName(savedSubdomain || profile.business_name || "my-shop"));
   }, [profile]);
 

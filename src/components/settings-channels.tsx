@@ -104,6 +104,7 @@ export function ChannelsSubPage({
       if (
         !origin.endsWith(".run.app") &&
         !origin.endsWith(".vercel.app") &&
+        !origin.endsWith(".selliboo.com.ng") &&
         !origin.endsWith(".selliboo.ng") &&
         !origin.endsWith(".selliboo.app") &&
         !origin.endsWith(".selliboo.com") &&
