@@ -31,3 +31,4 @@ use the editor.
 
 - Signed-in business pages live under `src/routes/_authenticated/` (client-only gate redirecting to `/signin`); public marketing/auth pages stay top-level. Why: session lives in browser storage.
 - Business data (profiles, customers, orders) is read/written from the browser Supabase client with per-owner RLS (`user_id = auth.uid()`); profiles auto-created by an auth trigger. Why: simple CRUD needs no server functions.
+- TikTok channel lives beside Meta in `src/server/api.server.ts` (`/api/oauth/tiktok/*`, `/api/webhooks/tiktok`) and reads `TIKTOK_CLIENT_KEY`/`TIKTOK_CLIENT_SECRET` (optional `TIKTOK_SCOPES`). Why: one tenant channel store and inbox ingest path for every social platform.
