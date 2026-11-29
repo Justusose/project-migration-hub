@@ -349,8 +349,76 @@ export function upsertTenantChannels(
     const next = updater(current);
     data.channels[userId] = next;
     await writeStoreFile(data);
+    await mirrorSocialConnections(userId, next);
     return next;
   });
+}
+
+type SocialPlatform = "whatsapp" | "instagram" | "facebook" | "tiktok";
+
+function socialConnectionRows(ch: TenantSocialChannels) {
+  const rows: Array<{
+    user_id: string;
+    platform: SocialPlatform;
+    account_id: string;
+    account_name: string;
+    status: string;
+    access_token: string | null;
+    refresh_token: string | null;
+    token_expires_at: string | null;
+  }> = [];
+  const base = (platform: SocialPlatform, accountId: string, name: string, token?: string) => ({
+    user_id: ch.userId,
+    platform,
+    account_id: accountId,
+    account_name: name,
+    status: "connected",
+    access_token: token || null,
+    refresh_token: null as string | null,
+    token_expires_at: null as string | null,
+  });
+  if (ch.whatsapp?.connected)
+    rows.push(base("whatsapp", ch.whatsapp.phoneNumberId, ch.whatsapp.displayPhone, ch.whatsapp.accessToken));
+  if (ch.instagram?.connected)
+    rows.push(base("instagram", ch.instagram.accountId, ch.instagram.handle, ch.instagram.accessToken));
+  if (ch.facebook?.connected)
+    rows.push(base("facebook", ch.facebook.pageId, ch.facebook.pageName, ch.facebook.accessToken));
+  if (ch.tiktok?.connected)
+    rows.push({
+      ...base("tiktok", ch.tiktok.openId, ch.tiktok.displayName, ch.tiktok.accessToken),
+      refresh_token: ch.tiktok.refreshToken || null,
+      token_expires_at: ch.tiktok.tokenExpiresAt || null,
+    });
+  return rows;
+}
+
+/** Keeps public.social_connections (service-managed tokens) in step with the tenant channel store. */
+async function mirrorSocialConnections(userId: string, ch: TenantSocialChannels): Promise<void> {
+  const cfg = getSupabaseAdminConfig();
+  if (!cfg) return;
+  const headers = {
+    apikey: cfg.serviceKey,
+    Authorization: `Bearer ${cfg.serviceKey}`,
+    "content-type": "application/json",
+  };
+  const rows = socialConnectionRows({ ...ch, userId });
+  const keep = rows.map((r) => r.platform);
+  try {
+    if (rows.length) {
+      await fetch(`${cfg.url}/rest/v1/social_connections?on_conflict=user_id,platform`, {
+        method: "POST",
+        headers: { ...headers, Prefer: "resolution=merge-duplicates,return=minimal" },
+        body: JSON.stringify(rows),
+      });
+    }
+    const filter = keep.length ? `&platform=not.in.(${keep.join(",")})` : "";
+    await fetch(
+      `${cfg.url}/rest/v1/social_connections?user_id=eq.${encodeURIComponent(userId)}${filter}`,
+      { method: "DELETE", headers },
+    );
+  } catch (err) {
+    console.error("social_connections mirror failed", err);
+  }
 }
 
 export function saveTenantExternalContact(
