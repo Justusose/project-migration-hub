@@ -14,6 +14,7 @@ import {
   isReservedSubdomain,
   isSafeHttpOrLocalUrl,
   normalizeNigerianWhatsApp,
+  normalizeStorefrontThemeConfig,
   normalizeStorefrontTrustConfig,
   NotificationPreferencesSchema,
   OrderDeliveryMethodSchema,
@@ -24,11 +25,14 @@ import {
   PrivacyGovernanceSchema,
   RegionPreferencesSchema,
   sanitizeApprovedStorefrontTrust,
+  sanitizePublicPixels,
   serializeMediaToken,
   SLUG_REGEX,
   slugifyShopName,
+  StorefrontAnalyticsEventTypeSchema,
   StorefrontSnapshotSchema,
   StoreSectionSchema,
+  validateAndApplyCoupon,
   WhatsAppTemplateItemSchema,
   type BillingInvoice,
   type ChannelHealthStatus,
@@ -44,13 +48,18 @@ import {
   type TenantChannelsPublicStatus,
 } from "../lib/storefront-types";
 import {
-  computeAutomaticStage,
+  loadPublicStorefrontPayload,
+  resolvePublishedStorefront,
+} from "./storefront-public.server";
+import {
   computeOrderTotals,
   createTimelineEvent,
   formatLineItemsSummary,
+  hydrateOrdersPipelineWorkspace,
   parseItemsSummaryToLineItems,
+  resolveStorefrontEffectiveOrderStatus,
   stageToDefaultSupabaseStatus,
-  type HydratedPipelineOrder,
+  stripStorefrontSummarySuffix,
 } from "../lib/orders-pipeline";
 import {
   buildAutomaticReceiptMessage,
@@ -76,7 +85,10 @@ import {
   findTenantByMetaChannelId,
   findTenantByTikTokOpenId,
   findTenantByWhatsAppMetadata,
+  getAbandonedBagsForUser,
   getNextOrderNumberForUser,
+  getOrdersForGuestTracking,
+  getPaymentDocumentKeyByReference,
   getPendingItemsForUser,
   getPendingOrderByNumber,
   getPendingOrderByReference,
@@ -92,21 +104,28 @@ import {
   getTenantOrdersWorkspace,
   getTenantPaymentsWorkspace,
   getTenantSettingsWorkspace,
+  getTenantStorefrontAnalytics,
   isPersistentStorageConfigured,
   markOrderPaidByReference,
+  readPublicCatalogMedia,
   readTenantInboxMedia,
   recordPaystackVerificationOutcome,
+  recordStorefrontAnalyticsEvent,
+  recordStorefrontCheckoutBundle,
   saveTenantExternalContact,
   saveTenantInboxMedia,
   saveTenantQuickReplies,
   saveTenantStaff,
   saveTenantSuggestedReply,
+  updateAbandonedBagStatus,
   updateStorefrontPhoneForUser,
-  updateTenantCatalogWorkspace,
+  updateTenantCustomersWorkspace,
+  updateTenantFollowUpsWorkspace,
   updateTenantOrdersWorkspace,
   updateTenantPaymentsWorkspace,
   updateTenantSettingsWorkspace,
   updateTenantThreadMeta,
+  upsertAbandonedBagRecord,
   upsertStorefront,
   upsertTenantChannels,
   type TenantSocialChannels,
@@ -155,6 +174,15 @@ function checkRateLimit(bucketKey: string, maxRequests: number, windowMs: number
   recent.push(now);
   rateBuckets.set(bucketKey, recent);
   return true;
+}
+
+function getClientIp(request: Request): string {
+  const fwd = request.headers.get("x-forwarded-for");
+  if (fwd) {
+    const first = fwd.split(",")[0]?.trim();
+    if (first) return first;
+  }
+  return request.headers.get("x-real-ip")?.trim() || "unknown";
 }
 
 function getSupabasePublicConfig() {
@@ -267,18 +295,43 @@ async function tryMirrorOrderToSupabaseAdmin(order: PendingStorefrontOrder): Pro
       auth: { persistSession: false, autoRefreshToken: false },
     });
 
-    const { data: existingOrder } = await admin
+    const { data: existingMatches } = await admin
       .from("orders")
-      .select("id")
+      .select("id,customer_name,status")
       .eq("user_id", order.userId)
       .eq("order_number", order.orderNumber)
-      .limit(1)
-      .maybeSingle();
+      .limit(5);
 
-    if (!existingOrder) {
+    const sameCustomerOrder = (existingMatches ?? []).find(
+      (row) => row.customer_name.trim().toLowerCase() === order.customerName.trim().toLowerCase(),
+    );
+
+    if (sameCustomerOrder) {
+      if (
+        order.status === "paid" &&
+        (sameCustomerOrder.status === "awaiting" || sameCustomerOrder.status === "quoted")
+      ) {
+        await admin
+          .from("orders")
+          .update({ status: "paid" })
+          .eq("id", sameCustomerOrder.id)
+          .eq("user_id", order.userId);
+      }
+    } else {
+      let orderNumberToInsert = order.orderNumber;
+      if ((existingMatches ?? []).length > 0) {
+        const { data: maxRow } = await admin
+          .from("orders")
+          .select("order_number")
+          .eq("user_id", order.userId)
+          .order("order_number", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        orderNumberToInsert = Math.max((maxRow?.order_number ?? 1000) + 1, order.orderNumber + 1);
+      }
       const { error } = await admin.from("orders").insert({
         user_id: order.userId,
-        order_number: order.orderNumber,
+        order_number: orderNumberToInsert,
         customer_name: order.customerName,
         items: order.itemsSummary,
         total: order.total,
@@ -608,6 +661,7 @@ const CheckoutBodySchema = z.object({
   deliveryAreaId: z.string().trim().max(80).optional(),
   deliveryAddress: z.string().trim().min(2, "Enter a delivery address or pickup note").max(300),
   note: z.string().trim().max(400).optional(),
+  couponCode: z.string().trim().max(40).optional(),
   paymentMethod: z.enum(["paystack", "whatsapp"]),
   items: z
     .array(
@@ -1059,11 +1113,23 @@ async function handleSyncStorefront(request: Request): Promise<Response> {
     };
   }
 
+  const normalizedTheme = parsed.data.theme
+    ? normalizeStorefrontThemeConfig(parsed.data.theme)
+    : undefined;
+  const sanitizedPixels = parsed.data.pixels ? sanitizePublicPixels(parsed.data.pixels) : undefined;
+
   const sanitizedSnapshot = {
     ...parsed.data,
     slug: normalizedSlug,
     ...(cleanCustomDomain ? { customDomain: cleanCustomDomain } : {}),
     ...(normalizedTrust ? { trust: normalizedTrust } : {}),
+    ...(normalizedTheme ? { theme: normalizedTheme } : {}),
+    ...(parsed.data.coupons !== undefined ? { coupons: parsed.data.coupons } : {}),
+    ...(sanitizedPixels
+      ? { pixels: sanitizedPixels }
+      : parsed.data.pixels !== undefined
+        ? { pixels: { metaPixelId: "", ga4MeasurementId: "" } }
+        : {}),
     products: parsed.data.products.map((p) => ({
       ...p,
       imageUrl: p.imageUrl && isSafeHttpOrLocalUrl(p.imageUrl) ? p.imageUrl.trim() : undefined,
@@ -1111,89 +1177,6 @@ async function handleAckPending(request: Request): Promise<Response> {
   return jsonResponse({ ok: true });
 }
 
-async function lookupStorefrontFromSupabasePostgres(cleanSlug: string, viewerUserId?: string) {
-  const cfg = getSupabaseAdminConfig();
-  if (!cfg) return null;
-
-  try {
-    const admin = createClient(cfg.url, cfg.serviceKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
-    const { data: publishedProfiles } = await admin
-      .from("profiles")
-      .select(
-        "id,business_name,business_type,phone,site_headline,site_about,site_domain,site_published",
-      )
-      .eq("site_published", true);
-
-    const candidates = [...(publishedProfiles ?? [])];
-    if (viewerUserId && !candidates.some((p) => p.id === viewerUserId)) {
-      const { data: ownerProfile } = await admin
-        .from("profiles")
-        .select(
-          "id,business_name,business_type,phone,site_headline,site_about,site_domain,site_published",
-        )
-        .eq("id", viewerUserId)
-        .maybeSingle();
-      if (ownerProfile) candidates.push(ownerProfile);
-    }
-
-    const matched =
-      candidates.find((p) => {
-        const rawDom = extractSubdomainSlugFromSavedDomain(p.site_domain);
-        if (!rawDom) return false;
-        return rawDom === cleanSlug || slugifyShopName(rawDom) === cleanSlug;
-      }) ??
-      candidates.find((p) => {
-        if ((p.site_domain || "").trim()) return false;
-        return slugifyShopName(p.business_name || "") === cleanSlug;
-      });
-
-    if (!matched) return null;
-
-    const { data: products } = await admin
-      .from("products")
-      .select("id,name,price,description,visible")
-      .eq("user_id", matched.id)
-      .eq("visible", true)
-      .order("created_at");
-
-    return {
-      slug: cleanSlug,
-      userId: matched.id,
-      businessName: matched.business_name || "selliboo Shop",
-      businessType: matched.business_type || "General retail",
-      headline: matched.site_headline || matched.business_name || "selliboo Shop",
-      about: matched.site_about || "",
-      whatsappPhone: matched.phone || "",
-      deliveryNote: "",
-      published: Boolean(matched.site_published),
-      products: (products ?? []).map((p) => ({
-        id: p.id,
-        name: p.name,
-        price: p.price,
-        description: p.description || "",
-        visible: p.visible,
-      })),
-      sections: [],
-    };
-  } catch {
-    return null;
-  }
-}
-
-async function resolvePublishedStorefront(cleanSlug: string, viewerUserId?: string) {
-  let snapshot = await getStorefrontBySlug(cleanSlug);
-  if (!snapshot) {
-    snapshot = await lookupStorefrontFromSupabasePostgres(cleanSlug, viewerUserId);
-  }
-  if (!snapshot) return null;
-  if (!snapshot.published && (!viewerUserId || snapshot.userId !== viewerUserId)) {
-    return null;
-  }
-  return snapshot;
-}
-
 async function handlePublicGetStorefront(slug: string, request?: Request): Promise<Response> {
   const cleanSlug = slug.toLowerCase().trim();
   if (!SLUG_REGEX.test(cleanSlug)) {
@@ -1203,169 +1186,10 @@ async function handlePublicGetStorefront(slug: string, request?: Request): Promi
   const hasAuth = Boolean(request?.headers.get("authorization"));
   const viewer = hasAuth && request ? await verifySupabaseUser(request) : null;
 
-  const snapshot = await resolvePublishedStorefront(cleanSlug, viewer?.id);
-  if (!snapshot) {
+  const payload = await loadPublicStorefrontPayload(cleanSlug, viewer?.id);
+  if (!payload) {
     return jsonResponse({ error: "This shop is not live yet." }, 404);
   }
-
-  const [tenantCh, catalogWs, settingsWs, customersWs] = await Promise.all([
-    getTenantChannels(snapshot.userId),
-    getTenantCatalogWorkspace(snapshot.userId),
-    getTenantSettingsWorkspace(snapshot.userId),
-    getTenantCustomersWorkspace(snapshot.userId),
-  ]);
-
-  const activeWaPhone =
-    (tenantCh?.whatsapp?.connected ? tenantCh.whatsapp.displayPhone : "") || snapshot.whatsappPhone;
-
-  // Build unified public products from live Catalog (photos, videos, variants, stock) + fallback snapshot products
-  const catalogList = Object.values(catalogWs.products)
-    .filter((p) => p.available)
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-
-  const catalogIds = new Set(catalogList.map((p) => p.id));
-
-  const publicProducts: PublicStorefrontProduct[] = catalogList.map((p) => {
-    const range = computePriceRange(p);
-    const stock = computeEffectiveStock(p);
-    const photos = p.photos
-      .filter((m) => isSafeHttpOrLocalUrl(m.url))
-      .map((m) => ({
-        id: m.id,
-        url: m.url,
-        ...(m.mimeType ? { mimeType: m.mimeType } : {}),
-        ...(m.label ? { label: m.label } : {}),
-      }));
-    const videos = p.videos
-      .filter((m) => isSafeHttpOrLocalUrl(m.url))
-      .map((m) => ({
-        id: m.id,
-        url: m.url,
-        ...(m.mimeType ? { mimeType: m.mimeType } : {}),
-        ...(m.label ? { label: m.label } : {}),
-      }));
-    const activeVariants = p.variants
-      .filter((v) => v.available)
-      .map((v) => ({
-        id: v.id,
-        title: v.title,
-        ...(v.sku ? { sku: v.sku } : {}),
-        options: v.options,
-        price: v.price,
-        ...(v.compareAtPrice !== undefined ? { compareAtPrice: v.compareAtPrice } : {}),
-        stockCount: v.stockCount,
-        available: v.available,
-        ...(v.imageUrl && isSafeHttpOrLocalUrl(v.imageUrl) ? { imageUrl: v.imageUrl } : {}),
-      }));
-
-    return {
-      id: p.id,
-      name: p.name,
-      price: range.minPrice,
-      minPrice: range.minPrice,
-      maxPrice: range.maxPrice,
-      priceDisplay: range.display,
-      description: p.description,
-      visible: p.available,
-      trackStock: p.trackStock,
-      ...(p.sku ? { sku: p.sku } : {}),
-      ...(p.compareAtPrice !== undefined ? { compareAtPrice: p.compareAtPrice } : {}),
-      ...(p.category ? { category: p.category } : {}),
-      ...(typeof stock.totalStock === "number" ? { stockCount: stock.totalStock } : {}),
-      ...(photos[0]?.url ? { imageUrl: photos[0].url } : {}),
-      ...(p.quoteNotes ? { quoteNotes: p.quoteNotes } : {}),
-      photos,
-      videos,
-      variantOptions: p.variantOptions,
-      variants: activeVariants,
-    };
-  });
-
-  for (const leg of snapshot.products) {
-    if (!leg.visible || catalogIds.has(leg.id)) continue;
-    const safeImg = leg.imageUrl && isSafeHttpOrLocalUrl(leg.imageUrl) ? leg.imageUrl : undefined;
-    publicProducts.push({
-      ...leg,
-      minPrice: leg.price,
-      maxPrice: leg.price,
-      priceDisplay: formatNaira(leg.price),
-      trackStock: typeof leg.stockCount === "number",
-      photos: safeImg ? [{ id: `leg_${leg.id}`, url: safeImg, label: leg.name }] : [],
-      videos: [],
-      variantOptions: [],
-      variants: [],
-    });
-  }
-
-  // Pull up to 6 verified positive customer reviews (non-opted-out customers)
-  const customerNameById = new Map<string, string>();
-  const cfg = getSupabaseAdminConfig();
-  if (cfg) {
-    try {
-      const admin = createClient<Database>(cfg.url, cfg.serviceKey, {
-        auth: { persistSession: false, autoRefreshToken: false },
-      });
-      const { data: custRows } = await admin
-        .from("customers")
-        .select("id,name")
-        .eq("user_id", snapshot.userId);
-      for (const r of custRows ?? []) {
-        const parts = (r.name || "").trim().split(/\s+/).filter(Boolean);
-        if (parts.length === 1 && parts[0]) {
-          customerNameById.set(r.id, parts[0]);
-        } else if (parts.length > 1 && parts[0] && parts[1]) {
-          customerNameById.set(r.id, `${parts[0]} ${parts[1].charAt(0).toUpperCase()}.`);
-        }
-      }
-    } catch {
-      // Non-fatal fallback to anonymized verified label
-    }
-  }
-
-  const verifiedReviews: PublicStorefrontReview[] = [];
-  for (const prof of Object.values(customersWs.profiles)) {
-    if (prof.optedOut) continue;
-    for (const fb of prof.feedbacks ?? []) {
-      if (fb.rating >= 4 && fb.comment.trim()) {
-        verifiedReviews.push({
-          id: fb.id,
-          rating: fb.rating,
-          comment: fb.comment.trim(),
-          authorName: customerNameById.get(prof.customerId) || "Verified Buyer",
-          createdAt: fb.createdAt,
-        });
-      }
-    }
-  }
-  verifiedReviews.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-
-  const approvedTrust = sanitizeApprovedStorefrontTrust(snapshot.trust);
-  const baseDomain = getStorefrontBaseDomain();
-  const payload: PublicStorefrontPayload = {
-    slug: snapshot.slug,
-    officialDomain: buildStorefrontHostname(snapshot.slug, baseDomain),
-    baseDomain,
-    ...(snapshot.customDomain ? { customDomain: snapshot.customDomain } : {}),
-    businessName: snapshot.businessName,
-    businessType: snapshot.businessType,
-    headline: snapshot.headline || snapshot.businessName,
-    about: snapshot.about,
-    ...(settingsWs.businessProfile.tagline ? { tagline: settingsWs.businessProfile.tagline } : {}),
-    ...(settingsWs.businessProfile.city ? { city: settingsWs.businessProfile.city } : {}),
-    ...(settingsWs.businessProfile.logoUrl &&
-    isSafeHttpOrLocalUrl(settingsWs.businessProfile.logoUrl)
-      ? { logoUrl: settingsWs.businessProfile.logoUrl }
-      : {}),
-    hours: settingsWs.businessProfile.hours,
-    deliveryAreas: settingsWs.businessProfile.deliveryAreas,
-    reviews: verifiedReviews.slice(0, 6),
-    whatsappPhone: normalizeNigerianWhatsApp(activeWaPhone),
-    deliveryNote: snapshot.deliveryNote,
-    products: publicProducts,
-    sections: [...snapshot.sections].filter((s) => s.visible).sort((a, b) => a.order - b.order),
-    ...(approvedTrust ? { trust: approvedTrust } : {}),
-    paystackConfigured: Boolean(process.env["PAYSTACK_SECRET_KEY"]),
-  };
 
   return jsonResponse(payload);
 }
@@ -1494,7 +1318,22 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
         ? Math.max(0, Math.round(selectedArea.fee))
         : 0;
 
-  const authoritativeTotal = itemsSubtotal + deliveryFee;
+  let discountAmount = 0;
+  let appliedCouponCode = "";
+  if (input.couponCode && input.couponCode.trim()) {
+    const couponCheck = validateAndApplyCoupon({
+      coupons: snapshot.coupons,
+      code: input.couponCode,
+      itemsSubtotal,
+    });
+    if (!couponCheck.valid) {
+      return jsonResponse({ error: couponCheck.reason || "Invalid promo code." }, 400);
+    }
+    discountAmount = couponCheck.discountAmount;
+    appliedCouponCode = couponCheck.code;
+  }
+
+  const authoritativeTotal = Math.max(0, itemsSubtotal - discountAmount + deliveryFee);
 
   if (authoritativeTotal <= 0 && input.paymentMethod === "paystack") {
     return jsonResponse(
@@ -1506,7 +1345,27 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
     );
   }
 
-  const orderNumber = await getNextOrderNumberForUser(snapshot.userId);
+  let orderNumber = await getNextOrderNumberForUser(snapshot.userId);
+  const adminCfg = getSupabaseAdminConfig();
+  if (adminCfg) {
+    try {
+      const admin = createClient<Database>(adminCfg.url, adminCfg.serviceKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      const { data: maxSupa } = await admin
+        .from("orders")
+        .select("order_number")
+        .eq("user_id", snapshot.userId)
+        .order("order_number", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (maxSupa?.order_number) {
+        orderNumber = Math.max(orderNumber, maxSupa.order_number + 1);
+      }
+    } catch {
+      // Non-fatal fallback to store-derived order number
+    }
+  }
   const reference = `OJA-${orderNumber}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
   const orderId = `ord_${crypto.randomUUID()}`;
   const deliveryZoneText =
@@ -1515,9 +1374,13 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
       : selectedArea
         ? `Delivery: ${selectedArea.zone} (${formatNaira(deliveryFee)})`
         : "";
-  const itemsSummary = deliveryZoneText
-    ? `${lineSummaries.join(", ")} · ${deliveryZoneText}`
-    : lineSummaries.join(", ");
+  const promoSummaryText = appliedCouponCode
+    ? `Promo ${appliedCouponCode} (-${formatNaira(discountAmount)})`
+    : "";
+  const summaryParts = [lineSummaries.join(", "), deliveryZoneText, promoSummaryText].filter(
+    Boolean,
+  );
+  const itemsSummary = summaryParts.join(" · ");
   const formattedDeliveryAddress =
     input.deliveryMethod === "pickup"
       ? `Store Pickup — ${input.deliveryAddress}`
@@ -1533,6 +1396,7 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
     `Hello ${snapshot.businessName}, I placed Order #${orderNumber}:`,
     lineSummaries.join(", "),
     deliveryZoneText || undefined,
+    promoSummaryText || undefined,
     `Total: ${formatNaira(authoritativeTotal)}`,
     `Name: ${input.customerName}`,
     `Phone: ${input.customerPhone}`,
@@ -1566,6 +1430,7 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
   const invoicePath = `/doc/${encodeURIComponent(documentToken)}?type=invoice`;
   const receiptPath = `/doc/${encodeURIComponent(documentToken)}?type=receipt`;
   const invoiceFullUrl = `${publicOrigin}${invoicePath}`;
+  let effectiveReference = reference;
   let paymentUrl: string | undefined;
 
   if (input.paymentMethod === "paystack") {
@@ -1595,11 +1460,13 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
         callback_url: callbackUrl,
         metadata: {
           slug: cleanSlug,
+          userId: snapshot.userId,
           orderId,
           orderNumber,
           customerName: input.customerName,
           customerPhone: input.customerPhone,
           deliveryAddress: formattedDeliveryAddress,
+          itemsSummary: itemsSummary.slice(0, 400),
           orderAmount: authoritativeTotal,
           customerFeeShare: feeSplit.customerFeeShare,
           sellerFeeShare: feeSplit.sellerFeeShare,
@@ -1632,6 +1499,7 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
       }
 
       paymentUrl = psJson.data.authorization_url;
+      effectiveReference = psJson.data.reference?.trim() || reference;
     } catch (err) {
       console.error("[paystack/initialize]", err);
       return jsonResponse({ error: "Could not reach Paystack. Try again or use WhatsApp." }, 502);
@@ -1653,42 +1521,11 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
     total: authoritativeTotal,
     status: "awaiting",
     channel: input.paymentMethod === "paystack" ? "Website · Paystack" : "Website · WhatsApp",
-    paymentReference: reference,
+    paymentReference: effectiveReference,
     ...(paymentUrl ? { paymentUrl } : {}),
     createdAt: nowIso,
     syncedToSupabase: false,
   };
-
-  pendingOrder.syncedToSupabase = await tryMirrorOrderToSupabaseAdmin(pendingOrder);
-  await addPendingOrder(pendingOrder);
-
-  if (stockDecrements.length > 0) {
-    await updateTenantCatalogWorkspace(snapshot.userId, (cur) => {
-      const nextProducts = { ...cur.products };
-      for (const dec of stockDecrements) {
-        const prod = nextProducts[dec.productId];
-        if (!prod) continue;
-        if (dec.variantId) {
-          nextProducts[dec.productId] = {
-            ...prod,
-            variants: prod.variants.map((v) =>
-              v.id === dec.variantId && typeof v.stockCount === "number"
-                ? { ...v, stockCount: Math.max(0, v.stockCount - dec.qty) }
-                : v,
-            ),
-            updatedAt: nowIso,
-          };
-        } else if (typeof prod.stockCount === "number") {
-          nextProducts[dec.productId] = {
-            ...prod,
-            stockCount: Math.max(0, prod.stockCount - dec.qty),
-            updatedAt: nowIso,
-          };
-        }
-      }
-      return { ...cur, products: nextProducts };
-    });
-  }
 
   // Record in Payments ledger immediately so seller sees fee breakdown & Paystack link
   const initPaymentRecord: PaymentRecord = {
@@ -1707,7 +1544,7 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
     checkoutAmount: feeSplit.checkoutAmount,
     netSettlement: feeSplit.netSettlement,
     subaccountCode: settingsWs.payments.subaccountCode?.trim() || "",
-    reference: paymentUrl ? reference : "",
+    reference: paymentUrl ? effectiveReference : "",
     paymentUrl: paymentUrl ?? "",
     expiresAt,
     amountPaid: 0,
@@ -1737,14 +1574,13 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
     createdAt: nowIso,
     updatedAt: nowIso,
   };
-  await updateTenantPaymentsWorkspace(snapshot.userId, (cur) => ({
-    ...cur,
-    transactions: { ...cur.transactions, [initPaymentRecord.key]: initPaymentRecord },
-  }));
 
   const inboxLines = [
     `Order #${orderNumber} (${pendingOrder.channel})`,
     `Items: ${itemsSummary}`,
+    ...(appliedCouponCode
+      ? [`Promo applied: ${appliedCouponCode} (-${formatNaira(discountAmount)})`]
+      : []),
     `Total: ${formatNaira(authoritativeTotal)}`,
     `Phone: ${input.customerPhone}`,
     `Delivery: ${input.deliveryAddress}`,
@@ -1767,8 +1603,21 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
     createdAt: nowIso,
     syncedToSupabase: false,
   };
-  orderInquiry.syncedToSupabase = await tryMirrorInquiryToSupabaseAdmin(orderInquiry);
-  await addPendingInquiry(orderInquiry);
+
+  const [orderMirrored, inquiryMirrored] = await Promise.all([
+    tryMirrorOrderToSupabaseAdmin(pendingOrder),
+    tryMirrorInquiryToSupabaseAdmin(orderInquiry),
+  ]);
+  pendingOrder.syncedToSupabase = orderMirrored;
+  orderInquiry.syncedToSupabase = inquiryMirrored;
+
+  await recordStorefrontCheckoutBundle({
+    pendingOrder,
+    paymentRecord: initPaymentRecord,
+    inquiry: orderInquiry,
+    ...(appliedCouponCode ? { appliedCouponCode } : {}),
+    ...(stockDecrements.length > 0 ? { stockDecrements } : {}),
+  });
 
   return jsonResponse(
     {
@@ -1777,6 +1626,8 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
         orderNumber: pendingOrder.orderNumber,
         itemsSummary: pendingOrder.itemsSummary,
         total: pendingOrder.total,
+        discountAmount,
+        ...(appliedCouponCode ? { couponCode: appliedCouponCode } : {}),
         checkoutAmount: feeSplit.checkoutAmount,
         customerFeeShare: feeSplit.customerFeeShare,
         status: pendingOrder.status,
@@ -1791,6 +1642,744 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
     },
     201,
   );
+}
+
+const ValidateCouponBodySchema = z.object({
+  code: z.string().trim().min(1, "Enter a promo code").max(40),
+  itemsSubtotal: z.number().min(0).max(100_000_000),
+});
+
+async function handlePublicValidateCoupon(request: Request, slug: string): Promise<Response> {
+  const cleanSlug = slug.toLowerCase().trim();
+  if (!SLUG_REGEX.test(cleanSlug)) {
+    return jsonResponse({ error: "Shop not found." }, 404);
+  }
+  const snapshot = await resolvePublishedStorefront(cleanSlug);
+  if (!snapshot) {
+    return jsonResponse({ error: "This shop is not live yet." }, 404);
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid request." }, 400);
+  }
+  const parsed = ValidateCouponBodySchema.safeParse(body);
+  if (!parsed.success) {
+    return jsonResponse(
+      { error: parsed.error.issues[0]?.message || "Enter a valid promo code." },
+      400,
+    );
+  }
+
+  const res = validateAndApplyCoupon({
+    coupons: snapshot.coupons,
+    code: parsed.data.code,
+    itemsSubtotal: parsed.data.itemsSubtotal,
+  });
+  return jsonResponse(
+    {
+      valid: res.valid,
+      code: res.code,
+      discountAmount: res.discountAmount,
+      ...(res.coupon
+        ? {
+            kind: res.coupon.kind,
+            value: res.coupon.value,
+            description: res.coupon.description,
+          }
+        : {}),
+      ...(res.reason ? { reason: res.reason } : {}),
+    },
+    res.valid ? 200 : 400,
+  );
+}
+
+const TrackOrderBodySchema = z.object({
+  orderQuery: z.string().trim().min(1, "Enter your order number or payment reference").max(80),
+  phone: z.string().trim().min(7, "Enter the phone number used for this order").max(30),
+});
+
+function extractPhoneTail(phone?: string | null): string {
+  const d = (phone || "").replace(/\D/g, "");
+  return d.length >= 10 ? d.slice(-10) : d;
+}
+
+async function handlePublicTrackOrder(request: Request, slug: string): Promise<Response> {
+  const cleanSlug = slug.toLowerCase().trim();
+  if (!SLUG_REGEX.test(cleanSlug)) {
+    return jsonResponse({ error: "Shop not found." }, 404);
+  }
+  if (!checkRateLimit(`track:${cleanSlug}:${getClientIp(request)}`, 20, 60_000)) {
+    return jsonResponse({ error: "Too many tracking attempts. Please wait a minute." }, 429);
+  }
+
+  const snapshot = await resolvePublishedStorefront(cleanSlug);
+  if (!snapshot) {
+    return jsonResponse({ error: "This shop is not live yet." }, 404);
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid request." }, 400);
+  }
+  const parsed = TrackOrderBodySchema.safeParse(body);
+  if (!parsed.success) {
+    return jsonResponse(
+      { error: parsed.error.issues[0]?.message || "Enter order number and phone." },
+      400,
+    );
+  }
+
+  const targetTail = extractPhoneTail(parsed.data.phone);
+  if (targetTail.length < 7) {
+    return jsonResponse({ error: "Enter a valid phone number." }, 400);
+  }
+
+  const rawQuery = parsed.data.orderQuery.trim();
+  const strippedNumStr = rawQuery.replace(/^#/, "");
+  const queryOrderNum = /^\d{1,8}$/.test(strippedNumStr)
+    ? Number.parseInt(strippedNumStr, 10)
+    : null;
+  const queryRef = rawQuery.toUpperCase();
+
+  const { pendingOrders, pipelineRecords, paymentRecords } = await getOrdersForGuestTracking(
+    snapshot.userId,
+  );
+
+  // Check optional Supabase orders table as well so orders created via dashboard/WhatsApp match
+  let supaOrders: Database["public"]["Tables"]["orders"]["Row"][] = [];
+  const supaCustomerPhonesByName = new Map<string, string[]>();
+  const cfg = getSupabaseAdminConfig();
+  if (cfg) {
+    try {
+      const admin = createClient<Database>(cfg.url, cfg.serviceKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      const [{ data: ordRows }, { data: custRows }] = await Promise.all([
+        admin.from("orders").select("*").eq("user_id", snapshot.userId),
+        admin.from("customers").select("id,name,phone").eq("user_id", snapshot.userId),
+      ]);
+      supaOrders = ordRows ?? [];
+      for (const c of custRows ?? []) {
+        if (c.name && c.phone) {
+          const key = c.name.trim().toLowerCase();
+          const list = supaCustomerPhonesByName.get(key) ?? [];
+          list.push(c.phone);
+          supaCustomerPhonesByName.set(key, list);
+        }
+      }
+    } catch {
+      // Non-fatal fallback to store records
+    }
+  }
+
+  // Match candidate orders cleanly by orderNumber or reference AND strictly verify phone tail
+  const matchedPending = pendingOrders.find((o) => {
+    const idOk =
+      (queryOrderNum !== null && o.orderNumber === queryOrderNum) ||
+      (o.paymentReference && o.paymentReference.trim().toUpperCase() === queryRef);
+    return idOk && extractPhoneTail(o.customerPhone) === targetTail;
+  });
+
+  const matchedPayment = paymentRecords.find((t) => {
+    const idOk =
+      (queryOrderNum !== null && t.orderNumber === queryOrderNum) ||
+      (t.reference && t.reference.trim().toUpperCase() === queryRef);
+    return idOk && extractPhoneTail(t.customerPhone) === targetTail;
+  });
+
+  const matchedPipeline = pipelineRecords.find((r) => {
+    const idOk =
+      (queryOrderNum !== null && r.orderNumber === queryOrderNum) ||
+      (matchedPayment?.orderId && r.orderId === matchedPayment.orderId) ||
+      (matchedPending && r.orderNumber === matchedPending.orderNumber);
+    if (!idOk) return false;
+    const phoneOk =
+      extractPhoneTail(r.customerPhone) === targetTail ||
+      Boolean(matchedPending) ||
+      Boolean(matchedPayment);
+    return phoneOk;
+  });
+
+  const resolvedOrderNum =
+    matchedPending?.orderNumber ??
+    matchedPayment?.orderNumber ??
+    matchedPipeline?.orderNumber ??
+    queryOrderNum;
+
+  const matchedSupa =
+    resolvedOrderNum !== null
+      ? supaOrders.find((so) => {
+          if (so.order_number !== resolvedOrderNum) return false;
+          if (matchedPending || matchedPayment || matchedPipeline) return true;
+          const candidatePhones =
+            supaCustomerPhonesByName.get((so.customer_name || "").trim().toLowerCase()) ?? [];
+          return candidatePhones.some((p) => extractPhoneTail(p) === targetTail);
+        })
+      : undefined;
+
+  if (!matchedPending && !matchedPayment && !matchedPipeline && !matchedSupa) {
+    return jsonResponse({ error: "No matching order found for that number and phone." }, 404);
+  }
+
+  const orderNumber =
+    matchedPending?.orderNumber ??
+    matchedPayment?.orderNumber ??
+    matchedPipeline?.orderNumber ??
+    matchedSupa?.order_number ??
+    0;
+
+  const isCancelled = Boolean(matchedPipeline?.cancelled);
+  const pipelineStage = matchedPipeline?.useManualOverride
+    ? matchedPipeline.manualStage || matchedPipeline.autoStage
+    : matchedPipeline?.autoStage;
+  const supaStatus =
+    matchedSupa?.status ?? (matchedPending?.status === "paid" ? "paid" : undefined);
+  const paymentConfirmed =
+    matchedPayment?.status === "confirmed" ||
+    matchedPayment?.status === "overpaid" ||
+    matchedPending?.status === "paid" ||
+    supaStatus === "paid" ||
+    supaStatus === "delivery" ||
+    supaStatus === "delivered";
+
+  let statusStage: "awaiting_payment" | "paid" | "out_for_delivery" | "delivered" | "cancelled" =
+    "awaiting_payment";
+  if (isCancelled) {
+    statusStage = "cancelled";
+  } else if (pipelineStage === "delivered" || supaStatus === "delivered") {
+    statusStage = "delivered";
+  } else if (supaStatus === "delivery") {
+    statusStage = "out_for_delivery";
+  } else if (
+    pipelineStage === "paid" ||
+    pipelineStage === "follow_up_due" ||
+    pipelineStage === "repeat" ||
+    paymentConfirmed
+  ) {
+    statusStage = "paid";
+  }
+
+  const stageLabelMap = {
+    awaiting_payment: "Awaiting payment confirmation",
+    paid: "Payment confirmed · Preparing dispatch",
+    out_for_delivery: "Out for delivery",
+    delivered: "Delivered",
+    cancelled: "Order cancelled",
+  } as const;
+
+  const docKey =
+    matchedPayment?.key ??
+    matchedPipeline?.key ??
+    (matchedPending
+      ? `ref:${matchedPending.id}`
+      : matchedSupa
+        ? `ord:${matchedSupa.id}`
+        : `ord:${orderNumber}`);
+  const documentToken = createDocumentToken({
+    userId: snapshot.userId,
+    key: docKey,
+    ...(orderNumber > 0 ? { orderNumber } : {}),
+  });
+
+  const timeline = (matchedPipeline?.timeline ?? [])
+    .filter((ev) => ev.type !== "note")
+    .slice(0, 12)
+    .map((ev) => ({
+      id: ev.id,
+      at: ev.at,
+      label: ev.label,
+      type: ev.type,
+    }));
+
+  if (timeline.length === 0) {
+    const createdAt =
+      matchedPending?.createdAt ||
+      matchedSupa?.created_at ||
+      matchedPayment?.createdAt ||
+      new Date().toISOString();
+    timeline.push({
+      id: "tl_placed",
+      at: createdAt,
+      label: `Order #${orderNumber} placed`,
+      type: "awaiting_payment",
+    });
+    if (paymentConfirmed) {
+      timeline.unshift({
+        id: "tl_paid",
+        at: matchedPayment?.paidAt || matchedPipeline?.paidAt || createdAt,
+        label: "Payment confirmed",
+        type: "payment",
+      });
+    }
+  }
+
+  const tenantCh = await getTenantChannels(snapshot.userId);
+  const activeWaPhone =
+    (tenantCh?.whatsapp?.connected ? tenantCh.whatsapp.displayPhone : "") || snapshot.whatsappPhone;
+  const waDigits = normalizeNigerianWhatsApp(activeWaPhone);
+  const whatsappUrl = waDigits
+    ? `https://wa.me/${waDigits}?text=${encodeURIComponent(
+        `Hello ${snapshot.businessName}, I am checking on Order #${orderNumber} (${stageLabelMap[statusStage]}).`,
+      )}`
+    : null;
+
+  const total =
+    matchedPayment?.orderAmount ??
+    matchedPipeline?.total ??
+    matchedPending?.total ??
+    matchedSupa?.total ??
+    0;
+
+  return jsonResponse({
+    order: {
+      orderNumber,
+      reference: matchedPayment?.reference || matchedPending?.paymentReference || "",
+      customerName:
+        matchedPending?.customerName ||
+        matchedPayment?.customerName ||
+        matchedPipeline?.customerName ||
+        matchedSupa?.customer_name ||
+        "Customer",
+      itemsSummary:
+        matchedPayment?.itemsSummary ||
+        matchedPending?.itemsSummary ||
+        matchedSupa?.items ||
+        (matchedPipeline?.items?.length
+          ? formatLineItemsSummary(matchedPipeline.items)
+          : "Order items"),
+      total,
+      deliveryMethod: matchedPipeline?.deliveryMethod ?? "delivery",
+      deliveryAddress: matchedPipeline?.deliveryAddress || matchedPending?.deliveryAddress || "",
+      statusStage,
+      stageLabel: stageLabelMap[statusStage],
+      isPaid: paymentConfirmed,
+      paymentUrl:
+        !paymentConfirmed && statusStage === "awaiting_payment"
+          ? matchedPayment?.paymentUrl || matchedPending?.paymentUrl || ""
+          : "",
+      invoicePath: `/doc/${encodeURIComponent(documentToken)}?type=invoice`,
+      receiptPath: paymentConfirmed ? `/doc/${encodeURIComponent(documentToken)}?type=receipt` : "",
+      whatsappUrl,
+      createdAt:
+        matchedPending?.createdAt ||
+        matchedPipeline?.createdAt ||
+        matchedSupa?.created_at ||
+        new Date().toISOString(),
+      updatedAt:
+        matchedPipeline?.updatedAt ||
+        matchedPayment?.updatedAt ||
+        matchedPending?.createdAt ||
+        new Date().toISOString(),
+      timeline,
+    },
+  });
+}
+
+const AbandonedBagBodySchema = z.object({
+  customerName: z.string().trim().max(120).default(""),
+  customerPhone: z.string().trim().min(7, "Enter a valid phone number").max(30),
+  customerEmail: z.string().trim().max(160).default(""),
+  itemsSummary: z.string().trim().min(1).max(600),
+  subtotal: z.number().int().min(0).max(100_000_000),
+});
+
+async function handlePublicCaptureAbandonedBag(request: Request, slug: string): Promise<Response> {
+  const cleanSlug = slug.toLowerCase().trim();
+  if (!SLUG_REGEX.test(cleanSlug)) {
+    return jsonResponse({ error: "Shop not found." }, 404);
+  }
+  if (!checkRateLimit(`bag:${cleanSlug}:${getClientIp(request)}`, 25, 60_000)) {
+    return jsonResponse({ error: "Too many requests." }, 429);
+  }
+  const snapshot = await resolvePublishedStorefront(cleanSlug);
+  if (!snapshot) {
+    return jsonResponse({ error: "This shop is not live yet." }, 404);
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid request." }, 400);
+  }
+  const parsed = AbandonedBagBodySchema.safeParse(body);
+  if (!parsed.success) {
+    return jsonResponse(
+      { error: parsed.error.issues[0]?.message || "Invalid bag capture details." },
+      400,
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const bagId = `bag_${crypto.randomUUID().slice(0, 12)}`;
+  const buyerName = parsed.data.customerName.trim() || "Shopper";
+  const savedBag = await upsertAbandonedBagRecord({
+    id: bagId,
+    slug: cleanSlug,
+    userId: snapshot.userId,
+    customerName: buyerName,
+    customerPhone: parsed.data.customerPhone,
+    customerEmail: parsed.data.customerEmail,
+    itemsSummary: parsed.data.itemsSummary,
+    subtotal: parsed.data.subtotal,
+    status: "open",
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  });
+
+  // Also add/refresh a ready recovery draft in Follow-ups so the seller can send it in one tap
+  const draftId = savedBag.recoveryDraftId || `fud_bag_${savedBag.id}`;
+  const storeUrl = `https://${buildStorefrontHostname(cleanSlug)}`;
+  const recoveryMessage = `Hi ${buyerName}! We noticed you left items in your bag on ${snapshot.businessName} (${parsed.data.itemsSummary} · ${formatNaira(parsed.data.subtotal)}). Need any help with delivery or payment? Complete your order anytime here: ${storeUrl}`;
+
+  await updateTenantFollowUpsWorkspace(
+    snapshot.userId,
+    (cur) => {
+      const idx = cur.drafts.findIndex((d) => d.id === draftId);
+      const nextDraft = {
+        id: draftId,
+        customerId: "",
+        customerName: buyerName,
+        customerPhone: parsed.data.customerPhone,
+        channel: "WhatsApp" as const,
+        category: "unpaid_nudge" as const,
+        ruleId: "rule_abandoned_bag",
+        ruleName: "Abandoned Bag Recovery",
+        orderAmount: parsed.data.subtotal,
+        attachPaystackLink: false,
+        paymentUrl: "",
+        message: recoveryMessage,
+        status: "draft" as const,
+        isSample: false,
+        createdAt: idx >= 0 && cur.drafts[idx] ? cur.drafts[idx].createdAt : nowIso,
+        updatedAt: nowIso,
+      };
+      const nextDrafts = [...cur.drafts];
+      if (idx >= 0) {
+        nextDrafts[idx] = { ...nextDrafts[idx], ...nextDraft };
+      } else {
+        nextDrafts.unshift(nextDraft);
+      }
+      return { ...cur, drafts: nextDrafts.slice(0, 200) };
+    },
+    snapshot.businessName,
+  );
+
+  await updateAbandonedBagStatus(snapshot.userId, savedBag.id, "open", draftId);
+
+  return jsonResponse({ ok: true, bagId: savedBag.id }, 201);
+}
+
+const PublicReviewBodySchema = z.object({
+  productId: z.string().trim().max(100).optional(),
+  orderNumber: z.coerce.number().int().min(1).max(9_999_999),
+  phone: z.string().trim().min(7, "Enter the phone number used on your order").max(30),
+  rating: z.number().int().min(1).max(5),
+  comment: z.string().trim().min(5, "Write a brief review (at least 5 characters)").max(800),
+});
+
+async function handlePublicSubmitReview(request: Request, slug: string): Promise<Response> {
+  const cleanSlug = slug.toLowerCase().trim();
+  if (!SLUG_REGEX.test(cleanSlug)) {
+    return jsonResponse({ error: "Shop not found." }, 404);
+  }
+  if (!checkRateLimit(`rev:${cleanSlug}:${getClientIp(request)}`, 10, 60_000)) {
+    return jsonResponse({ error: "Too many review attempts. Please try again shortly." }, 429);
+  }
+  const snapshot = await resolvePublishedStorefront(cleanSlug);
+  if (!snapshot) {
+    return jsonResponse({ error: "This shop is not live yet." }, 404);
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid review request." }, 400);
+  }
+  const parsed = PublicReviewBodySchema.safeParse(body);
+  if (!parsed.success) {
+    return jsonResponse(
+      { error: parsed.error.issues[0]?.message || "Check your review details." },
+      400,
+    );
+  }
+
+  const targetTail = extractPhoneTail(parsed.data.phone);
+  if (targetTail.length < 7) {
+    return jsonResponse({ error: "Enter a valid phone number." }, 400);
+  }
+
+  const { pendingOrders, pipelineRecords, paymentRecords } = await getOrdersForGuestTracking(
+    snapshot.userId,
+  );
+  const targetNum = parsed.data.orderNumber;
+
+  const matchedPending = pendingOrders.find(
+    (o) => o.orderNumber === targetNum && extractPhoneTail(o.customerPhone) === targetTail,
+  );
+  const matchedPayment = paymentRecords.find(
+    (t) => t.orderNumber === targetNum && extractPhoneTail(t.customerPhone) === targetTail,
+  );
+  const matchedPipeline = pipelineRecords.find(
+    (r) =>
+      r.orderNumber === targetNum &&
+      (extractPhoneTail(r.customerPhone) === targetTail ||
+        Boolean(matchedPending) ||
+        Boolean(matchedPayment)),
+  );
+
+  let supaCustomerId: string | null = null;
+  let supaCustomerName = "";
+  let matchedSupa = false;
+  const cfg = getSupabaseAdminConfig();
+  if (cfg) {
+    try {
+      const admin = createClient<Database>(cfg.url, cfg.serviceKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      const [{ data: ordRow }, { data: custRows }] = await Promise.all([
+        admin
+          .from("orders")
+          .select("id,order_number,customer_name,status")
+          .eq("user_id", snapshot.userId)
+          .eq("order_number", targetNum)
+          .maybeSingle(),
+        admin.from("customers").select("id,name,phone").eq("user_id", snapshot.userId),
+      ]);
+      const matchingCust = (custRows ?? []).find((c) => extractPhoneTail(c.phone) === targetTail);
+      if (matchingCust) {
+        supaCustomerId = matchingCust.id;
+        supaCustomerName = matchingCust.name || "";
+      }
+      if (ordRow && (matchingCust || matchedPending || matchedPayment || matchedPipeline)) {
+        matchedSupa = true;
+        if (!supaCustomerName) supaCustomerName = ordRow.customer_name || "";
+      }
+    } catch {
+      // Non-fatal fallback
+    }
+  }
+
+  if (!matchedPending && !matchedPayment && !matchedPipeline && !matchedSupa) {
+    return jsonResponse(
+      {
+        error:
+          "We could not verify that order number and phone. Check your receipt or WhatsApp confirmation.",
+      },
+      403,
+    );
+  }
+
+  if (matchedPipeline?.cancelled) {
+    return jsonResponse({ error: "Cancelled orders cannot be reviewed." }, 400);
+  }
+
+  const rawBuyerName =
+    supaCustomerName ||
+    matchedPending?.customerName ||
+    matchedPayment?.customerName ||
+    matchedPipeline?.customerName ||
+    "Verified Buyer";
+  const parts = rawBuyerName.trim().split(/\s+/).filter(Boolean);
+  const anonymizedAuthor =
+    parts.length > 1 && parts[0] && parts[1]
+      ? `${parts[0]} ${parts[1].charAt(0).toUpperCase()}.`
+      : parts[0] || "Verified Buyer";
+
+  const profileKey = supaCustomerId || `storefront_buyer:${targetTail}`;
+  const customersWs = await getTenantCustomersWorkspace(snapshot.userId);
+  const duplicate = Object.values(customersWs.profiles).some((prof) =>
+    (prof.feedbacks ?? []).some(
+      (fb) =>
+        fb.orderNumber === targetNum && (fb.productId || "") === (parsed.data.productId || ""),
+    ),
+  );
+  if (duplicate) {
+    return jsonResponse(
+      { error: "A review has already been submitted for this item on this order." },
+      409,
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const revId = `rev_${crypto.randomUUID().slice(0, 12)}`;
+  await updateTenantCustomersWorkspace(snapshot.userId, (cur) => {
+    const existing = cur.profiles[profileKey] ?? {
+      customerId: profileKey,
+      email: "",
+      preferences: {
+        preferredChannel: "Website" as const,
+        deliveryArea: "",
+        deliveryAddress: "",
+        favoriteItems: "",
+        paymentPreference: "Paystack link" as const,
+        language: "English",
+      },
+      feedbacks: [],
+      optedOut: false,
+      optOutReason: "",
+    };
+    return {
+      ...cur,
+      profiles: {
+        ...cur.profiles,
+        [profileKey]: {
+          ...existing,
+          customerId: profileKey,
+          feedbacks: [
+            {
+              id: revId,
+              customerId: profileKey,
+              rating: parsed.data.rating,
+              comment: parsed.data.comment,
+              orderNumber: targetNum,
+              ...(parsed.data.productId ? { productId: parsed.data.productId } : {}),
+              verifiedPurchase: true,
+              authorName: anonymizedAuthor,
+              source: "storefront" as const,
+              createdAt: nowIso,
+            },
+            ...(existing.feedbacks ?? []),
+          ].slice(0, 50),
+          updatedAt: nowIso,
+        },
+      },
+    };
+  });
+
+  return jsonResponse(
+    {
+      review: {
+        id: revId,
+        rating: parsed.data.rating,
+        comment: parsed.data.comment,
+        authorName: anonymizedAuthor,
+        createdAt: nowIso,
+        ...(parsed.data.productId ? { productId: parsed.data.productId } : {}),
+        verifiedPurchase: true,
+        orderNumber: targetNum,
+      },
+    },
+    201,
+  );
+}
+
+const TrackEventBodySchema = z.object({
+  event: StorefrontAnalyticsEventTypeSchema.exclude(["purchase"]),
+  productId: z.string().trim().max(100).optional(),
+});
+
+async function handlePublicTrackEvent(request: Request, slug: string): Promise<Response> {
+  const cleanSlug = slug.toLowerCase().trim();
+  if (!SLUG_REGEX.test(cleanSlug)) {
+    return jsonResponse({ error: "Shop not found." }, 404);
+  }
+  if (!checkRateLimit(`evt:${cleanSlug}:${getClientIp(request)}`, 90, 60_000)) {
+    return jsonResponse({ ok: true });
+  }
+  const snapshot = await resolvePublishedStorefront(cleanSlug);
+  if (!snapshot) {
+    return jsonResponse({ ok: true });
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid event." }, 400);
+  }
+  const parsed = TrackEventBodySchema.safeParse(body);
+  if (!parsed.success) {
+    return jsonResponse({ error: "Invalid event." }, 400);
+  }
+
+  await recordStorefrontAnalyticsEvent({
+    userId: snapshot.userId,
+    event: parsed.data.event,
+    productId: parsed.data.productId,
+  });
+  return jsonResponse({ ok: true });
+}
+
+async function handleGetStorefrontAnalytics(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const [analytics, abandonedBags, storefront, catalogWs] = await Promise.all([
+    getTenantStorefrontAnalytics(user.id),
+    getAbandonedBagsForUser(user.id),
+    getStorefrontByUserId(user.id),
+    getTenantCatalogWorkspace(user.id),
+  ]);
+
+  const nameById = new Map<string, string>();
+  for (const p of storefront?.products ?? []) nameById.set(p.id, p.name);
+  for (const p of Object.values(catalogWs.products)) nameById.set(p.id, p.name);
+
+  const topProducts = Object.entries(analytics.productViewCounts)
+    .map(([productId, views]) => ({
+      productId,
+      name: nameById.get(productId) || "Product",
+      views,
+    }))
+    .sort((a, b) => b.views - a.views)
+    .slice(0, 8);
+
+  const storeViews = Math.max(0, analytics.storeViews);
+  const viewToBagPct =
+    storeViews > 0 ? Number(((analytics.addToBags / storeViews) * 100).toFixed(1)) : 0;
+  const bagToCheckoutPct =
+    analytics.addToBags > 0
+      ? Number(((analytics.checkoutStarts / analytics.addToBags) * 100).toFixed(1))
+      : 0;
+  const checkoutToPurchasePct =
+    analytics.checkoutStarts > 0
+      ? Number(((analytics.purchases / analytics.checkoutStarts) * 100).toFixed(1))
+      : 0;
+
+  return jsonResponse({
+    analytics,
+    abandonedBags,
+    topProducts,
+    conversion: {
+      viewToBagPct,
+      bagToCheckoutPct,
+      checkoutToPurchasePct,
+    },
+  });
+}
+
+const UpdateAbandonedBagStatusSchema = z.object({
+  bagId: z.string().trim().min(1).max(80),
+  status: z.enum(["open", "recovered", "dismissed"]),
+});
+
+async function handleUpdateAbandonedBagStatus(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+  const parsed = UpdateAbandonedBagStatusSchema.safeParse(body);
+  if (!parsed.success) {
+    return jsonResponse({ error: "Invalid bag update." }, 400);
+  }
+
+  const updated = await updateAbandonedBagStatus(user.id, parsed.data.bagId, parsed.data.status);
+  if (!updated) {
+    return jsonResponse({ error: "Abandoned bag record not found." }, 404);
+  }
+  return jsonResponse({ bag: updated });
 }
 
 async function sendWhatsAppCloudTextForUser(
@@ -1977,33 +2566,41 @@ async function syncPaymentOutcomeToSupabaseAndReceipt(params: {
   return updatedRec;
 }
 
+function parseOrderNumberFromReference(reference: string): number | undefined {
+  const m = /^OJA-(\d+)-/i.exec(reference.trim());
+  if (!m?.[1]) return undefined;
+  const num = Number.parseInt(m[1], 10);
+  return Number.isFinite(num) && num > 0 ? num : undefined;
+}
+
 async function handleVerifyPayment(request: Request): Promise<Response> {
   const url = new URL(request.url);
-  const reference = url.searchParams.get("reference")?.trim();
+  const reference = (url.searchParams.get("reference") || url.searchParams.get("trxref"))?.trim();
   if (!reference) {
     return jsonResponse({ error: "Missing payment reference." }, 400);
   }
 
+  const hostHeader = request.headers.get("x-forwarded-host") || request.headers.get("host") || "";
+  const slugHint =
+    url.searchParams.get("slug")?.trim().toLowerCase() ||
+    extractStoreSlugFromHost(hostHeader) ||
+    "";
+
   const existing = await getPendingOrderByReference(reference);
-  if (!existing) {
-    return jsonResponse({ error: "Order reference not found." }, 404);
-  }
-
-  const docToken = createDocumentToken({
-    userId: existing.userId,
-    key: `ref:${existing.id}`,
-    orderNumber: existing.orderNumber,
-  });
-  const invoicePath = `/doc/${encodeURIComponent(docToken)}?type=invoice`;
-  const receiptPath = `/doc/${encodeURIComponent(docToken)}?type=receipt`;
-
-  if (existing.status === "paid") {
+  if (existing?.status === "paid") {
+    const resolvedKey =
+      (await getPaymentDocumentKeyByReference(existing.userId, reference)) || `ref:${existing.id}`;
+    const docToken = createDocumentToken({
+      userId: existing.userId,
+      key: resolvedKey,
+      orderNumber: existing.orderNumber,
+    });
     return jsonResponse({
       status: "paid",
       paymentStatus: "confirmed",
       documentToken: docToken,
-      invoicePath,
-      receiptPath,
+      invoicePath: `/doc/${encodeURIComponent(docToken)}?type=invoice`,
+      receiptPath: `/doc/${encodeURIComponent(docToken)}?type=receipt`,
       order: {
         orderNumber: existing.orderNumber,
         customerName: existing.customerName,
@@ -2016,6 +2613,9 @@ async function handleVerifyPayment(request: Request): Promise<Response> {
 
   const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
   if (!paystackKey) {
+    if (!existing) {
+      return jsonResponse({ error: "Order reference not found." }, 404);
+    }
     return jsonResponse({ error: "PAYSTACK_SECRET_KEY is not configured." }, 503);
   }
 
@@ -2036,11 +2636,76 @@ async function handleVerifyPayment(request: Request): Promise<Response> {
         reference?: string;
         channel?: string;
         paid_at?: string;
+        customer?: { email?: string };
+        metadata?: Record<string, unknown>;
       };
     };
 
+    if (!existing && (!res.ok || !json.status || !json.data)) {
+      return jsonResponse({ error: "Order reference not found." }, 404);
+    }
+
     const paystackStatus = json.data?.status ?? "pending";
     const amountPaidNaira = Math.round((json.data?.amount ?? 0) / 100);
+    const meta = json.data?.metadata ?? {};
+    const metaSlug = typeof meta["slug"] === "string" ? meta["slug"].trim().toLowerCase() : "";
+    const targetSlug = metaSlug || existing?.slug || slugHint;
+    const metaUserId = typeof meta["userId"] === "string" ? meta["userId"].trim() : "";
+    const metaOrderId = typeof meta["orderId"] === "string" ? meta["orderId"].trim() : undefined;
+    const rawMetaOrderNum = meta["orderNumber"];
+    const metaOrderNum =
+      typeof rawMetaOrderNum === "number" && Number.isFinite(rawMetaOrderNum)
+        ? Math.round(rawMetaOrderNum)
+        : typeof rawMetaOrderNum === "string"
+          ? Number.parseInt(rawMetaOrderNum, 10) || parseOrderNumberFromReference(reference)
+          : parseOrderNumberFromReference(reference);
+    const rawMetaOrderAmount = meta["orderAmount"];
+    const metaOrderAmount =
+      typeof rawMetaOrderAmount === "number" && Number.isFinite(rawMetaOrderAmount)
+        ? Math.round(rawMetaOrderAmount)
+        : typeof rawMetaOrderAmount === "string"
+          ? Number.parseInt(rawMetaOrderAmount, 10) || amountPaidNaira
+          : amountPaidNaira;
+
+    let resolvedUserId = existing?.userId || metaUserId;
+    let resolvedSlug = targetSlug;
+    if (!resolvedUserId && targetSlug) {
+      const resolvedStorefront = await resolvePublishedStorefront(targetSlug);
+      if (resolvedStorefront) {
+        resolvedUserId = resolvedStorefront.userId;
+        resolvedSlug = resolvedStorefront.slug;
+      }
+    }
+
+    if (!existing && !resolvedUserId) {
+      return jsonResponse({ error: "Order reference not found." }, 404);
+    }
+
+    const fallbackOrder = !existing
+      ? {
+          userId: resolvedUserId,
+          slug: resolvedSlug,
+          ...(metaOrderId ? { orderId: metaOrderId } : {}),
+          ...(metaOrderNum ? { orderNumber: metaOrderNum } : {}),
+          customerName:
+            typeof meta["customerName"] === "string" && meta["customerName"].trim()
+              ? meta["customerName"].trim()
+              : "Customer",
+          customerPhone:
+            typeof meta["customerPhone"] === "string" ? meta["customerPhone"].trim() : "",
+          customerEmail: json.data?.customer?.email || "",
+          deliveryAddress:
+            typeof meta["deliveryAddress"] === "string" ? meta["deliveryAddress"].trim() : "",
+          itemsSummary:
+            typeof meta["itemsSummary"] === "string" && meta["itemsSummary"].trim()
+              ? meta["itemsSummary"].trim()
+              : metaOrderNum
+                ? `Order #${metaOrderNum}`
+                : "Storefront order",
+          orderAmount: metaOrderAmount,
+          channel: "Website · Paystack",
+        }
+      : undefined;
 
     if (res.ok && json.status) {
       const outcome = await recordPaystackVerificationOutcome({
@@ -2049,19 +2714,32 @@ async function handleVerifyPayment(request: Request): Promise<Response> {
         paystackStatus,
         paystackChannel: json.data?.channel,
         paidAt: json.data?.paid_at,
+        ...(fallbackOrder ? { fallbackOrder } : {}),
       });
 
       if (outcome) {
+        if (outcome.pendingOrder && outcome.pendingOrder.status === "paid") {
+          const mirrored = await tryMirrorOrderToSupabaseAdmin(outcome.pendingOrder);
+          if (mirrored && !outcome.pendingOrder.syncedToSupabase) {
+            await ackPendingItemsForUser(outcome.userId, [outcome.pendingOrder.id], []);
+          }
+        }
         const finalRec = await syncPaymentOutcomeToSupabaseAndReceipt({
           userId: outcome.userId,
           paymentRecord: outcome.paymentRecord,
           autoSendReceipt: outcome.autoSendReceipt,
           origin: url.origin,
         });
+        const orderNumber =
+          existing?.orderNumber ??
+          outcome.pendingOrder?.orderNumber ??
+          finalRec.orderNumber ??
+          metaOrderNum ??
+          0;
         const finalToken = createDocumentToken({
           userId: outcome.userId,
           key: finalRec.orderId ? `ord:${finalRec.orderId}` : finalRec.key,
-          orderNumber: existing.orderNumber,
+          orderNumber,
         });
         const isConfirmed = finalRec.status === "confirmed" || finalRec.status === "overpaid";
         return jsonResponse({
@@ -2073,22 +2751,33 @@ async function handleVerifyPayment(request: Request): Promise<Response> {
           invoicePath: `/doc/${encodeURIComponent(finalToken)}?type=invoice`,
           receiptPath: `/doc/${encodeURIComponent(finalToken)}?type=receipt`,
           order: {
-            orderNumber: existing.orderNumber,
-            customerName: existing.customerName,
-            itemsSummary: existing.itemsSummary,
-            total: existing.total,
+            orderNumber,
+            customerName:
+              existing?.customerName || outcome.pendingOrder?.customerName || finalRec.customerName,
+            itemsSummary:
+              existing?.itemsSummary || outcome.pendingOrder?.itemsSummary || finalRec.itemsSummary,
+            total: existing?.total ?? outcome.pendingOrder?.total ?? finalRec.orderAmount,
             reference,
           },
         });
       }
     }
 
+    if (!existing) {
+      return jsonResponse({ error: "Order reference not found." }, 404);
+    }
+
+    const docToken = createDocumentToken({
+      userId: existing.userId,
+      key: `ref:${existing.id}`,
+      orderNumber: existing.orderNumber,
+    });
     return jsonResponse({
       status: paystackStatus || "awaiting",
       paymentStatus: "awaiting",
       documentToken: docToken,
-      invoicePath,
-      receiptPath,
+      invoicePath: `/doc/${encodeURIComponent(docToken)}?type=invoice`,
+      receiptPath: `/doc/${encodeURIComponent(docToken)}?type=receipt`,
       order: {
         orderNumber: existing.orderNumber,
         customerName: existing.customerName,
@@ -2145,6 +2834,12 @@ async function handlePaystackWebhook(request: Request): Promise<Response> {
         paidAt: payload.data?.paid_at,
       });
       if (outcome) {
+        if (outcome.pendingOrder && outcome.pendingOrder.status === "paid") {
+          const mirrored = await tryMirrorOrderToSupabaseAdmin(outcome.pendingOrder);
+          if (mirrored && !outcome.pendingOrder.syncedToSupabase) {
+            await ackPendingItemsForUser(outcome.userId, [outcome.pendingOrder.id], []);
+          }
+        }
         await syncPaymentOutcomeToSupabaseAndReceipt({
           userId: outcome.userId,
           paymentRecord: outcome.paymentRecord,
@@ -4680,8 +5375,9 @@ async function handleGetOrdersWorkspace(request: Request): Promise<Response> {
   const db = getUserScopedSupabaseClient(request);
   if (!user || !db) return jsonResponse({ error: "Authentication required." }, 401);
 
-  const [ordersWs, settingsWs, storefront, pending] = await Promise.all([
+  const [ordersWs, paymentWs, settingsWs, storefront, pending] = await Promise.all([
     getTenantOrdersWorkspace(user.id),
+    getTenantPaymentsWorkspace(user.id),
     getTenantSettingsWorkspace(user.id),
     getStorefrontByUserId(user.id),
     getPendingItemsForUser(user.id),
@@ -4712,336 +5408,30 @@ async function handleGetOrdersWorkspace(request: Request): Promise<Response> {
   const followUps = followUpsRes.data ?? [];
   const products = productsRes.data ?? [];
 
-  const customerByLowerName = new Map(customers.map((c) => [c.name.trim().toLowerCase(), c]));
+  const { cards, ordersToPromoteToPaid } = hydrateOrdersPipelineWorkspace({
+    orders,
+    conversations,
+    messages,
+    customers,
+    followUps,
+    pendingOrders: pending.orders,
+    paymentTransactions: paymentWs.transactions,
+    ordersRecords: ordersWs.records,
+    createDocToken: (key, orderNumber) =>
+      createDocumentToken({
+        userId: user.id,
+        key,
+        ...(orderNumber !== undefined ? { orderNumber } : {}),
+      }),
+  });
 
-  const orderCountByLowerName = new Map<string, number>();
-  for (const o of orders) {
-    const statusLower = (o.status || "").toLowerCase();
-    if (statusLower === "cancelled" || statusLower === "refunded") continue;
-    const key = o.customer_name.trim().toLowerCase();
-    orderCountByLowerName.set(key, (orderCountByLowerName.get(key) ?? 0) + 1);
+  if (ordersToPromoteToPaid.length > 0) {
+    await db
+      .from("orders")
+      .update({ status: "paid" })
+      .in("id", ordersToPromoteToPaid)
+      .in("status", ["quoted", "awaiting"]);
   }
-
-  const pendingByOrderNumber = new Map<number, PendingStorefrontOrder>();
-  for (const p of pending.orders) {
-    pendingByOrderNumber.set(p.orderNumber, p);
-  }
-
-  const latestMsgByConvoId = new Map<
-    string,
-    { body: string; sender: string; created_at: string }
-  >();
-  for (const m of messages) {
-    if (!latestMsgByConvoId.has(m.conversation_id)) {
-      latestMsgByConvoId.set(m.conversation_id, m);
-    }
-  }
-
-  const cards: HydratedPipelineOrder[] = [];
-  const linkedOrderNumbersByConvo = new Set<string>();
-
-  for (const ord of orders) {
-    const key = `ord:${ord.id}`;
-    const stored = ordersWs.records[key];
-    const pendingMatch = pendingByOrderNumber.get(ord.order_number);
-    const cust = customerByLowerName.get(ord.customer_name.trim().toLowerCase());
-    const convoMatch = conversations.find(
-      (c) => c.customer_name.trim().toLowerCase() === ord.customer_name.trim().toLowerCase(),
-    );
-    if (convoMatch) {
-      const convoMs = new Date(convoMatch.updated_at).getTime();
-      const ordMs = new Date(ord.created_at).getTime();
-      const statusLower = ord.status.toLowerCase();
-      // Only treat conversation as actively linked to this order if order isn't already delivered/settled
-      // OR conversation isn't significantly newer (> 2 hours after order creation)
-      if (
-        statusLower === "quoted" ||
-        statusLower === "awaiting" ||
-        statusLower === "paid" ||
-        statusLower === "delivery" ||
-        convoMs - ordMs <= 2 * 3600 * 1000
-      ) {
-        linkedOrderNumbersByConvo.add(convoMatch.id);
-      }
-    }
-
-    const items: OrderLineItem[] =
-      stored?.items && stored.items.length > 0
-        ? stored.items
-        : parseItemsSummaryToLineItems(ord.items, ord.total);
-
-    const deliveryMethod = stored?.deliveryMethod ?? "delivery";
-    const deliveryFee = stored?.deliveryFee ?? 0;
-    const discount = stored?.discount ?? 0;
-    const computedTotals = computeOrderTotals({
-      items,
-      deliveryMethod,
-      deliveryFee,
-      discount,
-      fallbackSubtotal: Math.max(0, ord.total - deliveryFee + discount),
-    });
-
-    const customerLower = ord.customer_name.trim().toLowerCase();
-    const customerFollowUps = followUps.filter(
-      (f) => f.customer_name.trim().toLowerCase() === customerLower,
-    );
-    const postDeliveryFollowUp = customerFollowUps.some(
-      (f) =>
-        f.status === "sent" &&
-        new Date(f.created_at).getTime() >= new Date(ord.created_at).getTime() &&
-        !/payment/i.test(f.kind),
-    );
-    const latestReminder = customerFollowUps
-      .filter((f) => f.status === "sent" && /payment/i.test(f.kind))
-      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())[0];
-
-    const customerOrderCount = orderCountByLowerName.get(customerLower) ?? 1;
-    const { stage: autoStage, reason: autoReason } = computeAutomaticStage({
-      supabaseStatus: ord.status,
-      hasOrder: true,
-      itemsCount: items.length,
-      quotedAt: stored?.quotedAt,
-      paidAt: stored?.paidAt,
-      deliveredAt: stored?.deliveredAt,
-      lastReminderAt: stored?.lastReminderAt || latestReminder?.created_at,
-      createdAt: ord.created_at,
-      customerOrderCount,
-      hasPostDeliveryFollowUp: postDeliveryFollowUp,
-      cancelled: stored?.cancelled || ord.status === "cancelled",
-      refundFlag: stored?.refundFlag ?? (ord.status === "refunded" ? "refunded" : "none"),
-    });
-
-    const useManualOverride = Boolean(stored?.useManualOverride && stored?.manualStage);
-    const effectiveStage =
-      useManualOverride && stored?.manualStage ? stored.manualStage : autoStage;
-
-    const baseTimeline =
-      stored?.timeline && stored.timeline.length > 0
-        ? stored.timeline
-        : [
-            createTimelineEvent(
-              ord.status === "quoted" ? "quoted" : "awaiting_payment",
-              ord.status === "quoted"
-                ? `Quote #${ord.order_number} created via ${ord.channel}`
-                : `Order #${ord.order_number} created via ${ord.channel}`,
-              "auto",
-              ord.created_at,
-            ),
-            ...(ord.status === "paid" || ord.status === "delivery" || ord.status === "delivered"
-              ? [
-                  createTimelineEvent(
-                    "payment",
-                    "Payment received and matched",
-                    "payment",
-                    ord.updated_at || ord.created_at,
-                  ),
-                ]
-              : []),
-            ...(ord.status === "delivered"
-              ? [
-                  createTimelineEvent(
-                    "delivered",
-                    "Delivered to customer",
-                    "seller",
-                    ord.updated_at || ord.created_at,
-                  ),
-                ]
-              : []),
-          ];
-
-    const latestMsg = convoMatch ? latestMsgByConvoId.get(convoMatch.id) : undefined;
-    const documentToken = createDocumentToken({
-      userId: user.id,
-      key,
-      orderNumber: ord.order_number,
-    });
-
-    cards.push({
-      key,
-      orderId: ord.id,
-      orderNumber: ord.order_number,
-      conversationId: stored?.conversationId ?? convoMatch?.id,
-      customerName: ord.customer_name,
-      customerPhone: stored?.customerPhone || cust?.phone || pendingMatch?.customerPhone || "",
-      channel: ord.channel || "WhatsApp",
-      items,
-      deliveryMethod,
-      deliveryArea: stored?.deliveryArea ?? "",
-      deliveryAddress: stored?.deliveryAddress || pendingMatch?.deliveryAddress || "",
-      deliveryFee: computedTotals.deliveryFee,
-      subtotal: computedTotals.subtotal,
-      discount: computedTotals.discount,
-      total: ord.total > 0 && computedTotals.total === 0 ? ord.total : computedTotals.total,
-      autoStage,
-      manualStage: stored?.manualStage,
-      useManualOverride,
-      notes: stored?.notes ?? (pendingMatch?.note ? `Checkout note: ${pendingMatch.note}` : ""),
-      cancelled: stored?.cancelled || ord.status === "cancelled",
-      cancelledReason: stored?.cancelledReason ?? "",
-      cancelledAt: stored?.cancelledAt,
-      refundFlag: stored?.refundFlag ?? (ord.status === "refunded" ? "refunded" : "none"),
-      refundAmount: stored?.refundAmount ?? 0,
-      refundNote: stored?.refundNote ?? "",
-      quotedAt: stored?.quotedAt,
-      paidAt: stored?.paidAt,
-      deliveredAt: stored?.deliveredAt,
-      lastReminderAt: stored?.lastReminderAt || latestReminder?.created_at,
-      timeline: baseTimeline,
-      createdAt: ord.created_at,
-      updatedAt: stored?.updatedAt || ord.updated_at,
-      effectiveStage,
-      autoReason: useManualOverride
-        ? `Manual override (${effectiveStage.replace(/_/g, " ")})`
-        : autoReason,
-      customerOrderCount,
-      isRepeatBuyer: customerOrderCount >= 2,
-      isFromStorefront: Boolean(pendingMatch) || /website/i.test(ord.channel),
-      supabaseStatus: ord.status,
-      documentToken,
-      latestMessagePreview: latestMsg?.body,
-      latestMessageAt: latestMsg?.created_at,
-      hasFollowUpSent: postDeliveryFollowUp,
-    });
-  }
-
-  // Include active Enquiry / Quoted conversations not linked to an order
-  for (const convo of conversations) {
-    if (linkedOrderNumbersByConvo.has(convo.id)) continue;
-    const key = `inq:${convo.id}`;
-    const stored = ordersWs.records[key];
-    // Skip enquiries that were already converted into an order record
-    if (stored?.orderId) continue;
-
-    const cust = customerByLowerName.get(convo.customer_name.trim().toLowerCase());
-    const latestMsg = latestMsgByConvoId.get(convo.id);
-    const items = stored?.items ?? [];
-    const deliveryMethod = stored?.deliveryMethod ?? "delivery";
-    const totals = computeOrderTotals({
-      items,
-      deliveryMethod,
-      deliveryFee: stored?.deliveryFee ?? 0,
-      discount: stored?.discount ?? 0,
-    });
-    const customerLower = convo.customer_name.trim().toLowerCase();
-    const customerOrderCount = orderCountByLowerName.get(customerLower) ?? 0;
-
-    const { stage: autoStage, reason: autoReason } = computeAutomaticStage({
-      supabaseStatus: "enquiry",
-      hasOrder: false,
-      itemsCount: items.length,
-      quotedAt: stored?.quotedAt,
-      createdAt: convo.created_at,
-      customerOrderCount,
-      hasPostDeliveryFollowUp: false,
-      cancelled: stored?.cancelled,
-      refundFlag: stored?.refundFlag ?? "none",
-    });
-
-    const useManualOverride = Boolean(stored?.useManualOverride && stored?.manualStage);
-    const effectiveStage =
-      useManualOverride && stored?.manualStage ? stored.manualStage : autoStage;
-
-    cards.push({
-      key,
-      conversationId: convo.id,
-      customerName: convo.customer_name,
-      customerPhone: stored?.customerPhone || cust?.phone || "",
-      channel: convo.channel || "WhatsApp",
-      items,
-      deliveryMethod,
-      deliveryArea: stored?.deliveryArea ?? "",
-      deliveryAddress: stored?.deliveryAddress ?? "",
-      deliveryFee: totals.deliveryFee,
-      subtotal: totals.subtotal,
-      discount: totals.discount,
-      total: totals.total,
-      autoStage,
-      manualStage: stored?.manualStage,
-      useManualOverride,
-      notes: stored?.notes ?? "",
-      cancelled: stored?.cancelled ?? false,
-      cancelledReason: stored?.cancelledReason ?? "",
-      cancelledAt: stored?.cancelledAt,
-      refundFlag: stored?.refundFlag ?? "none",
-      refundAmount: stored?.refundAmount ?? 0,
-      refundNote: stored?.refundNote ?? "",
-      quotedAt: stored?.quotedAt,
-      paidAt: stored?.paidAt,
-      deliveredAt: stored?.deliveredAt,
-      lastReminderAt: stored?.lastReminderAt,
-      timeline:
-        stored?.timeline && stored.timeline.length > 0
-          ? stored.timeline
-          : [
-              createTimelineEvent(
-                "enquiry",
-                `Customer inquiry started on ${convo.channel || "WhatsApp"}`,
-                "customer",
-                convo.created_at,
-              ),
-            ],
-      createdAt: convo.created_at,
-      updatedAt: stored?.updatedAt || convo.updated_at,
-      effectiveStage,
-      autoReason: useManualOverride
-        ? `Manual override (${effectiveStage.replace(/_/g, " ")})`
-        : autoReason,
-      customerOrderCount,
-      isRepeatBuyer: customerOrderCount >= 1,
-      isFromStorefront: /website/i.test(convo.channel),
-      supabaseStatus: "enquiry",
-      latestMessagePreview: latestMsg?.body,
-      latestMessageAt: latestMsg?.created_at,
-      hasFollowUpSent: false,
-    });
-  }
-
-  // Include standalone manual enquiries saved in ordersWorkspaces (without a conversationId or orderId)
-  const seenKeys = new Set(cards.map((c) => c.key));
-  for (const stored of Object.values(ordersWs.records)) {
-    if (seenKeys.has(stored.key) || stored.orderId) continue;
-    const customerLower = stored.customerName.trim().toLowerCase();
-    const customerOrderCount = orderCountByLowerName.get(customerLower) ?? 0;
-    const totals = computeOrderTotals({
-      items: stored.items,
-      deliveryMethod: stored.deliveryMethod,
-      deliveryFee: stored.deliveryFee,
-      discount: stored.discount,
-    });
-    const { stage: autoStage, reason: autoReason } = computeAutomaticStage({
-      supabaseStatus: stored.quotedAt ? "quoted" : "enquiry",
-      hasOrder: false,
-      itemsCount: stored.items.length,
-      quotedAt: stored.quotedAt,
-      createdAt: stored.createdAt,
-      customerOrderCount,
-      hasPostDeliveryFollowUp: false,
-      cancelled: stored.cancelled,
-      refundFlag: stored.refundFlag,
-    });
-    const useManualOverride = Boolean(stored.useManualOverride && stored.manualStage);
-    const effectiveStage = useManualOverride && stored.manualStage ? stored.manualStage : autoStage;
-
-    cards.push({
-      ...stored,
-      deliveryFee: totals.deliveryFee,
-      subtotal: totals.subtotal,
-      discount: totals.discount,
-      total: totals.total,
-      autoStage,
-      effectiveStage,
-      autoReason: useManualOverride
-        ? `Manual override (${effectiveStage.replace(/_/g, " ")})`
-        : autoReason,
-      customerOrderCount,
-      isRepeatBuyer: customerOrderCount >= 1,
-      isFromStorefront: false,
-      supabaseStatus: stored.quotedAt ? "quoted" : "enquiry",
-    });
-  }
-
-  // Sort most recently updated/created first
-  cards.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
 
   const catalogWs = await getTenantCatalogWorkspace(user.id);
   const catalogMap = catalogWs.products;
@@ -5381,6 +5771,152 @@ async function handleUpdateOrderPipeline(request: Request): Promise<Response> {
       createdAt: convo.created_at,
       updatedAt: convo.updated_at,
     };
+  } else if (!record && input.key.startsWith("ref:")) {
+    const refId = input.key.slice(4);
+    const [pending, paymentWs] = await Promise.all([
+      getPendingItemsForUser(user.id),
+      getTenantPaymentsWorkspace(user.id),
+    ]);
+    const pendingOrd = pending.orders.find(
+      (o) => o.id === refId || o.paymentReference?.trim() === refId,
+    );
+    const tx =
+      paymentWs.transactions[input.key] ??
+      (pendingOrd?.paymentReference
+        ? Object.values(paymentWs.transactions).find(
+            (t) =>
+              t.reference.trim().toLowerCase() ===
+              pendingOrd.paymentReference?.trim().toLowerCase(),
+          )
+        : undefined);
+    if (pendingOrd || tx) {
+      const custName = pendingOrd?.customerName || tx?.customerName || "Customer";
+      const targetNum = pendingOrd?.orderNumber ?? tx?.orderNumber;
+      const effectiveStatus = resolveStorefrontEffectiveOrderStatus({
+        pendingStatus: pendingOrd?.status,
+        paymentStatus: tx?.status,
+      });
+      const summary = pendingOrd?.itemsSummary || tx?.itemsSummary || "Storefront order";
+      const total = pendingOrd?.total ?? tx?.orderAmount ?? 0;
+      const channel = pendingOrd?.channel || tx?.channel || "Website · Paystack";
+
+      let existingSupa: {
+        id: string;
+        order_number: number;
+        status: string;
+        created_at: string;
+        updated_at: string;
+      } | null = null;
+      if (targetNum) {
+        const { data: matchRows } = await db
+          .from("orders")
+          .select("id,order_number,status,created_at,updated_at,customer_name")
+          .eq("order_number", targetNum)
+          .limit(5);
+        existingSupa =
+          (matchRows ?? []).find(
+            (r) => r.customer_name.trim().toLowerCase() === custName.trim().toLowerCase(),
+          ) ?? null;
+      }
+
+      let supaId = existingSupa?.id;
+      let supaNum = existingSupa?.order_number ?? targetNum ?? 1001;
+      let supaCreatedAt = existingSupa?.created_at ?? pendingOrd?.createdAt ?? tx?.createdAt ?? now;
+      let supaUpdatedAt = existingSupa?.updated_at ?? tx?.updatedAt ?? now;
+
+      if (!supaId) {
+        const { data: maxRow } = await db
+          .from("orders")
+          .select("order_number")
+          .order("order_number", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        const storeNext = await getNextOrderNumberForUser(user.id);
+        const desiredNum = targetNum ?? Math.max((maxRow?.order_number ?? 1000) + 1, storeNext);
+        const { data: created } = await db
+          .from("orders")
+          .insert({
+            user_id: user.id,
+            order_number: desiredNum,
+            customer_name: custName,
+            items: summary,
+            total,
+            status: effectiveStatus,
+            channel,
+          })
+          .select("id,order_number,created_at,updated_at")
+          .single();
+        if (created) {
+          supaId = created.id;
+          supaNum = created.order_number;
+          supaCreatedAt = created.created_at;
+          supaUpdatedAt = created.updated_at;
+        }
+      } else if (
+        effectiveStatus === "paid" &&
+        (existingSupa?.status === "awaiting" || existingSupa?.status === "quoted")
+      ) {
+        await db.from("orders").update({ status: "paid" }).eq("id", supaId);
+      }
+
+      if (pendingOrd && supaId) {
+        await ackPendingItemsForUser(user.id, [pendingOrd.id], []);
+      }
+
+      const parsedItems = parseItemsSummaryToLineItems(
+        stripStorefrontSummarySuffix(summary),
+        total,
+      );
+      record = {
+        key: supaId ? `ord:${supaId}` : input.key,
+        ...(supaId ? { orderId: supaId } : {}),
+        orderNumber: supaNum,
+        customerName: custName,
+        customerPhone: pendingOrd?.customerPhone || tx?.customerPhone || "",
+        channel,
+        items: parsedItems,
+        deliveryMethod:
+          /Store pickup\b/i.test(summary) ||
+          /^Store Pickup\b/i.test(pendingOrd?.deliveryAddress ?? "")
+            ? "pickup"
+            : "delivery",
+        deliveryArea: "",
+        deliveryAddress: pendingOrd?.deliveryAddress ?? "",
+        deliveryFee: 0,
+        subtotal: total,
+        discount: 0,
+        total,
+        autoStage: effectiveStatus === "paid" ? "paid" : "awaiting_payment",
+        useManualOverride: false,
+        notes: pendingOrd?.note ? `Checkout note: ${pendingOrd.note}` : "",
+        cancelled: false,
+        cancelledReason: "",
+        refundFlag: "none",
+        refundAmount: 0,
+        refundNote: "",
+        ...(effectiveStatus === "paid" ? { paidAt: tx?.paidAt || now } : {}),
+        timeline: [
+          createTimelineEvent(
+            "awaiting_payment",
+            `Order #${supaNum} placed via ${channel}`,
+            "customer",
+            supaCreatedAt,
+          ),
+          ...(effectiveStatus === "paid"
+            ? [
+                createTimelineEvent(
+                  "payment",
+                  "Paystack payment confirmed",
+                  "payment",
+                  tx?.paidAt || supaUpdatedAt,
+                ),
+              ]
+            : []),
+        ],
+        createdAt: supaCreatedAt,
+        updatedAt: supaUpdatedAt,
+      };
+    }
   }
 
   if (!record) {
@@ -7048,23 +7584,130 @@ async function handleGetPublicDocumentLogo(token: string): Promise<Response> {
 
   const settingsWs = await getTenantSettingsWorkspace(verified.u);
   const rawLogo = (settingsWs.businessProfile.logoUrl || "").trim();
-  const match = /^\/api\/inbox\/media\/([^/?#]+)/.exec(rawLogo);
-  if (!match?.[1]) {
-    return jsonResponse({ error: "Merchant logo not found." }, 404);
+  const inboxMatch = /^\/api\/inbox\/media\/([^/?#]+)/.exec(rawLogo);
+  if (inboxMatch?.[1]) {
+    const found = await readTenantInboxMedia(verified.u, decodeURIComponent(inboxMatch[1]));
+    if (!found) {
+      return jsonResponse({ error: "Merchant logo not found." }, 404);
+    }
+    return new Response(new Uint8Array(found.bytes), {
+      status: 200,
+      headers: {
+        "content-type": found.meta.mimeType,
+        "content-length": String(found.bytes.byteLength),
+        "cache-control": "public, max-age=300",
+        "x-content-type-options": "nosniff",
+      },
+    });
   }
 
-  const found = await readTenantInboxMedia(verified.u, decodeURIComponent(match[1]));
-  if (!found) {
-    return jsonResponse({ error: "Merchant logo not found." }, 404);
+  const catalogMatch = /^\/api\/catalog\/media\/([^/?#]+)/.exec(rawLogo);
+  if (catalogMatch?.[1]) {
+    const found = await readPublicCatalogMedia(decodeURIComponent(catalogMatch[1]));
+    if (!found) {
+      return jsonResponse({ error: "Merchant logo not found." }, 404);
+    }
+    return new Response(new Uint8Array(found.bytes), {
+      status: 200,
+      headers: {
+        "content-type": found.meta.mimeType,
+        "content-length": String(found.bytes.byteLength),
+        "cache-control": "public, max-age=300",
+        "x-content-type-options": "nosniff",
+      },
+    });
   }
 
-  return new Response(new Uint8Array(found.bytes), {
-    status: 200,
+  return jsonResponse({ error: "Merchant logo not found." }, 404);
+}
+
+async function handlePublicStorefrontLogo(slug: string, method: string): Promise<Response> {
+  const cleanSlug = slug.toLowerCase().trim();
+  if (!SLUG_REGEX.test(cleanSlug)) {
+    return jsonResponse({ error: "Shop not found." }, 404);
+  }
+
+  const snapshot = await resolvePublishedStorefront(cleanSlug);
+  if (!snapshot) {
+    return jsonResponse({ error: "Storefront logo not found." }, 404);
+  }
+
+  const settingsWs = await getTenantSettingsWorkspace(snapshot.userId);
+  const rawLogo = (settingsWs.businessProfile.logoUrl || "").trim();
+
+  const inboxMatch = /^\/api\/inbox\/media\/([^/?#]+)/.exec(rawLogo);
+  if (inboxMatch?.[1]) {
+    const found = await readTenantInboxMedia(snapshot.userId, decodeURIComponent(inboxMatch[1]));
+    if (!found) {
+      return new Response(JSON.stringify({ error: "Storefront logo not found." }), {
+        status: 404,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store, no-cache, must-revalidate",
+        },
+      });
+    }
+    if (method === "HEAD") {
+      return new Response(null, {
+        status: 200,
+        headers: {
+          "content-type": found.meta.mimeType,
+          "content-length": String(found.bytes.byteLength),
+          "cache-control": "public, max-age=300",
+          "x-content-type-options": "nosniff",
+        },
+      });
+    }
+    return new Response(new Uint8Array(found.bytes), {
+      status: 200,
+      headers: {
+        "content-type": found.meta.mimeType,
+        "content-length": String(found.bytes.byteLength),
+        "cache-control": "public, max-age=300",
+        "x-content-type-options": "nosniff",
+      },
+    });
+  }
+
+  const catalogMatch = /^\/api\/catalog\/media\/([^/?#]+)/.exec(rawLogo);
+  if (catalogMatch?.[1]) {
+    const found = await readPublicCatalogMedia(decodeURIComponent(catalogMatch[1]));
+    if (!found) {
+      return new Response(JSON.stringify({ error: "Storefront logo not found." }), {
+        status: 404,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store, no-cache, must-revalidate",
+        },
+      });
+    }
+    if (method === "HEAD") {
+      return new Response(null, {
+        status: 200,
+        headers: {
+          "content-type": found.meta.mimeType,
+          "content-length": String(found.bytes.byteLength),
+          "cache-control": "public, max-age=300",
+          "x-content-type-options": "nosniff",
+        },
+      });
+    }
+    return new Response(new Uint8Array(found.bytes), {
+      status: 200,
+      headers: {
+        "content-type": found.meta.mimeType,
+        "content-length": String(found.bytes.byteLength),
+        "cache-control": "public, max-age=300",
+        "x-content-type-options": "nosniff",
+      },
+    });
+  }
+
+  return new Response(JSON.stringify({ error: "Storefront logo not found." }), {
+    status: 404,
     headers: {
-      "content-type": found.meta.mimeType,
-      "content-length": String(found.bytes.byteLength),
-      "cache-control": "public, max-age=300",
-      "x-content-type-options": "nosniff",
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store, no-cache, must-revalidate",
     },
   });
 }
@@ -7856,6 +8499,14 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
     return handleAckPending(request);
   }
 
+  if (pathname === "/api/storefront/analytics" && method === "GET") {
+    return handleGetStorefrontAnalytics(request);
+  }
+
+  if (pathname === "/api/storefront/abandoned-bag/status" && method === "POST") {
+    return handleUpdateAbandonedBagStatus(request);
+  }
+
   if (pathname === "/api/orders/workspace" && method === "GET") {
     return handleGetOrdersWorkspace(request);
   }
@@ -7938,6 +8589,11 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
     if (method === "POST") return handleMetaWebhookPost(request, tenantSlug);
   }
 
+  const storefrontLogoMatch = /^\/api\/storefront\/([^/]+)\/logo$/.exec(pathname);
+  if (storefrontLogoMatch?.[1] && (method === "GET" || method === "HEAD")) {
+    return handlePublicStorefrontLogo(decodeURIComponent(storefrontLogoMatch[1]), method);
+  }
+
   const storefrontMatch = /^\/api\/storefront\/([^/]+)$/.exec(pathname);
   if (storefrontMatch?.[1] && method === "GET") {
     return handlePublicGetStorefront(decodeURIComponent(storefrontMatch[1]), request);
@@ -7951,6 +8607,31 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
   const inquiryMatch = /^\/api\/storefront\/([^/]+)\/inquiry$/.exec(pathname);
   if (inquiryMatch?.[1] && method === "POST") {
     return handlePublicInquiry(request, decodeURIComponent(inquiryMatch[1]));
+  }
+
+  const validateCouponMatch = /^\/api\/storefront\/([^/]+)\/validate-coupon$/.exec(pathname);
+  if (validateCouponMatch?.[1] && method === "POST") {
+    return handlePublicValidateCoupon(request, decodeURIComponent(validateCouponMatch[1]));
+  }
+
+  const trackOrderMatch = /^\/api\/storefront\/([^/]+)\/track-order$/.exec(pathname);
+  if (trackOrderMatch?.[1] && method === "POST") {
+    return handlePublicTrackOrder(request, decodeURIComponent(trackOrderMatch[1]));
+  }
+
+  const abandonedBagMatch = /^\/api\/storefront\/([^/]+)\/abandoned-bag$/.exec(pathname);
+  if (abandonedBagMatch?.[1] && method === "POST") {
+    return handlePublicCaptureAbandonedBag(request, decodeURIComponent(abandonedBagMatch[1]));
+  }
+
+  const reviewMatch = /^\/api\/storefront\/([^/]+)\/reviews$/.exec(pathname);
+  if (reviewMatch?.[1] && method === "POST") {
+    return handlePublicSubmitReview(request, decodeURIComponent(reviewMatch[1]));
+  }
+
+  const trackEventMatch = /^\/api\/storefront\/([^/]+)\/track-event$/.exec(pathname);
+  if (trackEventMatch?.[1] && method === "POST") {
+    return handlePublicTrackEvent(request, decodeURIComponent(trackEventMatch[1]));
   }
 
   const catalogResponse = await handleCatalogRoute(request, {

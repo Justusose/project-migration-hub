@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { rm } from "node:fs/promises";
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
 import {
   buildAutomaticReceiptMessage,
   buildPaymentNudgeMessage,
@@ -9,6 +11,12 @@ import {
   matchPaymentStatus,
 } from "../lib/payments-ledger";
 import type { PaymentRecord } from "../lib/storefront-types";
+import { handleApiRequest } from "../server/api.server";
+import {
+  getPendingOrderByReference,
+  recordStorefrontCheckoutBundle,
+  upsertStorefront,
+} from "../server/storefront-store.server";
 
 describe("payments ledger & shared subaccount split math", () => {
   it("computes shared 50/50 split of platform + Paystack fees accurately", () => {
@@ -236,5 +244,170 @@ describe("payments ledger & shared subaccount split math", () => {
     expect(csv).toContain("Order #,Customer");
     expect(csv).toContain("'=SUM(A1:A2)");
     expect(csv).toContain("ACCT_demo123");
+  });
+
+  it("verifies Paystack callback references across case-insensitive lookup, trxref, and API metadata recovery", async () => {
+    const userId = "test_user_pay_verify";
+    const slug = `pay-shop-${Date.now().toString(36)}`;
+    const refDirect = "OJA-1009-AABBCC";
+    const refRecovered = "OJA-1010-DDEEFF";
+    const prevKey = process.env["PAYSTACK_SECRET_KEY"];
+    const originalFetch = globalThis.fetch;
+
+    try {
+      process.env["PAYSTACK_SECRET_KEY"] = "sk_test_vitest_dummy";
+      await upsertStorefront({
+        slug,
+        userId,
+        businessName: "Kemi Studio",
+        businessType: "Beauty",
+        headline: "Kemi Studio",
+        about: "Beauty products",
+        whatsappPhone: "2348012345678",
+        deliveryNote: "",
+        published: true,
+        products: [],
+        sections: [],
+      });
+
+      const feeSplit = computeSharedFeeSplit(15000);
+      const nowIso = new Date().toISOString();
+      await recordStorefrontCheckoutBundle({
+        pendingOrder: {
+          id: "ord_direct_1009",
+          slug,
+          userId,
+          orderNumber: 1009,
+          customerName: "Tolu Adeyemi",
+          customerPhone: "08022223333",
+          deliveryAddress: "14 Admiralty Way",
+          itemsSummary: "1 × Whipped Shea",
+          total: 15000,
+          status: "awaiting",
+          channel: "Website · Paystack",
+          paymentReference: refDirect,
+          createdAt: nowIso,
+          syncedToSupabase: false,
+        },
+        paymentRecord: {
+          key: "ref:ord_direct_1009",
+          orderNumber: 1009,
+          customerName: "Tolu Adeyemi",
+          customerPhone: "08022223333",
+          customerEmail: "",
+          channel: "Website · Paystack",
+          itemsSummary: "1 × Whipped Shea",
+          orderAmount: 15000,
+          platformFee: feeSplit.platformFee,
+          providerFee: feeSplit.providerFee,
+          customerFeeShare: feeSplit.customerFeeShare,
+          sellerFeeShare: feeSplit.sellerFeeShare,
+          checkoutAmount: feeSplit.checkoutAmount,
+          netSettlement: feeSplit.netSettlement,
+          subaccountCode: "",
+          reference: refDirect,
+          paymentUrl: "https://checkout.paystack.com/direct",
+          amountPaid: 0,
+          status: "awaiting",
+          paystackStatus: "pending",
+          paystackChannel: "",
+          receiptSent: false,
+          receiptMessage: "",
+          receiptChannel: "",
+          nudgeDraft: "",
+          settlementStatus: "pending",
+          settlementBatchId: "",
+          refundStatus: "none",
+          refundAmount: 0,
+          refundReference: "",
+          refundReason: "",
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        inquiry: {
+          id: "inq_1009",
+          slug,
+          userId,
+          customerName: "Tolu Adeyemi",
+          customerPhone: "08022223333",
+          channel: "Website",
+          sectionTitle: "Order #1009",
+          body: "Order #1009",
+          createdAt: nowIso,
+          syncedToSupabase: false,
+        },
+      });
+
+      const foundCaseInsensitive = await getPendingOrderByReference(refDirect.toLowerCase());
+      expect(foundCaseInsensitive?.orderNumber).toBe(1009);
+
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const u = typeof input === "string" ? input : input.toString();
+        if (u.includes(encodeURIComponent(refRecovered))) {
+          return new Response(
+            JSON.stringify({
+              status: true,
+              data: {
+                status: "success",
+                amount: feeSplit.checkoutAmount * 100,
+                reference: refRecovered,
+                channel: "card",
+                paid_at: nowIso,
+                customer: { email: "buyer@example.com" },
+                metadata: {
+                  slug,
+                  userId,
+                  orderId: "ord_rec_1010",
+                  orderNumber: 1010,
+                  customerName: "Sade Balogun",
+                  customerPhone: "08033334444",
+                  deliveryAddress: "Lekki Phase 1",
+                  itemsSummary: "2 × Rose Water",
+                  orderAmount: 15000,
+                },
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ status: false, message: "Not found" }), {
+          status: 404,
+          headers: { "content-type": "application/json" },
+        });
+      }) as typeof fetch;
+
+      // Verify missing local record recovers seamlessly via Paystack metadata + trxref param
+      const verifyRes = await handleApiRequest(
+        new Request(
+          `https://${slug}.selliboo.com.ng/api/payments/verify?trxref=${encodeURIComponent(refRecovered)}&slug=${encodeURIComponent(slug)}`,
+        ),
+      );
+      expect(verifyRes?.status).toBe(200);
+      const verifyJson = (await verifyRes!.json()) as {
+        status?: string;
+        receiptPath?: string;
+        order?: { orderNumber?: number; customerName?: string; total?: number };
+      };
+      expect(verifyJson.status).toBe("paid");
+      expect(verifyJson.receiptPath).toContain("/doc/");
+      expect(verifyJson.order?.orderNumber).toBe(1010);
+      expect(verifyJson.order?.customerName).toBe("Sade Balogun");
+
+      // Truly unknown reference still returns 404
+      const missingRes = await handleApiRequest(
+        new Request(
+          `https://selliboo.com.ng/api/payments/verify?reference=OJA-9999-UNKNOWN&slug=${encodeURIComponent(slug)}`,
+        ),
+      );
+      expect(missingRes?.status).toBe(404);
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (prevKey === undefined) {
+        delete process.env["PAYSTACK_SECRET_KEY"];
+      } else {
+        process.env["PAYSTACK_SECRET_KEY"] = prevKey;
+      }
+      await rm(path.resolve(process.cwd(), ".oja-data"), { recursive: true, force: true });
+    }
   });
 });

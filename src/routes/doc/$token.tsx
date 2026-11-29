@@ -18,6 +18,7 @@ import {
   RotateCcw,
   XCircle,
 } from "lucide-react";
+import { ResilientImage } from "@/components/resilient-image";
 import { fetchPublicOrderDocument } from "@/lib/storefront-sync";
 import type { PublicOrderDocument } from "@/lib/payments-ledger";
 import type { PaymentConfirmationStatus } from "@/lib/storefront-types";
@@ -84,27 +85,27 @@ const STATUS_META: Record<
 };
 
 function MerchantLogo({ business }: { business: PublicOrderDocument["business"] }) {
-  const [imgError, setImgError] = useState(false);
-
-  if (business.logoUrl && !imgError) {
-    return (
-      <img
-        src={business.logoUrl}
-        alt={`${business.name} logo`}
-        referrerPolicy="no-referrer"
-        onError={() => setImgError(true)}
-        className="h-14 w-14 shrink-0 rounded-xl border border-[#E5E2F5] bg-white object-cover"
-      />
-    );
-  }
-
-  return (
+  const initialsBadge = (
     <div
       aria-hidden="true"
       className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-[#16132B] text-lg font-bold tracking-tight text-white"
     >
       {getBusinessInitials(business.name)}
     </div>
+  );
+
+  if (!business.logoUrl) {
+    return initialsBadge;
+  }
+
+  return (
+    <ResilientImage
+      src={business.logoUrl}
+      alt={`${business.name} logo`}
+      referrerPolicy="no-referrer"
+      fallback={initialsBadge}
+      className="h-14 w-14 shrink-0 rounded-xl border border-[#E5E2F5] bg-white object-cover"
+    />
   );
 }
 

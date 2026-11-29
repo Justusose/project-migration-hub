@@ -9,6 +9,7 @@ import {
   ShoppingBag,
 } from "lucide-react";
 import heroFallbackImg from "@/assets/images/storefront_editorial_hero_1795778735834.jpg";
+import { ResilientImage } from "@/components/resilient-image";
 import { StorefrontSections } from "@/components/storefront-sections";
 import {
   StorefrontLoadingScreen,
@@ -24,26 +25,29 @@ import {
   useStorefrontCart,
 } from "@/lib/storefront-cart";
 import { formatNaira, isSafeHttpOrLocalUrl } from "@/lib/storefront-types";
+import { buildStorefrontRouteHead } from "@/lib/storefront-seo";
+import { fetchPublicStorefrontServerFn } from "@/lib/storefront-ssr";
+import { trackStorefrontFunnelEvent } from "@/lib/storefront-sync";
 
 export const Route = createFileRoute("/shop/$slug")({
-  head: () => ({
-    meta: [
-      { title: "Shop on selliboo" },
-      { name: "description", content: "Browse products and place your order online." },
-    ],
-  }),
+  loader: ({ params }) => fetchPublicStorefrontServerFn({ data: { slug: params.slug } }),
+  head: ({ loaderData, params }) =>
+    buildStorefrontRouteHead({
+      store: loaderData,
+      slug: params.slug,
+      page: "home",
+    }),
   component: StorefrontLandingPage,
 });
 
 function StorefrontLandingPage() {
   const { slug } = Route.useParams();
+  const loaderData = Route.useLoaderData();
   const [bagOpen, setBagOpen] = useState(false);
   const [activeCategory, setActiveCategory] = useState("All");
-  const [heroImgFailed, setHeroImgFailed] = useState(false);
-  const [founderImgFailed, setFounderImgFailed] = useState(false);
   const [openFaqId, setOpenFaqId] = useState<string | null>(null);
 
-  const { data: store, isLoading, error } = usePublicStorefrontQuery(slug);
+  const { data: store, isLoading, error } = usePublicStorefrontQuery(slug, loaderData);
   const cart = useStorefrontCart(store?.slug ?? slug);
 
   useEffect(() => {
@@ -97,10 +101,13 @@ function StorefrontLandingPage() {
         `Hello ${store.businessName}, I visited ${store.officialDomain} and want to place an order.`,
       )}`
     : null;
+  const customHeroUrl =
+    store.theme?.heroImageUrl && isSafeHttpOrLocalUrl(store.theme.heroImageUrl)
+      ? store.theme.heroImageUrl
+      : undefined;
   const heroCover = heroProduct ? getStoreProductCover(heroProduct) : undefined;
-  const useSellerHeroCover = Boolean(
-    !heroImgFailed && heroCover && isSafeHttpOrLocalUrl(heroCover),
-  );
+  const resolvedHeroSrc =
+    customHeroUrl ?? (heroCover && isSafeHttpOrLocalUrl(heroCover) ? heroCover : undefined);
   const reviews = store.reviews ?? [];
   const averageRating =
     reviews.length > 0
@@ -117,9 +124,7 @@ function StorefrontLandingPage() {
   const trackTrust = trust?.trackRecordAndFaq;
 
   const hasFounderPhoto = Boolean(
-    !founderImgFailed &&
-    identityTrust?.founderPhotoUrl &&
-    isSafeHttpOrLocalUrl(identityTrust.founderPhotoUrl),
+    identityTrust?.founderPhotoUrl && isSafeHttpOrLocalUrl(identityTrust.founderPhotoUrl),
   );
   const hasBrandStoryBand = Boolean(identityTrust && (identityTrust.brandStory || hasFounderPhoto));
   const testimonials = trackTrust?.testimonials ?? [];
@@ -156,12 +161,12 @@ function StorefrontLandingPage() {
       setBagOpen={setBagOpen}
     >
       {/* Band 1: Editorial Split Hero + Hairline Store Commitments Strip */}
-      <section className="border-b border-[#E5E8E6] bg-white">
+      <section className="border-b border-[var(--sf-border,#E5E8E6)] bg-[var(--sf-surface,#FFFFFF)]">
         <div className="mx-auto max-w-6xl px-4 pb-8 pt-6 sm:px-6 sm:pb-12 sm:pt-12">
           <div className="grid grid-cols-1 items-stretch gap-8 lg:grid-cols-12 lg:gap-12">
             {/* Left Copy Column */}
             <div className="flex flex-col justify-center space-y-5 lg:col-span-6 lg:py-4">
-              <div className="flex flex-wrap items-center gap-2 text-xs font-medium uppercase tracking-[0.1em] text-[#53605A]">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-medium uppercase tracking-[0.1em] text-[var(--sf-muted,#53605A)]">
                 <span>{store.businessType}</span>
                 {store.city && (
                   <>
@@ -178,20 +183,24 @@ function StorefrontLandingPage() {
                 {todayStatus && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span className="text-[#0B5D46]">{todayStatus.label}</span>
+                    <span className="text-[var(--sf-accent,#0B5D46)]">{todayStatus.label}</span>
                   </>
                 )}
               </div>
 
               <h1
-                className="font-['Fraunces',serif] font-semibold tracking-tight text-[#111815] [text-wrap:balance]"
-                style={{ fontSize: "clamp(2.2rem, 4vw, 3.4rem)", lineHeight: 1.07 }}
+                className="font-semibold tracking-tight text-[var(--sf-ink,#111815)] [text-wrap:balance]"
+                style={{
+                  fontFamily: "var(--sf-font-heading, 'Fraunces', serif)",
+                  fontSize: "clamp(2.2rem, 4vw, 3.4rem)",
+                  lineHeight: 1.07,
+                }}
               >
                 {store.headline || store.businessName}
               </h1>
 
               {(store.about || store.tagline) && (
-                <p className="max-w-lg text-[15px] leading-[1.65] text-[#4A5550] sm:text-base">
+                <p className="max-w-lg text-[15px] leading-[1.65] text-[var(--sf-muted,#4A5550)] sm:text-base">
                   {store.about || store.tagline}
                 </p>
               )}
@@ -200,7 +209,7 @@ function StorefrontLandingPage() {
                 <Link
                   to="/shop/$slug/products"
                   params={{ slug }}
-                  className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-lg bg-[#0B5D46] px-6 text-sm font-semibold text-white transition-colors hover:bg-[#084735]"
+                  className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-lg bg-[var(--sf-cta-bg,#0B5D46)] px-6 text-sm font-semibold text-[var(--sf-cta-text,#FFFFFF)] transition-colors hover:opacity-90"
                 >
                   <span>{store.products.length > 0 ? "Shop collection" : "Browse catalog"}</span>
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -211,9 +220,12 @@ function StorefrontLandingPage() {
                     href={waUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-lg border border-[#D8DFDB] bg-white px-5 text-sm font-semibold text-[#111815] transition-colors hover:border-[#111815]"
+                    className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-lg border border-[var(--sf-border,#D8DFDB)] bg-[var(--sf-surface,#FFFFFF)] px-5 text-sm font-semibold text-[var(--sf-ink,#111815)] transition-colors hover:border-[var(--sf-ink,#111815)]"
                   >
-                    <MessageCircle className="h-4 w-4 text-[#0B5D46]" aria-hidden="true" />
+                    <MessageCircle
+                      className="h-4 w-4 text-[var(--sf-accent,#0B5D46)]"
+                      aria-hidden="true"
+                    />
                     <span>Message on WhatsApp</span>
                   </a>
                 )}
@@ -226,13 +238,19 @@ function StorefrontLandingPage() {
                 <Link
                   to="/shop/$slug/products/$productId"
                   params={{ slug, productId: heroProduct.id }}
-                  className="group relative block h-full min-h-[300px] overflow-hidden rounded-2xl bg-[#F2F3F2] sm:min-h-[380px] lg:min-h-[440px]"
+                  className="group relative block h-full min-h-[300px] overflow-hidden rounded-2xl bg-[var(--sf-subtle,#F2F3F2)] sm:min-h-[380px] lg:min-h-[440px]"
                 >
-                  <img
-                    src={useSellerHeroCover ? heroCover : heroFallbackImg}
+                  <ResilientImage
+                    src={resolvedHeroSrc}
                     alt={heroProduct.name}
                     referrerPolicy="no-referrer"
-                    onError={() => setHeroImgFailed(true)}
+                    fallback={
+                      <img
+                        src={heroFallbackImg}
+                        alt={heroProduct.name}
+                        className="h-full w-full object-cover object-center transition-transform duration-500 group-hover:scale-[1.03]"
+                      />
+                    }
                     className="h-full w-full object-cover object-center transition-transform duration-500 group-hover:scale-[1.03]"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent" />
@@ -241,7 +259,10 @@ function StorefrontLandingPage() {
                       <p className="text-[11px] font-medium uppercase tracking-[0.1em] text-white/80">
                         Featured release
                       </p>
-                      <p className="mt-1 truncate font-['Fraunces',serif] text-xl font-semibold sm:text-2xl">
+                      <p
+                        className="mt-1 truncate text-xl font-semibold sm:text-2xl"
+                        style={{ fontFamily: "var(--sf-font-heading, 'Fraunces', serif)" }}
+                      >
                         {heroProduct.name}
                       </p>
                     </div>
@@ -256,10 +277,18 @@ function StorefrontLandingPage() {
                   </div>
                 </Link>
               ) : (
-                <div className="relative h-full min-h-[300px] overflow-hidden rounded-2xl bg-[#F2F3F2] sm:min-h-[380px] lg:min-h-[440px]">
-                  <img
-                    src={heroFallbackImg}
+                <div className="relative h-full min-h-[300px] overflow-hidden rounded-2xl bg-[var(--sf-subtle,#F2F3F2)] sm:min-h-[380px] lg:min-h-[440px]">
+                  <ResilientImage
+                    src={resolvedHeroSrc}
                     alt={`${store.businessName} showcase`}
+                    referrerPolicy="no-referrer"
+                    fallback={
+                      <img
+                        src={heroFallbackImg}
+                        alt={`${store.businessName} showcase`}
+                        className="h-full w-full object-cover object-center"
+                      />
+                    }
                     className="h-full w-full object-cover object-center"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-black/15 to-transparent" />
@@ -267,7 +296,10 @@ function StorefrontLandingPage() {
                     <p className="text-[11px] font-medium uppercase tracking-[0.1em] text-white/80">
                       {store.officialDomain}
                     </p>
-                    <p className="mt-1 font-['Fraunces',serif] text-xl font-semibold">
+                    <p
+                      className="mt-1 text-xl font-semibold"
+                      style={{ fontFamily: "var(--sf-font-heading, 'Fraunces', serif)" }}
+                    >
                       Direct online &amp; WhatsApp ordering
                     </p>
                   </div>
@@ -340,7 +372,7 @@ function StorefrontLandingPage() {
               <Link
                 to="/shop/$slug/products"
                 params={{ slug }}
-                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-sm font-semibold text-[#0B5D46] hover:underline"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-sm font-semibold text-[var(--sf-accent,#0B5D46)] hover:underline"
               >
                 <span>View all {store.products.length} products</span>
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -361,8 +393,8 @@ function StorefrontLandingPage() {
                 onClick={() => setActiveCategory("All")}
                 className={`min-h-[36px] shrink-0 cursor-pointer whitespace-nowrap rounded-lg px-3.5 text-xs font-semibold transition-colors ${
                   activeCategory === "All"
-                    ? "bg-[#111815] text-white"
-                    : "bg-[#EFEFED] text-[#4A5550] hover:text-[#111815]"
+                    ? "bg-[var(--sf-cta-bg,#111815)] text-[var(--sf-cta-text,#FFFFFF)]"
+                    : "bg-[var(--sf-subtle,#EFEFED)] text-[var(--sf-muted,#4A5550)] hover:text-[var(--sf-ink,#111815)]"
                 }`}
               >
                 All ({store.products.length})
@@ -376,8 +408,8 @@ function StorefrontLandingPage() {
                   onClick={() => setActiveCategory(cat.name)}
                   className={`min-h-[36px] shrink-0 cursor-pointer whitespace-nowrap rounded-lg px-3.5 text-xs font-semibold transition-colors tabular-nums ${
                     activeCategory === cat.name
-                      ? "bg-[#111815] text-white"
-                      : "bg-[#EFEFED] text-[#4A5550] hover:text-[#111815]"
+                      ? "bg-[var(--sf-cta-bg,#111815)] text-[var(--sf-cta-text,#FFFFFF)]"
+                      : "bg-[var(--sf-subtle,#EFEFED)] text-[var(--sf-muted,#4A5550)] hover:text-[var(--sf-ink,#111815)]"
                   }`}
                 >
                   {cat.name} ({cat.count})
@@ -387,7 +419,7 @@ function StorefrontLandingPage() {
           )}
 
           {featuredProducts.length === 0 ? (
-            <div className="rounded-2xl border border-[#E5E8E6] bg-white p-10 text-center text-sm text-[#53605A]">
+            <div className="rounded-2xl border border-[var(--sf-border,#E5E8E6)] bg-[var(--sf-surface,#FFFFFF)] p-10 text-center text-sm text-[var(--sf-muted,#53605A)]">
               Products are being prepared for this storefront. Message us on WhatsApp above to
               request current availability.
             </div>
@@ -398,7 +430,13 @@ function StorefrontLandingPage() {
                   key={product.id}
                   slug={slug}
                   product={product}
-                  onQuickAdd={(prod) => cart.addItem(prod)}
+                  onQuickAdd={(prod) => {
+                    const res = cart.addItem(prod);
+                    if (res.added) {
+                      trackStorefrontFunnelEvent(store.slug, "add_to_bag", prod.id);
+                    }
+                    return res;
+                  }}
                 />
               ))}
             </div>
@@ -413,12 +451,24 @@ function StorefrontLandingPage() {
           >
             {hasFounderPhoto && (
               <div className="overflow-hidden rounded-2xl border border-[#E5E8E6] bg-[#F2F3F2] lg:col-span-5">
-                <img
+                <ResilientImage
                   src={identityTrust.founderPhotoUrl}
                   alt={`Inside ${store.businessName}`}
                   referrerPolicy="no-referrer"
-                  onError={() => setFounderImgFailed(true)}
                   className="aspect-[4/3] w-full object-cover object-center"
+                  fallback={
+                    <div className="flex aspect-[4/3] w-full flex-col items-center justify-center gap-2 bg-[#EFEFED] p-6 text-center">
+                      <ShieldCheck className="h-8 w-8 text-[#0B5D46]" aria-hidden="true" />
+                      <p className="font-['Fraunces',serif] text-lg font-semibold text-[#111815]">
+                        {store.businessName}
+                      </p>
+                      {(identityTrust.physicalAddress || store.city) && (
+                        <p className="text-xs text-[#53605A]">
+                          {identityTrust.physicalAddress || store.city}
+                        </p>
+                      )}
+                    </div>
+                  }
                 />
               </div>
             )}
@@ -602,12 +652,23 @@ function StorefrontLandingPage() {
                   >
                     {hasMedia && (
                       <div className="aspect-[4/3] w-full overflow-hidden bg-[#F2F3F2]">
-                        <img
+                        <ResilientImage
                           src={t.mediaUrl}
                           alt={t.customerName || "Customer delivery proof"}
                           loading="lazy"
                           referrerPolicy="no-referrer"
                           className="h-full w-full object-cover object-center"
+                          fallback={
+                            <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-[#EFEFED] p-4 text-center">
+                              <ShoppingBag
+                                className="h-6 w-6 text-[#53605A]/50"
+                                aria-hidden="true"
+                              />
+                              <span className="text-xs font-medium text-[#53605A]">
+                                {t.caption || "Verified order"}
+                              </span>
+                            </div>
+                          }
                         />
                       </div>
                     )}

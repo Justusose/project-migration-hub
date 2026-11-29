@@ -1,8 +1,9 @@
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import {
+  AlertTriangle,
   BadgeCheck,
   Check,
   CheckCircle2,
@@ -19,9 +20,11 @@ import {
   ReceiptText,
   ShieldCheck,
   ShoppingBag,
+  Tag,
   Trash2,
   X,
 } from "lucide-react";
+import { ResilientImage } from "@/components/resilient-image";
 import {
   formatProductPriceDisplay,
   getStoreProductCover,
@@ -30,14 +33,26 @@ import {
   type StorefrontCartLine,
 } from "@/lib/storefront-cart";
 import {
+  captureAbandonedStorefrontBag,
+  trackStorefrontFunnelEvent,
+  validateStorefrontCoupon,
+  type CouponValidationResult,
+} from "@/lib/storefront-sync";
+import {
   buildSafeSocialProfileUrl,
   extractStoreSlugFromHost,
   formatNaira,
+  GA4_MEASUREMENT_ID_REGEX,
   getStorefrontBaseDomain,
   isSafeHttpOrLocalUrl,
+  META_PIXEL_ID_REGEX,
+  resolveStorefrontThemeTokens,
   type PublicStorefrontPayload,
   type PublicStorefrontProduct,
 } from "@/lib/storefront-types";
+
+const injectedPixelKeys = new Set<string>();
+const trackedStoreViews = new Set<string>();
 
 export interface VerifiedReceiptState {
   status: string;
@@ -57,7 +72,10 @@ export interface VerifiedReceiptState {
 }
 
 // eslint-disable-next-line react-refresh/only-export-components
-export function usePublicStorefrontQuery(slug: string) {
+export function usePublicStorefrontQuery(
+  slug: string,
+  initialData?: PublicStorefrontPayload | null,
+) {
   return useQuery({
     queryKey: ["publicStorefront", slug.toLowerCase().trim()],
     queryFn: async () => {
@@ -72,6 +90,7 @@ export function usePublicStorefrontQuery(slug: string) {
       }
       return json as PublicStorefrontPayload;
     },
+    ...(initialData ? { initialData } : {}),
     staleTime: 30_000,
     retry: false,
   });
@@ -139,12 +158,10 @@ export function StorefrontProductCard({
   product: PublicStorefrontProduct;
   onQuickAdd: (product: PublicStorefrontProduct) => { added: boolean; reason?: string };
 }) {
-  const [imgFailed, setImgFailed] = useState(false);
   const [justAdded, setJustAdded] = useState(false);
   const [addWarning, setAddWarning] = useState("");
 
   const coverUrl = getStoreProductCover(product);
-  const hasValidCover = !imgFailed && coverUrl && isSafeHttpOrLocalUrl(coverUrl);
   const outOfStock = isProductOutOfStock(product);
   const hasVariants = Boolean(product.variants && product.variants.length > 0);
   const hasVideo = Boolean(product.videos && product.videos.length > 0);
@@ -166,33 +183,33 @@ export function StorefrontProductCard({
     setTimeout(() => setJustAdded(false), 1600);
   }
 
+  const cardFallback = (
+    <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[var(--sf-subtle,#EFF2F0)] p-4 text-center">
+      <ShoppingBag className="h-7 w-7 text-[var(--sf-muted,#53605A)]/45" aria-hidden="true" />
+      <span className="text-xs font-medium text-[var(--sf-muted,#53605A)]">
+        {product.category || "In catalog"}
+      </span>
+    </div>
+  );
+
   return (
     <article className="group flex flex-col transition-transform duration-200 hover:-translate-y-0.5">
       <Link
         to="/shop/$slug/products/$productId"
         params={{ slug, productId: product.id }}
-        className="relative block aspect-[4/3] w-full cursor-pointer overflow-hidden rounded-xl bg-[#F2F3F2]"
+        className="relative block aspect-[4/3] w-full cursor-pointer overflow-hidden rounded-xl bg-[var(--sf-subtle,#F2F3F2)]"
       >
-        {hasValidCover ? (
-          <img
-            src={coverUrl}
-            alt={product.name}
-            loading="lazy"
-            decoding="async"
-            referrerPolicy="no-referrer"
-            onError={() => setImgFailed(true)}
-            className={`h-full w-full object-cover object-center transition-transform duration-300 group-hover:scale-[1.03] ${
-              outOfStock ? "opacity-55 grayscale-[30%]" : ""
-            }`}
-          />
-        ) : (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#EFF2F0] p-4 text-center">
-            <ShoppingBag className="h-7 w-7 text-[#53605A]/45" aria-hidden="true" />
-            <span className="text-xs font-medium text-[#53605A]">
-              {product.category || "In catalog"}
-            </span>
-          </div>
-        )}
+        <ResilientImage
+          src={coverUrl}
+          alt={product.name}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          fallback={cardFallback}
+          className={`h-full w-full object-cover object-center transition-transform duration-300 group-hover:scale-[1.03] ${
+            outOfStock ? "opacity-55 grayscale-[30%]" : ""
+          }`}
+        />
 
         {outOfStock ? (
           <span className="absolute left-2.5 top-2.5 rounded-md bg-white/95 px-2 py-0.5 text-[11px] font-semibold text-[#B42318]">
@@ -208,7 +225,7 @@ export function StorefrontProductCard({
 
       <div className="flex flex-1 flex-col pt-3.5">
         {product.category && (
-          <p className="truncate text-[11px] font-medium uppercase tracking-[0.08em] text-[#64706A]">
+          <p className="truncate text-[11px] font-medium uppercase tracking-[0.08em] text-[var(--sf-muted,#64706A)]">
             {product.category}
           </p>
         )}
@@ -218,18 +235,20 @@ export function StorefrontProductCard({
           params={{ slug, productId: product.id }}
           className="mt-1 block cursor-pointer"
         >
-          <h3 className="line-clamp-1 font-['Plus_Jakarta_Sans',sans-serif] text-[15px] font-semibold leading-snug text-[#111815] transition-colors group-hover:text-[#0B5D46] sm:text-base">
+          <h3 className="line-clamp-1 font-['Plus_Jakarta_Sans',sans-serif] text-[15px] font-semibold leading-snug text-[var(--sf-ink,#111815)] transition-colors group-hover:text-[var(--sf-accent,#0B5D46)] sm:text-base">
             {product.name}
           </h3>
         </Link>
 
         <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[15px] tabular-nums">
-          <span className="font-semibold text-[#111815]">{priceText}</span>
+          <span className="font-semibold text-[var(--sf-ink,#111815)]">{priceText}</span>
           {compareAt !== null && (
-            <span className="text-xs text-[#79847E] line-through">{formatNaira(compareAt)}</span>
+            <span className="text-xs text-[var(--sf-soft,#79847E)] line-through">
+              {formatNaira(compareAt)}
+            </span>
           )}
           {hasVariants && (
-            <span className="text-xs font-normal text-[#64706A]">
+            <span className="text-xs font-normal text-[var(--sf-muted,#64706A)]">
               · {product.variants?.length} options
             </span>
           )}
@@ -252,7 +271,7 @@ export function StorefrontProductCard({
             <Link
               to="/shop/$slug/products/$productId"
               params={{ slug, productId: product.id }}
-              className="inline-flex min-h-[40px] w-full cursor-pointer items-center justify-center rounded-lg border border-[#D8DFDB] bg-white px-3 text-xs font-semibold text-[#111815] transition-colors hover:border-[#0B5D46] hover:text-[#0B5D46] sm:text-sm"
+              className="inline-flex min-h-[40px] w-full cursor-pointer items-center justify-center rounded-lg border border-[var(--sf-border,#D8DFDB)] bg-[var(--sf-surface,#FFFFFF)] px-3 text-xs font-semibold text-[var(--sf-ink,#111815)] transition-colors hover:border-[var(--sf-accent,#0B5D46)] hover:text-[var(--sf-accent,#0B5D46)] sm:text-sm"
             >
               {outOfStock ? "View details" : "Choose options"}
             </Link>
@@ -261,7 +280,7 @@ export function StorefrontProductCard({
               <Link
                 to="/shop/$slug/products/$productId"
                 params={{ slug, productId: product.id }}
-                className="inline-flex min-h-[40px] flex-1 cursor-pointer items-center justify-center rounded-lg border border-[#D8DFDB] bg-white px-3 text-xs font-semibold text-[#111815] transition-colors hover:border-[#111815]"
+                className="inline-flex min-h-[40px] flex-1 cursor-pointer items-center justify-center rounded-lg border border-[var(--sf-border,#D8DFDB)] bg-[var(--sf-surface,#FFFFFF)] px-3 text-xs font-semibold text-[var(--sf-ink,#111815)] transition-colors hover:border-[var(--sf-ink,#111815)]"
               >
                 View
               </Link>
@@ -271,8 +290,8 @@ export function StorefrontProductCard({
                 onClick={handleAddClick}
                 className={`inline-flex min-h-[40px] flex-1 cursor-pointer items-center justify-center gap-1 rounded-lg px-3 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:bg-[#E5E8E6] disabled:text-[#79847E] ${
                   justAdded
-                    ? "bg-[#111815] text-white"
-                    : "bg-[#0B5D46] text-white hover:bg-[#084735]"
+                    ? "bg-[var(--sf-ink,#111815)] text-white"
+                    : "bg-[var(--sf-cta-bg,#0B5D46)] text-[var(--sf-cta-text,#FFFFFF)] hover:opacity-90"
                 }`}
               >
                 {justAdded ? (
@@ -300,7 +319,7 @@ export function StorefrontProductCard({
 interface StorefrontShellProps {
   store: PublicStorefrontPayload;
   slug: string;
-  activeNav: "home" | "products" | "detail";
+  activeNav: "home" | "products" | "detail" | "track";
   cartItems: StorefrontCartLine[];
   bagCount: number;
   bagSubtotal: number;
@@ -326,6 +345,32 @@ export function StorefrontShell({
   setBagOpen,
   children,
 }: StorefrontShellProps) {
+  const tokens = useMemo(() => resolveStorefrontThemeTokens(store.theme), [store.theme]);
+  const themeVars = useMemo(
+    () =>
+      ({
+        "--sf-bg": tokens.pageBg,
+        "--sf-surface": tokens.surfaceBg,
+        "--sf-subtle": tokens.subtleBg,
+        "--sf-border": tokens.border,
+        "--sf-ink": tokens.ink,
+        "--sf-muted": tokens.muted,
+        "--sf-soft": tokens.softMuted,
+        "--sf-accent": tokens.accent,
+        "--sf-accent-hover": tokens.accentHover,
+        "--sf-accent-soft": tokens.accentSoft,
+        "--sf-accent-on-soft": tokens.accentOnSoft,
+        "--sf-cta-bg": tokens.ctaBg,
+        "--sf-cta-text": tokens.ctaText,
+        "--sf-header-bg": tokens.headerBg,
+        "--sf-header-ink": tokens.headerInk,
+        "--sf-header-muted": tokens.headerMuted,
+        "--sf-header-border": tokens.headerBorder,
+        "--sf-font-heading": tokens.headingFontFamily,
+      }) as CSSProperties,
+    [tokens],
+  );
+
   const deliveryAreas = useMemo(() => store.deliveryAreas ?? [], [store.deliveryAreas]);
   const defaultDeliveryAreaId = useMemo(() => {
     const nonPickup = deliveryAreas.find((d) => !/pickup/i.test(d.zone) && d.fee > 0);
@@ -358,27 +403,115 @@ export function StorefrontShell({
     documentToken?: string | undefined;
   } | null>(null);
 
+  // Promo code state
+  const [promoInput, setPromoInput] = useState("");
+  const [promoApplying, setPromoApplying] = useState(false);
+  const [appliedPromo, setAppliedPromo] = useState<CouponValidationResult | null>(null);
+  const [promoError, setPromoError] = useState("");
+
   // Paystack return verification
   const [verifiedReceipt, setVerifiedReceipt] = useState<VerifiedReceiptState | null>(null);
+  const checkoutTrackedForOpenRef = useRef(false);
+  const lastAbandonedCaptureRef = useRef("");
+
+  // Analytics store_view + safe pixel script injection
+  useEffect(() => {
+    if (typeof window === "undefined" || !store.slug) return;
+    if (!trackedStoreViews.has(store.slug)) {
+      trackedStoreViews.add(store.slug);
+      trackStorefrontFunnelEvent(store.slug, "store_view");
+    }
+
+    const metaId = (store.pixels?.metaPixelId ?? "").trim();
+    if (metaId && META_PIXEL_ID_REGEX.test(metaId) && !injectedPixelKeys.has(`meta:${metaId}`)) {
+      injectedPixelKeys.add(`meta:${metaId}`);
+      const fbBoot = document.createElement("script");
+      fbBoot.textContent = `!function(f,b,e,v,n,t,s){if(f.fbq)return;n=f.fbq=function(){n.callMethod?n.callMethod.apply(n,arguments):n.queue.push(arguments)};if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version='2.0';n.queue=[];t=b.createElement(e);t.async=!0;t.src=v;s=b.getElementsByTagName(e)[0];s.parentNode.insertBefore(t,s)}(window,document,'script','https://connect.facebook.net/en_US/fbevents.js');fbq('init',${JSON.stringify(metaId)});fbq('track','PageView');`;
+      document.head.appendChild(fbBoot);
+    }
+
+    const gaId = (store.pixels?.ga4MeasurementId ?? "").trim().toUpperCase();
+    if (gaId && GA4_MEASUREMENT_ID_REGEX.test(gaId) && !injectedPixelKeys.has(`ga4:${gaId}`)) {
+      injectedPixelKeys.add(`ga4:${gaId}`);
+      const gaLoader = document.createElement("script");
+      gaLoader.async = true;
+      gaLoader.src = `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(gaId)}`;
+      document.head.appendChild(gaLoader);
+
+      const gaBoot = document.createElement("script");
+      gaBoot.textContent = `window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config',${JSON.stringify(gaId)});`;
+      document.head.appendChild(gaBoot);
+    }
+  }, [store.slug, store.pixels?.metaPixelId, store.pixels?.ga4MeasurementId]);
+
+  useEffect(() => {
+    if (!bagOpen) {
+      checkoutTrackedForOpenRef.current = false;
+      return;
+    }
+    if (cartItems.length > 0 && !checkoutTrackedForOpenRef.current) {
+      checkoutTrackedForOpenRef.current = true;
+      trackStorefrontFunnelEvent(store.slug, "checkout_start");
+    }
+  }, [bagOpen, cartItems.length, store.slug]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
-    const ref = params.get("reference") || params.get("trxref");
+    const ref = (params.get("reference") || params.get("trxref") || "").trim();
     if (!ref) return;
 
-    fetch(`/api/payments/verify?reference=${encodeURIComponent(ref)}`)
-      .then((res) => res.json())
-      .then((json: VerifiedReceiptState) => {
+    let cancelled = false;
+    fetch(
+      `/api/payments/verify?reference=${encodeURIComponent(ref)}&slug=${encodeURIComponent(store.slug)}`,
+    )
+      .then(async (res) => {
+        const json = (await res.json()) as VerifiedReceiptState;
+        if (cancelled) return;
+        if (!res.ok && !json.error) {
+          setVerifiedReceipt({
+            status: "error",
+            error: "Could not verify Paystack transaction right now.",
+          });
+          return;
+        }
         setVerifiedReceipt(json);
       })
       .catch(() => {
+        if (cancelled) return;
         setVerifiedReceipt({
           status: "error",
           error: "Could not verify Paystack transaction right now.",
         });
       });
-  }, []);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [store.slug]);
+
+  // Re-validate applied promo when subtotal changes
+  useEffect(() => {
+    if (!appliedPromo?.valid || !appliedPromo.code) return;
+    if (bagSubtotal <= 0) {
+      setAppliedPromo(null);
+      return;
+    }
+    let cancelled = false;
+    void validateStorefrontCoupon(store.slug, appliedPromo.code, bagSubtotal).then((res) => {
+      if (cancelled) return;
+      if (res.valid) {
+        setAppliedPromo(res);
+        setPromoError("");
+      } else {
+        setAppliedPromo(null);
+        setPromoError(res.reason || "Promo no longer applies to this bag.");
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [bagSubtotal, appliedPromo?.code, appliedPromo?.valid, store.slug]);
 
   const selectedArea = useMemo(
     () => deliveryAreas.find((a) => a.id === deliveryAreaId) ?? null,
@@ -386,13 +519,62 @@ export function StorefrontShell({
   );
   const deliveryFee =
     deliveryMethod === "pickup" ? 0 : selectedArea ? Math.max(0, selectedArea.fee) : 0;
-  const orderTotal = bagSubtotal + deliveryFee;
+  const discountAmount = appliedPromo?.valid
+    ? Math.min(bagSubtotal, appliedPromo.discountAmount)
+    : 0;
+  const orderTotal = Math.max(0, bagSubtotal - discountAmount) + deliveryFee;
 
   const waBaseUrl = store.whatsappPhone
     ? `https://wa.me/${store.whatsappPhone}?text=${encodeURIComponent(
         `Hello ${store.businessName}, I am browsing your store (${store.officialDomain}) and have a quick question.`,
       )}`
     : null;
+
+  const bagSummaryForCapture = useMemo(
+    () =>
+      cartItems
+        .map((c) => `${c.quantity}x ${c.name}${c.variantTitle ? ` (${c.variantTitle})` : ""}`)
+        .join(", "),
+    [cartItems],
+  );
+
+  function captureHighIntentBag() {
+    if (cartItems.length === 0 || placedOrder) return;
+    const digits = customerPhone.replace(/\D/g, "");
+    if (digits.length < 10) return;
+    const fingerprint = `${digits}|${bagSubtotal}|${bagSummaryForCapture}`;
+    if (lastAbandonedCaptureRef.current === fingerprint) return;
+    lastAbandonedCaptureRef.current = fingerprint;
+    void captureAbandonedStorefrontBag(store.slug, {
+      customerName: customerName.trim(),
+      customerPhone: customerPhone.trim(),
+      customerEmail: customerEmail.trim(),
+      itemsSummary: bagSummaryForCapture,
+      subtotal: bagSubtotal,
+    });
+  }
+
+  async function handleApplyPromo() {
+    const clean = promoInput.trim();
+    if (!clean) {
+      setPromoError("Enter a promo code.");
+      return;
+    }
+    setPromoApplying(true);
+    setPromoError("");
+    try {
+      const res = await validateStorefrontCoupon(store.slug, clean, bagSubtotal);
+      if (!res.valid) {
+        setAppliedPromo(null);
+        setPromoError(res.reason || "Invalid promo code.");
+        return;
+      }
+      setAppliedPromo(res);
+      setPromoInput(res.code);
+    } finally {
+      setPromoApplying(false);
+    }
+  }
 
   const todayHours = getTodayStoreStatus(store.hours);
   const hasLogo = Boolean(store.logoUrl && isSafeHttpOrLocalUrl(store.logoUrl));
@@ -452,6 +634,7 @@ export function StorefrontShell({
           ...(deliveryMethod === "delivery" && deliveryAreaId ? { deliveryAreaId } : {}),
           deliveryAddress: effectiveAddress,
           note: note.trim(),
+          ...(appliedPromo?.valid && appliedPromo.code ? { couponCode: appliedPromo.code } : {}),
           paymentMethod,
           items: cartItems.map((c) => ({
             productId: c.productId,
@@ -480,6 +663,8 @@ export function StorefrontShell({
       }
 
       if (paymentMethod === "paystack" && json.paymentUrl) {
+        setAppliedPromo(null);
+        setPromoInput("");
         onClearCart();
         window.location.assign(json.paymentUrl);
         return;
@@ -494,6 +679,8 @@ export function StorefrontShell({
           whatsappUrl: json.whatsappUrl ?? null,
           documentToken: json.documentToken,
         });
+        setAppliedPromo(null);
+        setPromoInput("");
         onClearCart();
       }
     } catch {
@@ -504,10 +691,20 @@ export function StorefrontShell({
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#FAFAF9] font-['Plus_Jakarta_Sans',system-ui,sans-serif] text-[#111815]">
+    <div
+      style={themeVars}
+      className="flex min-h-screen flex-col bg-[var(--sf-bg,#FAFAF9)] font-['Plus_Jakarta_Sans',system-ui,sans-serif] text-[var(--sf-ink,#111815)]"
+    >
+      {/* Optional Storefront Announcement Strip */}
+      {store.theme?.announcementText && (
+        <div className="bg-[var(--sf-cta-bg,#0B5D46)] px-4 py-2 text-center text-xs font-medium text-[var(--sf-cta-text,#FFFFFF)]">
+          <p className="mx-auto max-w-6xl truncate">{store.theme.announcementText}</p>
+        </div>
+      )}
+
       {/* Architectural 3-Zone Top Navigation */}
-      <header className="sticky top-0 z-30 border-b border-[#E5E8E6] bg-white/95 backdrop-blur-sm">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-8 px-4 sm:h-[72px] sm:px-6">
+      <header className="sticky top-0 z-30 border-b border-[var(--sf-header-border,#E5E8E6)] bg-[var(--sf-header-bg,#FFFFFF)]/95 backdrop-blur-sm">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4 sm:h-[72px] sm:gap-8 sm:px-6">
           {/* Zone 1: Clean single-line brand wordmark */}
           <Link
             to="/shop/$slug"
@@ -515,13 +712,18 @@ export function StorefrontShell({
             className="flex min-w-0 shrink-0 items-center gap-2.5 whitespace-nowrap"
           >
             {hasLogo && (
-              <img
+              <ResilientImage
                 src={store.logoUrl}
                 alt={store.businessName}
-                className="h-8 w-8 shrink-0 rounded-full border border-[#E5E8E6] object-cover"
+                referrerPolicy="no-referrer"
+                fallback={null}
+                className="h-8 w-8 shrink-0 rounded-full border border-[var(--sf-header-border,#E5E8E6)] object-cover"
               />
             )}
-            <span className="truncate font-['Fraunces',serif] text-xl font-semibold tracking-tight text-[#111815] sm:text-[22px]">
+            <span
+              className="truncate text-xl font-semibold tracking-tight text-[var(--sf-header-ink,#111815)] sm:text-[22px]"
+              style={{ fontFamily: "var(--sf-font-heading, 'Fraunces', serif)" }}
+            >
               {store.businessName}
             </span>
           </Link>
@@ -529,15 +731,15 @@ export function StorefrontShell({
           {/* Zone 2: Clean typographic navigation links */}
           <nav
             aria-label="Storefront pages"
-            className="flex items-center gap-5 text-sm font-medium text-[#53605A] sm:gap-7"
+            className="flex items-center gap-4 text-sm font-medium text-[var(--sf-header-muted,#53605A)] sm:gap-7"
           >
             <Link
               to="/shop/$slug"
               params={{ slug }}
               className={`shrink-0 whitespace-nowrap border-b-2 py-1 transition-colors ${
                 activeNav === "home"
-                  ? "border-[#0B5D46] font-semibold text-[#111815]"
-                  : "border-transparent hover:text-[#111815]"
+                  ? "border-[var(--sf-accent,#0B5D46)] font-semibold text-[var(--sf-header-ink,#111815)]"
+                  : "border-transparent hover:text-[var(--sf-header-ink,#111815)]"
               }`}
             >
               Home
@@ -547,18 +749,29 @@ export function StorefrontShell({
               params={{ slug }}
               className={`shrink-0 whitespace-nowrap border-b-2 py-1 transition-colors ${
                 activeNav === "products" || activeNav === "detail"
-                  ? "border-[#0B5D46] font-semibold text-[#111815]"
-                  : "border-transparent hover:text-[#111815]"
+                  ? "border-[var(--sf-accent,#0B5D46)] font-semibold text-[var(--sf-header-ink,#111815)]"
+                  : "border-transparent hover:text-[var(--sf-header-ink,#111815)]"
               }`}
             >
               Products
+            </Link>
+            <Link
+              to="/shop/$slug/track"
+              params={{ slug }}
+              className={`shrink-0 whitespace-nowrap border-b-2 py-1 transition-colors ${
+                activeNav === "track"
+                  ? "border-[var(--sf-accent,#0B5D46)] font-semibold text-[var(--sf-header-ink,#111815)]"
+                  : "border-transparent hover:text-[var(--sf-header-ink,#111815)]"
+              }`}
+            >
+              Track Order
             </Link>
             {waBaseUrl && (
               <a
                 href={waBaseUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="hidden shrink-0 whitespace-nowrap border-b-2 border-transparent py-1 transition-colors hover:text-[#111815] sm:inline-block"
+                className="hidden shrink-0 whitespace-nowrap border-b-2 border-transparent py-1 transition-colors hover:text-[var(--sf-header-ink,#111815)] sm:inline-block"
               >
                 WhatsApp
               </a>
@@ -570,7 +783,7 @@ export function StorefrontShell({
             <button
               type="button"
               onClick={() => setBagOpen(true)}
-              className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 whitespace-nowrap rounded-lg bg-[#111815] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#0B5D46] tabular-nums sm:text-sm"
+              className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 whitespace-nowrap rounded-lg bg-[var(--sf-cta-bg,#111815)] px-4 text-xs font-semibold text-[var(--sf-cta-text,#FFFFFF)] transition-colors hover:opacity-90 tabular-nums sm:text-sm"
               aria-label={`Open shopping bag, ${bagCount} items`}
             >
               <ShoppingBag className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -593,7 +806,13 @@ export function StorefrontShell({
           >
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="flex items-start gap-3">
-                <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+                {verifiedReceipt.status === "paid" ? (
+                  <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+                ) : verifiedReceipt.error || verifiedReceipt.status === "error" ? (
+                  <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Clock className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+                )}
                 <div>
                   <p className="text-base font-semibold">
                     {verifiedReceipt.status === "paid"
@@ -649,22 +868,30 @@ export function StorefrontShell({
       <div className="flex-1">{children}</div>
 
       {/* Quiet Architectural Footer */}
-      <footer className="mt-20 border-t border-[#E5E8E6] bg-white">
+      <footer className="mt-20 border-t border-[var(--sf-border,#E5E8E6)] bg-[var(--sf-surface,#FFFFFF)]">
         <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6 sm:py-12">
           <div className="grid grid-cols-1 gap-8 sm:grid-cols-3">
             <div>
-              <p className="font-['Fraunces',serif] text-xl font-semibold text-[#111815]">
+              <p
+                className="text-xl font-semibold text-[var(--sf-ink,#111815)]"
+                style={{ fontFamily: "var(--sf-font-heading, 'Fraunces', serif)" }}
+              >
                 {store.businessName}
               </p>
               {store.tagline && (
-                <p className="mt-1.5 max-w-xs text-sm leading-relaxed text-[#53605A]">
+                <p className="mt-1.5 max-w-xs text-sm leading-relaxed text-[var(--sf-muted,#53605A)]">
                   {store.tagline}
                 </p>
               )}
-              <p className="mt-2.5 text-xs font-semibold text-[#0B5D46]">{store.officialDomain}</p>
+              <p className="mt-2.5 text-xs font-semibold text-[var(--sf-accent,#0B5D46)]">
+                {store.officialDomain}
+              </p>
               {(identityTrust?.registrationLabel || identityTrust?.operatingSince) && (
-                <p className="mt-2 flex items-center gap-1.5 text-xs text-[#53605A]">
-                  <BadgeCheck className="h-3.5 w-3.5 shrink-0 text-[#0B5D46]" aria-hidden="true" />
+                <p className="mt-2 flex items-center gap-1.5 text-xs text-[var(--sf-muted,#53605A)]">
+                  <BadgeCheck
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--sf-accent,#0B5D46)]"
+                    aria-hidden="true"
+                  />
                   <span>
                     {[identityTrust.registrationLabel, identityTrust.operatingSince]
                       .filter(Boolean)
@@ -674,11 +901,11 @@ export function StorefrontShell({
               )}
             </div>
 
-            <div className="space-y-2 text-xs text-[#53605A]">
+            <div className="space-y-2 text-xs text-[var(--sf-muted,#53605A)]">
               {(identityTrust?.physicalAddress || store.city) && (
                 <p className="flex items-start gap-2">
                   <MapPin
-                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0B5D46]"
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--sf-accent,#0B5D46)]"
                     aria-hidden="true"
                   />
                   <span>
@@ -689,7 +916,7 @@ export function StorefrontShell({
               {(identityTrust?.pickupHours || todayHours) && (
                 <p className="flex items-start gap-2">
                   <Clock
-                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0B5D46]"
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--sf-accent,#0B5D46)]"
                     aria-hidden="true"
                   />
                   <span>{identityTrust?.pickupHours || todayHours?.label}</span>
@@ -697,51 +924,67 @@ export function StorefrontShell({
               )}
               {identityTrust?.supportPhone && (
                 <p className="flex items-center gap-2 tabular-nums">
-                  <Phone className="h-3.5 w-3.5 shrink-0 text-[#0B5D46]" aria-hidden="true" />
+                  <Phone
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--sf-accent,#0B5D46)]"
+                    aria-hidden="true"
+                  />
                   <span>{identityTrust.supportPhone}</span>
                 </p>
               )}
               {identityTrust?.supportEmail && (
                 <p className="flex items-center gap-2">
-                  <Mail className="h-3.5 w-3.5 shrink-0 text-[#0B5D46]" aria-hidden="true" />
+                  <Mail
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--sf-accent,#0B5D46)]"
+                    aria-hidden="true"
+                  />
                   <span>{identityTrust.supportEmail}</span>
                 </p>
               )}
               {identityTrust?.responseTime && (
-                <p className="text-[#4A5550]">{identityTrust.responseTime}</p>
+                <p className="text-[var(--sf-muted,#4A5550)]">{identityTrust.responseTime}</p>
               )}
               {store.deliveryNote && <p>{store.deliveryNote}</p>}
             </div>
 
             <div className="flex flex-col items-start gap-3 sm:items-end">
-              <div className="flex flex-wrap gap-3 text-sm font-medium text-[#111815]">
+              <div className="flex flex-wrap gap-3 text-sm font-medium text-[var(--sf-ink,#111815)]">
                 <Link
                   to="/shop/$slug"
                   params={{ slug }}
-                  className="hover:text-[#0B5D46] hover:underline"
+                  className="hover:text-[var(--sf-accent,#0B5D46)] hover:underline"
                 >
                   Home
                 </Link>
-                <span className="text-[#D8DFDB]" aria-hidden="true">
+                <span className="text-[var(--sf-border,#D8DFDB)]" aria-hidden="true">
                   ·
                 </span>
                 <Link
                   to="/shop/$slug/products"
                   params={{ slug }}
-                  className="hover:text-[#0B5D46] hover:underline"
+                  className="hover:text-[var(--sf-accent,#0B5D46)] hover:underline"
                 >
                   Products
                 </Link>
+                <span className="text-[var(--sf-border,#D8DFDB)]" aria-hidden="true">
+                  ·
+                </span>
+                <Link
+                  to="/shop/$slug/track"
+                  params={{ slug }}
+                  className="hover:text-[var(--sf-accent,#0B5D46)] hover:underline"
+                >
+                  Track Order
+                </Link>
                 {waBaseUrl && (
                   <>
-                    <span className="text-[#D8DFDB]" aria-hidden="true">
+                    <span className="text-[var(--sf-border,#D8DFDB)]" aria-hidden="true">
                       ·
                     </span>
                     <a
                       href={waBaseUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="text-[#0B5D46] hover:underline"
+                      className="text-[var(--sf-accent,#0B5D46)] hover:underline"
                     >
                       WhatsApp
                     </a>
@@ -750,14 +993,14 @@ export function StorefrontShell({
               </div>
 
               {socialLinks.length > 0 && (
-                <div className="flex flex-wrap gap-3 text-xs font-medium text-[#53605A]">
+                <div className="flex flex-wrap gap-3 text-xs font-medium text-[var(--sf-muted,#53605A)]">
                   {socialLinks.map((soc) => (
                     <a
                       key={soc.label}
                       href={soc.url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="hover:text-[#0B5D46] hover:underline"
+                      className="hover:text-[var(--sf-accent,#0B5D46)] hover:underline"
                     >
                       {soc.label}
                     </a>
@@ -765,9 +1008,9 @@ export function StorefrontShell({
                 </div>
               )}
 
-              <p className="text-xs text-[#79847E]">
+              <p className="text-xs text-[var(--sf-soft,#79847E)]">
                 Storefront powered by{" "}
-                <Link to="/" className="font-semibold text-[#111815] hover:underline">
+                <Link to="/" className="font-semibold text-[var(--sf-ink,#111815)] hover:underline">
                   selliboo
                 </Link>
               </p>
@@ -780,23 +1023,32 @@ export function StorefrontShell({
       {bagOpen && (
         <div
           className="fixed inset-0 z-50 flex justify-end bg-[#111815]/45 backdrop-blur-[1px]"
-          onClick={() => setBagOpen(false)}
+          onClick={() => {
+            captureHighIntentBag();
+            setBagOpen(false);
+          }}
         >
           <aside
             role="dialog"
             aria-modal="true"
             aria-label="Shopping bag and checkout"
             onClick={(e) => e.stopPropagation()}
-            className="flex h-full w-full max-w-md flex-col bg-white shadow-2xl"
+            className="flex h-full w-full max-w-md flex-col bg-white text-[#111815] shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-[#E5E8E6] px-5 py-4">
-              <h2 className="font-['Fraunces',serif] text-xl font-semibold text-[#111815]">
+              <h2
+                className="text-xl font-semibold text-[#111815]"
+                style={{ fontFamily: "var(--sf-font-heading, 'Fraunces', serif)" }}
+              >
                 {placedOrder ? `Order #${placedOrder.orderNumber}` : `Your bag (${bagCount})`}
               </h2>
               <button
                 type="button"
                 aria-label="Close bag"
-                onClick={() => setBagOpen(false)}
+                onClick={() => {
+                  captureHighIntentBag();
+                  setBagOpen(false);
+                }}
                 className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg text-[#53605A] hover:bg-[#F3F5F4]"
               >
                 <X className="h-5 w-5" aria-hidden="true" />
@@ -823,7 +1075,7 @@ export function StorefrontShell({
                       href={`/doc/${encodeURIComponent(placedOrder.documentToken)}?type=invoice`}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg border border-[#0B5D46] bg-white px-4 text-sm font-semibold text-[#0B5D46] hover:bg-[#F4F8F6]"
+                      className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg border border-[var(--sf-accent,#0B5D46)] bg-white px-4 text-sm font-semibold text-[var(--sf-accent,#0B5D46)] hover:bg-[#F4F8F6]"
                     >
                       <FileText className="h-4 w-4" aria-hidden="true" />
                       <span>Open invoice</span>
@@ -835,12 +1087,24 @@ export function StorefrontShell({
                       href={placedOrder.whatsappUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#0B5D46] px-4 text-sm font-semibold text-white hover:bg-[#084735]"
+                      className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[var(--sf-cta-bg,#0B5D46)] px-4 text-sm font-semibold text-[var(--sf-cta-text,#FFFFFF)] hover:opacity-90"
                     >
                       <MessageCircle className="h-4 w-4" aria-hidden="true" />
                       <span>Send order on WhatsApp</span>
                     </a>
                   )}
+
+                  <Link
+                    to="/shop/$slug/track"
+                    params={{ slug }}
+                    onClick={() => {
+                      setPlacedOrder(null);
+                      setBagOpen(false);
+                    }}
+                    className="flex min-h-[44px] w-full items-center justify-center rounded-lg border border-[#D8DFDB] px-4 text-sm font-semibold text-[#111815] hover:bg-[#FAFAF9]"
+                  >
+                    Track order #{placedOrder.orderNumber}
+                  </Link>
 
                   <button
                     type="button"
@@ -877,17 +1141,17 @@ export function StorefrontShell({
                   <div className="divide-y divide-[#EBEEEC] rounded-xl border border-[#E5E8E6]">
                     {cartItems.map((line) => (
                       <div key={line.lineKey} className="flex items-start gap-3 p-3.5">
-                        {line.imageUrl && isSafeHttpOrLocalUrl(line.imageUrl) ? (
-                          <img
-                            src={line.imageUrl}
-                            alt={line.name}
-                            className="h-14 w-14 shrink-0 rounded-lg border border-[#E5E8E6] object-cover"
-                          />
-                        ) : (
-                          <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg border border-[#E5E8E6] bg-[#F4F5F4]">
-                            <ShoppingBag className="h-5 w-5 text-[#79847E]" aria-hidden="true" />
-                          </div>
-                        )}
+                        <ResilientImage
+                          src={line.imageUrl}
+                          alt={line.name}
+                          referrerPolicy="no-referrer"
+                          className="h-14 w-14 shrink-0 rounded-lg border border-[#E5E8E6] object-cover"
+                          fallback={
+                            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg border border-[#E5E8E6] bg-[#F4F5F4]">
+                              <ShoppingBag className="h-5 w-5 text-[#79847E]" aria-hidden="true" />
+                            </div>
+                          }
+                        />
                         <div className="min-w-0 flex-1">
                           <p className="line-clamp-1 text-sm font-semibold text-[#111815]">
                             {line.name}
@@ -1015,8 +1279,9 @@ export function StorefrontShell({
                         type="tel"
                         value={customerPhone}
                         onChange={(e) => setCustomerPhone(e.target.value)}
+                        onBlur={captureHighIntentBag}
                         placeholder="e.g. 0803 123 4567"
-                        className="min-h-[42px] rounded-lg border border-[#B8C2BD] bg-white px-3 text-sm text-[#111815] focus:border-[#0B5D46] focus:outline-none"
+                        className="min-h-[42px] rounded-lg border border-[#B8C2BD] bg-white px-3 text-sm text-[#111815] focus:border-[var(--sf-accent,#0B5D46)] focus:outline-none"
                       />
                     </label>
                     <label className="flex flex-col gap-1 text-xs font-semibold text-[#111815]">
@@ -1026,7 +1291,7 @@ export function StorefrontShell({
                         value={customerEmail}
                         onChange={(e) => setCustomerEmail(e.target.value)}
                         placeholder="you@example.com"
-                        className="min-h-[42px] rounded-lg border border-[#B8C2BD] bg-white px-3 text-sm text-[#111815] focus:border-[#0B5D46] focus:outline-none"
+                        className="min-h-[42px] rounded-lg border border-[#B8C2BD] bg-white px-3 text-sm text-[#111815] focus:border-[var(--sf-accent,#0B5D46)] focus:outline-none"
                       />
                     </label>
                     <label className="flex flex-col gap-1 text-xs font-semibold text-[#111815]">
@@ -1044,7 +1309,7 @@ export function StorefrontShell({
                             ? "e.g. Tomorrow around 2pm"
                             : "e.g. 14 Admiralty Way, Lekki Phase 1"
                         }
-                        className="min-h-[42px] rounded-lg border border-[#B8C2BD] bg-white px-3 text-sm text-[#111815] focus:border-[#0B5D46] focus:outline-none"
+                        className="min-h-[42px] rounded-lg border border-[#B8C2BD] bg-white px-3 text-sm text-[#111815] focus:border-[var(--sf-accent,#0B5D46)] focus:outline-none"
                       />
                     </label>
                     <label className="flex flex-col gap-1 text-xs font-semibold text-[#111815]">
@@ -1054,10 +1319,62 @@ export function StorefrontShell({
                         value={note}
                         onChange={(e) => setNote(e.target.value)}
                         placeholder="Color request, gate code, gift message..."
-                        className="min-h-[42px] rounded-lg border border-[#B8C2BD] bg-white px-3 text-sm text-[#111815] focus:border-[#0B5D46] focus:outline-none"
+                        className="min-h-[42px] rounded-lg border border-[#B8C2BD] bg-white px-3 text-sm text-[#111815] focus:border-[var(--sf-accent,#0B5D46)] focus:outline-none"
                       />
                     </label>
                   </div>
+
+                  {/* Promo Code Input */}
+                  {store.hasActiveCoupons && (
+                    <div className="space-y-2 border-t border-[#E5E8E6] pt-4">
+                      <p className="flex items-center gap-1.5 text-xs font-semibold text-[#111815]">
+                        <Tag
+                          className="h-3.5 w-3.5 text-[var(--sf-accent,#0B5D46)]"
+                          aria-hidden="true"
+                        />
+                        <span>Promo code</span>
+                      </p>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={promoInput}
+                          onChange={(e) => setPromoInput(e.target.value.toUpperCase())}
+                          placeholder="Enter code (e.g. SAVE10)"
+                          className="min-h-[40px] flex-1 rounded-lg border border-[#B8C2BD] bg-white px-3 text-xs font-semibold uppercase tracking-wide text-[#111815] focus:border-[var(--sf-accent,#0B5D46)] focus:outline-none"
+                        />
+                        {appliedPromo?.valid ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAppliedPromo(null);
+                              setPromoInput("");
+                              setPromoError("");
+                            }}
+                            className="min-h-[40px] cursor-pointer rounded-lg border border-[#D8DFDB] px-3 text-xs font-semibold text-[#53605A] hover:bg-[#FAFAF9]"
+                          >
+                            Remove
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={promoApplying || !promoInput.trim()}
+                            onClick={() => void handleApplyPromo()}
+                            className="min-h-[40px] cursor-pointer rounded-lg bg-[#111815] px-4 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                          >
+                            {promoApplying ? "Checking…" : "Apply"}
+                          </button>
+                        )}
+                      </div>
+                      {promoError && (
+                        <p className="text-xs font-medium text-[#B42318]">{promoError}</p>
+                      )}
+                      {appliedPromo?.valid && (
+                        <p className="text-xs font-medium text-[#0B5D46]">
+                          Code {appliedPromo.code} applied — {formatNaira(discountAmount)} off
+                        </p>
+                      )}
+                    </div>
+                  )}
 
                   {checkoutErr && (
                     <p role="alert" className="text-xs font-medium text-[#B42318]">
@@ -1073,6 +1390,12 @@ export function StorefrontShell({
                         {formatNaira(bagSubtotal)}
                       </span>
                     </div>
+                    {discountAmount > 0 && appliedPromo?.code && (
+                      <div className="flex items-center justify-between text-xs text-[#0B5D46] tabular-nums">
+                        <span>Promo {appliedPromo.code}</span>
+                        <span className="font-semibold">-{formatNaira(discountAmount)}</span>
+                      </div>
+                    )}
                     <div className="flex items-center justify-between text-xs text-[#53605A] tabular-nums">
                       <span>
                         {deliveryMethod === "pickup"
@@ -1102,7 +1425,7 @@ export function StorefrontShell({
                           (paymentTrust.verifiedAccountName || paymentTrust.bankName) && (
                             <p className="flex items-center gap-1.5 font-semibold text-[#111815]">
                               <ShieldCheck
-                                className="h-3.5 w-3.5 shrink-0 text-[#0B5D46]"
+                                className="h-3.5 w-3.5 shrink-0 text-[var(--sf-accent,#0B5D46)]"
                                 aria-hidden="true"
                               />
                               <span>
@@ -1116,7 +1439,9 @@ export function StorefrontShell({
                         {paymentTrust?.noHiddenFeesNote && <p>{paymentTrust.noHiddenFeesNote}</p>}
                         {dispatchTrust?.paymentTerms && <p>{dispatchTrust.paymentTerms}</p>}
                         {returnsTrust?.returnWindow && (
-                          <p className="text-[#0B5D46]">Returns: {returnsTrust.returnWindow}</p>
+                          <p className="text-[var(--sf-accent,#0B5D46)]">
+                            Returns: {returnsTrust.returnWindow}
+                          </p>
                         )}
                       </div>
                     )}
@@ -1126,7 +1451,7 @@ export function StorefrontShell({
                         type="button"
                         disabled={submittingMethod !== null}
                         onClick={() => void submitCheckout("paystack")}
-                        className="mt-2 flex min-h-[46px] w-full cursor-pointer items-center justify-center rounded-lg bg-[#0B5D46] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#084735] disabled:opacity-60"
+                        className="mt-2 flex min-h-[46px] w-full cursor-pointer items-center justify-center rounded-lg bg-[var(--sf-cta-bg,#0B5D46)] px-4 text-sm font-semibold text-[var(--sf-cta-text,#FFFFFF)] transition-colors hover:opacity-90 disabled:opacity-60"
                       >
                         {submittingMethod === "paystack"
                           ? "Starting Paystack…"
@@ -1141,7 +1466,7 @@ export function StorefrontShell({
                       className={`flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold transition-colors disabled:opacity-60 ${
                         store.paystackConfigured && orderTotal > 0
                           ? "border border-[#D8DFDB] bg-white text-[#111815] hover:bg-[#FAFAF9]"
-                          : "bg-[#0B5D46] text-white hover:bg-[#084735]"
+                          : "bg-[var(--sf-cta-bg,#0B5D46)] text-[var(--sf-cta-text,#FFFFFF)] hover:opacity-90"
                       }`}
                     >
                       <MessageCircle className="h-4 w-4" aria-hidden="true" />

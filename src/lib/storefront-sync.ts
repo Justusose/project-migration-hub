@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import type {
+  AbandonedBagRecord,
   BillingWorkspaceState,
   BusinessProfileSettings,
   DeliveryAreaItem,
@@ -20,11 +21,13 @@ import type {
   PendingStorefrontInquiry,
   PendingStorefrontOrder,
   PrivacyGovernanceConfig,
+  PublicStorefrontReview,
   RegionPreferences,
   StorefrontSnapshot,
   TenantChannelsPublicStatus,
   TenantInboxWorkspacePublic,
   TenantSettingsWorkspace,
+  TenantStorefrontAnalytics,
   ThreadStatusLabel,
   WhatsAppTemplateItem,
 } from "@/lib/storefront-types";
@@ -746,13 +749,20 @@ async function runReconcilePendingStorefrontItems(): Promise<number> {
       );
 
       if (existing) {
-        if (ord.status === "paid" && existing.status === "awaiting") {
+        if (
+          ord.status === "paid" &&
+          (existing.status === "awaiting" || existing.status === "quoted")
+        ) {
           await supabase.from("orders").update({ status: "paid" }).eq("id", existing.id);
         }
       } else {
-        nextOrderNum = Math.max(nextOrderNum + 1, ord.orderNumber);
+        const numberTaken = (existingOrders ?? []).some((e) => e.order_number === ord.orderNumber);
+        const orderNumberToInsert = numberTaken
+          ? (nextOrderNum = Math.max(nextOrderNum + 1, ord.orderNumber + 1))
+          : ord.orderNumber;
+        nextOrderNum = Math.max(nextOrderNum, orderNumberToInsert);
         const { error: ordErr } = await supabase.from("orders").insert({
-          order_number: nextOrderNum,
+          order_number: orderNumberToInsert,
           customer_name: ord.customerName,
           items: ord.itemsSummary,
           total: ord.total,
@@ -1880,4 +1890,181 @@ export async function generateInsightsAiAdvisor(days: InsightsRangeDays): Promis
     return { error: json.error || "Could not generate AI growth recommendations." };
   }
   return { aiBrief: json.aiBrief };
+}
+
+// ───────────────────────────── ENTERPRISE STOREFRONT APIS ─────────────────────────────
+
+export interface StorefrontAnalyticsResponse {
+  analytics: TenantStorefrontAnalytics;
+  abandonedBags: AbandonedBagRecord[];
+  topProducts: Array<{ productId: string; name: string; views: number }>;
+  conversion: {
+    viewToBagPct: number;
+    bagToCheckoutPct: number;
+    checkoutToPurchasePct: number;
+  };
+}
+
+export async function fetchStorefrontAnalytics(): Promise<StorefrontAnalyticsResponse | null> {
+  const token = await getAccessToken();
+  if (!token) return null;
+  const res = await fetch("/api/storefront/analytics", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as StorefrontAnalyticsResponse;
+}
+
+export async function updateAbandonedBagStatusClient(
+  bagId: string,
+  status: "recovered" | "dismissed",
+): Promise<{ bag?: AbandonedBagRecord | undefined; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Please sign in again." };
+  const res = await fetch("/api/storefront/abandoned-bag/status", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ bagId, status }),
+  });
+  const json = (await res.json()) as { bag?: AbandonedBagRecord; error?: string };
+  if (!res.ok) return { error: json.error || "Could not update abandoned bag status." };
+  return { bag: json.bag };
+}
+
+export interface CouponValidationResult {
+  valid: boolean;
+  code: string;
+  discountAmount: number;
+  kind?: "percent" | "fixed" | undefined;
+  value?: number | undefined;
+  description?: string | undefined;
+  reason?: string | undefined;
+}
+
+export async function validateStorefrontCoupon(
+  slug: string,
+  code: string,
+  itemsSubtotal: number,
+): Promise<CouponValidationResult> {
+  const res = await fetch(`/api/storefront/${encodeURIComponent(slug)}/validate-coupon`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ code, itemsSubtotal }),
+  });
+  const json = (await res.json()) as CouponValidationResult & { error?: string };
+  if (!res.ok) {
+    return {
+      valid: false,
+      code: code.trim().toUpperCase(),
+      discountAmount: 0,
+      reason: json.error || json.reason || "Could not validate promo code.",
+    };
+  }
+  return json;
+}
+
+export type GuestTrackedStatusStage =
+  "awaiting_payment" | "paid" | "out_for_delivery" | "delivered" | "cancelled";
+
+export interface GuestTrackedOrder {
+  orderNumber: number;
+  reference?: string | undefined;
+  customerName: string;
+  itemsSummary: string;
+  total: number;
+  deliveryMethod: OrderDeliveryMethod;
+  deliveryAddress: string;
+  statusStage: GuestTrackedStatusStage;
+  stageLabel: string;
+  isPaid: boolean;
+  paymentUrl?: string | undefined;
+  invoicePath?: string | undefined;
+  receiptPath?: string | undefined;
+  whatsappUrl?: string | undefined;
+  createdAt: string;
+  updatedAt: string;
+  timeline: Array<{ label: string; at: string; kind: string }>;
+}
+
+export async function trackGuestStorefrontOrder(
+  slug: string,
+  orderQuery: string,
+  phone: string,
+): Promise<{ order?: GuestTrackedOrder | undefined; error?: string | undefined }> {
+  const res = await fetch(`/api/storefront/${encodeURIComponent(slug)}/track-order`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ orderQuery, phone }),
+  });
+  const json = (await res.json()) as { order?: GuestTrackedOrder; error?: string };
+  if (!res.ok || !json.order) {
+    return { error: json.error || "Could not find a matching order." };
+  }
+  return { order: json.order };
+}
+
+export async function captureAbandonedStorefrontBag(
+  slug: string,
+  payload: {
+    customerName?: string | undefined;
+    customerPhone: string;
+    customerEmail?: string | undefined;
+    itemsSummary: string;
+    subtotal: number;
+  },
+): Promise<{ ok: boolean; bagId?: string | undefined }> {
+  try {
+    const res = await fetch(`/api/storefront/${encodeURIComponent(slug)}/abandoned-bag`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) return { ok: false };
+    return (await res.json()) as { ok: boolean; bagId?: string };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function submitVerifiedStorefrontReview(
+  slug: string,
+  payload: {
+    productId?: string | undefined;
+    orderNumber: string;
+    phone: string;
+    rating: number;
+    comment: string;
+  },
+): Promise<{ review?: PublicStorefrontReview | undefined; error?: string | undefined }> {
+  const res = await fetch(`/api/storefront/${encodeURIComponent(slug)}/reviews`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as { review?: PublicStorefrontReview; error?: string };
+  if (!res.ok || !json.review) {
+    return { error: json.error || "Could not submit review." };
+  }
+  return { review: json.review };
+}
+
+export function trackStorefrontFunnelEvent(
+  slug: string,
+  event: "store_view" | "product_view" | "add_to_bag" | "checkout_start",
+  productId?: string,
+): void {
+  if (typeof window === "undefined" || !slug) return;
+  try {
+    void fetch(`/api/storefront/${encodeURIComponent(slug)}/track-event`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event, productId }),
+      keepalive: true,
+    });
+  } catch {
+    // Non-blocking telemetry
+  }
 }

@@ -22,14 +22,16 @@ import {
   XCircle,
 } from "lucide-react";
 import { AuthenticatedImage } from "@/components/inbox-media";
+import { ResilientImage } from "@/components/resilient-image";
 import { supabase } from "@/integrations/supabase/client";
+import { compressProductPhoto } from "@/lib/media-compression";
 import {
   deleteMyAccount,
   downloadBusinessExport,
   saveSettingsSection,
   startBillingCheckout,
   syncWhatsAppTemplates,
-  uploadInboxMedia,
+  uploadCatalogMedia,
   verifyBillingPayment,
 } from "@/lib/storefront-sync";
 import {
@@ -124,19 +126,34 @@ export function BusinessProfileSubPage({
     }
     setUploadingLogo(true);
     try {
-      const base64Data = await fileToBase64(file);
-      const up = await uploadInboxMedia({
+      let mimeType = file.type || "image/png";
+      let base64Data = "";
+      try {
+        const compressed = await compressProductPhoto(file);
+        mimeType = compressed.mimeType;
+        base64Data = compressed.base64Data;
+      } catch {
+        base64Data = await fileToBase64(file);
+      }
+      const up = await uploadCatalogMedia({
         kind: "image",
-        mimeType: file.type,
+        mimeType,
         base64Data,
         label: "Business logo",
       });
-      if (up.error || !up.url) {
+      if (up.error || !up.item?.url) {
         onToast(up.error || "Could not upload logo.");
         return;
       }
-      setDraft((prev) => ({ ...prev, logoUrl: up.url! }));
-      onToast("Logo uploaded — click Save business profile to keep it.");
+      const nextDraft: BusinessProfileSettings = { ...draft, logoUrl: up.item.url };
+      setDraft(nextDraft);
+      const saved = await saveSettingsSection({ section: "businessProfile", data: nextDraft });
+      if (saved.settings) {
+        onSaved(saved.settings);
+        onToast("Logo uploaded and live on your storefront.");
+      } else {
+        onToast("Logo uploaded — click Save business profile to keep it.");
+      }
     } finally {
       setUploadingLogo(false);
     }
@@ -218,11 +235,20 @@ export function BusinessProfileSubPage({
         <div className="mt-5 flex flex-col gap-4 sm:flex-row sm:items-center">
           <div className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-[#E5E2F5] bg-[#F7F6FC]">
             {draft.logoUrl ? (
-              <AuthenticatedImage
-                url={draft.logoUrl}
-                alt={`${bizName || "Business"} logo`}
-                className="h-full w-full object-cover"
-              />
+              draft.logoUrl.startsWith("/api/inbox/media/") ? (
+                <AuthenticatedImage
+                  url={draft.logoUrl}
+                  alt={`${bizName || "Business"} logo`}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <ResilientImage
+                  src={draft.logoUrl}
+                  alt={`${bizName || "Business"} logo`}
+                  fallback={<Building2 size={28} className="text-[#524E6E]" aria-hidden="true" />}
+                  className="h-full w-full object-cover"
+                />
+              )
             ) : (
               <Building2 size={28} className="text-[#524E6E]" aria-hidden="true" />
             )}

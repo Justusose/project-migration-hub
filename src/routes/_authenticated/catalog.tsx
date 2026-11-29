@@ -24,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { AppShell, Empty, naira } from "@/components/app-shell";
+import { ResilientImage } from "@/components/resilient-image";
 import {
   buildCatalogQuoteText,
   computeEffectiveStock,
@@ -399,15 +400,16 @@ function CatalogPage() {
                   <span>Sync catalog & prices</span>
                 </button>
                 {workspace?.shopSlug && (
-                  <Link
-                    to="/shop/$slug"
-                    params={{ slug: workspace.shopSlug }}
+                  <a
+                    href={buildStorefrontLiveUrl(workspace.shopSlug, "/")}
+                    target="_blank"
+                    rel="noopener noreferrer"
                     onClick={() => setMobileMenuOpen(false)}
                     className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-semibold text-[#6039F5] hover:bg-[#F7F6FC]"
                   >
                     <ExternalLink size={14} />
                     <span>Open public shop</span>
-                  </Link>
+                  </a>
                 )}
               </div>
             )}
@@ -814,17 +816,15 @@ function CatalogPage() {
                                 className="h-12 w-12 shrink-0 overflow-hidden rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] flex items-center justify-center"
                                 aria-label={`Edit ${product.name}`}
                               >
-                                {coverPhoto && isSafeHttpOrLocalUrl(coverPhoto) ? (
-                                  <img
-                                    src={coverPhoto}
-                                    alt={product.name}
-                                    loading="lazy"
-                                    decoding="async"
-                                    className="h-full w-full object-cover"
-                                  />
-                                ) : (
-                                  <ImageIcon size={18} className="text-[#524E6E]" />
-                                )}
+                                <ResilientImage
+                                  src={coverPhoto}
+                                  alt={product.name}
+                                  loading="lazy"
+                                  decoding="async"
+                                  referrerPolicy="no-referrer"
+                                  className="h-full w-full object-cover"
+                                  fallback={<ImageIcon size={18} className="text-[#524E6E]" />}
+                                />
                               </button>
                               <div className="min-w-0">
                                 <button
@@ -1017,17 +1017,15 @@ function CatalogPage() {
                           className="h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] flex items-center justify-center"
                           aria-label={`Edit ${product.name}`}
                         >
-                          {coverPhoto && isSafeHttpOrLocalUrl(coverPhoto) ? (
-                            <img
-                              src={coverPhoto}
-                              alt={product.name}
-                              loading="lazy"
-                              decoding="async"
-                              className="h-full w-full object-cover"
-                            />
-                          ) : (
-                            <ImageIcon size={20} className="text-[#524E6E]" />
-                          )}
+                          <ResilientImage
+                            src={coverPhoto}
+                            alt={product.name}
+                            loading="lazy"
+                            decoding="async"
+                            referrerPolicy="no-referrer"
+                            className="h-full w-full object-cover"
+                            fallback={<ImageIcon size={20} className="text-[#524E6E]" />}
+                          />
                         </button>
 
                         <div className="min-w-0 flex-1">
@@ -1158,6 +1156,7 @@ function CatalogPage() {
       {/* Product Create / Edit Enterprise Modal */}
       {editingProduct !== null && (
         <ProductEditorModal
+          key={editingProduct === "new" ? "new" : editingProduct.id}
           initialProduct={editingProduct === "new" ? null : editingProduct}
           onClose={() => setEditingProduct(null)}
           onSaved={async (msg) => {
@@ -2257,12 +2256,21 @@ function ProductEditorModal({
                         key={photo.id}
                         className="group relative overflow-hidden rounded-xl border border-[#E5E2F5] bg-[#F7F6FC]"
                       >
-                        <img
+                        <ResilientImage
                           src={photo.url}
                           alt={photo.label || `Product photo ${idx + 1}`}
                           loading="lazy"
                           decoding="async"
+                          referrerPolicy="no-referrer"
                           className="aspect-square w-full object-cover"
+                          fallback={
+                            <div className="flex aspect-square w-full flex-col items-center justify-center gap-1 bg-[#FEF3F2] px-2 text-center">
+                              <ImageIcon size={18} className="text-[#B42318]" aria-hidden="true" />
+                              <span className="text-[10px] font-semibold text-[#B42318]">
+                                Preview failed
+                              </span>
+                            </div>
+                          }
                         />
                         <div className="flex items-center justify-between gap-1 bg-white/95 px-2 py-1 text-[11px] tabular-nums">
                           {idx === 0 ? (

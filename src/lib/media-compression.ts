@@ -151,12 +151,20 @@ export async function compressProductPhoto(file: File): Promise<CompressedMediaR
 
     if (!bestBlob) throw new Error("Could not compress photo.");
 
-    // If an already-tiny WebP/JPEG original was smaller than re-encoding, keep it
-    if (file.size <= 90 * 1024 && file.size < bestBlob.size && file.type.startsWith("image/")) {
+    // If an already-tiny supported photo was smaller than re-encoding, keep it
+    const passthroughMime = file.type.toLowerCase();
+    if (
+      file.size <= 90 * 1024 &&
+      file.size < bestBlob.size &&
+      (passthroughMime === "image/jpeg" ||
+        passthroughMime === "image/jpg" ||
+        passthroughMime === "image/png" ||
+        passthroughMime === "image/webp")
+    ) {
       const base64Data = await blobToDataUrl(file);
       return {
         base64Data,
-        mimeType: file.type,
+        mimeType: passthroughMime === "image/jpg" ? "image/jpeg" : passthroughMime,
         originalBytes: file.size,
         compressedBytes: file.size,
         width: natW,

@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
   ArrowDown,
   ArrowRight,
   ArrowUp,
+  BarChart3,
+  Camera,
   Check,
   Copy,
   ExternalLink,
@@ -14,41 +16,62 @@ import {
   Globe,
   Info,
   Layers,
+  MessageCircle,
   Package,
+  Palette,
   Pencil,
   Plus,
   ShieldCheck,
   Sparkles,
   Store,
+  Tag,
   Trash2,
   X,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { AppShell, Empty, naira, useProfile } from "@/components/app-shell";
+import { ResilientImage } from "@/components/resilient-image";
 import { StorefrontSections } from "@/components/storefront-sections";
 import { StorefrontTrustBuilder } from "@/components/storefront-trust-builder";
 import { computeEffectiveStock, computePriceRange } from "@/lib/catalog";
+import { compressProductPhoto } from "@/lib/media-compression";
 import {
   fetchCatalogWorkspace,
   fetchCustomersWorkspace,
   fetchMyStorefrontState,
   fetchSettingsWorkspace,
+  fetchStorefrontAnalytics,
   requestAiSection,
   syncStorefrontSnapshotToServer,
+  updateAbandonedBagStatusClient,
+  uploadCatalogMedia,
 } from "@/lib/storefront-sync";
 import {
   buildStorefrontHostname,
   buildStorefrontLiveUrl,
   createEmptyStorefrontTrustConfig,
   extractSubdomainSlugFromSavedDomain,
+  formatNaira,
+  GA4_MEASUREMENT_ID_REGEX,
   getStorefrontBaseDomain,
   getTrustModuleCompletion,
+  isAccessibleDarkAccentHex,
   isReservedSubdomain,
   isSafeHttpOrLocalUrl,
+  META_PIXEL_ID_REGEX,
+  normalizeNigerianWhatsApp,
+  normalizeStorefrontThemeConfig,
   normalizeStorefrontTrustConfig,
+  resolveStorefrontThemeTokens,
   SLUG_REGEX,
   slugifyShopName,
+  STOREFRONT_THEME_PRESETS,
+  type StorefrontCoupon,
+  type StorefrontFontPair,
+  type StorefrontPixelsConfig,
   type StorefrontProduct,
+  type StorefrontThemeConfig,
+  type StorefrontThemePreset,
   type StorefrontTrustConfig,
   type StoreSection,
 } from "@/lib/storefront-types";
@@ -60,13 +83,13 @@ export const Route = createFileRoute("/_authenticated/website")({
       {
         name: "description",
         content:
-          "Configure your official store subdomain, buyer trust & verification sections, catalog visibility, and custom storefront blocks.",
+          "Configure your official store subdomain, theme appearance, promo codes, buyer trust sections, and funnel analytics.",
       },
       { property: "og:title", content: "Storefront Settings · selliboo" },
       {
         property: "og:description",
         content:
-          "Configure your official store subdomain, buyer trust & verification sections, catalog visibility, and custom storefront blocks.",
+          "Configure your official store subdomain, theme appearance, promo codes, buyer trust sections, and funnel analytics.",
       },
     ],
   }),
@@ -81,7 +104,7 @@ interface ProductMetaMap {
   };
 }
 
-type SetupTab = "overview" | "trust" | "sections";
+type SetupTab = "overview" | "appearance" | "promos" | "trust" | "sections" | "analytics";
 
 const STARTER_PROMPTS = [
   {
@@ -122,7 +145,6 @@ const SECTION_TYPE_LABELS: Record<StoreSection["type"], string> = {
 
 function StorefrontSettingsPage() {
   const qc = useQueryClient();
-  const navigate = useNavigate();
   const { data: profile } = useProfile();
 
   const [activeTab, setActiveTab] = useState<SetupTab>("overview");
@@ -151,6 +173,14 @@ function StorefrontSettingsPage() {
     createEmptyStorefrontTrustConfig(),
   );
   const [trustDirty, setTrustDirty] = useState(false);
+  const [theme, setTheme] = useState<StorefrontThemeConfig>(() => normalizeStorefrontThemeConfig());
+  const [accentDraft, setAccentDraft] = useState("");
+  const [uploadingHeroImage, setUploadingHeroImage] = useState(false);
+  const [coupons, setCoupons] = useState<StorefrontCoupon[]>([]);
+  const [pixels, setPixels] = useState<StorefrontPixelsConfig>({
+    metaPixelId: "",
+    ga4MeasurementId: "",
+  });
   const [productMeta, setProductMeta] = useState<ProductMetaMap>({});
   const [copiedKey, setCopiedKey] = useState<string>("");
 
@@ -159,6 +189,19 @@ function StorefrontSettingsPage() {
 
   const [savingSite, setSavingSite] = useState(false);
   const [savingTrust, setSavingTrust] = useState(false);
+  const [savingTheme, setSavingTheme] = useState(false);
+  const [savingCoupons, setSavingCoupons] = useState(false);
+  const [savingPixels, setSavingPixels] = useState(false);
+  const [updatingBagId, setUpdatingBagId] = useState<string | null>(null);
+
+  // Coupon creation form state
+  const [couponCode, setCouponCode] = useState("");
+  const [couponKind, setCouponKind] = useState<"percent" | "fixed">("percent");
+  const [couponValue, setCouponValue] = useState("10");
+  const [couponMinSubtotal, setCouponMinSubtotal] = useState("");
+  const [couponMaxUses, setCouponMaxUses] = useState("");
+  const [couponExpiresAt, setCouponExpiresAt] = useState("");
+  const [couponDesc, setCouponDesc] = useState("");
 
   // AI Custom Section Builder state
   const [aiPrompt, setAiPrompt] = useState("");
@@ -218,6 +261,16 @@ function StorefrontSettingsPage() {
     queryFn: fetchCustomersWorkspace,
   });
 
+  const {
+    data: analyticsData,
+    isLoading: analyticsLoading,
+    refetch: refetchAnalytics,
+  } = useQuery({
+    queryKey: ["storefrontAnalytics", profile?.id],
+    enabled: Boolean(profile?.id) && activeTab === "analytics",
+    queryFn: fetchStorefrontAnalytics,
+  });
+
   useEffect(() => {
     if (!profile) return;
     if (hydratedProfileIdRef.current === profile.id) return;
@@ -242,6 +295,11 @@ function StorefrontSettingsPage() {
     setSections(sf.sections || []);
     setTrust(normalizeStorefrontTrustConfig(sf.trust));
     setTrustDirty(false);
+    const normalizedTheme = normalizeStorefrontThemeConfig(sf.theme);
+    setTheme(normalizedTheme);
+    setAccentDraft(normalizedTheme.accentHex ?? "");
+    setCoupons(sf.coupons ?? []);
+    setPixels(sf.pixels ?? { metaPixelId: "", ga4MeasurementId: "" });
     const meta: ProductMetaMap = {};
     for (const p of sf.products) {
       meta[p.id] = {
@@ -313,6 +371,9 @@ function StorefrontSettingsPage() {
     nextDeliveryNote?: string;
     nextSections?: StoreSection[];
     nextTrust?: StorefrontTrustConfig;
+    nextTheme?: StorefrontThemeConfig;
+    nextCoupons?: StorefrontCoupon[];
+    nextPixels?: StorefrontPixelsConfig;
     nextMeta?: ProductMetaMap;
     nextProducts?: typeof products;
   }) {
@@ -320,16 +381,39 @@ function StorefrontSettingsPage() {
 
     const meta = overrides?.nextMeta ?? productMeta;
     const rawProducts = overrides?.nextProducts ?? products;
-    const mergedProducts: StorefrontProduct[] = rawProducts.map((p) => ({
-      id: p.id,
-      name: p.name,
-      price: p.price,
-      description: p.description || "",
-      visible: p.visible,
-      category: meta[p.id]?.category || undefined,
-      stockCount: typeof meta[p.id]?.stockCount === "number" ? meta[p.id]?.stockCount : undefined,
-      imageUrl: meta[p.id]?.imageUrl || undefined,
-    }));
+    const catalogById = new Map(catalogProducts.map((cp) => [cp.id, cp]));
+    const mergedProducts: StorefrontProduct[] = rawProducts.map((p) => {
+      const catProd = catalogById.get(p.id);
+      const latestCover = catProd?.photos[0]?.url || meta[p.id]?.imageUrl;
+      return {
+        id: p.id,
+        name: catProd?.name || p.name,
+        price: catProd ? computePriceRange(catProd).minPrice : p.price,
+        description: catProd?.description ?? (p.description || ""),
+        visible: catProd ? catProd.available : p.visible,
+        category: catProd?.category || meta[p.id]?.category || undefined,
+        stockCount: catProd
+          ? (computeEffectiveStock(catProd).totalStock ?? undefined)
+          : typeof meta[p.id]?.stockCount === "number"
+            ? meta[p.id]?.stockCount
+            : undefined,
+        imageUrl: latestCover || undefined,
+      };
+    });
+    for (const cp of catalogProducts) {
+      if (mergedProducts.some((m) => m.id === cp.id)) continue;
+      const latestCover = cp.photos[0]?.url;
+      mergedProducts.push({
+        id: cp.id,
+        name: cp.name,
+        price: computePriceRange(cp).minPrice,
+        description: cp.description || "",
+        visible: cp.available,
+        category: cp.category || undefined,
+        stockCount: computeEffectiveStock(cp).totalStock ?? undefined,
+        imageUrl: latestCover || undefined,
+      });
+    }
 
     const targetSlug = (overrides?.nextSlug ?? effectiveSlug)
       .trim()
@@ -343,6 +427,9 @@ function StorefrontSettingsPage() {
     }
 
     const activeTrust = normalizeStorefrontTrustConfig(overrides?.nextTrust ?? trust);
+    const activeTheme = normalizeStorefrontThemeConfig(overrides?.nextTheme ?? theme);
+    const activeCoupons = overrides?.nextCoupons ?? coupons;
+    const activePixels = overrides?.nextPixels ?? pixels;
 
     const res = await syncStorefrontSnapshotToServer({
       slug: targetSlug,
@@ -358,6 +445,9 @@ function StorefrontSettingsPage() {
       products: mergedProducts,
       sections: overrides?.nextSections ?? sections,
       trust: activeTrust,
+      theme: activeTheme,
+      coupons: activeCoupons,
+      pixels: activePixels,
     });
 
     if (!res.error) {
@@ -366,6 +456,187 @@ function StorefrontSettingsPage() {
       await qc.invalidateQueries({ queryKey: ["publicStorefront", targetSlug] });
     }
     return res;
+  }
+
+  async function handleSaveTheme() {
+    const trimmedAccent = accentDraft.trim();
+    if (trimmedAccent && !isAccessibleDarkAccentHex(trimmedAccent)) {
+      say(
+        "Custom accent color must be a dark #RRGGBB hex with WCAG AA contrast (>=4.5:1 on white).",
+        true,
+      );
+      return;
+    }
+    if (theme.heroImageUrl.trim() && !isSafeHttpOrLocalUrl(theme.heroImageUrl.trim())) {
+      say("Hero banner image URL must start with https:// or /.", true);
+      return;
+    }
+    setSavingTheme(true);
+    try {
+      const normalized = normalizeStorefrontThemeConfig({
+        ...theme,
+        accentHex: trimmedAccent ? trimmedAccent.toUpperCase() : undefined,
+      });
+      setTheme(normalized);
+      const res = await syncSnapshot({ nextTheme: normalized });
+      if (res.error) {
+        say(res.error, true);
+        return;
+      }
+      say("Storefront theme & appearance saved");
+    } finally {
+      setSavingTheme(false);
+    }
+  }
+
+  async function handleUploadHeroImage(file: File | undefined) {
+    if (!file) return;
+    setUploadingHeroImage(true);
+    try {
+      const compressed = await compressProductPhoto(file);
+      const uploaded = await uploadCatalogMedia({
+        kind: "image",
+        mimeType: compressed.mimeType,
+        base64Data: compressed.base64Data,
+        label: "Hero banner photo",
+      });
+      if (uploaded.error || !uploaded.item?.url) {
+        say(uploaded.error || "Could not upload hero banner photo.", true);
+        return;
+      }
+      const nextTheme = normalizeStorefrontThemeConfig({
+        ...theme,
+        heroImageUrl: uploaded.item.url,
+        accentHex: isAccessibleDarkAccentHex(accentDraft.trim())
+          ? accentDraft.trim().toUpperCase()
+          : theme.accentHex,
+      });
+      setTheme(nextTheme);
+      const syncRes = await syncSnapshot({ nextTheme });
+      if (syncRes.error) {
+        say(syncRes.error, true);
+        return;
+      }
+      say("Hero banner photo uploaded & saved");
+    } catch (err) {
+      say(err instanceof Error ? err.message : "Could not process selected photo.", true);
+    } finally {
+      setUploadingHeroImage(false);
+    }
+  }
+
+  async function handleSaveCouponsList(nextCoupons: StorefrontCoupon[], message: string) {
+    setSavingCoupons(true);
+    try {
+      setCoupons(nextCoupons);
+      const res = await syncSnapshot({ nextCoupons });
+      if (res.error) {
+        say(res.error, true);
+        return;
+      }
+      if (res.storefront?.coupons) {
+        setCoupons(res.storefront.coupons);
+      }
+      say(message);
+    } finally {
+      setSavingCoupons(false);
+    }
+  }
+
+  async function handleAddCoupon(e: React.FormEvent) {
+    e.preventDefault();
+    const cleanCode = couponCode
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, "");
+    if (cleanCode.length < 2) {
+      say("Promo code must be at least 2 characters (letters, numbers, or -/_).", true);
+      return;
+    }
+    if (coupons.some((c) => c.code === cleanCode)) {
+      say(`Promo code "${cleanCode}" already exists.`, true);
+      return;
+    }
+    const valNum = Math.round(Number(couponValue));
+    if (!Number.isFinite(valNum) || valNum < 1) {
+      say("Enter a discount value greater than 0.", true);
+      return;
+    }
+    if (couponKind === "percent" && valNum > 100) {
+      say("Percentage discount cannot exceed 100%.", true);
+      return;
+    }
+    const minSub = couponMinSubtotal.trim()
+      ? Math.max(0, Math.round(Number(couponMinSubtotal)))
+      : 0;
+    const maxUsesNum = couponMaxUses.trim() ? Math.max(1, Math.round(Number(couponMaxUses))) : null;
+
+    const newCoupon: StorefrontCoupon = {
+      id: `cpn_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      code: cleanCode,
+      kind: couponKind,
+      value: valNum,
+      minSubtotal: Number.isFinite(minSub) ? minSub : 0,
+      ...(maxUsesNum !== null && Number.isFinite(maxUsesNum) ? { maxUses: maxUsesNum } : {}),
+      usedCount: 0,
+      ...(couponExpiresAt.trim()
+        ? { expiresAt: new Date(`${couponExpiresAt}T23:59:59`).toISOString() }
+        : {}),
+      active: true,
+      description: couponDesc.trim(),
+      createdAt: new Date().toISOString(),
+    };
+
+    const next = [newCoupon, ...coupons];
+    await handleSaveCouponsList(next, `Promo code ${cleanCode} created`);
+    setCouponCode("");
+    setCouponValue("10");
+    setCouponMinSubtotal("");
+    setCouponMaxUses("");
+    setCouponExpiresAt("");
+    setCouponDesc("");
+  }
+
+  async function handleSavePixels(e: React.FormEvent) {
+    e.preventDefault();
+    const metaId = pixels.metaPixelId.trim();
+    const gaId = pixels.ga4MeasurementId.trim().toUpperCase();
+    if (metaId && !META_PIXEL_ID_REGEX.test(metaId)) {
+      say("Meta Pixel ID must be 8–20 digits (numbers only).", true);
+      return;
+    }
+    if (gaId && !GA4_MEASUREMENT_ID_REGEX.test(gaId)) {
+      say("GA4 Measurement ID must look like G-XXXXXXXXXX.", true);
+      return;
+    }
+    setSavingPixels(true);
+    try {
+      const cleaned: StorefrontPixelsConfig = { metaPixelId: metaId, ga4MeasurementId: gaId };
+      setPixels(cleaned);
+      const res = await syncSnapshot({ nextPixels: cleaned });
+      if (res.error) {
+        say(res.error, true);
+        return;
+      }
+      say("Tracking pixel settings saved");
+    } finally {
+      setSavingPixels(false);
+    }
+  }
+
+  async function handleUpdateBagStatus(bagId: string, status: "recovered" | "dismissed") {
+    setUpdatingBagId(bagId);
+    try {
+      const res = await updateAbandonedBagStatusClient(bagId, status);
+      if (res.error) {
+        say(res.error, true);
+        return;
+      }
+      await refetchAnalytics();
+      say(status === "recovered" ? "Bag marked as recovered" : "Bag dismissed");
+    } finally {
+      setUpdatingBagId(null);
+    }
   }
 
   async function saveSite(
@@ -427,9 +698,10 @@ function StorefrontSettingsPage() {
     }
   }
 
-  async function handleOpenLiveShop() {
+  function handleOpenLiveShopClick(event: React.MouseEvent<HTMLAnchorElement>) {
     const cleanSlug = normalizedInputSlug || effectiveSlug;
     if (!SLUG_REGEX.test(cleanSlug)) {
+      event.preventDefault();
       say(
         "Subdomain must be 3-50 lowercase letters, numbers, or hyphens (e.g. zuri-essentials).",
         true,
@@ -437,22 +709,19 @@ function StorefrontSettingsPage() {
       return;
     }
     if (isReservedSubdomain(cleanSlug)) {
+      event.preventDefault();
       say(`"${cleanSlug}" is reserved. Choose another store subdomain.`, true);
       return;
     }
     if (!mineData?.storefront || mineData.storefront.slug !== cleanSlug) {
-      const savedSlug = await saveSite(
+      void saveSite(
         {
           site_headline: headline,
           site_about: about,
         },
         "",
       );
-      if (!savedSlug) return;
-      void navigate({ to: "/shop/$slug", params: { slug: savedSlug } });
-      return;
     }
-    void navigate({ to: "/shop/$slug", params: { slug: cleanSlug } });
   }
 
   async function handleSaveTrustModule(nextTrust: StorefrontTrustConfig, message: string) {
@@ -612,15 +881,16 @@ function StorefrontSettingsPage() {
             <span>{copiedKey === "hero_official" ? "Copied" : "Copy URL"}</span>
           </button>
 
-          <button
-            type="button"
-            disabled={savingSite}
-            onClick={() => void handleOpenLiveShop()}
+          <a
+            href={liveHomeUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={handleOpenLiveShopClick}
             className="btn btn-primary btn-sm gap-1.5 whitespace-nowrap"
           >
             <span>Open live shop</span>
             <ExternalLink size={14} />
-          </button>
+          </a>
 
           {/* Official Storefront Address Info Popover */}
           {addressInfoOpen && (
@@ -649,7 +919,13 @@ function StorefrontSettingsPage() {
                   </p>
                   <p className="break-all text-xs text-[#524E6E]">
                     Live URL:{" "}
-                    <a href={liveHomeUrl} className="font-semibold text-[#6039F5] hover:underline">
+                    <a
+                      href={liveHomeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={handleOpenLiveShopClick}
+                      className="font-semibold text-[#6039F5] hover:underline"
+                    >
                       {liveHomeUrl}
                     </a>
                   </p>
@@ -739,8 +1015,8 @@ function StorefrontSettingsPage() {
                 </div>
               )}
 
-              {/* 3-Page Live Map */}
-              <div className="mt-4 grid grid-cols-1 gap-2.5 border-t border-[#F2EEFE] pt-3.5 sm:grid-cols-3">
+              {/* 4-Page Live Map */}
+              <div className="mt-4 grid grid-cols-1 gap-2.5 border-t border-[#F2EEFE] pt-3.5 sm:grid-cols-2">
                 <Link
                   to="/shop/$slug"
                   params={{ slug: effectiveSlug }}
@@ -790,10 +1066,30 @@ function StorefrontSettingsPage() {
                       {officialHost}/products/…
                     </p>
                     <p className="mt-0.5 truncate text-[11px] text-[#524E6E]">
-                      Media gallery, variants, care &amp; buyer guarantees
+                      Media gallery, variants, verified reviews &amp; care
                     </p>
                   </div>
                 </div>
+
+                <Link
+                  to="/shop/$slug/track"
+                  params={{ slug: effectiveSlug }}
+                  onClick={() => setAddressInfoOpen(false)}
+                  className="flex items-center justify-between gap-3 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-3 transition-colors hover:border-[#6039F5]"
+                >
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#6039F5]">
+                      Order Tracking
+                    </p>
+                    <p className="mt-0.5 truncate text-xs font-bold text-[#16132B]">
+                      {officialHost}/track
+                    </p>
+                    <p className="mt-0.5 truncate text-[11px] text-[#524E6E]">
+                      Live delivery status, payment retry &amp; receipts
+                    </p>
+                  </div>
+                  <ArrowRight className="h-4 w-4 shrink-0 text-[#6039F5]" aria-hidden="true" />
+                </Link>
               </div>
             </div>
           )}
@@ -853,6 +1149,36 @@ function StorefrontSettingsPage() {
           <button
             type="button"
             role="tab"
+            aria-selected={activeTab === "appearance"}
+            onClick={() => setActiveTab("appearance")}
+            className={`inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap border-b-2 px-3.5 text-sm font-semibold transition-colors ${
+              activeTab === "appearance"
+                ? "border-[#6039F5] text-[#6039F5]"
+                : "border-transparent text-[#524E6E] hover:text-[#16132B]"
+            }`}
+          >
+            <Palette className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Design &amp; Theme</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "promos"}
+            onClick={() => setActiveTab("promos")}
+            className={`inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap border-b-2 px-3.5 text-sm font-semibold transition-colors tabular-nums ${
+              activeTab === "promos"
+                ? "border-[#6039F5] text-[#6039F5]"
+                : "border-transparent text-[#524E6E] hover:text-[#16132B]"
+            }`}
+          >
+            <Tag className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Promo Codes ({coupons.filter((c) => c.active).length})</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
             aria-selected={activeTab === "trust"}
             onClick={() => setActiveTab("trust")}
             className={`inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap border-b-2 px-3.5 text-sm font-semibold transition-colors tabular-nums ${
@@ -863,7 +1189,7 @@ function StorefrontSettingsPage() {
           >
             <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>
-              Trust &amp; Verification ({trustSummary.liveCount}/{trustSummary.totalModules} live)
+              Trust ({trustSummary.liveCount}/{trustSummary.totalModules})
             </span>
           </button>
 
@@ -879,7 +1205,22 @@ function StorefrontSettingsPage() {
             }`}
           >
             <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Custom Sections ({sections.filter((s) => s.visible).length})</span>
+            <span>Sections ({sections.filter((s) => s.visible).length})</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "analytics"}
+            onClick={() => setActiveTab("analytics")}
+            className={`inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap border-b-2 px-3.5 text-sm font-semibold transition-colors ${
+              activeTab === "analytics"
+                ? "border-[#6039F5] text-[#6039F5]"
+                : "border-transparent text-[#524E6E] hover:text-[#16132B]"
+            }`}
+          >
+            <BarChart3 className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Analytics &amp; Recovery</span>
           </button>
         </div>
       </div>
@@ -922,13 +1263,15 @@ function StorefrontSettingsPage() {
               ) : (
                 <p className="truncate text-[11px] text-[#524E6E]">
                   Active store link:{" "}
-                  <button
-                    type="button"
-                    onClick={() => void handleOpenLiveShop()}
+                  <a
+                    href={liveHomeUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={handleOpenLiveShopClick}
                     className="font-semibold text-[#6039F5] hover:underline"
                   >
                     {liveHomeUrl}
-                  </button>
+                  </a>
                 </p>
               )}
             </div>
@@ -1037,11 +1380,15 @@ function StorefrontSettingsPage() {
                     >
                       <div className="flex min-w-0 items-center gap-3">
                         <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[#E5E2F5] bg-[#F7F6FC]">
-                          {cover && isSafeHttpOrLocalUrl(cover) ? (
-                            <img src={cover} alt={p.name} className="h-full w-full object-cover" />
-                          ) : (
-                            <Package size={16} className="text-[#524E6E]" aria-hidden="true" />
-                          )}
+                          <ResilientImage
+                            src={cover}
+                            alt={p.name}
+                            referrerPolicy="no-referrer"
+                            className="h-full w-full object-cover"
+                            fallback={
+                              <Package size={16} className="text-[#524E6E]" aria-hidden="true" />
+                            }
+                          />
                         </div>
                         <div className="min-w-0">
                           <p className="truncate text-sm font-bold text-[#16132B]">{p.name}</p>
@@ -1342,6 +1689,785 @@ function StorefrontSettingsPage() {
             )}
           </div>
         </section>
+      )}
+
+      {/* Tab: Design & Theme Studio */}
+      {activeTab === "appearance" && (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <section className="space-y-5 rounded-xl border border-[#E5E2F5] bg-white p-4 sm:p-6 lg:col-span-7">
+            <div>
+              <h2 className="text-base font-bold text-[#16132B] sm:text-lg">
+                Brand Theme &amp; Appearance Studio
+              </h2>
+              <p className="mt-0.5 text-xs text-[#524E6E]">
+                Choose a curated palette, typography pairing, hero banner, and top announcement bar.
+              </p>
+            </div>
+
+            {/* 5 Presets */}
+            <div>
+              <p className="mb-2.5 text-xs font-semibold text-[#16132B]">Color theme preset</p>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {(
+                  Object.entries(STOREFRONT_THEME_PRESETS) as Array<
+                    [
+                      StorefrontThemePreset,
+                      (typeof STOREFRONT_THEME_PRESETS)[StorefrontThemePreset],
+                    ]
+                  >
+                ).map(([key, preset]) => {
+                  const selected = theme.preset === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setTheme((prev) => ({ ...prev, preset: key }))}
+                      className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-3 text-left transition-colors ${
+                        selected
+                          ? "border-[#6039F5] bg-[#F7F6FC]"
+                          : "border-[#E5E2F5] bg-white hover:border-[#6039F5]/50"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-[#16132B]">{preset.label}</p>
+                        <p className="text-[11px] text-[#524E6E]">
+                          {preset.isDarkTheme
+                            ? "Dark header · High contrast"
+                            : "Clean light canvas"}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <span
+                          className="h-5 w-5 rounded-full border border-black/10"
+                          style={{ backgroundColor: preset.headerBg }}
+                        />
+                        <span
+                          className="h-5 w-5 rounded-full border border-black/10"
+                          style={{ backgroundColor: preset.accent }}
+                        />
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Custom Dark Accent Hex Override */}
+            <div className="space-y-1.5 border-t border-[#F1EFF9] pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-[#16132B]">
+                  Optional custom accent hex (WCAG AA dark color)
+                </label>
+                {accentDraft && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccentDraft("");
+                      setTheme((prev) => ({ ...prev, accentHex: undefined }));
+                    }}
+                    className="text-xs font-semibold text-[#6039F5] hover:underline"
+                  >
+                    Reset to preset
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2.5">
+                <input
+                  type="text"
+                  value={accentDraft}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setAccentDraft(next);
+                    if (isAccessibleDarkAccentHex(next.trim())) {
+                      setTheme((prev) => ({ ...prev, accentHex: next.trim().toUpperCase() }));
+                    }
+                  }}
+                  placeholder="#0B5D46"
+                  className="field max-w-[180px] font-mono text-sm uppercase"
+                />
+                {accentDraft.trim() && (
+                  <span
+                    className={`text-xs font-medium ${
+                      isAccessibleDarkAccentHex(accentDraft.trim())
+                        ? "text-[#0B5D46]"
+                        : "text-[#B42318]"
+                    }`}
+                  >
+                    {isAccessibleDarkAccentHex(accentDraft.trim())
+                      ? "WCAG AA verified (>=4.5:1)"
+                      : "Must be a dark #RRGGBB color (>=4.5:1 contrast on white)"}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Typography Selector */}
+            <div className="space-y-2 border-t border-[#F1EFF9] pt-4">
+              <p className="text-xs font-semibold text-[#16132B]">Typography pairing</p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {(
+                  [
+                    {
+                      id: "fraunces_jakarta",
+                      name: "Editorial Serif",
+                      sub: "Fraunces + Jakarta",
+                    },
+                    {
+                      id: "playfair_jakarta",
+                      name: "Luxury Display",
+                      sub: "Playfair + Jakarta",
+                    },
+                    {
+                      id: "jakarta_clean",
+                      name: "Modern Sans",
+                      sub: "Jakarta Clean",
+                    },
+                  ] as Array<{ id: StorefrontFontPair; name: string; sub: string }>
+                ).map((fp) => (
+                  <button
+                    key={fp.id}
+                    type="button"
+                    onClick={() => setTheme((prev) => ({ ...prev, fontPair: fp.id }))}
+                    className={`cursor-pointer rounded-xl border p-3 text-left transition-colors ${
+                      theme.fontPair === fp.id
+                        ? "border-[#6039F5] bg-[#F7F6FC]"
+                        : "border-[#E5E2F5] bg-white hover:border-[#6039F5]/50"
+                    }`}
+                  >
+                    <p className="text-xs font-bold text-[#16132B]">{fp.name}</p>
+                    <p className="mt-0.5 text-[11px] text-[#524E6E]">{fp.sub}</p>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Hero Image Upload / URL & Announcement Strip */}
+            <div className="space-y-3 border-t border-[#F1EFF9] pt-4">
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#16132B]">
+                    Custom hero banner image (optional)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <label className="btn btn-ghost btn-sm min-h-[32px] cursor-pointer gap-1.5 px-2.5 text-xs">
+                      <Camera size={13} aria-hidden="true" />
+                      <span>{uploadingHeroImage ? "Uploading…" : "Upload photo"}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        disabled={uploadingHeroImage}
+                        className="sr-only"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = "";
+                          void handleUploadHeroImage(file);
+                        }}
+                      />
+                    </label>
+                    {theme.heroImageUrl.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => setTheme((prev) => ({ ...prev, heroImageUrl: "" }))}
+                        className="text-xs font-semibold text-[#B42318] hover:underline"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <input
+                  type="url"
+                  aria-label="Custom hero banner image URL (optional)"
+                  value={theme.heroImageUrl}
+                  onChange={(e) => setTheme((prev) => ({ ...prev, heroImageUrl: e.target.value }))}
+                  placeholder="https://... (or upload a photo above — defaults to your featured product)"
+                  className="field text-sm"
+                />
+                {theme.heroImageUrl.trim() && isSafeHttpOrLocalUrl(theme.heroImageUrl.trim()) && (
+                  <div className="overflow-hidden rounded-lg border border-[#E5E2F5] bg-[#F7F6FC]">
+                    <ResilientImage
+                      src={theme.heroImageUrl.trim()}
+                      alt="Custom hero preview"
+                      referrerPolicy="no-referrer"
+                      className="h-28 w-full object-cover object-center"
+                      fallback={
+                        <div className="flex h-28 items-center justify-center bg-[#FEF3F2] px-3 text-xs font-semibold text-[#B42318]">
+                          Hero image preview failed — upload another photo or check URL
+                        </div>
+                      }
+                    />
+                  </div>
+                )}
+              </div>
+              <label className="block space-y-1.5 text-xs font-semibold text-[#16132B]">
+                <span>Top announcement strip text (optional)</span>
+                <input
+                  type="text"
+                  maxLength={220}
+                  value={theme.announcementText}
+                  onChange={(e) =>
+                    setTheme((prev) => ({ ...prev, announcementText: e.target.value }))
+                  }
+                  placeholder="e.g. Free Lagos delivery on orders above ₦50,000 · Use code SAVE10"
+                  className="field text-sm"
+                />
+              </label>
+            </div>
+
+            <div className="flex justify-end border-t border-[#F1EFF9] pt-4">
+              <button
+                type="button"
+                disabled={savingTheme}
+                onClick={() => void handleSaveTheme()}
+                className="btn btn-primary btn-sm"
+              >
+                {savingTheme ? "Saving appearance…" : "Save Appearance"}
+              </button>
+            </div>
+          </section>
+
+          {/* Live Theme Mini Preview Card */}
+          <aside className="space-y-3 rounded-xl border border-[#E5E2F5] bg-white p-4 sm:p-6 lg:col-span-5">
+            <p className="text-xs font-bold uppercase tracking-wider text-[#524E6E]">
+              Live Storefront Preview
+            </p>
+            {(() => {
+              const previewTokens = resolveStorefrontThemeTokens({
+                ...theme,
+                accentHex: isAccessibleDarkAccentHex(accentDraft.trim())
+                  ? accentDraft.trim().toUpperCase()
+                  : undefined,
+              });
+              const previewHeroUrl =
+                theme.heroImageUrl.trim() && isSafeHttpOrLocalUrl(theme.heroImageUrl.trim())
+                  ? theme.heroImageUrl.trim()
+                  : catalogProducts.find((p) => p.photos[0]?.url)?.photos[0]?.url;
+              return (
+                <div
+                  className="overflow-hidden rounded-xl border"
+                  style={{
+                    backgroundColor: previewTokens.pageBg,
+                    borderColor: previewTokens.border,
+                    color: previewTokens.ink,
+                  }}
+                >
+                  {theme.announcementText.trim() && (
+                    <div
+                      className="px-3 py-1.5 text-center text-[11px] font-medium"
+                      style={{
+                        backgroundColor: previewTokens.ctaBg,
+                        color: previewTokens.ctaText,
+                      }}
+                    >
+                      {theme.announcementText.trim()}
+                    </div>
+                  )}
+                  <div
+                    className="flex items-center justify-between border-b px-4 py-3"
+                    style={{
+                      backgroundColor: previewTokens.headerBg,
+                      borderColor: previewTokens.headerBorder,
+                      color: previewTokens.headerInk,
+                    }}
+                  >
+                    <span
+                      className="truncate text-sm font-semibold"
+                      style={{ fontFamily: previewTokens.headingFontFamily }}
+                    >
+                      {profile?.business_name || "Your Store"}
+                    </span>
+                    <span
+                      className="rounded-md px-2.5 py-1 text-[11px] font-semibold"
+                      style={{
+                        backgroundColor: previewTokens.ctaBg,
+                        color: previewTokens.ctaText,
+                      }}
+                    >
+                      Bag (2)
+                    </span>
+                  </div>
+                  <div
+                    className="space-y-3 p-4"
+                    style={{ backgroundColor: previewTokens.surfaceBg }}
+                  >
+                    {previewHeroUrl && (
+                      <div className="overflow-hidden rounded-lg border border-black/10">
+                        <ResilientImage
+                          src={previewHeroUrl}
+                          alt="Storefront hero preview"
+                          referrerPolicy="no-referrer"
+                          className="h-28 w-full object-cover object-center"
+                          fallback={null}
+                        />
+                      </div>
+                    )}
+                    <p
+                      className="text-[11px] font-semibold uppercase tracking-wider"
+                      style={{ color: previewTokens.accent }}
+                    >
+                      {officialHost}
+                    </p>
+                    <h3
+                      className="text-xl font-semibold leading-snug"
+                      style={{ fontFamily: previewTokens.headingFontFamily }}
+                    >
+                      {headline || profile?.business_name || "Your Storefront Headline"}
+                    </h3>
+                    <p className="text-xs leading-relaxed" style={{ color: previewTokens.muted }}>
+                      {about ||
+                        "Verified quality, transparent dispatch rates, and instant checkout."}
+                    </p>
+                    <div className="pt-1">
+                      <span
+                        className="inline-flex rounded-lg px-4 py-2 text-xs font-semibold"
+                        style={{
+                          backgroundColor: previewTokens.ctaBg,
+                          color: previewTokens.ctaText,
+                        }}
+                      >
+                        Shop collection →
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+          </aside>
+        </div>
+      )}
+
+      {/* Tab: Promo & Discount Codes Engine */}
+      {activeTab === "promos" && (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <form
+            onSubmit={(e) => void handleAddCoupon(e)}
+            className="space-y-4 rounded-xl border border-[#E5E2F5] bg-white p-4 sm:p-6 lg:col-span-5"
+          >
+            <div>
+              <h2 className="text-base font-bold text-[#16132B] sm:text-lg">Create promo code</h2>
+              <p className="mt-0.5 text-xs text-[#524E6E]">
+                Discounts validate and calculate securely on the server at checkout.
+              </p>
+            </div>
+
+            <label className="block space-y-1 text-xs font-semibold text-[#16132B]">
+              <span>Promo code *</span>
+              <input
+                type="text"
+                value={couponCode}
+                onChange={(e) =>
+                  setCouponCode(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ""))
+                }
+                placeholder="e.g. SAVE10 or LAGOS2K"
+                className="field font-mono text-sm uppercase"
+              />
+            </label>
+
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block space-y-1 text-xs font-semibold text-[#16132B]">
+                <span>Discount type</span>
+                <select
+                  value={couponKind}
+                  onChange={(e) => setCouponKind(e.target.value as "percent" | "fixed")}
+                  className="field text-sm"
+                >
+                  <option value="percent">Percentage (%)</option>
+                  <option value="fixed">Fixed amount (₦)</option>
+                </select>
+              </label>
+              <label className="block space-y-1 text-xs font-semibold text-[#16132B]">
+                <span>{couponKind === "percent" ? "Percent off *" : "Amount off (₦) *"}</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={couponKind === "percent" ? 100 : 100000000}
+                  value={couponValue}
+                  onChange={(e) => setCouponValue(e.target.value)}
+                  className="field text-sm tabular-nums"
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block space-y-1 text-xs font-semibold text-[#16132B]">
+                <span>Min order subtotal (₦)</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={couponMinSubtotal}
+                  onChange={(e) => setCouponMinSubtotal(e.target.value)}
+                  placeholder="Optional (e.g. 20000)"
+                  className="field text-sm tabular-nums"
+                />
+              </label>
+              <label className="block space-y-1 text-xs font-semibold text-[#16132B]">
+                <span>Max total uses</span>
+                <input
+                  type="number"
+                  min={1}
+                  value={couponMaxUses}
+                  onChange={(e) => setCouponMaxUses(e.target.value)}
+                  placeholder="Unlimited"
+                  className="field text-sm tabular-nums"
+                />
+              </label>
+            </div>
+
+            <label className="block space-y-1 text-xs font-semibold text-[#16132B]">
+              <span>Expiry date (optional)</span>
+              <input
+                type="date"
+                value={couponExpiresAt}
+                onChange={(e) => setCouponExpiresAt(e.target.value)}
+                className="field text-sm"
+              />
+            </label>
+
+            <label className="block space-y-1 text-xs font-semibold text-[#16132B]">
+              <span>Note for your team (optional)</span>
+              <input
+                type="text"
+                maxLength={140}
+                value={couponDesc}
+                onChange={(e) => setCouponDesc(e.target.value)}
+                placeholder="e.g. Weekend Instagram campaign"
+                className="field text-sm"
+              />
+            </label>
+
+            <button
+              type="submit"
+              disabled={savingCoupons}
+              className="btn btn-primary w-full gap-1.5"
+            >
+              <Plus size={15} />
+              <span>{savingCoupons ? "Saving…" : "Create promo code"}</span>
+            </button>
+          </form>
+
+          <section className="overflow-hidden rounded-xl border border-[#E5E2F5] bg-white lg:col-span-7">
+            <div className="border-b border-[#F2EEFE] px-4 py-4 sm:px-5">
+              <h2 className="text-base font-bold text-[#16132B] sm:text-lg">
+                Active &amp; saved promo codes ({coupons.length})
+              </h2>
+              <p className="mt-0.5 text-xs text-[#524E6E]">
+                Shoppers can enter any active code inside the storefront bag drawer.
+              </p>
+            </div>
+
+            {coupons.length === 0 ? (
+              <div className="p-6 text-center">
+                <Empty>
+                  No promo codes yet. Create a percentage or fixed naira discount on the left to
+                  boost checkout conversions.
+                </Empty>
+              </div>
+            ) : (
+              <div className="divide-y divide-[#F2EEFE]">
+                {coupons.map((c) => (
+                  <div
+                    key={c.id}
+                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-5"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-sm font-bold text-[#16132B]">{c.code}</span>
+                        <span className="text-xs font-semibold text-[#6039F5] tabular-nums">
+                          {c.kind === "percent" ? `${c.value}% off` : `${formatNaira(c.value)} off`}
+                        </span>
+                        <span
+                          className={`text-xs font-semibold ${
+                            c.active ? "text-[#0B5D46]" : "text-[#7A4A00]"
+                          }`}
+                        >
+                          · {c.active ? "Active" : "Paused"}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#524E6E] tabular-nums">
+                        Used {c.usedCount}
+                        {typeof c.maxUses === "number" ? ` / ${c.maxUses}` : " times"}
+                        {c.minSubtotal > 0 ? ` · Min ${formatNaira(c.minSubtotal)}` : ""}
+                        {c.expiresAt
+                          ? ` · Expires ${new Date(c.expiresAt).toLocaleDateString()}`
+                          : ""}
+                      </p>
+                      {c.description && <p className="text-xs text-[#524E6E]">{c.description}</p>}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={savingCoupons}
+                        onClick={() => {
+                          const next = coupons.map((item) =>
+                            item.id === c.id ? { ...item, active: !item.active } : item,
+                          );
+                          void handleSaveCouponsList(
+                            next,
+                            c.active ? `${c.code} paused` : `${c.code} activated`,
+                          );
+                        }}
+                        className="btn btn-ghost btn-sm text-xs"
+                      >
+                        {c.active ? "Pause" : "Activate"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingCoupons}
+                        aria-label={`Delete ${c.code}`}
+                        onClick={() => {
+                          const next = coupons.filter((item) => item.id !== c.id);
+                          void handleSaveCouponsList(next, `${c.code} removed`);
+                        }}
+                        className="btn btn-ghost btn-sm px-2.5 text-[#B42318]"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* Tab: Funnel Analytics, Pixels & Abandoned Bag Recovery */}
+      {activeTab === "analytics" && (
+        <div className="space-y-5">
+          {/* Funnel KPI Row */}
+          <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+            {[
+              {
+                label: "Store Views",
+                value: analyticsData?.analytics.storeViews ?? 0,
+                sub: "Landing & catalog visits",
+              },
+              {
+                label: "Product Views",
+                value: analyticsData?.analytics.productViews ?? 0,
+                sub: "Item detail views",
+              },
+              {
+                label: "Add to Bag",
+                value: analyticsData?.analytics.addToBags ?? 0,
+                sub: `${analyticsData?.conversion.viewToBagPct ?? 0}% of views`,
+              },
+              {
+                label: "Checkout Starts",
+                value: analyticsData?.analytics.checkoutStarts ?? 0,
+                sub: `${analyticsData?.conversion.bagToCheckoutPct ?? 0}% of bag adds`,
+              },
+              {
+                label: "Purchases",
+                value: analyticsData?.analytics.purchases ?? 0,
+                sub: `${formatNaira(analyticsData?.analytics.revenue ?? 0)} revenue`,
+              },
+            ].map((stat) => (
+              <div
+                key={stat.label}
+                className="rounded-xl border border-[#E5E2F5] bg-white p-4 tabular-nums"
+              >
+                <p className="text-xs font-semibold text-[#524E6E]">{stat.label}</p>
+                <p className="mt-1 text-2xl font-bold text-[#16132B]">
+                  {analyticsLoading ? "…" : stat.value}
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#524E6E]">{stat.sub}</p>
+              </div>
+            ))}
+          </section>
+
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            {/* Top Viewed Products */}
+            <section className="rounded-xl border border-[#E5E2F5] bg-white p-4 sm:p-5 lg:col-span-5">
+              <h2 className="text-base font-bold text-[#16132B]">Top viewed products</h2>
+              <p className="mt-0.5 text-xs text-[#524E6E]">
+                Products shoppers inspect most on your live storefront.
+              </p>
+
+              {(analyticsData?.topProducts ?? []).length === 0 ? (
+                <p className="mt-4 text-xs text-[#524E6E]">
+                  Product view counts appear here as shoppers open product pages.
+                </p>
+              ) : (
+                <div className="mt-3 divide-y divide-[#F2EEFE]">
+                  {analyticsData!.topProducts.map((tp) => (
+                    <div
+                      key={tp.productId}
+                      className="flex items-center justify-between gap-3 py-2.5 text-sm"
+                    >
+                      <span className="truncate font-semibold text-[#16132B]">{tp.name}</span>
+                      <span className="shrink-0 text-xs font-bold text-[#6039F5] tabular-nums">
+                        {tp.views} views
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* Marketing Pixels */}
+            <form
+              onSubmit={(e) => void handleSavePixels(e)}
+              className="space-y-4 rounded-xl border border-[#E5E2F5] bg-white p-4 sm:p-5 lg:col-span-7"
+            >
+              <div>
+                <h2 className="text-base font-bold text-[#16132B]">
+                  Meta Pixel &amp; Google Analytics 4
+                </h2>
+                <p className="mt-0.5 text-xs text-[#524E6E]">
+                  Connect your ad pixel IDs to measure Instagram/Meta and Google ad conversions on
+                  your subdomain.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <label className="block space-y-1 text-xs font-semibold text-[#16132B]">
+                  <span>Meta (Facebook) Pixel ID</span>
+                  <input
+                    type="text"
+                    value={pixels.metaPixelId}
+                    onChange={(e) =>
+                      setPixels((prev) => ({
+                        ...prev,
+                        metaPixelId: e.target.value.replace(/\D/g, ""),
+                      }))
+                    }
+                    placeholder="e.g. 123456789012345"
+                    className="field font-mono text-sm"
+                  />
+                </label>
+
+                <label className="block space-y-1 text-xs font-semibold text-[#16132B]">
+                  <span>GA4 Measurement ID</span>
+                  <input
+                    type="text"
+                    value={pixels.ga4MeasurementId}
+                    onChange={(e) =>
+                      setPixels((prev) => ({
+                        ...prev,
+                        ga4MeasurementId: e.target.value.toUpperCase(),
+                      }))
+                    }
+                    placeholder="e.g. G-ABC123DEF4"
+                    className="field font-mono text-sm uppercase"
+                  />
+                </label>
+              </div>
+
+              <div className="flex justify-end">
+                <button type="submit" disabled={savingPixels} className="btn btn-primary btn-sm">
+                  {savingPixels ? "Saving…" : "Save Pixels"}
+                </button>
+              </div>
+            </form>
+          </div>
+
+          {/* Abandoned Bag Recovery Queue */}
+          <section className="overflow-hidden rounded-xl border border-[#E5E2F5] bg-white">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F2EEFE] px-4 py-4 sm:px-5">
+              <div>
+                <h2 className="text-base font-bold text-[#16132B]">
+                  Abandoned-bag recovery ({(analyticsData?.abandonedBags ?? []).length})
+                </h2>
+                <p className="mt-0.5 text-xs text-[#524E6E]">
+                  High-intent shoppers who entered their phone in checkout without finishing.
+                  Matching follow-up drafts are also queued in Follow-ups.
+                </p>
+              </div>
+            </div>
+
+            {analyticsLoading ? (
+              <div className="p-5">
+                <Empty>Loading recovery queue…</Empty>
+              </div>
+            ) : (analyticsData?.abandonedBags ?? []).length === 0 ? (
+              <div className="p-6 text-center">
+                <Empty>
+                  No abandoned bags recorded yet. Shoppers who start checkout and pause appear here
+                  automatically.
+                </Empty>
+              </div>
+            ) : (
+              <div className="divide-y divide-[#F2EEFE]">
+                {analyticsData!.abandonedBags.map((bag) => {
+                  const waDigits = normalizeNigerianWhatsApp(bag.customerPhone);
+                  const waNudgeUrl = waDigits
+                    ? `https://wa.me/${waDigits}?text=${encodeURIComponent(
+                        `Hello ${bag.customerName || "there"}, you left ${bag.itemsSummary} (${formatNaira(bag.subtotal)}) in your bag at ${profile?.business_name || "our store"} (${liveHomeUrl}). Reply here if you want us to reserve it or complete your order.`,
+                      )}`
+                    : null;
+                  return (
+                    <div
+                      key={bag.id}
+                      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-5"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-bold text-[#16132B]">
+                            {bag.customerName || bag.customerPhone}
+                          </span>
+                          <span className="text-xs text-[#524E6E] tabular-nums">
+                            {bag.customerPhone}
+                          </span>
+                          <span
+                            className={`text-xs font-semibold ${
+                              bag.status === "recovered"
+                                ? "text-[#0B5D46]"
+                                : bag.status === "dismissed"
+                                  ? "text-[#524E6E]"
+                                  : "text-[#7A4A00]"
+                            }`}
+                          >
+                            · {bag.status}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[#524E6E] tabular-nums">
+                          {bag.itemsSummary} —{" "}
+                          <b className="text-[#16132B]">{formatNaira(bag.subtotal)}</b>
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {waNudgeUrl && bag.status === "open" && (
+                          <a
+                            href={waNudgeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn btn-primary btn-sm gap-1.5 text-xs"
+                          >
+                            <MessageCircle size={13} />
+                            <span>WhatsApp nudge</span>
+                          </a>
+                        )}
+                        {bag.status === "open" && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={updatingBagId === bag.id}
+                              onClick={() => void handleUpdateBagStatus(bag.id, "recovered")}
+                              className="btn btn-ghost btn-sm text-xs"
+                            >
+                              Mark recovered
+                            </button>
+                            <button
+                              type="button"
+                              disabled={updatingBagId === bag.id}
+                              onClick={() => void handleUpdateBagStatus(bag.id, "dismissed")}
+                              className="btn btn-ghost btn-sm text-xs text-[#524E6E]"
+                            >
+                              Dismiss
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
       )}
 
       {/* Section JSON / Title Editor Modal */}

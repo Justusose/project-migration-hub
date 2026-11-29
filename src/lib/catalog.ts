@@ -9,7 +9,7 @@ import {
 export const CatalogMediaItemSchema = z.object({
   id: z.string().min(1).max(80),
   kind: z.enum(["image", "video"]),
-  url: z.string().min(1).max(1000),
+  url: z.string().min(1).max(1500),
   mimeType: z.string().max(120).default(""),
   label: z.string().max(140).default(""),
   sizeBytes: z.number().int().min(0).optional(),
@@ -34,7 +34,7 @@ export const CatalogVariantSchema = z.object({
   compareAtPrice: z.number().int().min(0).max(500_000_000).nullable().optional(),
   stockCount: z.number().int().min(0).max(1_000_000).nullable().default(null),
   available: z.boolean().default(true),
-  imageUrl: z.string().max(1000).optional(),
+  imageUrl: z.string().max(1500).optional(),
 });
 
 export type CatalogVariant = z.infer<typeof CatalogVariantSchema>;

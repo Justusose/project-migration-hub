@@ -1,22 +1,29 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import {
   extractStoreSlugFromHost,
+  normalizeStorefrontThemeConfig,
+  sanitizePublicPixels,
+  type AbandonedBagRecord,
   type ChannelHealthStatus,
   type InboxQuickReply,
   type InboxStaffMember,
   type InboxSuggestedReply,
   type InboxThreadMeta,
+  type OrderPipelineRecord,
   type PaymentRecord,
   type PendingStorefrontInquiry,
   type PendingStorefrontOrder,
+  type StorefrontAnalyticsDailyBucket,
+  type StorefrontAnalyticsEventType,
   type StorefrontSnapshot,
   type TenantInboxWorkspacePublic,
   type TenantOrdersWorkspace,
   type TenantPaymentsWorkspace,
   type TenantSettingsWorkspace,
+  type TenantStorefrontAnalytics,
 } from "../lib/storefront-types";
 import { createTimelineEvent } from "../lib/orders-pipeline";
 import {
@@ -124,6 +131,8 @@ interface StoreDataFile {
   followUpsWorkspaces: Record<string, TenantFollowUpsWorkspace>;
   catalogWorkspaces: Record<string, TenantCatalogWorkspace>;
   insightsWorkspaces: Record<string, TenantInsightsWorkspace>;
+  analyticsWorkspaces: Record<string, TenantStorefrontAnalytics>;
+  abandonedBags: Record<string, AbandonedBagRecord[]>;
   mediaIndex: Record<string, StoredInboxMediaMeta>;
   catalogMediaIndex: Record<string, StoredCatalogMediaMeta>;
 }
@@ -225,6 +234,12 @@ function normalizeStoreData(parsed: Partial<StoreDataFile>): StoreDataFile {
       parsed.insightsWorkspaces && typeof parsed.insightsWorkspaces === "object"
         ? parsed.insightsWorkspaces
         : {},
+    analyticsWorkspaces:
+      parsed.analyticsWorkspaces && typeof parsed.analyticsWorkspaces === "object"
+        ? parsed.analyticsWorkspaces
+        : {},
+    abandonedBags:
+      parsed.abandonedBags && typeof parsed.abandonedBags === "object" ? parsed.abandonedBags : {},
     mediaIndex: parsed.mediaIndex && typeof parsed.mediaIndex === "object" ? parsed.mediaIndex : {},
     catalogMediaIndex:
       parsed.catalogMediaIndex && typeof parsed.catalogMediaIndex === "object"
@@ -234,8 +249,11 @@ function normalizeStoreData(parsed: Partial<StoreDataFile>): StoreDataFile {
 }
 
 let writeChain: Promise<void> = Promise.resolve();
+const STORE_CACHE_TTL_MS = 3000;
+let storeCache: { data: StoreDataFile; expiresAt: number } | null = null;
+let inflightRead: Promise<StoreDataFile> | null = null;
 
-async function readStoreFile(): Promise<StoreDataFile> {
+async function fetchStoreFileDirect(): Promise<StoreDataFile> {
   const admin = getSupabaseAdminClient();
   if (admin) {
     const { data, error } = await admin.storage.from(STORAGE_BUCKET).download(STORAGE_OBJECT);
@@ -260,7 +278,29 @@ async function readStoreFile(): Promise<StoreDataFile> {
   }
 }
 
+async function readStoreFile(bypassCache = false): Promise<StoreDataFile> {
+  const now = Date.now();
+  if (!bypassCache && storeCache && now < storeCache.expiresAt) {
+    return storeCache.data;
+  }
+  if (!bypassCache && inflightRead) {
+    return inflightRead;
+  }
+  const loader = fetchStoreFileDirect().then((normalized) => {
+    storeCache = { data: normalized, expiresAt: Date.now() + STORE_CACHE_TTL_MS };
+    return normalized;
+  });
+  if (!bypassCache) {
+    inflightRead = loader.finally(() => {
+      inflightRead = null;
+    });
+    return inflightRead;
+  }
+  return loader;
+}
+
 async function writeStoreFile(data: StoreDataFile): Promise<void> {
+  storeCache = null;
   const payload = JSON.stringify(data, null, 2);
   const admin = getSupabaseAdminClient();
   if (admin) {
@@ -274,12 +314,14 @@ async function writeStoreFile(data: StoreDataFile): Promise<void> {
     if (error) {
       throw new Error(`Could not save storefront to Supabase Storage: ${error.message}`);
     }
+    storeCache = { data, expiresAt: Date.now() + STORE_CACHE_TTL_MS };
     return;
   }
 
   assertConfinedDataPath(DATA_FILE);
   await mkdir(DATA_DIR, { recursive: true });
   await writeFile(DATA_FILE, payload, "utf8");
+  storeCache = { data, expiresAt: Date.now() + STORE_CACHE_TTL_MS };
 }
 
 function serialized<T>(fn: () => Promise<T>): Promise<T> {
@@ -344,7 +386,7 @@ export function upsertTenantChannels(
   updater: (current: TenantSocialChannels) => TenantSocialChannels,
 ): Promise<TenantSocialChannels> {
   return serialized(async () => {
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     const current: TenantSocialChannels = data.channels[userId] ?? { userId };
     const next = updater(current);
     data.channels[userId] = next;
@@ -431,7 +473,7 @@ export function saveTenantExternalContact(
   const key = `${channel.toLowerCase()}:${customerName.trim().toLowerCase()}`;
   if (!cleanId || !customerName.trim()) return Promise.resolve();
   return serialized(async () => {
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     const current: TenantSocialChannels = data.channels[userId] ?? { userId };
     current.externalContacts = {
       ...(current.externalContacts ?? {}),
@@ -553,7 +595,7 @@ export function upsertStorefront(
   snapshot: StorefrontSnapshot,
 ): Promise<{ ok: true; snapshot: StorefrontSnapshot } | { ok: false; conflict: string }> {
   return serialized(async () => {
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     const existingSlugOwner = data.storefronts[snapshot.slug];
     if (existingSlugOwner && existingSlugOwner.userId !== snapshot.userId) {
       return {
@@ -562,16 +604,37 @@ export function upsertStorefront(
       };
     }
     let previousTrust = existingSlugOwner?.trust;
+    let previousTheme = existingSlugOwner?.theme;
+    let previousCoupons = existingSlugOwner?.coupons;
+    let previousPixels = existingSlugOwner?.pixels;
     for (const [key, val] of Object.entries(data.storefronts)) {
       if (val.userId === snapshot.userId && key !== snapshot.slug) {
         if (!previousTrust && val.trust) previousTrust = val.trust;
+        if (!previousTheme && val.theme) previousTheme = val.theme;
+        if (!previousCoupons && val.coupons) previousCoupons = val.coupons;
+        if (!previousPixels && val.pixels) previousPixels = val.pixels;
         delete data.storefronts[key];
       }
     }
     const resolvedTrust = snapshot.trust ?? previousTrust;
+    const resolvedTheme =
+      snapshot.theme !== undefined ? normalizeStorefrontThemeConfig(snapshot.theme) : previousTheme;
+    const prevCouponUsedById = new Map((previousCoupons ?? []).map((c) => [c.id, c.usedCount]));
+    const resolvedCoupons =
+      snapshot.coupons !== undefined
+        ? snapshot.coupons.map((c) => ({
+            ...c,
+            usedCount: Math.max(c.usedCount, prevCouponUsedById.get(c.id) ?? 0),
+          }))
+        : previousCoupons;
+    const resolvedPixels =
+      snapshot.pixels !== undefined ? sanitizePublicPixels(snapshot.pixels) : previousPixels;
     const saved: StorefrontSnapshot = {
       ...snapshot,
       ...(resolvedTrust ? { trust: resolvedTrust } : {}),
+      ...(resolvedTheme ? { theme: resolvedTheme } : {}),
+      ...(resolvedCoupons ? { coupons: resolvedCoupons } : {}),
+      ...(resolvedPixels ? { pixels: resolvedPixels } : {}),
       updatedAt: new Date().toISOString(),
     };
     data.storefronts[snapshot.slug] = saved;
@@ -584,7 +647,7 @@ export function updateStorefrontPhoneForUser(userId: string, displayPhone: strin
   const cleanPhone = displayPhone.trim();
   if (!cleanPhone) return Promise.resolve();
   return serialized(async () => {
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     let changed = false;
     for (const sf of Object.values(data.storefronts)) {
       if (sf.userId === userId && sf.whatsappPhone !== cleanPhone) {
@@ -601,10 +664,129 @@ export function updateStorefrontPhoneForUser(userId: string, displayPhone: strin
 
 export function addPendingOrder(order: PendingStorefrontOrder): Promise<PendingStorefrontOrder> {
   return serialized(async () => {
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     data.orders.unshift(order);
     await writeStoreFile(data);
     return order;
+  });
+}
+
+export function recordStorefrontCheckoutBundle(params: {
+  pendingOrder: PendingStorefrontOrder;
+  paymentRecord: PaymentRecord;
+  inquiry: PendingStorefrontInquiry;
+  appliedCouponCode?: string | undefined;
+  stockDecrements?: Array<{ productId: string; variantId?: string | undefined; qty: number }>;
+}): Promise<void> {
+  return serialized(async () => {
+    const data = await readStoreFile(true);
+    const { pendingOrder, paymentRecord, inquiry } = params;
+    const nowIso = new Date().toISOString();
+
+    data.orders.unshift(pendingOrder);
+
+    // Increment promo coupon usage if applied
+    const cleanSlug = pendingOrder.slug.trim().toLowerCase();
+    const cleanCode = params.appliedCouponCode?.trim().toUpperCase();
+    if (cleanSlug && cleanCode) {
+      const sf = data.storefronts[cleanSlug];
+      if (sf && Array.isArray(sf.coupons)) {
+        let couponChanged = false;
+        sf.coupons = sf.coupons.map((c) => {
+          if (c.code.trim().toUpperCase() === cleanCode) {
+            couponChanged = true;
+            return { ...c, usedCount: c.usedCount + 1 };
+          }
+          return c;
+        });
+        if (couponChanged) {
+          sf.updatedAt = nowIso;
+          data.storefronts[cleanSlug] = sf;
+        }
+      }
+    }
+
+    // Record storefront purchase analytics
+    const analytics = createNormalizedAnalytics(data.analyticsWorkspaces[pendingOrder.userId]);
+    const dayKey = nowIso.slice(0, 10);
+    const dayBucket: StorefrontAnalyticsDailyBucket = {
+      ...(analytics.daily[dayKey] ?? createEmptyDailyBucket(dayKey)),
+    };
+    const revenue = Math.max(0, Math.round(pendingOrder.total));
+    analytics.purchases += 1;
+    analytics.revenue += revenue;
+    dayBucket.purchases += 1;
+    dayBucket.revenue += revenue;
+    analytics.daily[dayKey] = dayBucket;
+    const dateKeys = Object.keys(analytics.daily).sort();
+    if (dateKeys.length > 60) {
+      for (const oldKey of dateKeys.slice(0, dateKeys.length - 60)) {
+        delete analytics.daily[oldKey];
+      }
+    }
+    analytics.updatedAt = nowIso;
+    data.analyticsWorkspaces[pendingOrder.userId] = analytics;
+
+    // Mark matching abandoned bag recovered
+    const targetTail = phoneTailDigits(pendingOrder.customerPhone);
+    const bagList = data.abandonedBags[pendingOrder.userId];
+    if (targetTail.length >= 10 && Array.isArray(bagList) && bagList.length > 0) {
+      data.abandonedBags[pendingOrder.userId] = bagList.map((b) =>
+        b.status === "open" && phoneTailDigits(b.customerPhone) === targetTail
+          ? { ...b, status: "recovered", updatedAt: nowIso }
+          : b,
+      );
+    }
+
+    // Apply stock decrements
+    if (params.stockDecrements && params.stockDecrements.length > 0) {
+      const rawCat = data.catalogWorkspaces[pendingOrder.userId];
+      const catWs: TenantCatalogWorkspace = {
+        products:
+          rawCat?.products && typeof rawCat.products === "object" ? { ...rawCat.products } : {},
+        importLogs: Array.isArray(rawCat?.importLogs) ? rawCat.importLogs : [],
+        updatedAt: nowIso,
+      };
+      for (const dec of params.stockDecrements) {
+        const prod = catWs.products[dec.productId];
+        if (!prod) continue;
+        if (dec.variantId) {
+          catWs.products[dec.productId] = {
+            ...prod,
+            variants: prod.variants.map((v) =>
+              v.id === dec.variantId && typeof v.stockCount === "number"
+                ? { ...v, stockCount: Math.max(0, v.stockCount - dec.qty) }
+                : v,
+            ),
+            updatedAt: nowIso,
+          };
+        } else if (typeof prod.stockCount === "number") {
+          catWs.products[dec.productId] = {
+            ...prod,
+            stockCount: Math.max(0, prod.stockCount - dec.qty),
+            updatedAt: nowIso,
+          };
+        }
+      }
+      data.catalogWorkspaces[pendingOrder.userId] = catWs;
+    }
+
+    // Save initial payment ledger entry
+    const rawPay = data.paymentWorkspaces[pendingOrder.userId];
+    const payWs: TenantPaymentsWorkspace = {
+      transactions:
+        rawPay?.transactions && typeof rawPay.transactions === "object"
+          ? { ...rawPay.transactions }
+          : {},
+      updatedAt: nowIso,
+    };
+    payWs.transactions[paymentRecord.key] = paymentRecord;
+    data.paymentWorkspaces[pendingOrder.userId] = payWs;
+
+    // Save order inquiry
+    data.inquiries.unshift(inquiry);
+
+    await writeStoreFile(data);
   });
 }
 
@@ -612,7 +794,7 @@ export function markOrderPaidByReference(
   reference: string,
 ): Promise<PendingStorefrontOrder | null> {
   return serialized(async () => {
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     const order = data.orders.find((o) => o.paymentReference === reference);
     if (!order) return null;
     order.status = "paid";
@@ -652,6 +834,22 @@ export function recordPaystackVerificationOutcome(params: {
   paystackStatus: string;
   paystackChannel?: string | undefined;
   paidAt?: string | undefined;
+  fallbackOrder?:
+    | {
+        userId: string;
+        slug: string;
+        orderId?: string | undefined;
+        orderNumber?: number | undefined;
+        customerName?: string | undefined;
+        customerPhone?: string | undefined;
+        customerEmail?: string | undefined;
+        deliveryAddress?: string | undefined;
+        itemsSummary?: string | undefined;
+        orderAmount?: number | undefined;
+        channel?: string | undefined;
+        createdAt?: string | undefined;
+      }
+    | undefined;
 }): Promise<{
   userId: string;
   paymentRecord: PaymentRecord;
@@ -659,15 +857,18 @@ export function recordPaystackVerificationOutcome(params: {
   autoSendReceipt: boolean;
 } | null> {
   return serialized(async () => {
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     const now = new Date().toISOString();
     const cleanRef = params.reference.trim();
+    const cleanRefLower = cleanRef.toLowerCase();
 
     let targetUserId = "";
     let existingRec: PaymentRecord | undefined;
 
     for (const [uid, pws] of Object.entries(data.paymentWorkspaces)) {
-      const found = Object.values(pws.transactions).find((t) => t.reference.trim() === cleanRef);
+      const found = Object.values(pws.transactions).find(
+        (t) => t.reference.trim().toLowerCase() === cleanRefLower,
+      );
       if (found) {
         targetUserId = uid;
         existingRec = found;
@@ -675,12 +876,47 @@ export function recordPaystackVerificationOutcome(params: {
       }
     }
 
-    const pendingOrder = data.orders.find((o) => o.paymentReference === cleanRef) ?? null;
+    let pendingOrder =
+      data.orders.find((o) => o.paymentReference?.trim().toLowerCase() === cleanRefLower) ?? null;
     if (!targetUserId && pendingOrder) {
       targetUserId = pendingOrder.userId;
     }
 
+    if (!targetUserId && params.fallbackOrder?.userId) {
+      targetUserId = params.fallbackOrder.userId;
+    }
+
     if (!targetUserId) return null;
+
+    if (!pendingOrder && params.fallbackOrder) {
+      const fb = params.fallbackOrder;
+      const maxNum = data.orders
+        .filter((o) => o.userId === targetUserId)
+        .reduce((m, o) => Math.max(m, o.orderNumber), 1000);
+      const orderNum = fb.orderNumber && fb.orderNumber > 0 ? fb.orderNumber : maxNum + 1;
+      const recoveredId = fb.orderId?.trim() || `ord_${crypto.randomUUID()}`;
+      pendingOrder = {
+        id: recoveredId,
+        slug: fb.slug,
+        userId: targetUserId,
+        orderNumber: orderNum,
+        customerName: fb.customerName?.trim() || "Customer",
+        customerPhone: fb.customerPhone?.trim() || "",
+        ...(fb.customerEmail?.trim() ? { customerEmail: fb.customerEmail.trim() } : {}),
+        deliveryAddress: fb.deliveryAddress?.trim() || "",
+        itemsSummary: fb.itemsSummary?.trim() || `Order #${orderNum}`,
+        total:
+          typeof fb.orderAmount === "number" && fb.orderAmount > 0
+            ? fb.orderAmount
+            : Math.max(0, params.amountPaidNaira),
+        status: "awaiting",
+        channel: fb.channel || "Website · Paystack",
+        paymentReference: cleanRef,
+        createdAt: fb.createdAt || now,
+        syncedToSupabase: false,
+      };
+      data.orders.unshift(pendingOrder);
+    }
 
     const settings = mergeSettingsWorkspace(data.settingsWorkspaces[targetUserId]);
     const storefront = Object.values(data.storefronts).find((s) => s.userId === targetUserId);
@@ -698,7 +934,7 @@ export function recordPaystackVerificationOutcome(params: {
     const expectedCheckout = existingRec?.checkoutAmount ?? feeSplit.checkoutAmount;
 
     // Accumulate partial payments across new balance references; stay idempotent on repeated polls of the same reference
-    const isSameRef = existingRec?.reference === cleanRef;
+    const isSameRef = existingRec?.reference.trim().toLowerCase() === cleanRefLower;
     const isPriorVerifiedSuccess =
       isSameRef && existingRec?.paystackStatus === "success" && (existingRec?.amountPaid ?? 0) > 0;
     const effectivePaid =
@@ -860,10 +1096,57 @@ export function recordPaystackVerificationOutcome(params: {
 export function getPendingOrderByReference(
   reference: string,
 ): Promise<PendingStorefrontOrder | null> {
+  const cleanRef = reference.trim().toLowerCase();
+  if (!cleanRef) return Promise.resolve(null);
   return serialized(async () => {
-    const data = await readStoreFile();
-    return data.orders.find((o) => o.paymentReference === reference) ?? null;
+    const data = await readStoreFile(true);
+    const direct = data.orders.find((o) => o.paymentReference?.trim().toLowerCase() === cleanRef);
+    if (direct) return direct;
+
+    for (const [uid, pws] of Object.entries(data.paymentWorkspaces)) {
+      const rec = Object.values(pws.transactions).find(
+        (t) => t.reference?.trim().toLowerCase() === cleanRef,
+      );
+      if (!rec) continue;
+      const storefront = Object.values(data.storefronts).find((s) => s.userId === uid);
+      return {
+        id: rec.orderId || (rec.key.startsWith("ref:") ? rec.key.slice(4) : rec.key),
+        slug: storefront?.slug || "",
+        userId: uid,
+        orderNumber: rec.orderNumber ?? 0,
+        customerName: rec.customerName || "Customer",
+        customerPhone: rec.customerPhone || "",
+        ...(rec.customerEmail ? { customerEmail: rec.customerEmail } : {}),
+        deliveryAddress: "",
+        itemsSummary: rec.itemsSummary || "Order payment",
+        total: rec.orderAmount,
+        status: rec.status === "confirmed" || rec.status === "overpaid" ? "paid" : "awaiting",
+        channel: rec.channel || "Website · Paystack",
+        paymentReference: rec.reference || reference.trim(),
+        ...(rec.paymentUrl ? { paymentUrl: rec.paymentUrl } : {}),
+        createdAt: rec.createdAt,
+        syncedToSupabase: false,
+      };
+    }
+
+    return null;
   });
+}
+
+export async function getPaymentDocumentKeyByReference(
+  userId: string,
+  reference: string,
+): Promise<string | null> {
+  const cleanRef = reference.trim().toLowerCase();
+  if (!cleanRef) return null;
+  const data = await readStoreFile(true);
+  const pws = data.paymentWorkspaces[userId];
+  if (!pws) return null;
+  const rec = Object.values(pws.transactions).find(
+    (t) => t.reference?.trim().toLowerCase() === cleanRef,
+  );
+  if (!rec) return null;
+  return rec.orderId ? `ord:${rec.orderId}` : rec.key;
 }
 
 export function getPendingOrderByNumber(
@@ -871,14 +1154,14 @@ export function getPendingOrderByNumber(
   orderNumber: number,
 ): Promise<PendingStorefrontOrder | null> {
   return serialized(async () => {
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     return data.orders.find((o) => o.userId === userId && o.orderNumber === orderNumber) ?? null;
   });
 }
 
 export function getNextOrderNumberForUser(userId: string): Promise<number> {
   return serialized(async () => {
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     const maxNum = data.orders
       .filter((o) => o.userId === userId)
       .reduce((m, o) => Math.max(m, o.orderNumber), 1000);
@@ -890,7 +1173,7 @@ export function addPendingInquiry(
   inquiry: PendingStorefrontInquiry,
 ): Promise<PendingStorefrontInquiry> {
   return serialized(async () => {
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     data.inquiries.unshift(inquiry);
     await writeStoreFile(data);
     return inquiry;
@@ -914,7 +1197,7 @@ export function ackPendingItemsForUser(
   inquiryIds: string[],
 ): Promise<void> {
   return serialized(async () => {
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     const orderSet = new Set(orderIds);
     const inquirySet = new Set(inquiryIds);
     for (const o of data.orders) {
@@ -983,7 +1266,7 @@ export function updateTenantThreadMeta(
   patch: Partial<InboxThreadMeta>,
 ): Promise<InboxThreadMeta> {
   return serialized(async () => {
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     const ws = ensureWorkspace(data.inboxWorkspaces[userId]);
     const current = ws.threadMeta[conversationId] ?? {
       conversationId,
@@ -1007,7 +1290,7 @@ export function saveTenantQuickReplies(
   quickReplies: InboxQuickReply[],
 ): Promise<InboxQuickReply[]> {
   return serialized(async () => {
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     const ws = ensureWorkspace(data.inboxWorkspaces[userId]);
     ws.quickReplies = quickReplies;
     data.inboxWorkspaces[userId] = ws;
@@ -1021,7 +1304,7 @@ export function saveTenantStaff(
   staff: InboxStaffMember[],
 ): Promise<InboxStaffMember[]> {
   return serialized(async () => {
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     const ws = ensureWorkspace(data.inboxWorkspaces[userId]);
     ws.staff = staff;
     data.inboxWorkspaces[userId] = ws;
@@ -1036,7 +1319,7 @@ export function saveTenantSuggestedReply(
   suggestion: InboxSuggestedReply | null,
 ): Promise<void> {
   return serialized(async () => {
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     const ws = ensureWorkspace(data.inboxWorkspaces[userId]);
     if (suggestion) {
       ws.pendingSuggestions[conversationId] = suggestion;
@@ -1087,7 +1370,7 @@ export function saveTenantInboxMedia(params: {
       createdAt: new Date().toISOString(),
     };
 
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     data.mediaIndex[params.mediaId] = meta;
     await writeStoreFile(data);
     return meta;
@@ -1099,18 +1382,29 @@ export async function readTenantInboxMedia(
   mediaId: string,
 ): Promise<{ meta: StoredInboxMediaMeta; bytes: Buffer } | null> {
   if (!SAFE_MEDIA_ID_REGEX.test(mediaId)) return null;
-  const data = await readStoreFile();
-  const meta = data.mediaIndex[mediaId];
-  if (!meta || meta.userId !== userId) return null;
+  let data = await readStoreFile();
+  let meta = data.mediaIndex[mediaId];
+  if (!meta) {
+    data = await readStoreFile(true);
+    meta = data.mediaIndex[mediaId];
+  }
+  if (meta && meta.userId !== userId) return null;
 
+  const storageKey = meta?.storageKey || `media/${userId}/${mediaId}`;
   const admin = getSupabaseAdminClient();
   if (admin) {
-    const { data: blob, error } = await admin.storage
-      .from(STORAGE_BUCKET)
-      .download(meta.storageKey);
+    const { data: blob, error } = await admin.storage.from(STORAGE_BUCKET).download(storageKey);
     if (!error && blob) {
-      const ab = await blob.arrayBuffer();
-      return { meta, bytes: Buffer.from(ab) };
+      const bytes = Buffer.from(await blob.arrayBuffer());
+      const effectiveMeta: StoredInboxMediaMeta = meta ?? {
+        id: mediaId,
+        userId,
+        mimeType: sniffCatalogMediaMime(bytes, "image/png"),
+        sizeBytes: bytes.byteLength,
+        storageKey,
+        createdAt: new Date().toISOString(),
+      };
+      return { meta: effectiveMeta, bytes };
     }
     return null;
   }
@@ -1119,10 +1413,56 @@ export async function readTenantInboxMedia(
   assertConfinedDataPath(localPath);
   try {
     const bytes = await readFile(localPath);
-    return { meta, bytes };
+    const effectiveMeta: StoredInboxMediaMeta = meta ?? {
+      id: mediaId,
+      userId,
+      mimeType: sniffCatalogMediaMime(bytes, "image/png"),
+      sizeBytes: bytes.byteLength,
+      storageKey,
+      createdAt: new Date().toISOString(),
+    };
+    return { meta: effectiveMeta, bytes };
   } catch {
     return null;
   }
+}
+
+function sniffCatalogMediaMime(bytes: Buffer, fallbackMime?: string): string {
+  if (
+    bytes.byteLength >= 12 &&
+    bytes.subarray(0, 4).toString("ascii") === "RIFF" &&
+    bytes.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  if (bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (
+    bytes.byteLength >= 4 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    return "image/png";
+  }
+  if (bytes.byteLength >= 4 && bytes.subarray(0, 4).toString("ascii") === "GIF8") {
+    return "image/gif";
+  }
+  if (
+    bytes.byteLength >= 4 &&
+    bytes[0] === 0x1a &&
+    bytes[1] === 0x45 &&
+    bytes[2] === 0xdf &&
+    bytes[3] === 0xa3
+  ) {
+    return "video/webm";
+  }
+  if (bytes.byteLength >= 8 && bytes.subarray(4, 8).toString("ascii") === "ftyp") {
+    return "video/mp4";
+  }
+  return fallbackMime || "application/octet-stream";
 }
 
 export function savePublicCatalogMedia(params: {
@@ -1164,7 +1504,7 @@ export function savePublicCatalogMedia(params: {
       createdAt: new Date().toISOString(),
     };
 
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     data.catalogMediaIndex[params.mediaId] = meta;
     await writeStoreFile(data);
     return meta;
@@ -1175,30 +1515,123 @@ export async function readPublicCatalogMedia(
   mediaId: string,
 ): Promise<{ meta: StoredCatalogMediaMeta; bytes: Buffer } | null> {
   if (!SAFE_MEDIA_ID_REGEX.test(mediaId)) return null;
-  const data = await readStoreFile();
-  const meta = data.catalogMediaIndex[mediaId];
-  if (!meta) return null;
+  let data = await readStoreFile();
+  let meta = data.catalogMediaIndex[mediaId];
+  if (!meta) {
+    data = await readStoreFile(true);
+    meta = data.catalogMediaIndex[mediaId];
+  }
 
   const admin = getSupabaseAdminClient();
+  if (meta) {
+    if (admin) {
+      const { data: blob, error } = await admin.storage
+        .from(STORAGE_BUCKET)
+        .download(meta.storageKey);
+      if (!error && blob) {
+        const bytes = Buffer.from(await blob.arrayBuffer());
+        return {
+          meta: { ...meta, mimeType: sniffCatalogMediaMime(bytes, meta.mimeType) },
+          bytes,
+        };
+      }
+    } else {
+      const localPath = path.resolve(DATA_DIR, "catalog-media", meta.userId, mediaId);
+      assertConfinedDataPath(localPath);
+      try {
+        const bytes = await readFile(localPath);
+        return {
+          meta: { ...meta, mimeType: sniffCatalogMediaMime(bytes, meta.mimeType) },
+          bytes,
+        };
+      } catch {
+        // Fall through to directory probe below
+      }
+    }
+  }
+
+  // Fallback recovery: if catalogMediaIndex missed an entry due to concurrent writes or worker lag,
+  // probe storage directly across known tenant folders under catalog-media/<userId>/<mediaId>.
+  const candidateUserIds = new Set<string>();
+  for (const sf of Object.values(data.storefronts)) {
+    if (sf.userId) candidateUserIds.add(sf.userId);
+  }
+  for (const uid of Object.keys(data.catalogWorkspaces)) candidateUserIds.add(uid);
+  for (const uid of Object.keys(data.settingsWorkspaces)) candidateUserIds.add(uid);
+  for (const uid of Object.keys(data.channels)) candidateUserIds.add(uid);
+
   if (admin) {
-    const { data: blob, error } = await admin.storage
-      .from(STORAGE_BUCKET)
-      .download(meta.storageKey);
-    if (!error && blob) {
-      const ab = await blob.arrayBuffer();
-      return { meta, bytes: Buffer.from(ab) };
+    try {
+      const { data: listed } = await admin.storage
+        .from(STORAGE_BUCKET)
+        .list("catalog-media", { limit: 200 });
+      for (const entry of listed ?? []) {
+        if (entry.name && entry.name !== mediaId) {
+          candidateUserIds.add(entry.name);
+        }
+      }
+    } catch {
+      // Continue with known tenant IDs
+    }
+
+    for (const uid of candidateUserIds) {
+      const storageKey = `catalog-media/${uid}/${mediaId}`;
+      const { data: blob, error } = await admin.storage.from(STORAGE_BUCKET).download(storageKey);
+      if (!error && blob) {
+        const bytes = Buffer.from(await blob.arrayBuffer());
+        const mimeType = sniffCatalogMediaMime(bytes);
+        return {
+          meta: {
+            id: mediaId,
+            userId: uid,
+            kind: mimeType.startsWith("video/") ? "video" : "image",
+            mimeType,
+            sizeBytes: bytes.byteLength,
+            storageKey,
+            createdAt: new Date().toISOString(),
+          },
+          bytes,
+        };
+      }
     }
     return null;
   }
 
-  const localPath = path.resolve(DATA_DIR, "catalog-media", meta.userId, mediaId);
-  assertConfinedDataPath(localPath);
   try {
-    const bytes = await readFile(localPath);
-    return { meta, bytes };
+    const localRoot = path.resolve(DATA_DIR, "catalog-media");
+    assertConfinedDataPath(localRoot);
+    const dirs = await readdir(localRoot);
+    for (const d of dirs) {
+      if (d) candidateUserIds.add(d);
+    }
   } catch {
-    return null;
+    // Directory may not exist yet
   }
+
+  for (const uid of candidateUserIds) {
+    const localPath = path.resolve(DATA_DIR, "catalog-media", uid, mediaId);
+    assertConfinedDataPath(localPath);
+    try {
+      const bytes = await readFile(localPath);
+      const mimeType = sniffCatalogMediaMime(bytes);
+      return {
+        meta: {
+          id: mediaId,
+          userId: uid,
+          kind: mimeType.startsWith("video/") ? "video" : "image",
+          mimeType,
+          sizeBytes: bytes.byteLength,
+          storageKey: `catalog-media/${uid}/${mediaId}`,
+          createdAt: new Date().toISOString(),
+        },
+        bytes,
+      };
+    } catch {
+      // Try next candidate folder
+    }
+  }
+
+  return null;
 }
 
 export function createDefaultSettingsWorkspace(): TenantSettingsWorkspace {
@@ -1357,7 +1790,7 @@ export function updateTenantSettingsWorkspace(
   updater: (current: TenantSettingsWorkspace) => TenantSettingsWorkspace,
 ): Promise<TenantSettingsWorkspace> {
   return serialized(async () => {
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     const current = mergeSettingsWorkspace(data.settingsWorkspaces[userId]);
     const next: TenantSettingsWorkspace = {
       ...updater(current),
@@ -1386,7 +1819,7 @@ export function updateTenantOrdersWorkspace(
   updater: (current: TenantOrdersWorkspace) => TenantOrdersWorkspace,
 ): Promise<TenantOrdersWorkspace> {
   return serialized(async () => {
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     const raw = data.ordersWorkspaces[userId];
     const current: TenantOrdersWorkspace = {
       records: raw?.records && typeof raw.records === "object" ? raw.records : {},
@@ -1419,7 +1852,7 @@ export function updateTenantPaymentsWorkspace(
   updater: (current: TenantPaymentsWorkspace) => TenantPaymentsWorkspace,
 ): Promise<TenantPaymentsWorkspace> {
   return serialized(async () => {
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     const raw = data.paymentWorkspaces[userId];
     const current: TenantPaymentsWorkspace = {
       transactions:
@@ -1455,7 +1888,7 @@ export function updateTenantCustomersWorkspace(
   updater: (current: TenantCustomersWorkspace) => TenantCustomersWorkspace,
 ): Promise<TenantCustomersWorkspace> {
   return serialized(async () => {
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     const raw = data.customerWorkspaces[userId];
     const current: TenantCustomersWorkspace = {
       profiles: raw?.profiles && typeof raw.profiles === "object" ? raw.profiles : {},
@@ -1522,7 +1955,7 @@ export async function getTenantFollowUpsWorkspace(
     return buildDefaultFollowUpsWorkspace(effectiveShopName, existing);
   }
   return serialized(async () => {
-    const latestData = await readStoreFile();
+    const latestData = await readStoreFile(true);
     const cur = latestData.followUpsWorkspaces[userId];
     const initialized = buildDefaultFollowUpsWorkspace(effectiveShopName, cur);
     latestData.followUpsWorkspaces[userId] = initialized;
@@ -1537,7 +1970,7 @@ export function updateTenantFollowUpsWorkspace(
   shopName?: string,
 ): Promise<TenantFollowUpsWorkspace> {
   return serialized(async () => {
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     const storefront = Object.values(data.storefronts).find((s) => s.userId === userId);
     const effectiveShopName = shopName || storefront?.businessName || "Oja Shop";
     const current = buildDefaultFollowUpsWorkspace(
@@ -1573,7 +2006,7 @@ export function updateTenantCatalogWorkspace(
   updater: (current: TenantCatalogWorkspace) => TenantCatalogWorkspace,
 ): Promise<TenantCatalogWorkspace> {
   return serialized(async () => {
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     const raw = data.catalogWorkspaces[userId];
     const current: TenantCatalogWorkspace = {
       products: raw?.products && typeof raw.products === "object" ? raw.products : {},
@@ -1607,7 +2040,7 @@ export function updateTenantInsightsWorkspace(
   updater: (current: TenantInsightsWorkspace) => TenantInsightsWorkspace,
 ): Promise<TenantInsightsWorkspace> {
   return serialized(async () => {
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     const raw = data.insightsWorkspaces[userId];
     const current: TenantInsightsWorkspace = {
       ...(raw?.lastAiBrief ? { lastAiBrief: raw.lastAiBrief } : {}),
@@ -1634,6 +2067,8 @@ export async function getTenantFullExportData(userId: string): Promise<{
   followUpsWorkspace: TenantFollowUpsWorkspace;
   catalogWorkspace: TenantCatalogWorkspace;
   insightsWorkspace: TenantInsightsWorkspace;
+  analyticsWorkspace: TenantStorefrontAnalytics;
+  abandonedBags: AbandonedBagRecord[];
   pendingOrders: PendingStorefrontOrder[];
   pendingInquiries: PendingStorefrontInquiry[];
 }> {
@@ -1699,6 +2134,8 @@ export async function getTenantFullExportData(userId: string): Promise<{
     insightsWorkspace: data.insightsWorkspaces[userId] ?? {
       updatedAt: new Date().toISOString(),
     },
+    analyticsWorkspace: createNormalizedAnalytics(data.analyticsWorkspaces[userId]),
+    abandonedBags: Array.isArray(data.abandonedBags[userId]) ? data.abandonedBags[userId] : [],
     pendingOrders: data.orders.filter((o) => o.userId === userId),
     pendingInquiries: data.inquiries.filter((i) => i.userId === userId),
   };
@@ -1706,7 +2143,7 @@ export async function getTenantFullExportData(userId: string): Promise<{
 
 export function deleteAllTenantData(userId: string): Promise<void> {
   return serialized(async () => {
-    const data = await readStoreFile();
+    const data = await readStoreFile(true);
     for (const [slug, sf] of Object.entries(data.storefronts)) {
       if (sf.userId === userId) {
         delete data.storefronts[slug];
@@ -1723,6 +2160,8 @@ export function deleteAllTenantData(userId: string): Promise<void> {
     delete data.followUpsWorkspaces[userId];
     delete data.catalogWorkspaces[userId];
     delete data.insightsWorkspaces[userId];
+    delete data.analyticsWorkspaces[userId];
+    delete data.abandonedBags[userId];
     for (const [mediaId, meta] of Object.entries(data.mediaIndex)) {
       if (meta.userId === userId) {
         delete data.mediaIndex[mediaId];
@@ -1735,4 +2174,232 @@ export function deleteAllTenantData(userId: string): Promise<void> {
     }
     await writeStoreFile(data);
   });
+}
+
+function createNormalizedAnalytics(
+  raw?: Partial<TenantStorefrontAnalytics>,
+): TenantStorefrontAnalytics {
+  return {
+    storeViews: typeof raw?.storeViews === "number" ? raw.storeViews : 0,
+    productViews: typeof raw?.productViews === "number" ? raw.productViews : 0,
+    addToBags: typeof raw?.addToBags === "number" ? raw.addToBags : 0,
+    checkoutStarts: typeof raw?.checkoutStarts === "number" ? raw.checkoutStarts : 0,
+    purchases: typeof raw?.purchases === "number" ? raw.purchases : 0,
+    revenue: typeof raw?.revenue === "number" ? raw.revenue : 0,
+    productViewCounts:
+      raw?.productViewCounts && typeof raw.productViewCounts === "object"
+        ? raw.productViewCounts
+        : {},
+    daily: raw?.daily && typeof raw.daily === "object" ? raw.daily : {},
+    updatedAt: raw?.updatedAt || new Date().toISOString(),
+  };
+}
+
+function createEmptyDailyBucket(date: string): StorefrontAnalyticsDailyBucket {
+  return {
+    date,
+    storeViews: 0,
+    productViews: 0,
+    addToBags: 0,
+    checkoutStarts: 0,
+    purchases: 0,
+    revenue: 0,
+  };
+}
+
+export function incrementStorefrontCouponUsage(slug: string, code: string): Promise<void> {
+  const cleanSlug = slug.trim().toLowerCase();
+  const cleanCode = code.trim().toUpperCase();
+  if (!cleanSlug || !cleanCode) return Promise.resolve();
+  return serialized(async () => {
+    const data = await readStoreFile(true);
+    const sf = data.storefronts[cleanSlug];
+    if (!sf || !Array.isArray(sf.coupons)) return;
+    let changed = false;
+    sf.coupons = sf.coupons.map((c) => {
+      if (c.code.trim().toUpperCase() === cleanCode) {
+        changed = true;
+        return { ...c, usedCount: c.usedCount + 1 };
+      }
+      return c;
+    });
+    if (changed) {
+      sf.updatedAt = new Date().toISOString();
+      data.storefronts[cleanSlug] = sf;
+      await writeStoreFile(data);
+    }
+  });
+}
+
+export function recordStorefrontAnalyticsEvent(params: {
+  userId: string;
+  event: StorefrontAnalyticsEventType;
+  productId?: string | undefined;
+  revenue?: number | undefined;
+}): Promise<void> {
+  return serialized(async () => {
+    const data = await readStoreFile(true);
+    const current = createNormalizedAnalytics(data.analyticsWorkspaces[params.userId]);
+    const nowIso = new Date().toISOString();
+    const dayKey = nowIso.slice(0, 10);
+    const dayBucket: StorefrontAnalyticsDailyBucket = {
+      ...(current.daily[dayKey] ?? createEmptyDailyBucket(dayKey)),
+    };
+
+    if (params.event === "store_view") {
+      current.storeViews += 1;
+      dayBucket.storeViews += 1;
+    } else if (params.event === "product_view") {
+      current.productViews += 1;
+      dayBucket.productViews += 1;
+      if (params.productId) {
+        current.productViewCounts[params.productId] =
+          (current.productViewCounts[params.productId] ?? 0) + 1;
+      }
+    } else if (params.event === "add_to_bag") {
+      current.addToBags += 1;
+      dayBucket.addToBags += 1;
+    } else if (params.event === "checkout_start") {
+      current.checkoutStarts += 1;
+      dayBucket.checkoutStarts += 1;
+    } else if (params.event === "purchase") {
+      const amount = Math.max(0, Math.round(params.revenue ?? 0));
+      current.purchases += 1;
+      current.revenue += amount;
+      dayBucket.purchases += 1;
+      dayBucket.revenue += amount;
+    }
+
+    current.daily[dayKey] = dayBucket;
+    // Keep up to the most recent 60 daily buckets to bound JSON growth
+    const dateKeys = Object.keys(current.daily).sort();
+    if (dateKeys.length > 60) {
+      for (const oldKey of dateKeys.slice(0, dateKeys.length - 60)) {
+        delete current.daily[oldKey];
+      }
+    }
+    current.updatedAt = nowIso;
+    data.analyticsWorkspaces[params.userId] = current;
+    await writeStoreFile(data);
+  });
+}
+
+export async function getTenantStorefrontAnalytics(
+  userId: string,
+): Promise<TenantStorefrontAnalytics> {
+  const data = await readStoreFile();
+  return createNormalizedAnalytics(data.analyticsWorkspaces[userId]);
+}
+
+function phoneTailDigits(phone: string): string {
+  const d = (phone || "").replace(/\D/g, "");
+  return d.length >= 10 ? d.slice(-10) : d;
+}
+
+export function upsertAbandonedBagRecord(bag: AbandonedBagRecord): Promise<AbandonedBagRecord> {
+  return serialized(async () => {
+    const data = await readStoreFile(true);
+    const existingList = data.abandonedBags[bag.userId];
+    const list = Array.isArray(existingList) ? [...existingList] : [];
+    const targetTail = phoneTailDigits(bag.customerPhone);
+    const existingIdx = list.findIndex(
+      (b) =>
+        b.id === bag.id ||
+        (b.status === "open" &&
+          targetTail.length >= 10 &&
+          phoneTailDigits(b.customerPhone) === targetTail),
+    );
+    const nowIso = new Date().toISOString();
+    let saved: AbandonedBagRecord;
+    if (existingIdx >= 0 && list[existingIdx]) {
+      saved = {
+        ...list[existingIdx],
+        ...bag,
+        id: list[existingIdx].id,
+        createdAt: list[existingIdx].createdAt,
+        updatedAt: nowIso,
+      };
+      list[existingIdx] = saved;
+    } else {
+      saved = { ...bag, updatedAt: nowIso };
+      list.unshift(saved);
+    }
+    data.abandonedBags[bag.userId] = list.slice(0, 120);
+    await writeStoreFile(data);
+    return saved;
+  });
+}
+
+export async function getAbandonedBagsForUser(userId: string): Promise<AbandonedBagRecord[]> {
+  const data = await readStoreFile();
+  const list = Array.isArray(data.abandonedBags[userId]) ? data.abandonedBags[userId] : [];
+  return [...list].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export function updateAbandonedBagStatus(
+  userId: string,
+  bagId: string,
+  status: "open" | "recovered" | "dismissed",
+  recoveryDraftId?: string,
+): Promise<AbandonedBagRecord | null> {
+  return serialized(async () => {
+    const data = await readStoreFile(true);
+    const existingList = data.abandonedBags[userId];
+    const list = Array.isArray(existingList) ? [...existingList] : [];
+    const idx = list.findIndex((b) => b.id === bagId);
+    if (idx < 0 || !list[idx]) return null;
+    const updated: AbandonedBagRecord = {
+      ...list[idx],
+      status,
+      ...(recoveryDraftId ? { recoveryDraftId } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    list[idx] = updated;
+    data.abandonedBags[userId] = list;
+    await writeStoreFile(data);
+    return updated;
+  });
+}
+
+export function markMatchingAbandonedBagRecovered(
+  userId: string,
+  customerPhone: string,
+): Promise<void> {
+  const targetTail = phoneTailDigits(customerPhone);
+  if (targetTail.length < 10) return Promise.resolve();
+  return serialized(async () => {
+    const data = await readStoreFile(true);
+    const list = data.abandonedBags[userId];
+    if (!Array.isArray(list) || list.length === 0) return;
+    let changed = false;
+    const nowIso = new Date().toISOString();
+    data.abandonedBags[userId] = list.map((b) => {
+      if (b.status === "open" && phoneTailDigits(b.customerPhone) === targetTail) {
+        changed = true;
+        return { ...b, status: "recovered", updatedAt: nowIso };
+      }
+      return b;
+    });
+    if (changed) {
+      await writeStoreFile(data);
+    }
+  });
+}
+
+export async function getOrdersForGuestTracking(userId: string): Promise<{
+  pendingOrders: PendingStorefrontOrder[];
+  pipelineRecords: OrderPipelineRecord[];
+  paymentRecords: PaymentRecord[];
+}> {
+  const data = await readStoreFile();
+  const pendingOrders = data.orders.filter((o) => o.userId === userId);
+  const ows = data.ordersWorkspaces[userId];
+  const pipelineRecords =
+    ows?.records && typeof ows.records === "object" ? Object.values(ows.records) : [];
+  const pws = data.paymentWorkspaces[userId];
+  const paymentRecords =
+    pws?.transactions && typeof pws.transactions === "object"
+      ? Object.values(pws.transactions)
+      : [];
+  return { pendingOrders, pipelineRecords, paymentRecords };
 }

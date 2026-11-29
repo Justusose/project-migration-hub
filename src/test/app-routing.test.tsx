@@ -12,14 +12,19 @@ import {
   DEFAULT_STOREFRONT_BASE_DOMAIN,
   extractStoreSlugFromHost,
   getTrustModuleCompletion,
+  isAccessibleDarkAccentHex,
   isReservedSubdomain,
   isSafeHttpOrLocalUrl,
   normalizeNigerianWhatsApp,
+  resolveStorefrontThemeTokens,
   sanitizeApprovedStorefrontTrust,
+  sanitizePublicPixels,
   slugifyShopName,
   StoreSectionSchema,
+  validateAndApplyCoupon,
 } from "@/lib/storefront-types";
 import { buildCartLineKey, formatProductPriceDisplay } from "@/lib/storefront-cart";
+import { buildProductJsonLd, buildStoreJsonLd, serializeJsonLd } from "@/lib/storefront-seo";
 
 // Match routes without running loaders or rendering: loaders may need a server or
 // network the test run lacks, and jsdom never loads the stylesheets React waits on.
@@ -48,6 +53,9 @@ describe("App routing", () => {
 
     const detailMatches = router.matchRoutes("/shop/zuri-essentials/products/prod_123");
     expect(detailMatches.at(-1)?.routeId).toBe("/shop/$slug_/products_/$productId");
+
+    const trackMatches = router.matchRoutes("/shop/zuri-essentials/track");
+    expect(trackMatches.at(-1)?.routeId).toBe("/shop/$slug_/track");
   });
 
   it("matches /payments route", () => {
@@ -284,5 +292,171 @@ describe("Storefront helpers & validation", () => {
     );
     expect(buildSafeSocialProfileUrl("instagram", "javascript:alert(1)")).toBeNull();
     expect(buildSafeSocialProfileUrl("facebook", "//evil.example")).toBeNull();
+  });
+
+  it("validates and computes promo discounts safely with edge cases", () => {
+    const now = new Date("2026-06-01T12:00:00Z").getTime();
+    const coupons = [
+      {
+        id: "c1",
+        code: "SAVE10",
+        kind: "percent" as const,
+        value: 10,
+        minSubtotal: 10_000,
+        maxUses: 5,
+        usedCount: 1,
+        active: true,
+        description: "",
+        createdAt: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "c2",
+        code: "FLAT5K",
+        kind: "fixed" as const,
+        value: 5_000,
+        minSubtotal: 0,
+        usedCount: 0,
+        active: true,
+        description: "",
+        createdAt: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "c3",
+        code: "PAUSED",
+        kind: "percent" as const,
+        value: 20,
+        minSubtotal: 0,
+        usedCount: 0,
+        active: false,
+        description: "",
+        createdAt: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "c4",
+        code: "EXPIRED",
+        kind: "percent" as const,
+        value: 15,
+        minSubtotal: 0,
+        usedCount: 0,
+        expiresAt: "2026-05-01T00:00:00Z",
+        active: true,
+        description: "",
+        createdAt: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "c5",
+        code: "MAXED",
+        kind: "fixed" as const,
+        value: 1_000,
+        minSubtotal: 0,
+        maxUses: 2,
+        usedCount: 2,
+        active: true,
+        description: "",
+        createdAt: "2026-01-01T00:00:00Z",
+      },
+    ];
+
+    expect(
+      validateAndApplyCoupon({ coupons, code: "save10", itemsSubtotal: 25_000, nowMs: now }),
+    ).toMatchObject({ valid: true, code: "SAVE10", discountAmount: 2_500 });
+
+    expect(
+      validateAndApplyCoupon({ coupons, code: "SAVE10", itemsSubtotal: 5_000, nowMs: now }),
+    ).toMatchObject({ valid: false });
+
+    // Fixed discount capped cleanly at itemsSubtotal
+    expect(
+      validateAndApplyCoupon({ coupons, code: "FLAT5K", itemsSubtotal: 3_200, nowMs: now }),
+    ).toMatchObject({ valid: true, discountAmount: 3_200 });
+
+    expect(
+      validateAndApplyCoupon({ coupons, code: "PAUSED", itemsSubtotal: 10_000, nowMs: now }).valid,
+    ).toBe(false);
+    expect(
+      validateAndApplyCoupon({ coupons, code: "EXPIRED", itemsSubtotal: 10_000, nowMs: now }).valid,
+    ).toBe(false);
+    expect(
+      validateAndApplyCoupon({ coupons, code: "MAXED", itemsSubtotal: 10_000, nowMs: now }).valid,
+    ).toBe(false);
+  });
+
+  it("enforces WCAG AA contrast on custom theme accent colors and sanitizes pixels", () => {
+    expect(isAccessibleDarkAccentHex("#0B5D46")).toBe(true);
+    expect(isAccessibleDarkAccentHex("#F7F6FC")).toBe(false);
+    expect(isAccessibleDarkAccentHex("not-a-color")).toBe(false);
+
+    const lightFallbackTokens = resolveStorefrontThemeTokens({
+      preset: "royal_violet",
+      fontPair: "playfair_jakarta",
+      accentHex: "#FFFF00",
+    });
+    expect(lightFallbackTokens.accent).toBe("#512AD8");
+    expect(lightFallbackTokens.headingFontFamily).toContain("Playfair Display");
+
+    expect(
+      sanitizePublicPixels({ metaPixelId: "123456789012345", ga4MeasurementId: "g-abc123def4" }),
+    ).toEqual({
+      metaPixelId: "123456789012345",
+      ga4MeasurementId: "G-ABC123DEF4",
+    });
+    expect(
+      sanitizePublicPixels({
+        metaPixelId: "alert(1)",
+        ga4MeasurementId: "UA-BAD-1",
+      }),
+    ).toBeUndefined();
+  });
+
+  it("builds Store and Product JSON-LD and escapes XSS characters safely", () => {
+    const store = {
+      slug: "zuri",
+      businessName: "Zuri </script><script>alert(1)</script>",
+      businessType: "Beauty",
+      headline: "Organic skincare",
+      about: "Crafted in Lagos",
+      tagline: "Crafted in Lagos",
+      city: "Lagos",
+      whatsappPhone: "2348031234567",
+      deliveryNote: "Same-day dispatch",
+      officialDomain: "zuri.selliboo.com.ng",
+      baseDomain: "selliboo.com.ng",
+      paystackConfigured: true,
+      products: [
+        {
+          id: "prod_1",
+          name: "Whipped Shea Butter",
+          price: 8500,
+          description: "Pure unrefined shea butter.",
+          visible: true,
+          stockCount: 12,
+        },
+      ],
+      reviews: [
+        {
+          id: "rev_1",
+          authorName: "Amina",
+          rating: 5,
+          comment: "Smells amazing & absorbs fast!",
+          createdAt: "2026-05-10T10:00:00Z",
+          productId: "prod_1",
+          verifiedPurchase: true,
+        },
+      ],
+      sections: [],
+    };
+
+    const storeSchema = buildStoreJsonLd(store);
+    expect(storeSchema["@type"]).toBe("Store");
+    expect(storeSchema["aggregateRating"]).toMatchObject({ ratingValue: 5, reviewCount: 1 });
+
+    const prodSchema = buildProductJsonLd(store, store.products[0]!);
+    expect(prodSchema["@type"]).toBe("Product");
+    expect(prodSchema["aggregateRating"]).toMatchObject({ ratingValue: 5, reviewCount: 1 });
+
+    const serialized = serializeJsonLd(storeSchema);
+    expect(serialized).not.toContain("<");
+    expect(serialized).not.toContain(">");
+    expect(serialized).toContain("\\u003c/script\\u003e");
   });
 });

@@ -1,3 +1,5 @@
+import { rm } from "node:fs/promises";
+import path from "node:path";
 import { QueryClient } from "@tanstack/react-query";
 import { createRouter } from "@tanstack/react-router";
 import { describe, expect, it } from "vitest";
@@ -15,6 +17,21 @@ import {
   type CatalogProduct,
 } from "@/lib/catalog";
 import { computeScaledDimensions, formatBytesLabel } from "@/lib/media-compression";
+import {
+  createEmptyStorefrontTrustConfig,
+  sanitizeApprovedStorefrontTrust,
+  StorefrontProductSchema,
+} from "@/lib/storefront-types";
+import {
+  getStorefrontBySlug,
+  readPublicCatalogMedia,
+  savePublicCatalogMedia,
+  saveTenantInboxMedia,
+  updateTenantSettingsWorkspace,
+  upsertStorefront,
+} from "@/server/storefront-store.server";
+import { loadPublicStorefrontPayload } from "@/server/storefront-public.server";
+import { handleApiRequest } from "@/server/api.server";
 import { routeTree } from "@/routeTree.gen";
 
 function makeBaseProduct(overrides: Partial<CatalogProduct> = {}): CatalogProduct {
@@ -232,5 +249,133 @@ describe("Catalog helpers", () => {
     expect(computeScaledDimensions(1081, 1920, 720, true)).toEqual({ width: 404, height: 720 });
     expect(formatBytesLabel(94 * 1024)).toBe("94 KB");
     expect(formatBytesLabel(1.5 * 1024 * 1024)).toBe("1.5 MB");
+  });
+
+  it("validates long CDN product image URLs and approved founder photo paths", () => {
+    const longCdnUrl = `https://cdn.example.com/media/${"a".repeat(620)}.webp?token=123`;
+    const parsed = StorefrontProductSchema.safeParse({
+      id: "prod_long",
+      name: "Silk Dress",
+      price: 28000,
+      description: "Flowing silk dress",
+      visible: true,
+      imageUrl: longCdnUrl,
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.imageUrl).toBe(longCdnUrl);
+    }
+
+    const trust = createEmptyStorefrontTrustConfig();
+    trust.identity.founderPhotoUrl = "/api/catalog/media/cat_founder_test_123";
+    trust.identity.brandStory = "Crafted in Lagos since 2021.";
+    trust.identity.approved = true;
+
+    const publicTrust = sanitizeApprovedStorefrontTrust(trust);
+    expect(publicTrust?.identity?.founderPhotoUrl).toBe("/api/catalog/media/cat_founder_test_123");
+  });
+
+  it("immediately serves newly uploaded catalog media even after a cached read", async () => {
+    // Prime the short-lived store cache before uploading
+    await getStorefrontBySlug("nonexistent-cache-primer-slug");
+
+    const mediaId = `cat_test_${Date.now().toString(36)}`;
+    const userId = "test_user_media_check";
+    const jpegHeader = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
+
+    try {
+      await savePublicCatalogMedia({
+        userId,
+        mediaId,
+        kind: "image",
+        mimeType: "image/jpeg",
+        bytes: jpegHeader,
+      });
+
+      const found = await readPublicCatalogMedia(mediaId);
+      expect(found).not.toBeNull();
+      expect(found?.meta.id).toBe(mediaId);
+      expect(found?.meta.mimeType).toBe("image/jpeg");
+      expect(found?.bytes.equals(jpegHeader)).toBe(true);
+    } finally {
+      await rm(path.resolve(process.cwd(), ".oja-data"), { recursive: true, force: true });
+    }
+  });
+
+  it("exposes public storefront logos and proxies legacy inbox-stored logos without auth", async () => {
+    const userId = "test_user_logo_check";
+    const slug = `logo-shop-${Date.now().toString(36)}`;
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const inboxLogoId = `med_logo_${Date.now().toString(36)}`;
+    const catalogLogoId = `cat_logo_${Date.now().toString(36)}`;
+
+    try {
+      await upsertStorefront({
+        slug,
+        userId,
+        businessName: "Logo Craft NG",
+        businessType: "Fashion",
+        headline: "Logo Craft",
+        about: "Handmade wear",
+        whatsappPhone: "2348012345678",
+        deliveryNote: "",
+        published: true,
+        products: [],
+        sections: [],
+      });
+
+      await saveTenantInboxMedia({
+        userId,
+        mediaId: inboxLogoId,
+        mimeType: "image/png",
+        bytes: pngBytes,
+      });
+      await updateTenantSettingsWorkspace(userId, (cur) => ({
+        ...cur,
+        businessProfile: {
+          ...cur.businessProfile,
+          logoUrl: `/api/inbox/media/${inboxLogoId}`,
+        },
+      }));
+
+      const legacyPublic = await loadPublicStorefrontPayload(slug);
+      expect(legacyPublic?.logoUrl).toBe(`/api/storefront/${encodeURIComponent(slug)}/logo`);
+
+      const legacyLogoRes = await handleApiRequest(
+        new Request(`https://selliboo.com.ng/api/storefront/${encodeURIComponent(slug)}/logo`),
+      );
+      expect(legacyLogoRes?.status).toBe(200);
+      expect(legacyLogoRes?.headers.get("content-type")).toBe("image/png");
+      const legacyBuf = Buffer.from(await legacyLogoRes!.arrayBuffer());
+      expect(legacyBuf.equals(pngBytes)).toBe(true);
+
+      await savePublicCatalogMedia({
+        userId,
+        mediaId: catalogLogoId,
+        kind: "image",
+        mimeType: "image/png",
+        bytes: pngBytes,
+      });
+      await updateTenantSettingsWorkspace(userId, (cur) => ({
+        ...cur,
+        businessProfile: {
+          ...cur.businessProfile,
+          logoUrl: `/api/catalog/media/${catalogLogoId}`,
+        },
+      }));
+
+      const catalogPublic = await loadPublicStorefrontPayload(slug);
+      expect(catalogPublic?.logoUrl).toBe(`/api/catalog/media/${catalogLogoId}`);
+
+      const catalogLogoRes = await handleApiRequest(
+        new Request(
+          `https://selliboo.com.ng/api/catalog/media/${encodeURIComponent(catalogLogoId)}`,
+        ),
+      );
+      expect(catalogLogoRes?.status).toBe(200);
+      expect(catalogLogoRes?.headers.get("content-type")).toBe("image/png");
+    } finally {
+      await rm(path.resolve(process.cwd(), ".oja-data"), { recursive: true, force: true });
+    }
   });
 });

@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   BadgeCheck,
@@ -12,8 +13,10 @@ import {
   RotateCcw,
   ShieldCheck,
   ShoppingBag,
+  Star,
   Truck,
 } from "lucide-react";
+import { ResilientImage } from "@/components/resilient-image";
 import {
   StorefrontLoadingScreen,
   StorefrontNotFoundScreen,
@@ -26,18 +29,24 @@ import {
   isProductOutOfStock,
   useStorefrontCart,
 } from "@/lib/storefront-cart";
-import { formatNaira, isSafeHttpOrLocalUrl } from "@/lib/storefront-types";
+import {
+  formatNaira,
+  isSafeHttpOrLocalUrl,
+  type PublicStorefrontReview,
+} from "@/lib/storefront-types";
+import { buildStorefrontRouteHead, getStoreReviewSummary } from "@/lib/storefront-seo";
+import { fetchPublicStorefrontServerFn } from "@/lib/storefront-ssr";
+import { submitVerifiedStorefrontReview, trackStorefrontFunnelEvent } from "@/lib/storefront-sync";
 
 export const Route = createFileRoute("/shop/$slug_/products_/$productId")({
-  head: () => ({
-    meta: [
-      { title: "Product details · selliboo Shop" },
-      {
-        name: "description",
-        content: "Inspect photos, variants, delivery fees, and order online.",
-      },
-    ],
-  }),
+  loader: ({ params }) => fetchPublicStorefrontServerFn({ data: { slug: params.slug } }),
+  head: ({ loaderData, params }) =>
+    buildStorefrontRouteHead({
+      store: loaderData,
+      slug: params.slug,
+      page: "detail",
+      productId: params.productId,
+    }),
   component: StorefrontProductDetailPage,
 });
 
@@ -51,15 +60,37 @@ interface UnifiedMediaSlide {
 
 function StorefrontProductDetailPage() {
   const { slug, productId } = Route.useParams();
+  const loaderData = Route.useLoaderData();
+  const qc = useQueryClient();
   const [bagOpen, setBagOpen] = useState(false);
 
-  const { data: store, isLoading, error } = usePublicStorefrontQuery(slug);
+  const { data: store, isLoading, error } = usePublicStorefrontQuery(slug, loaderData);
   const cart = useStorefrontCart(store?.slug ?? slug);
 
   const product = useMemo(
     () => store?.products.find((p) => p.id === productId) ?? null,
     [store, productId],
   );
+
+  // Verified review form & optimistic list
+  const [reviewFormOpen, setReviewFormOpen] = useState(false);
+  const [reviewOrderNumber, setReviewOrderNumber] = useState("");
+  const [reviewPhone, setReviewPhone] = useState("");
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewComment, setReviewComment] = useState("");
+  const [reviewSubmitting, setReviewSubmitting] = useState(false);
+  const [reviewError, setReviewError] = useState("");
+  const [reviewSuccess, setReviewSuccess] = useState("");
+  const [localAddedReviews, setLocalAddedReviews] = useState<PublicStorefrontReview[]>([]);
+  const trackedProductRef = useRef<string>("");
+
+  useEffect(() => {
+    if (!store?.slug || !product?.id) return;
+    const key = `${store.slug}:${product.id}`;
+    if (trackedProductRef.current === key) return;
+    trackedProductRef.current = key;
+    trackStorefrontFunnelEvent(store.slug, "product_view", product.id);
+  }, [store?.slug, product?.id]);
 
   // Selected variant option values
   const [selectedOptions, setSelectedOptions] = useState<Record<string, string>>({});
@@ -328,12 +359,70 @@ function StorefrontProductDetailPage() {
       setActionError(res.reason || "Could not add to bag.");
       return;
     }
+    if (store?.slug) {
+      trackStorefrontFunnelEvent(store.slug, "add_to_bag", product.id);
+    }
     setAddedFeedback(true);
     setTimeout(() => setAddedFeedback(false), 2000);
     if (openDrawerAfter) {
       setBagOpen(true);
     }
   }
+
+  async function handleReviewSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!store || !product) return;
+    setReviewError("");
+    setReviewSuccess("");
+    if (!reviewOrderNumber.trim()) {
+      setReviewError("Enter your completed order number.");
+      return;
+    }
+    if (!reviewPhone.trim()) {
+      setReviewError("Enter the phone number used when placing the order.");
+      return;
+    }
+    if (reviewComment.trim().length < 4) {
+      setReviewError("Write a short review (at least 4 characters).");
+      return;
+    }
+
+    setReviewSubmitting(true);
+    try {
+      const res = await submitVerifiedStorefrontReview(store.slug, {
+        productId: product.id,
+        orderNumber: reviewOrderNumber.trim(),
+        phone: reviewPhone.trim(),
+        rating: reviewRating,
+        comment: reviewComment.trim(),
+      });
+      if (res.error || !res.review) {
+        setReviewError(res.error || "Could not verify your order for this review.");
+        return;
+      }
+      setLocalAddedReviews((prev) => [res.review!, ...prev]);
+      setReviewOrderNumber("");
+      setReviewPhone("");
+      setReviewComment("");
+      setReviewRating(5);
+      setReviewFormOpen(false);
+      setReviewSuccess("Thank you — your verified review has been published.");
+      void qc.invalidateQueries({ queryKey: ["publicStorefront", slug.toLowerCase().trim()] });
+    } finally {
+      setReviewSubmitting(false);
+    }
+  }
+
+  const allStoreReviews = [
+    ...localAddedReviews,
+    ...(store.reviews ?? []).filter((r) => !localAddedReviews.some((l) => l.id === r.id)),
+  ];
+  const productReviewSummary = getStoreReviewSummary(allStoreReviews, product.id);
+  const showingStoreFallbackReviews =
+    productReviewSummary.scoped.length === 0 && allStoreReviews.length > 0;
+  const displayedReviews = showingStoreFallbackReviews
+    ? allStoreReviews.slice(0, 6)
+    : productReviewSummary.scoped;
 
   return (
     <StorefrontShell
@@ -391,11 +480,19 @@ function StorefrontProductDetailPage() {
                       className="h-full w-full bg-black object-contain"
                     />
                   ) : (
-                    <img
+                    <ResilientImage
                       src={currentSlide.url}
                       alt={currentSlide.label || product.name}
                       referrerPolicy="no-referrer"
                       className="h-full w-full object-cover object-center"
+                      fallback={
+                        <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-8 text-center">
+                          <ShoppingBag className="h-12 w-12 text-[#53605A]/45" aria-hidden="true" />
+                          <span className="text-sm font-medium text-[#53605A]">
+                            {product.category || store.businessName}
+                          </span>
+                        </div>
+                      }
                     />
                   )
                 ) : (
@@ -432,11 +529,19 @@ function StorefrontProductDetailPage() {
                           <span className="mt-0.5 text-[10px] font-semibold">Video</span>
                         </div>
                       ) : (
-                        <img
+                        <ResilientImage
                           src={slide.url}
                           alt={slide.label}
                           referrerPolicy="no-referrer"
                           className="h-full w-full object-cover"
+                          fallback={
+                            <div className="flex h-full w-full items-center justify-center bg-[#F2F3F2]">
+                              <ShoppingBag
+                                className="h-4 w-4 text-[#53605A]/55"
+                                aria-hidden="true"
+                              />
+                            </div>
+                          }
                         />
                       )}
                     </button>
@@ -458,9 +563,25 @@ function StorefrontProductDetailPage() {
                 )}
               </div>
 
-              <h1 className="mt-2 font-['Fraunces',serif] text-2xl font-semibold leading-tight tracking-tight text-[#111815] sm:text-3xl">
+              <h1
+                className="mt-2 text-2xl font-semibold leading-tight tracking-tight text-[var(--sf-ink,#111815)] sm:text-3xl"
+                style={{ fontFamily: "var(--sf-font-heading, 'Fraunces', serif)" }}
+              >
                 {product.name}
               </h1>
+
+              {productReviewSummary.count > 0 && productReviewSummary.avg !== null && (
+                <a
+                  href="#product-reviews"
+                  className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--sf-accent,#0B5D46)] tabular-nums hover:underline"
+                >
+                  <Star className="h-3.5 w-3.5 fill-[#D99B26] text-[#D99B26]" aria-hidden="true" />
+                  <span>
+                    {productReviewSummary.avg.toFixed(1)} ({productReviewSummary.count} verified{" "}
+                    {productReviewSummary.count === 1 ? "review" : "reviews"})
+                  </span>
+                </a>
+              )}
 
               <div className="mt-3 flex flex-wrap items-baseline gap-2.5 tabular-nums">
                 <span className="text-2xl font-bold text-[#111815] sm:text-3xl">
@@ -641,7 +762,7 @@ function StorefrontProductDetailPage() {
                   type="button"
                   disabled={isUnavailable}
                   onClick={() => handleAddToBag(true)}
-                  className="flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#0B5D46] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#084735] disabled:cursor-not-allowed disabled:bg-[#E5E8E6] disabled:text-[#79847E]"
+                  className="flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-[var(--sf-cta-bg,#0B5D46)] px-4 text-sm font-semibold text-[var(--sf-cta-text,#FFFFFF)] transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:bg-[#E5E8E6] disabled:text-[#79847E]"
                 >
                   <span>
                     {isUnavailable
@@ -813,23 +934,196 @@ function StorefrontProductDetailPage() {
           </div>
         </div>
 
+        {/* Verified Product Reviews & Submission */}
+        <section
+          id="product-reviews"
+          aria-labelledby="product-reviews-heading"
+          className="mt-16 border-t border-[var(--sf-border,#E5E8E6)] pt-10"
+        >
+          <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+            <div>
+              <h2
+                id="product-reviews-heading"
+                className="text-2xl font-semibold text-[var(--sf-ink,#111815)]"
+                style={{ fontFamily: "var(--sf-font-heading, 'Fraunces', serif)" }}
+              >
+                {showingStoreFallbackReviews
+                  ? "Verified store reviews"
+                  : "Verified customer reviews"}
+              </h2>
+              <p className="mt-1 text-sm text-[var(--sf-muted,#53605A)]">
+                {productReviewSummary.count > 0 && productReviewSummary.avg !== null ? (
+                  <span className="tabular-nums">
+                    {productReviewSummary.avg.toFixed(1)} out of 5 · {productReviewSummary.count}{" "}
+                    verified {productReviewSummary.count === 1 ? "review" : "reviews"} for{" "}
+                    {product.name}
+                  </span>
+                ) : showingStoreFallbackReviews ? (
+                  `No reviews for ${product.name} yet — showing verified buyer feedback for ${store.businessName}.`
+                ) : (
+                  `Ordered ${product.name} from ${store.businessName}? Verify with your order number to leave a review.`
+                )}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setReviewFormOpen((v) => !v);
+                setReviewError("");
+              }}
+              className="min-h-[40px] cursor-pointer rounded-lg border border-[var(--sf-border,#D8DFDB)] bg-[var(--sf-surface,#FFFFFF)] px-4 text-xs font-semibold text-[var(--sf-ink,#111815)] hover:border-[var(--sf-accent,#0B5D46)] hover:text-[var(--sf-accent,#0B5D46)] sm:text-sm"
+            >
+              {reviewFormOpen ? "Cancel review" : "Write a verified review"}
+            </button>
+          </div>
+
+          {reviewSuccess && (
+            <div
+              role="status"
+              className="mb-5 rounded-xl border border-[#B6D9CC] bg-[#EEF7F3] px-4 py-3 text-xs font-medium text-[#08392C]"
+            >
+              {reviewSuccess}
+            </div>
+          )}
+
+          {reviewFormOpen && (
+            <form
+              onSubmit={(e) => void handleReviewSubmit(e)}
+              className="mb-8 rounded-2xl border border-[var(--sf-border,#E5E8E6)] bg-[var(--sf-surface,#FFFFFF)] p-5 sm:p-6"
+            >
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <label className="flex flex-col gap-1 text-xs font-semibold text-[var(--sf-ink,#111815)]">
+                  <span>Order number *</span>
+                  <input
+                    type="text"
+                    value={reviewOrderNumber}
+                    onChange={(e) => setReviewOrderNumber(e.target.value)}
+                    placeholder="e.g. 1042"
+                    className="min-h-[42px] rounded-lg border border-[#B8C2BD] bg-white px-3 text-sm text-[#111815] focus:border-[var(--sf-accent,#0B5D46)] focus:outline-none"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-xs font-semibold text-[var(--sf-ink,#111815)]">
+                  <span>Phone number used on order *</span>
+                  <input
+                    type="tel"
+                    value={reviewPhone}
+                    onChange={(e) => setReviewPhone(e.target.value)}
+                    placeholder="e.g. 0803 123 4567"
+                    className="min-h-[42px] rounded-lg border border-[#B8C2BD] bg-white px-3 text-sm text-[#111815] focus:border-[var(--sf-accent,#0B5D46)] focus:outline-none"
+                  />
+                </label>
+              </div>
+
+              <div className="mt-4">
+                <p className="mb-1.5 text-xs font-semibold text-[var(--sf-ink,#111815)]">Rating</p>
+                <div className="flex items-center gap-1.5">
+                  {[1, 2, 3, 4, 5].map((starVal) => (
+                    <button
+                      key={starVal}
+                      type="button"
+                      onClick={() => setReviewRating(starVal)}
+                      aria-label={`${starVal} star${starVal === 1 ? "" : "s"}`}
+                      className="cursor-pointer rounded-md p-1 transition-transform hover:scale-105"
+                    >
+                      <Star
+                        className={`h-5 w-5 ${
+                          starVal <= reviewRating
+                            ? "fill-[#D99B26] text-[#D99B26]"
+                            : "text-[#D8DFDB]"
+                        }`}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  ))}
+                  <span className="ml-2 text-xs font-medium text-[var(--sf-muted,#53605A)] tabular-nums">
+                    {reviewRating} / 5
+                  </span>
+                </div>
+              </div>
+
+              <label className="mt-4 flex flex-col gap-1 text-xs font-semibold text-[var(--sf-ink,#111815)]">
+                <span>Your review *</span>
+                <textarea
+                  rows={3}
+                  value={reviewComment}
+                  onChange={(e) => setReviewComment(e.target.value)}
+                  placeholder={`Share product quality, fit, delivery speed, or packaging for ${product.name}...`}
+                  className="rounded-lg border border-[#B8C2BD] bg-white p-3 text-sm text-[#111815] focus:border-[var(--sf-accent,#0B5D46)] focus:outline-none"
+                />
+              </label>
+
+              {reviewError && (
+                <p role="alert" className="mt-3 text-xs font-medium text-[#B42318]">
+                  {reviewError}
+                </p>
+              )}
+
+              <div className="mt-4 flex justify-end">
+                <button
+                  type="submit"
+                  disabled={reviewSubmitting}
+                  className="min-h-[42px] cursor-pointer rounded-lg bg-[var(--sf-cta-bg,#0B5D46)] px-5 text-xs font-semibold text-[var(--sf-cta-text,#FFFFFF)] hover:opacity-90 disabled:opacity-60 sm:text-sm"
+                >
+                  {reviewSubmitting ? "Verifying order…" : "Publish verified review"}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {displayedReviews.length > 0 ? (
+            <div className="divide-y divide-[var(--sf-border,#E5E8E6)] border-y border-[var(--sf-border,#E5E8E6)]">
+              {displayedReviews.map((rev) => (
+                <blockquote key={rev.id} className="py-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold text-[var(--sf-ink,#111815)]">
+                        {rev.authorName}
+                      </span>
+                      {rev.verifiedPurchase && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--sf-accent,#0B5D46)]">
+                          <BadgeCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Verified buyer</span>
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-0.5 text-[#D99B26]">
+                      {Array.from({ length: Math.max(1, Math.min(5, rev.rating)) }).map((_, i) => (
+                        <Star key={i} className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                      ))}
+                    </div>
+                  </div>
+                  <p className="mt-1.5 text-sm leading-relaxed text-[var(--sf-muted,#4A5550)]">
+                    “{rev.comment}”
+                  </p>
+                </blockquote>
+              ))}
+            </div>
+          ) : (
+            <div className="rounded-xl border border-[var(--sf-border,#E5E8E6)] bg-[var(--sf-surface,#FFFFFF)] px-5 py-6 text-sm text-[var(--sf-muted,#53605A)]">
+              No reviews posted yet for {product.name}.
+            </div>
+          )}
+        </section>
+
         {/* Related Products */}
         {relatedProducts.length > 0 && (
           <section
             aria-labelledby="related-heading"
-            className="mt-16 border-t border-[#E5E8E6] pt-10"
+            className="mt-14 border-t border-[var(--sf-border,#E5E8E6)] pt-10"
           >
             <div className="mb-6 flex items-center justify-between gap-3">
               <h2
                 id="related-heading"
-                className="font-['Fraunces',serif] text-2xl font-semibold text-[#111815]"
+                className="text-2xl font-semibold text-[var(--sf-ink,#111815)]"
+                style={{ fontFamily: "var(--sf-font-heading, 'Fraunces', serif)" }}
               >
                 You might also like
               </h2>
               <Link
                 to="/shop/$slug/products"
                 params={{ slug }}
-                className="text-xs font-semibold text-[#0B5D46] hover:underline sm:text-sm"
+                className="text-xs font-semibold text-[var(--sf-accent,#0B5D46)] hover:underline sm:text-sm"
               >
                 See all →
               </Link>
@@ -840,7 +1134,13 @@ function StorefrontProductDetailPage() {
                   key={rel.id}
                   slug={slug}
                   product={rel}
-                  onQuickAdd={(prod) => cart.addItem(prod)}
+                  onQuickAdd={(prod) => {
+                    const res = cart.addItem(prod);
+                    if (res.added) {
+                      trackStorefrontFunnelEvent(store.slug, "add_to_bag", prod.id);
+                    }
+                    return res;
+                  }}
                 />
               ))}
             </div>
@@ -850,11 +1150,11 @@ function StorefrontProductDetailPage() {
 
       {/* Compact Sticky Mobile Bottom Buy Bar */}
       {!bagOpen && (
-        <div className="fixed bottom-0 left-0 right-0 z-20 border-t border-[#E5E8E6] bg-white/95 px-4 py-2.5 backdrop-blur-sm md:hidden">
+        <div className="fixed bottom-0 left-0 right-0 z-20 border-t border-[var(--sf-border,#E5E8E6)] bg-[var(--sf-surface,#FFFFFF)]/95 px-4 py-2.5 backdrop-blur-sm md:hidden">
           <div className="mx-auto flex max-w-md items-center gap-3">
             <div className="min-w-0 shrink-0 tabular-nums">
-              <p className="text-[11px] font-medium text-[#53605A]">Total</p>
-              <p className="text-base font-bold text-[#111815]">
+              <p className="text-[11px] font-medium text-[var(--sf-muted,#53605A)]">Total</p>
+              <p className="text-base font-bold text-[var(--sf-ink,#111815)]">
                 {formatNaira(effectivePrice * quantity)}
               </p>
             </div>
@@ -862,7 +1162,7 @@ function StorefrontProductDetailPage() {
               type="button"
               disabled={isUnavailable}
               onClick={() => handleAddToBag(false)}
-              className="min-h-[42px] flex-1 cursor-pointer rounded-lg border border-[#D8DFDB] bg-white px-3 text-xs font-semibold text-[#111815] disabled:opacity-50"
+              className="min-h-[42px] flex-1 cursor-pointer rounded-lg border border-[var(--sf-border,#D8DFDB)] bg-[var(--sf-surface,#FFFFFF)] px-3 text-xs font-semibold text-[var(--sf-ink,#111815)] disabled:opacity-50"
             >
               {addedFeedback ? "Added ✓" : "Add to bag"}
             </button>
@@ -870,7 +1170,7 @@ function StorefrontProductDetailPage() {
               type="button"
               disabled={isUnavailable}
               onClick={() => handleAddToBag(true)}
-              className="min-h-[42px] flex-1 cursor-pointer rounded-lg bg-[#0B5D46] px-3 text-xs font-semibold text-white disabled:opacity-50"
+              className="min-h-[42px] flex-1 cursor-pointer rounded-lg bg-[var(--sf-cta-bg,#0B5D46)] px-3 text-xs font-semibold text-[var(--sf-cta-text,#FFFFFF)] disabled:opacity-50"
             >
               Buy now
             </button>

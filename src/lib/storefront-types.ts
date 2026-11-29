@@ -138,7 +138,7 @@ export const StorefrontProductSchema = z.object({
   visible: z.boolean().default(true),
   category: z.string().max(60).optional(),
   stockCount: z.number().int().min(0).nullable().optional(),
-  imageUrl: z.string().max(500).optional(),
+  imageUrl: z.string().max(1500).optional(),
 });
 
 export type StorefrontProduct = z.infer<typeof StorefrontProductSchema>;
@@ -156,7 +156,7 @@ export const StorefrontTrustTestimonialSchema = z.object({
   customerName: z.string().max(100).default(""),
   quote: z.string().max(420).default(""),
   caption: z.string().max(120).default(""),
-  mediaUrl: z.string().max(1000).default(""),
+  mediaUrl: z.string().max(1500).default(""),
 });
 
 export type StorefrontTrustTestimonial = z.infer<typeof StorefrontTrustTestimonialSchema>;
@@ -173,7 +173,7 @@ export const StorefrontTrustIdentitySchema = z.object({
   facebookHandle: z.string().max(140).default(""),
   tiktokHandle: z.string().max(140).default(""),
   brandStory: z.string().max(700).default(""),
-  founderPhotoUrl: z.string().max(1000).default(""),
+  founderPhotoUrl: z.string().max(1500).default(""),
   approved: z.boolean().default(false),
 });
 
@@ -318,7 +318,7 @@ export const StorefrontThemeConfigSchema = z.object({
     .string()
     .regex(/^#[0-9A-Fa-f]{6}$/)
     .optional(),
-  heroImageUrl: z.string().max(1000).default(""),
+  heroImageUrl: z.string().max(1500).default(""),
   announcementText: z.string().max(220).default(""),
 });
 export type StorefrontThemeConfig = z.infer<typeof StorefrontThemeConfigSchema>;
@@ -596,7 +596,7 @@ export const DeliveryAreaItemSchema = z.object({
 });
 
 export const BusinessProfileSettingsSchema = z.object({
-  logoUrl: z.string().max(300).default(""),
+  logoUrl: z.string().max(1500).default(""),
   tagline: z.string().max(180).default(""),
   city: z.string().max(100).default("Lagos"),
   hours: z.array(BusinessHourDaySchema).length(7),
@@ -1735,7 +1735,8 @@ export function resolveStorefrontThemeTokens(
     preset: normalized.preset,
     ...base,
     accent,
-    ctaBg: normalized.accentHex && isAccessibleDarkAccentHex(normalized.accentHex) ? accent : base.ctaBg,
+    ctaBg:
+      normalized.accentHex && isAccessibleDarkAccentHex(normalized.accentHex) ? accent : base.ctaBg,
     headingFontFamily,
   };
 }
@@ -1768,7 +1769,10 @@ export function validateAndApplyCoupon(params: {
   itemsSubtotal: number;
   nowMs?: number | undefined;
 }): CouponValidationResult {
-  const cleanCode = params.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "");
+  const cleanCode = params.code
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, "");
   if (!cleanCode) {
     return { valid: false, code: "", discountAmount: 0, reason: "Enter a promo code." };
   }
@@ -1838,4 +1842,3 @@ export function validateAndApplyCoupon(params: {
     coupon: matched,
   };
 }
-

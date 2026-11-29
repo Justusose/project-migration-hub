@@ -26,6 +26,7 @@ import {
   getTenantCatalogWorkspace,
   getTenantChannels,
   getTenantSettingsWorkspace,
+  isPersistentStorageConfigured,
   readPublicCatalogMedia,
   savePublicCatalogMedia,
   updateTenantCatalogWorkspace,
@@ -47,6 +48,7 @@ const ALLOWED_CATALOG_IMAGE_MIMES = new Set([
   "image/png",
   "image/webp",
   "image/gif",
+  "image/avif",
 ]);
 
 const ALLOWED_CATALOG_VIDEO_MIMES = new Set([
@@ -417,7 +419,7 @@ export async function handleCatalogRoute(
 
   // Publicly accessible product photo & video stream (for storefront + dashboard thumbnails)
   const mediaGetMatch = /^\/api\/catalog\/media\/([^/]+)$/.exec(pathname);
-  if (mediaGetMatch?.[1] && method === "GET") {
+  if (mediaGetMatch?.[1] && (method === "GET" || method === "HEAD")) {
     const mediaId = decodeURIComponent(mediaGetMatch[1]);
     const etag = `"${mediaId}"`;
     if (request.headers.get("if-none-match") === etag) {
@@ -431,9 +433,31 @@ export async function handleCatalogRoute(
     }
 
     const found = await readPublicCatalogMedia(mediaId);
-    if (!found) return deps.jsonResponse({ error: "Catalog media not found." }, 404);
+    if (!found) {
+      return new Response(JSON.stringify({ error: "Catalog media not found." }), {
+        status: 404,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store, no-cache, must-revalidate",
+        },
+      });
+    }
 
     const totalSize = found.bytes.byteLength;
+    if (method === "HEAD") {
+      return new Response(null, {
+        status: 200,
+        headers: {
+          "content-type": found.meta.mimeType,
+          "content-length": String(totalSize),
+          ...(found.meta.kind === "video" ? { "accept-ranges": "bytes" } : {}),
+          etag,
+          "cache-control": "public, max-age=31536000, immutable",
+          "x-content-type-options": "nosniff",
+        },
+      });
+    }
+
     const rangeHeader = request.headers.get("range");
     if (rangeHeader && found.meta.kind === "video") {
       const m = /^bytes=(\d+)-(\d*)$/.exec(rangeHeader.trim());
@@ -528,6 +552,16 @@ export async function handleCatalogRoute(
   }
 
   if (pathname === "/api/catalog/media" && method === "POST") {
+    if (!isPersistentStorageConfigured()) {
+      return deps.jsonResponse(
+        {
+          error:
+            "SUPABASE_SERVICE_ROLE_KEY is missing in Vercel Environment Variables. Add it so uploaded photos and videos persist.",
+        },
+        503,
+      );
+    }
+
     let rawBody: unknown;
     try {
       rawBody = await request.json();
@@ -554,7 +588,7 @@ export async function handleCatalogRoute(
       );
     }
 
-    const base64Clean = parsed.data.base64Data.replace(/^data:[^;]+;base64,/, "");
+    const base64Clean = parsed.data.base64Data.replace(/^data:.*?;base64,/i, "");
     const bytes = Buffer.from(base64Clean, "base64");
     const maxBytes = isImage ? MAX_IMAGE_BYTES : MAX_VIDEO_BYTES;
     if (bytes.byteLength <= 0 || bytes.byteLength > maxBytes) {

@@ -15,6 +15,7 @@ import {
   Truck,
   X,
 } from "lucide-react";
+import { ResilientImage } from "@/components/resilient-image";
 import { compressProductPhoto } from "@/lib/media-compression";
 import { uploadCatalogMedia } from "@/lib/storefront-sync";
 import {
@@ -170,7 +171,8 @@ export function StorefrontTrustBuilder({
     target: string,
     file: File | undefined,
     label: string,
-    onSuccess: (url: string) => void,
+    buildNextTrust: (url: string) => StorefrontTrustConfig,
+    saveMessage: string,
   ) {
     if (!file) return;
     setUploadError("");
@@ -187,7 +189,9 @@ export function StorefrontTrustBuilder({
         setUploadError(res.error || "Could not upload image. Please try another photo.");
         return;
       }
-      onSuccess(res.item.url);
+      const nextTrust = buildNextTrust(res.item.url);
+      onChange(nextTrust);
+      await onSaveModule(nextTrust, saveMessage);
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Could not process selected photo.");
     } finally {
@@ -775,11 +779,19 @@ export function StorefrontTrustBuilder({
                     {trust.identity.founderPhotoUrl &&
                     isSafeHttpOrLocalUrl(trust.identity.founderPhotoUrl) ? (
                       <div className="relative overflow-hidden rounded-xl border border-[#E5E2F5] bg-[#F7F6FC]">
-                        <img
+                        <ResilientImage
                           src={trust.identity.founderPhotoUrl}
                           alt="Founder or workspace"
                           referrerPolicy="no-referrer"
                           className="h-32 w-full object-cover object-center"
+                          fallback={
+                            <div className="flex h-32 w-full flex-col items-center justify-center gap-1.5 bg-[#FEF3F2] px-3 text-center">
+                              <Camera className="h-5 w-5 text-[#B42318]" aria-hidden="true" />
+                              <span className="text-[11px] font-semibold text-[#B42318]">
+                                Photo couldn&apos;t load — click Replace below
+                              </span>
+                            </div>
+                          }
                         />
                         <div className="flex items-center justify-between gap-2 border-t border-[#E5E2F5] bg-white px-2.5 py-1.5">
                           <label className="cursor-pointer text-[11px] font-semibold text-[#6039F5] hover:underline">
@@ -792,8 +804,18 @@ export function StorefrontTrustBuilder({
                               onChange={(e) => {
                                 const file = e.target.files?.[0];
                                 e.target.value = "";
-                                void handleImageUpload("founder", file, "Founder photo", (url) =>
-                                  updateSection("identity", { founderPhotoUrl: url }),
+                                void handleImageUpload(
+                                  "founder",
+                                  file,
+                                  "Founder photo",
+                                  (url) => ({
+                                    ...trust,
+                                    identity: {
+                                      ...trust.identity,
+                                      founderPhotoUrl: url,
+                                    },
+                                  }),
+                                  "Founder / workspace photo uploaded & saved",
                                 );
                               }}
                             />
@@ -826,12 +848,28 @@ export function StorefrontTrustBuilder({
                           onChange={(e) => {
                             const file = e.target.files?.[0];
                             e.target.value = "";
-                            void handleImageUpload("founder", file, "Founder photo", (url) =>
-                              updateSection("identity", { founderPhotoUrl: url }),
+                            void handleImageUpload(
+                              "founder",
+                              file,
+                              "Founder photo",
+                              (url) => ({
+                                ...trust,
+                                identity: {
+                                  ...trust.identity,
+                                  founderPhotoUrl: url,
+                                },
+                              }),
+                              "Founder / workspace photo uploaded & saved",
                             );
                           }}
                         />
                       </label>
+                    )}
+                    {trust.identity.founderPhotoUrl && !trust.identity.approved && (
+                      <p className="text-[11px] font-medium text-[#7A4A00]">
+                        Turn on &ldquo;Show on live storefront&rdquo; above to display this photo to
+                        buyers.
+                      </p>
                     )}
                   </div>
                 </div>
@@ -1160,11 +1198,22 @@ export function StorefrontTrustBuilder({
                             <div className="sm:col-span-4">
                               {item.mediaUrl && isSafeHttpOrLocalUrl(item.mediaUrl) ? (
                                 <div className="relative overflow-hidden rounded-lg border border-[#E5E2F5] bg-white">
-                                  <img
+                                  <ResilientImage
                                     src={item.mediaUrl}
                                     alt={item.customerName || `Customer proof ${idx + 1}`}
                                     referrerPolicy="no-referrer"
                                     className="h-24 w-full object-cover"
+                                    fallback={
+                                      <div className="flex h-24 w-full flex-col items-center justify-center gap-1 bg-[#FEF3F2] px-2 text-center">
+                                        <ImagePlus
+                                          className="h-4 w-4 text-[#B42318]"
+                                          aria-hidden="true"
+                                        />
+                                        <span className="text-[11px] font-semibold text-[#B42318]">
+                                          Preview failed
+                                        </span>
+                                      </div>
+                                    }
                                   />
                                   <button
                                     type="button"
@@ -1198,7 +1247,17 @@ export function StorefrontTrustBuilder({
                                         item.id,
                                         file,
                                         `Customer testimonial ${idx + 1}`,
-                                        (url) => updateTestimonialRow(item.id, { mediaUrl: url }),
+                                        (url) => ({
+                                          ...trust,
+                                          trackRecordAndFaq: {
+                                            ...trust.trackRecordAndFaq,
+                                            testimonials: trust.trackRecordAndFaq.testimonials.map(
+                                              (t) =>
+                                                t.id === item.id ? { ...t, mediaUrl: url } : t,
+                                            ),
+                                          },
+                                        }),
+                                        "Customer proof photo uploaded & saved",
                                       );
                                     }}
                                   />
