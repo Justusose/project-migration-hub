@@ -14,13 +14,14 @@ import {
   Settings,
   ShoppingBag,
   Store,
+  Target,
   Users,
   X,
   type LucideIcon,
 } from "lucide-react";
 import { SellibooLogo } from "@/components/selliboo-brand";
 import { supabase } from "@/integrations/supabase/client";
-import { useStorefrontSyncOnMount } from "@/lib/storefront-sync";
+import { fetchSocialLeadsUnreadCount, useStorefrontSyncOnMount } from "@/lib/storefront-sync";
 
 export const appCss =
   "\nbody{margin:0;font-family:'Plus Jakarta Sans',system-ui,sans-serif;color:#16132B;background:#F7F6FC}\nh1,h2,h3{font-family:'Plus Jakarta Sans',system-ui,sans-serif;margin:0;letter-spacing:-0.015em}\np{margin:0}\na{color:#6039F5;text-decoration:none}\nbutton,input,select,textarea{font-family:inherit}\n.btn{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:44px;padding:0 18px;border-radius:10px;font-weight:600;font-size:14px;cursor:pointer;border:0;text-decoration:none;transition:background-color 150ms ease,border-color 150ms ease}\n.btn:disabled{opacity:.6;cursor:default}\n.btn-primary{background:#6039F5;color:#fff}\n.btn-primary:hover{background:#4C26DC;color:#fff}\n.btn-ghost{background:#fff;color:#16132B;border:1.5px solid #C6C0DE}\n.btn-ghost:hover{background:#F7F6FC;color:#16132B}\n.btn-sm{min-height:38px;padding:0 14px;font-size:13px;border-radius:8px}\n.card{background:#fff;border:1px solid #E5E2F5;border-radius:14px}\n.field{width:100%;box-sizing:border-box;min-height:44px;border:1.5px solid #C6C0DE;border-radius:10px;padding:0 12px;font-size:15px;color:#16132B;background:#fff}\ntextarea.field{padding:10px 12px;min-height:88px;line-height:1.5;resize:vertical}\n.field:focus{border-color:#6039F5;outline:3px solid rgba(96,57,245,0.18);outline-offset:0}\n.tag{display:inline-block;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;background:#F2EEFE;color:#4C26DC;white-space:nowrap}\n.tag-warn{background:#FEF3C7;color:#92400E}\n.muted{color:#524E6E}\n.row{display:flex;flex-wrap:wrap;gap:12px}\n.convo{display:block;width:100%;box-sizing:border-box;text-align:left;border:0;border-bottom:1px solid #ECE9F8;background:#fff;padding:14px 16px;cursor:pointer}\n.convo:hover{background:#F7F6FC}\n.tabbtn{min-height:40px;padding:0 14px;border:1.5px solid #C6C0DE;background:#fff;border-radius:10px;font-weight:600;font-size:13px;cursor:pointer;color:#16132B}\n.tabbtn[aria-pressed=true]{background:#6039F5;color:#fff;border-color:#6039F5}\ntable{border-collapse:collapse;width:100%}\nth{text-align:left;font-size:13px;font-weight:600;color:#524E6E;padding:12px 16px;border-bottom:1px solid #E5E2F5;background:#F7F6FC}\ntd{padding:12px 16px;border-bottom:1px solid #F1EFF9;font-size:14px}\n.stat{flex:1 1 180px;padding:18px 20px}\n.stat b{display:block;font-size:26px;margin-top:6px;font-variant-numeric:tabular-nums}\n.sidebar-scroll{scrollbar-width:thin;scrollbar-color:rgba(22,19,43,0.18) transparent}\n.sidebar-scroll::-webkit-scrollbar{width:5px}\n.sidebar-scroll::-webkit-scrollbar-track{background:transparent}\n.sidebar-scroll::-webkit-scrollbar-thumb{background:rgba(22,19,43,0.16);border-radius:999px}\n.sidebar-scroll::-webkit-scrollbar-thumb:hover{background:rgba(22,19,43,0.32)}\n:focus-visible{outline:3px solid #6039F5;outline-offset:2px}\n.dark :focus-visible{outline-color:#D8FA78}\n";
@@ -72,6 +73,7 @@ interface NavItem {
     | "/inbox"
     | "/orders"
     | "/payments"
+    | "/social-leads"
     | "/customers"
     | "/website"
     | "/catalog"
@@ -95,6 +97,7 @@ const navSections: ReadonlyArray<{ heading: string; items: readonly NavItem[] }>
   {
     heading: "Growth & CRM",
     items: [
+      { to: "/social-leads", label: "Social Leads", icon: Target },
       { to: "/customers", label: "Customers", icon: Users },
       { to: "/follow-ups", label: "Follow-ups", icon: Repeat },
       { to: "/insights", label: "Insights", icon: BarChart3 },
@@ -110,7 +113,15 @@ const navSections: ReadonlyArray<{ heading: string; items: readonly NavItem[] }>
   },
 ];
 
-function SidebarNav({ needsCount, onNavigate }: { needsCount: number; onNavigate?: () => void }) {
+function SidebarNav({
+  needsCount,
+  socialLeadsCount,
+  onNavigate,
+}: {
+  needsCount: number;
+  socialLeadsCount: number;
+  onNavigate?: () => void;
+}) {
   return (
     <nav aria-label="App navigation" className="space-y-5">
       {navSections.map((section) => (
@@ -147,6 +158,11 @@ function SidebarNav({ needsCount, onNavigate }: { needsCount: number; onNavigate
                 {to === "/inbox" && needsCount > 0 && (
                   <span className="rounded-md bg-[#6039F5] px-1.5 py-0.5 text-[11px] font-bold leading-none text-white tabular-nums">
                     {needsCount}
+                  </span>
+                )}
+                {to === "/social-leads" && socialLeadsCount > 0 && (
+                  <span className="rounded-md bg-[#6039F5] px-1.5 py-0.5 text-[11px] font-bold leading-none text-white tabular-nums">
+                    {socialLeadsCount}
                   </span>
                 )}
               </Link>
@@ -188,6 +204,12 @@ export function AppShell({
     },
   });
 
+  const { data: socialLeadsCount = 0 } = useQuery({
+    queryKey: ["socialLeadsUnreadCount"],
+    refetchInterval: 20000,
+    queryFn: fetchSocialLeadsUnreadCount,
+  });
+
   useEffect(() => {
     if (!drawerOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -218,6 +240,14 @@ export function AppShell({
             <SellibooLogo className="h-5 w-auto" />
           </Link>
           <div className="flex items-center gap-2">
+            {socialLeadsCount > 0 && (
+              <Link
+                to="/social-leads"
+                className="rounded-lg bg-[#ECFDF5] px-2.5 py-1 text-xs font-bold text-[#065F46] whitespace-nowrap tabular-nums"
+              >
+                {socialLeadsCount} Leads
+              </Link>
+            )}
             {needsCount > 0 && (
               <Link
                 to="/inbox"
@@ -267,7 +297,11 @@ export function AppShell({
                     <X size={16} />
                   </button>
                 </div>
-                <SidebarNav needsCount={needsCount} onNavigate={() => setDrawerOpen(false)} />
+                <SidebarNav
+                  needsCount={needsCount}
+                  socialLeadsCount={socialLeadsCount}
+                  onNavigate={() => setDrawerOpen(false)}
+                />
               </div>
 
               <div className="mt-6 border-t border-[#E5E2F5] pt-4">
@@ -300,7 +334,7 @@ export function AppShell({
                 <SellibooLogo className="h-6 w-auto" />
               </Link>
             </div>
-            <SidebarNav needsCount={needsCount} />
+            <SidebarNav needsCount={needsCount} socialLeadsCount={socialLeadsCount} />
           </div>
 
           <div className="mt-6 border-t border-[#E5E2F5] pt-4">

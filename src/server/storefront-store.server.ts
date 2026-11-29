@@ -41,6 +41,7 @@ import {
 } from "../lib/customers-followups";
 import type { TenantCatalogWorkspace } from "../lib/catalog";
 import type { TenantInsightsWorkspace } from "../lib/insights";
+import type { SocialLeadRecord, TenantSocialLeadsWorkspace } from "../lib/social-leads";
 
 export interface TenantWhatsAppChannel {
   connected: boolean;
@@ -81,11 +82,16 @@ export interface TenantFacebookChannel {
 export interface TenantTikTokChannel {
   connected: boolean;
   connectionMode?: "oauth" | undefined;
+  accountType?: "standard" | "business" | undefined;
+  apiMode?: "open_v2" | "business_v1_3" | undefined;
   openId: string;
   displayName: string;
+  username?: string | undefined;
+  scopes?: string[] | undefined;
   accessToken?: string | undefined;
   refreshToken?: string | undefined;
   tokenExpiresAt?: string | undefined;
+  refreshExpiresAt?: string | undefined;
   lastHealthCheck?: ChannelHealthStatus | undefined;
   updatedAt: string;
 }
@@ -131,6 +137,7 @@ interface StoreDataFile {
   followUpsWorkspaces: Record<string, TenantFollowUpsWorkspace>;
   catalogWorkspaces: Record<string, TenantCatalogWorkspace>;
   insightsWorkspaces: Record<string, TenantInsightsWorkspace>;
+  socialLeadsWorkspaces: Record<string, TenantSocialLeadsWorkspace>;
   analyticsWorkspaces: Record<string, TenantStorefrontAnalytics>;
   abandonedBags: Record<string, AbandonedBagRecord[]>;
   mediaIndex: Record<string, StoredInboxMediaMeta>;
@@ -233,6 +240,10 @@ function normalizeStoreData(parsed: Partial<StoreDataFile>): StoreDataFile {
     insightsWorkspaces:
       parsed.insightsWorkspaces && typeof parsed.insightsWorkspaces === "object"
         ? parsed.insightsWorkspaces
+        : {},
+    socialLeadsWorkspaces:
+      parsed.socialLeadsWorkspaces && typeof parsed.socialLeadsWorkspaces === "object"
+        ? parsed.socialLeadsWorkspaces
         : {},
     analyticsWorkspaces:
       parsed.analyticsWorkspaces && typeof parsed.analyticsWorkspaces === "object"
@@ -420,9 +431,18 @@ function socialConnectionRows(ch: TenantSocialChannels) {
     token_expires_at: null as string | null,
   });
   if (ch.whatsapp?.connected)
-    rows.push(base("whatsapp", ch.whatsapp.phoneNumberId, ch.whatsapp.displayPhone, ch.whatsapp.accessToken));
+    rows.push(
+      base(
+        "whatsapp",
+        ch.whatsapp.phoneNumberId,
+        ch.whatsapp.displayPhone,
+        ch.whatsapp.accessToken,
+      ),
+    );
   if (ch.instagram?.connected)
-    rows.push(base("instagram", ch.instagram.accountId, ch.instagram.handle, ch.instagram.accessToken));
+    rows.push(
+      base("instagram", ch.instagram.accountId, ch.instagram.handle, ch.instagram.accessToken),
+    );
   if (ch.facebook?.connected)
     rows.push(base("facebook", ch.facebook.pageId, ch.facebook.pageName, ch.facebook.accessToken));
   if (ch.tiktok?.connected)
@@ -2056,6 +2076,84 @@ export function updateTenantInsightsWorkspace(
   });
 }
 
+function normalizeSocialLeadsWorkspace(
+  raw?: Partial<TenantSocialLeadsWorkspace>,
+): TenantSocialLeadsWorkspace {
+  return {
+    leads: Array.isArray(raw?.leads) ? raw.leads : [],
+    suppressedNoiseCount:
+      typeof raw?.suppressedNoiseCount === "number" && Number.isFinite(raw.suppressedNoiseCount)
+        ? Math.max(0, Math.floor(raw.suppressedNoiseCount))
+        : 0,
+    updatedAt: raw?.updatedAt || new Date().toISOString(),
+  };
+}
+
+export async function getTenantSocialLeadsWorkspace(
+  userId: string,
+): Promise<TenantSocialLeadsWorkspace> {
+  const data = await readStoreFile();
+  return normalizeSocialLeadsWorkspace(data.socialLeadsWorkspaces[userId]);
+}
+
+export function updateTenantSocialLeadsWorkspace(
+  userId: string,
+  updater: (current: TenantSocialLeadsWorkspace) => TenantSocialLeadsWorkspace,
+): Promise<TenantSocialLeadsWorkspace> {
+  return serialized(async () => {
+    const data = await readStoreFile(true);
+    const current = normalizeSocialLeadsWorkspace(data.socialLeadsWorkspaces[userId]);
+    const next: TenantSocialLeadsWorkspace = {
+      ...updater(current),
+      updatedAt: new Date().toISOString(),
+    };
+    data.socialLeadsWorkspaces[userId] = {
+      leads: next.leads.slice(0, 500),
+      suppressedNoiseCount: Math.max(0, Math.floor(next.suppressedNoiseCount)),
+      updatedAt: next.updatedAt,
+    };
+    await writeStoreFile(data);
+    return data.socialLeadsWorkspaces[userId];
+  });
+}
+
+export function appendTenantSocialLead(
+  userId: string,
+  lead: SocialLeadRecord,
+): Promise<{ saved: SocialLeadRecord; inserted: boolean }> {
+  return serialized(async () => {
+    const data = await readStoreFile(true);
+    const current = normalizeSocialLeadsWorkspace(data.socialLeadsWorkspaces[userId]);
+    const existingIdx = current.leads.findIndex(
+      (item) => item.platform === lead.platform && item.commentId === lead.commentId,
+    );
+    if (existingIdx >= 0 && current.leads[existingIdx]) {
+      return { saved: current.leads[existingIdx], inserted: false };
+    }
+    const nextLeads = [lead, ...current.leads].slice(0, 500);
+    data.socialLeadsWorkspaces[userId] = {
+      leads: nextLeads,
+      suppressedNoiseCount: current.suppressedNoiseCount,
+      updatedAt: new Date().toISOString(),
+    };
+    await writeStoreFile(data);
+    return { saved: lead, inserted: true };
+  });
+}
+
+export function incrementTenantSuppressedNoise(userId: string, amount = 1): Promise<void> {
+  return serialized(async () => {
+    const data = await readStoreFile(true);
+    const current = normalizeSocialLeadsWorkspace(data.socialLeadsWorkspaces[userId]);
+    data.socialLeadsWorkspaces[userId] = {
+      leads: current.leads,
+      suppressedNoiseCount: current.suppressedNoiseCount + Math.max(0, Math.floor(amount)),
+      updatedAt: new Date().toISOString(),
+    };
+    await writeStoreFile(data);
+  });
+}
+
 export async function getTenantFullExportData(userId: string): Promise<{
   storefront: StorefrontSnapshot | null;
   channels: Record<string, unknown>;
@@ -2160,6 +2258,7 @@ export function deleteAllTenantData(userId: string): Promise<void> {
     delete data.followUpsWorkspaces[userId];
     delete data.catalogWorkspaces[userId];
     delete data.insightsWorkspaces[userId];
+    delete data.socialLeadsWorkspaces[userId];
     delete data.analyticsWorkspaces[userId];
     delete data.abandonedBags[userId];
     for (const [mediaId, meta] of Object.entries(data.mediaIndex)) {

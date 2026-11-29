@@ -73,6 +73,16 @@ describe("App routing", () => {
 
     expect(matches.at(-1)?.routeId).toBe("/doc/$token");
   });
+
+  it("matches /terms and /privacy public legal routes", () => {
+    const router = createRouter({ routeTree, context: { queryClient: new QueryClient() } });
+
+    const termsMatches = router.matchRoutes("/terms");
+    expect(termsMatches.at(-1)?.routeId).toBe("/terms");
+
+    const privacyMatches = router.matchRoutes("/privacy");
+    expect(privacyMatches.at(-1)?.routeId).toBe("/privacy");
+  });
 });
 
 describe("Storefront helpers & validation", () => {

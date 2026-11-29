@@ -178,6 +178,15 @@ export function PublicLayout({
                   Sign in
                 </Link>
               </div>
+              <div className="flex flex-col gap-2.5 text-sm">
+                <span className="font-semibold text-white">Legal</span>
+                <Link to="/terms" className="text-[#C8C3E6] hover:text-[#D8FA78]">
+                  Terms of Service
+                </Link>
+                <Link to="/privacy" className="text-[#C8C3E6] hover:text-[#D8FA78]">
+                  Privacy Policy
+                </Link>
+              </div>
             </div>
           </div>
 

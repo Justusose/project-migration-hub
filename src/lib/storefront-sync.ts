@@ -61,6 +61,12 @@ import type {
   ImportedCatalogDraft,
 } from "@/lib/catalog";
 import type { InsightsAiBrief, InsightsRangeDays, InsightsWorkspaceResponse } from "@/lib/insights";
+import type {
+  SocialLeadPlatform,
+  SocialLeadRecord,
+  SocialLeadStatus,
+  SocialLeadsWorkspaceResponse,
+} from "@/lib/social-leads";
 
 export interface MineStorefrontResponse {
   storefront: StorefrontSnapshot | null;
@@ -477,8 +483,9 @@ export async function startMetaOAuth(
   };
 }
 
-export async function startTikTokOAuth(): Promise<{
+export async function startTikTokOAuth(accountType: "standard" | "business" = "standard"): Promise<{
   configured: boolean;
+  accountType?: "standard" | "business" | undefined;
   url?: string | undefined;
   callbackUrl?: string | undefined;
   error?: string | undefined;
@@ -486,12 +493,13 @@ export async function startTikTokOAuth(): Promise<{
   const token = await getAccessToken();
   if (!token) return { configured: false, error: "Sign in to connect channels." };
   const origin = typeof window !== "undefined" ? window.location.origin : "";
-  const params = new URLSearchParams({ origin });
+  const params = new URLSearchParams({ origin, accountType });
   const res = await fetch(`/api/oauth/tiktok/start?${params.toString()}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   return (await res.json()) as {
     configured: boolean;
+    accountType?: "standard" | "business";
     url?: string;
     callbackUrl?: string;
     error?: string;
@@ -2067,4 +2075,193 @@ export function trackStorefrontFunnelEvent(
   } catch {
     // Non-blocking telemetry
   }
+}
+
+export async function fetchSocialLeadsUnreadCount(): Promise<number> {
+  const token = await getAccessToken();
+  if (!token) return 0;
+  try {
+    const res = await fetch("/api/social-leads?countOnly=1", {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return 0;
+    const json = (await res.json()) as { pendingCount?: number };
+    return typeof json.pendingCount === "number" ? json.pendingCount : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function fetchSocialLeadsWorkspace(): Promise<SocialLeadsWorkspaceResponse> {
+  const token = await getAccessToken();
+  if (!token) {
+    throw new Error("Sign in to view Social Leads.");
+  }
+  const res = await fetch("/api/social-leads", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const json = (await res.json()) as SocialLeadsWorkspaceResponse & { error?: string };
+  if (!res.ok) {
+    throw new Error(json.error || "Could not load Social Leads.");
+  }
+  return json;
+}
+
+export async function ingestManualSocialComment(payload: {
+  platform: SocialLeadPlatform;
+  commenterHandle: string;
+  commenterName?: string | undefined;
+  commentText: string;
+  postId?: string | undefined;
+  postCaption?: string | undefined;
+  productId?: string | undefined;
+}): Promise<{
+  stored: boolean;
+  lead?: SocialLeadRecord | undefined;
+  suppressedReason?: string | undefined;
+  suppressedLabel?: string | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { stored: false, error: "Sign in to log comments." };
+  const res = await fetch("/api/social-leads/ingest-comment", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as {
+    stored?: boolean;
+    lead?: SocialLeadRecord;
+    suppressedReason?: string;
+    suppressedLabel?: string;
+    error?: string;
+  };
+  if (!res.ok) return { stored: false, error: json.error || "Could not classify comment." };
+  return {
+    stored: Boolean(json.stored),
+    lead: json.lead,
+    suppressedReason: json.suppressedReason,
+    suppressedLabel: json.suppressedLabel,
+  };
+}
+
+export async function sendSocialLeadDm(payload: {
+  leadId: string;
+  message: string;
+  productId?: string | null | undefined;
+}): Promise<{
+  lead?: SocialLeadRecord | undefined;
+  delivered?: boolean | undefined;
+  reason?: string | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to send DM replies." };
+  const res = await fetch("/api/social-leads/reply-dm", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as {
+    lead?: SocialLeadRecord;
+    delivered?: boolean;
+    reason?: string;
+    error?: string;
+  };
+  if (!res.ok) return { error: json.error || "Could not send DM reply." };
+  return {
+    lead: json.lead,
+    delivered: json.delivered,
+    reason: json.reason,
+  };
+}
+
+export async function sendSocialLeadPublicReply(payload: {
+  leadId: string;
+  message: string;
+}): Promise<{
+  lead?: SocialLeadRecord | undefined;
+  delivered?: boolean | undefined;
+  reason?: string | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to post public replies." };
+  const res = await fetch("/api/social-leads/reply-public", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as {
+    lead?: SocialLeadRecord;
+    delivered?: boolean;
+    reason?: string;
+    error?: string;
+  };
+  if (!res.ok) return { error: json.error || "Could not post public reply." };
+  return {
+    lead: json.lead,
+    delivered: json.delivered,
+    reason: json.reason,
+  };
+}
+
+export async function convertSocialLeadToCustomer(leadId: string): Promise<{
+  lead?: SocialLeadRecord | undefined;
+  customerId?: string | undefined;
+  alreadyExisted?: boolean | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to save customers." };
+  const res = await fetch("/api/social-leads/convert-customer", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ leadId }),
+  });
+  const json = (await res.json()) as {
+    lead?: SocialLeadRecord;
+    customerId?: string;
+    alreadyExisted?: boolean;
+    error?: string;
+  };
+  if (!res.ok) return { error: json.error || "Could not add lead to Customers." };
+  return {
+    lead: json.lead,
+    customerId: json.customerId,
+    alreadyExisted: json.alreadyExisted,
+  };
+}
+
+export async function updateSocialLeadStatus(payload: {
+  leadId: string;
+  status?: SocialLeadStatus | undefined;
+  productId?: string | null | undefined;
+  applyProductToPost?: boolean | undefined;
+}): Promise<{ lead?: SocialLeadRecord | undefined; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to update leads." };
+  const res = await fetch("/api/social-leads/status", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as { lead?: SocialLeadRecord; error?: string };
+  if (!res.ok) return { error: json.error || "Could not update lead." };
+  return { lead: json.lead };
 }

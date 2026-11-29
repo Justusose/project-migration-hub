@@ -357,19 +357,42 @@ function SignUp() {
             </div>
 
             <div className="pt-1">
-              <label className="flex min-h-[44px] cursor-pointer items-start gap-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC]/70 p-3 text-xs leading-relaxed text-[#524E6E] transition-colors hover:border-[#C6C0DE] sm:text-sm">
+              <div className="flex min-h-[44px] items-start gap-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC]/70 p-3 text-xs leading-relaxed text-[#524E6E] transition-colors hover:border-[#C6C0DE] sm:text-sm">
                 <input
+                  id="su-agree"
                   type="checkbox"
                   checked={agree}
                   onChange={(e) => setAgree(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 shrink-0 rounded accent-[#6039F5]"
+                  aria-label="I agree to selliboo's Terms of Use and Privacy Policy"
+                  className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded accent-[#6039F5]"
                 />
                 <span>
-                  I agree to{" "}
-                  <strong className="font-semibold text-[#16132B]">selliboo&apos;s</strong> Terms of
-                  Use and Privacy Policy.
+                  <label htmlFor="su-agree" className="cursor-pointer">
+                    I agree to{" "}
+                    <strong className="font-semibold text-[#16132B]">selliboo&apos;s</strong>{" "}
+                  </label>
+                  <Link
+                    to="/terms"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-[#6039F5] underline decoration-[#6039F5]/40 underline-offset-2 hover:text-[#4C26DC] hover:decoration-[#4C26DC]"
+                  >
+                    Terms of Use
+                  </Link>{" "}
+                  <span onClick={() => setAgree((prev) => !prev)} className="cursor-pointer">
+                    and
+                  </span>{" "}
+                  <Link
+                    to="/privacy"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-[#6039F5] underline decoration-[#6039F5]/40 underline-offset-2 hover:text-[#4C26DC] hover:decoration-[#4C26DC]"
+                  >
+                    Privacy Policy
+                  </Link>
+                  .
                 </span>
-              </label>
+              </div>
               {shown("agree") && (
                 <p className="mt-1.5 text-xs font-medium text-[#B42318]" role="alert">
                   {shown("agree")}

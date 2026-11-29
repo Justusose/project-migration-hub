@@ -1,0 +1,994 @@
+import crypto from "node:crypto";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { z } from "zod";
+import type { Database } from "../integrations/supabase/types";
+import { isSafeHttpOrLocalUrl } from "../lib/storefront-types";
+import {
+  classifyCommentIntent,
+  normalizeHandle,
+  SocialLeadIntentCategorySchema,
+  SocialLeadPlatformSchema,
+  SocialLeadStatusSchema,
+  type SocialLeadCatalogOption,
+  type SocialLeadIntentCategory,
+  type SocialLeadMetrics,
+  type SocialLeadPlatform,
+  type SocialLeadPostSummary,
+  type SocialLeadRecord,
+} from "../lib/social-leads";
+import {
+  appendTenantSocialLead,
+  getStorefrontByUserId,
+  getTenantCatalogWorkspace,
+  getTenantChannels,
+  getTenantSocialLeadsWorkspace,
+  incrementTenantSuppressedNoise,
+  saveTenantExternalContact,
+  updateTenantSocialLeadsWorkspace,
+  upsertTenantChannels,
+} from "./storefront-store.server";
+import { sendTikTokBusinessCommentReply, sendTikTokBusinessDirectMessage } from "./tiktok.server";
+
+export interface SocialLeadsRouteDeps {
+  verifySupabaseUser: (
+    request: Request,
+  ) => Promise<{ id: string; email?: string | undefined } | null>;
+  getUserScopedSupabaseClient: (request: Request) => SupabaseClient<Database> | null;
+  jsonResponse: (data: unknown, status?: number) => Response;
+}
+
+const IngestManualCommentSchema = z.object({
+  platform: SocialLeadPlatformSchema,
+  commenterHandle: z.string().trim().min(1, "Enter the commenter's handle").max(100),
+  commenterName: z.string().trim().max(120).optional(),
+  commentText: z.string().trim().min(1, "Enter the comment text").max(2000),
+  postId: z.string().trim().max(180).optional(),
+  postCaption: z.string().trim().max(400).optional(),
+  postMediaUrl: z.string().trim().max(1500).optional(),
+  productId: z.string().trim().max(120).optional(),
+});
+
+const ReplyDmSchema = z.object({
+  leadId: z.string().min(1).max(120),
+  message: z.string().trim().min(2, "Enter a DM reply").max(2000),
+  productId: z.string().trim().max(120).nullable().optional(),
+});
+
+const ReplyPublicSchema = z.object({
+  leadId: z.string().min(1).max(120),
+  message: z.string().trim().min(2, "Enter a public reply").max(1000),
+});
+
+const ConvertCustomerSchema = z.object({
+  leadId: z.string().min(1).max(120),
+});
+
+const UpdateLeadStatusSchema = z.object({
+  leadId: z.string().min(1).max(120),
+  status: SocialLeadStatusSchema.optional(),
+  productId: z.string().trim().max(120).nullable().optional(),
+  applyProductToPost: z.boolean().optional(),
+});
+
+function platformDisplayName(platform: SocialLeadPlatform): "Instagram" | "TikTok" | "Facebook" {
+  if (platform === "instagram") return "Instagram";
+  if (platform === "tiktok") return "TikTok";
+  return "Facebook";
+}
+
+function autoMatchCatalogProduct(params: {
+  commentText: string;
+  postCaption: string;
+  postId: string;
+  existingLeads: SocialLeadRecord[];
+  products: SocialLeadCatalogOption[];
+}): SocialLeadCatalogOption | undefined {
+  const samePostLead = params.existingLeads.find((l) => l.postId === params.postId && l.productId);
+  if (samePostLead?.productId) {
+    const matched = params.products.find((p) => p.id === samePostLead.productId);
+    if (matched) return matched;
+  }
+
+  const haystack = `${params.postCaption} ${params.commentText}`.toLowerCase();
+  if (!haystack.trim()) return undefined;
+
+  let bestProduct: SocialLeadCatalogOption | undefined;
+  let bestScore = 0;
+
+  for (const prod of params.products) {
+    if (!prod.visible) continue;
+    const cleanName = prod.name.trim().toLowerCase();
+    if (!cleanName) continue;
+    if (haystack.includes(cleanName)) {
+      return prod;
+    }
+    const tokens = cleanName
+      .split(/\s+/)
+      .map((t) => t.replace(/[^a-z0-9]/g, ""))
+      .filter((t) => t.length >= 4);
+    if (tokens.length === 0) continue;
+    const hits = tokens.filter((tok) => haystack.includes(tok)).length;
+    if (hits > 0 && hits > bestScore) {
+      bestScore = hits;
+      bestProduct = prod;
+    }
+  }
+
+  return bestScore >= 1 ? bestProduct : undefined;
+}
+
+async function loadCatalogOptionsForUser(
+  userId: string,
+  db?: SupabaseClient<Database> | null,
+): Promise<{
+  products: SocialLeadCatalogOption[];
+  storefrontSlug: string;
+  businessName: string;
+}> {
+  const [catalogWs, storefront] = await Promise.all([
+    getTenantCatalogWorkspace(userId),
+    getStorefrontByUserId(userId),
+  ]);
+
+  const byId = new Map<string, SocialLeadCatalogOption>();
+
+  if (db) {
+    try {
+      const { data: sbProducts } = await db
+        .from("products")
+        .select("id, name, price, visible")
+        .eq("user_id", userId)
+        .order("created_at", { ascending: false });
+      for (const row of sbProducts ?? []) {
+        byId.set(row.id, {
+          id: row.id,
+          name: row.name,
+          price: Math.max(0, Math.round(row.price || 0)),
+          visible: row.visible,
+        });
+      }
+    } catch {
+      // Fall back cleanly to catalog/storefront snapshot
+    }
+  }
+
+  for (const p of storefront?.products ?? []) {
+    const existing = byId.get(p.id);
+    byId.set(p.id, {
+      id: p.id,
+      name: p.name || existing?.name || "Product",
+      price:
+        typeof p.price === "number" ? Math.max(0, Math.round(p.price)) : (existing?.price ?? 0),
+      visible: p.visible ?? existing?.visible ?? true,
+      ...(p.imageUrl && isSafeHttpOrLocalUrl(p.imageUrl) ? { imageUrl: p.imageUrl } : {}),
+    });
+  }
+
+  for (const prod of Object.values(catalogWs.products)) {
+    const existing = byId.get(prod.id);
+    const coverImg =
+      prod.photos?.find((ph) => isSafeHttpOrLocalUrl(ph.url))?.url ?? existing?.imageUrl;
+    byId.set(prod.id, {
+      id: prod.id,
+      name: prod.name || existing?.name || "Product",
+      price:
+        typeof prod.price === "number"
+          ? Math.max(0, Math.round(prod.price))
+          : (existing?.price ?? 0),
+      visible: existing?.visible ?? prod.available ?? true,
+      ...(coverImg ? { imageUrl: coverImg } : {}),
+    });
+  }
+
+  return {
+    products: Array.from(byId.values()),
+    storefrontSlug: storefront?.slug ?? "",
+    businessName: storefront?.businessName ?? "Your shop",
+  };
+}
+
+export async function ingestSocialCommentWebhook(params: {
+  userId: string;
+  platform: SocialLeadPlatform;
+  postId?: string | undefined;
+  postCaption?: string | undefined;
+  postMediaUrl?: string | undefined;
+  postTimestamp?: string | undefined;
+  postViewCount?: number | undefined;
+  commentId: string;
+  commenterHandle: string;
+  commenterName?: string | undefined;
+  commenterAvatar?: string | undefined;
+  commenterId?: string | undefined;
+  commentText: string;
+  explicitProductId?: string | undefined;
+}): Promise<{
+  stored: boolean;
+  inserted?: boolean | undefined;
+  lead?: SocialLeadRecord | undefined;
+  suppressedReason?: string | undefined;
+  suppressedLabel?: string | undefined;
+}> {
+  const classification = classifyCommentIntent(params.commentText);
+  if (!classification.isLead || !classification.category || !classification.confidence) {
+    await incrementTenantSuppressedNoise(params.userId, 1);
+    return {
+      stored: false,
+      suppressedReason: classification.suppressedReason,
+      suppressedLabel: classification.suppressedLabel,
+    };
+  }
+
+  const [existingWs, catalogInfo] = await Promise.all([
+    getTenantSocialLeadsWorkspace(params.userId),
+    loadCatalogOptionsForUser(params.userId),
+  ]);
+
+  const cleanPostId = (params.postId || "").trim() || "general";
+  const cleanCaption = (params.postCaption || "").trim().slice(0, 400);
+  const explicitProduct = params.explicitProductId
+    ? catalogInfo.products.find((p) => p.id === params.explicitProductId)
+    : undefined;
+  const matchedProduct =
+    explicitProduct ??
+    autoMatchCatalogProduct({
+      commentText: params.commentText,
+      postCaption: cleanCaption,
+      postId: cleanPostId,
+      existingLeads: existingWs.leads,
+      products: catalogInfo.products,
+    });
+
+  const handle = normalizeHandle(params.commenterHandle || params.commenterName || "buyer");
+  const displayName = (params.commenterName || "").trim() || handle;
+
+  if (params.commenterId) {
+    await saveTenantExternalContact(
+      params.userId,
+      platformDisplayName(params.platform),
+      displayName,
+      params.commenterId,
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const safePostMediaUrl =
+    params.postMediaUrl && isSafeHttpOrLocalUrl(params.postMediaUrl)
+      ? params.postMediaUrl.trim()
+      : matchedProduct?.imageUrl;
+  const safeAvatarUrl =
+    params.commenterAvatar && isSafeHttpOrLocalUrl(params.commenterAvatar)
+      ? params.commenterAvatar.trim()
+      : undefined;
+
+  const lead: SocialLeadRecord = {
+    id: `sl_${crypto.randomUUID().slice(0, 12)}`,
+    userId: params.userId,
+    platform: params.platform,
+    postId: cleanPostId,
+    postCaption: cleanCaption,
+    ...(safePostMediaUrl ? { postMediaUrl: safePostMediaUrl } : {}),
+    ...(params.postTimestamp ? { postTimestamp: params.postTimestamp } : {}),
+    ...(typeof params.postViewCount === "number" ? { postViewCount: params.postViewCount } : {}),
+    commentId: params.commentId.trim(),
+    commenterHandle: handle,
+    commenterName: displayName,
+    ...(safeAvatarUrl ? { commenterAvatar: safeAvatarUrl } : {}),
+    ...(params.commenterId ? { commenterId: params.commenterId.trim() } : {}),
+    commentText: params.commentText.trim().slice(0, 2000),
+    intentCategory: classification.category,
+    secondaryCategories: classification.secondaryCategories,
+    matchedKeywords: classification.matchedKeywords,
+    confidence: classification.confidence,
+    status: "pending",
+    ...(matchedProduct
+      ? {
+          productId: matchedProduct.id,
+          productName: matchedProduct.name,
+          productPrice: matchedProduct.price,
+        }
+      : {}),
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  const { saved, inserted } = await appendTenantSocialLead(params.userId, lead);
+  return { stored: true, inserted, lead: saved };
+}
+
+function buildMetricsAndPosts(
+  leads: SocialLeadRecord[],
+  suppressedNoiseCount: number,
+): {
+  metrics: SocialLeadMetrics;
+  posts: SocialLeadPostSummary[];
+} {
+  const categoryBreakdown: Record<SocialLeadIntentCategory, number> = {
+    price: 0,
+    purchase: 0,
+    stock_size: 0,
+    delivery: 0,
+    contact_dm: 0,
+    wholesale: 0,
+  };
+
+  let activeLeadsCount = 0;
+  let handledCount = 0;
+  let potentialPipelineValue = 0;
+  let pricedLeadCount = 0;
+  let totalResponseMinutes = 0;
+  let responseSamples = 0;
+
+  const postMap = new Map<string, SocialLeadPostSummary>();
+
+  for (const lead of leads) {
+    if (lead.status === "pending") {
+      activeLeadsCount++;
+    } else {
+      handledCount++;
+    }
+
+    if (lead.status !== "dismissed") {
+      const parsedCat = SocialLeadIntentCategorySchema.safeParse(lead.intentCategory);
+      if (parsedCat.success) {
+        categoryBreakdown[parsedCat.data]++;
+      }
+      if (typeof lead.productPrice === "number" && lead.productPrice > 0) {
+        potentialPipelineValue += lead.productPrice;
+        pricedLeadCount++;
+      }
+    }
+
+    if (lead.repliedAt) {
+      const diffMs = new Date(lead.repliedAt).getTime() - new Date(lead.createdAt).getTime();
+      if (Number.isFinite(diffMs) && diffMs >= 0) {
+        totalResponseMinutes += diffMs / 60_000;
+        responseSamples++;
+      }
+    }
+
+    const postKey = `${lead.platform}:${lead.postId}`;
+    const existingPost = postMap.get(postKey);
+    if (!existingPost) {
+      postMap.set(postKey, {
+        postId: lead.postId,
+        platform: lead.platform,
+        caption:
+          lead.postCaption ||
+          (lead.postId === "general" ? "Direct / General Post" : `Post ${lead.postId.slice(-8)}`),
+        ...(lead.postMediaUrl ? { mediaUrl: lead.postMediaUrl } : {}),
+        ...(lead.postTimestamp ? { postTimestamp: lead.postTimestamp } : {}),
+        ...(typeof lead.postViewCount === "number" ? { postViewCount: lead.postViewCount } : {}),
+        leadCount: 1,
+        pendingCount: lead.status === "pending" ? 1 : 0,
+        ...(lead.productId ? { productId: lead.productId } : {}),
+        ...(lead.productName ? { productName: lead.productName } : {}),
+        ...(typeof lead.productPrice === "number" ? { productPrice: lead.productPrice } : {}),
+      });
+    } else {
+      existingPost.leadCount++;
+      if (lead.status === "pending") existingPost.pendingCount++;
+      if (!existingPost.productId && lead.productId) {
+        existingPost.productId = lead.productId;
+        existingPost.productName = lead.productName;
+        existingPost.productPrice = lead.productPrice;
+      }
+      if (!existingPost.mediaUrl && lead.postMediaUrl) {
+        existingPost.mediaUrl = lead.postMediaUrl;
+      }
+    }
+  }
+
+  return {
+    metrics: {
+      activeLeadsCount,
+      totalLeadsCount: leads.length,
+      handledCount,
+      suppressedNoiseCount,
+      categoryBreakdown,
+      potentialPipelineValue,
+      pricedLeadCount,
+      avgResponseMinutes: responseSamples > 0 ? totalResponseMinutes / responseSamples : null,
+    },
+    posts: Array.from(postMap.values()),
+  };
+}
+
+async function sendMetaPrivateDm(params: {
+  platform: "instagram" | "facebook";
+  accessToken: string;
+  accountId: string;
+  commentId: string;
+  commenterId?: string | undefined;
+  message: string;
+}): Promise<{ delivered: boolean; provider: string; reason?: string }> {
+  const endpoint =
+    params.accountId && params.platform === "facebook"
+      ? `https://graph.facebook.com/v21.0/${encodeURIComponent(params.accountId)}/messages`
+      : "https://graph.facebook.com/v21.0/me/messages";
+
+  const isRealCommentId =
+    params.commentId &&
+    !params.commentId.startsWith("manual_") &&
+    !params.commentId.startsWith("test_");
+  const recipient = isRealCommentId
+    ? { comment_id: params.commentId }
+    : params.commenterId
+      ? { id: params.commenterId }
+      : null;
+
+  if (!recipient) {
+    return {
+      delivered: false,
+      provider: `${params.platform}_manual`,
+      reason:
+        "Saved DM reply. Connect a live post comment webhook to auto-deliver private replies.",
+    };
+  }
+
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        recipient,
+        message: { text: params.message },
+      }),
+    });
+    const json = (await res.json()) as { error?: { message?: string } };
+    if (res.ok) {
+      return { delivered: true, provider: `${params.platform}_graph_api` };
+    }
+    return {
+      delivered: false,
+      provider: `${params.platform}_manual`,
+      reason:
+        json.error?.message ||
+        `Meta ${platformDisplayName(params.platform)} API did not accept this private reply. Copy the DM below to send directly.`,
+    };
+  } catch {
+    return {
+      delivered: false,
+      provider: `${params.platform}_manual`,
+      reason: `Could not reach Meta ${platformDisplayName(params.platform)} API. Copy the DM below to send manually.`,
+    };
+  }
+}
+
+async function sendMetaPublicReply(params: {
+  platform: "instagram" | "facebook";
+  accessToken: string;
+  commentId: string;
+  message: string;
+}): Promise<{ delivered: boolean; provider: string; reason?: string }> {
+  const isRealCommentId =
+    params.commentId &&
+    !params.commentId.startsWith("manual_") &&
+    !params.commentId.startsWith("test_");
+  if (!isRealCommentId) {
+    return {
+      delivered: false,
+      provider: `${params.platform}_manual`,
+      reason: "Public reply saved. Automatic comment replies require a live webhook comment ID.",
+    };
+  }
+
+  try {
+    const res = await fetch(
+      `https://graph.facebook.com/v21.0/${encodeURIComponent(params.commentId)}/replies`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${params.accessToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ message: params.message }),
+      },
+    );
+    const json = (await res.json()) as { error?: { message?: string } };
+    if (res.ok) {
+      return { delivered: true, provider: `${params.platform}_graph_api` };
+    }
+    return {
+      delivered: false,
+      provider: `${params.platform}_manual`,
+      reason:
+        json.error?.message ||
+        `Meta ${platformDisplayName(params.platform)} comment reply failed. Copy the reply below to post manually.`,
+    };
+  } catch {
+    return {
+      delivered: false,
+      provider: `${params.platform}_manual`,
+      reason: `Could not reach Meta ${platformDisplayName(params.platform)} comment API.`,
+    };
+  }
+}
+
+export async function handleSocialLeadsRoute(
+  request: Request,
+  deps: SocialLeadsRouteDeps,
+): Promise<Response | null> {
+  const url = new URL(request.url);
+  const { pathname } = url;
+  if (!pathname.startsWith("/api/social-leads")) return null;
+
+  const method = request.method.toUpperCase();
+  const { verifySupabaseUser, getUserScopedSupabaseClient, jsonResponse } = deps;
+
+  if (pathname === "/api/social-leads" && method === "GET") {
+    const user = await verifySupabaseUser(request);
+    const db = getUserScopedSupabaseClient(request);
+    if (!user || !db) return jsonResponse({ error: "Authentication required." }, 401);
+
+    const countOnly = url.searchParams.get("countOnly") === "1";
+    const workspace = await getTenantSocialLeadsWorkspace(user.id);
+    if (countOnly) {
+      const pendingCount = workspace.leads.filter((l) => l.status === "pending").length;
+      return jsonResponse({ pendingCount });
+    }
+
+    const [catalogInfo, channels] = await Promise.all([
+      loadCatalogOptionsForUser(user.id, db),
+      getTenantChannels(user.id),
+    ]);
+
+    const sortedLeads = [...workspace.leads].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+    );
+    const { metrics, posts } = buildMetricsAndPosts(sortedLeads, workspace.suppressedNoiseCount);
+
+    return jsonResponse({
+      leads: sortedLeads,
+      posts,
+      metrics,
+      catalogProducts: catalogInfo.products,
+      storefrontSlug: catalogInfo.storefrontSlug,
+      businessName: catalogInfo.businessName,
+      connectedChannels: {
+        instagram: Boolean(channels?.instagram?.connected),
+        tiktok: Boolean(channels?.tiktok?.connected),
+        facebook: Boolean(channels?.facebook?.connected),
+      },
+      suppressedNoiseCount: workspace.suppressedNoiseCount,
+    });
+  }
+
+  if (pathname === "/api/social-leads/ingest-comment" && method === "POST") {
+    const user = await verifySupabaseUser(request);
+    if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+    let rawBody: unknown;
+    try {
+      rawBody = await request.json();
+    } catch {
+      return jsonResponse({ error: "Invalid JSON payload." }, 400);
+    }
+
+    const parsed = IngestManualCommentSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return jsonResponse(
+        { error: parsed.error.issues[0]?.message || "Invalid comment payload." },
+        400,
+      );
+    }
+
+    const input = parsed.data;
+    const outcome = await ingestSocialCommentWebhook({
+      userId: user.id,
+      platform: input.platform,
+      postId: input.postId || `post_${Date.now().toString(36)}`,
+      postCaption: input.postCaption || "",
+      postMediaUrl: input.postMediaUrl,
+      postTimestamp: new Date().toISOString(),
+      commentId: `manual_${crypto.randomUUID().slice(0, 10)}`,
+      commenterHandle: input.commenterHandle,
+      commenterName: input.commenterName || input.commenterHandle,
+      commentText: input.commentText,
+      explicitProductId: input.productId,
+    });
+
+    return jsonResponse(outcome, outcome.stored ? 201 : 200);
+  }
+
+  if (pathname === "/api/social-leads/reply-dm" && method === "POST") {
+    const user = await verifySupabaseUser(request);
+    const db = getUserScopedSupabaseClient(request);
+    if (!user || !db) return jsonResponse({ error: "Authentication required." }, 401);
+
+    let rawBody: unknown;
+    try {
+      rawBody = await request.json();
+    } catch {
+      return jsonResponse({ error: "Invalid JSON payload." }, 400);
+    }
+    const parsed = ReplyDmSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return jsonResponse(
+        { error: parsed.error.issues[0]?.message || "Invalid DM reply request." },
+        400,
+      );
+    }
+
+    const input = parsed.data;
+    const [workspace, channels, catalogInfo] = await Promise.all([
+      getTenantSocialLeadsWorkspace(user.id),
+      getTenantChannels(user.id),
+      loadCatalogOptionsForUser(user.id, db),
+    ]);
+
+    const target = workspace.leads.find((l) => l.id === input.leadId);
+    if (!target) return jsonResponse({ error: "Lead not found." }, 404);
+
+    const selectedProduct =
+      input.productId === null
+        ? null
+        : input.productId
+          ? catalogInfo.products.find((p) => p.id === input.productId)
+          : target.productId
+            ? catalogInfo.products.find((p) => p.id === target.productId)
+            : undefined;
+
+    let delivery: { delivered: boolean; provider: string; reason?: string } = {
+      delivered: false,
+      provider: `${target.platform}_manual`,
+      reason: `DM draft recorded. Connect ${platformDisplayName(target.platform)} in Settings to send automatically, or copy & send now.`,
+    };
+
+    if (target.platform === "instagram" || target.platform === "facebook") {
+      const ch = target.platform === "instagram" ? channels?.instagram : channels?.facebook;
+      if (ch?.connected && ch.accessToken) {
+        const accountId =
+          target.platform === "instagram"
+            ? (channels?.instagram?.accountId ?? "")
+            : (channels?.facebook?.pageId ?? "");
+        delivery = await sendMetaPrivateDm({
+          platform: target.platform,
+          accessToken: ch.accessToken,
+          accountId,
+          commentId: target.commentId,
+          commenterId: target.commenterId,
+          message: input.message,
+        });
+      }
+    } else if (target.platform === "tiktok") {
+      if (channels?.tiktok?.connected && channels.tiktok.accessToken) {
+        const ttDelivery = await sendTikTokBusinessDirectMessage({
+          channel: channels.tiktok,
+          recipientId: target.commenterId,
+          text: input.message,
+        });
+        delivery = {
+          delivered: ttDelivery.delivered,
+          provider: ttDelivery.provider,
+          ...(ttDelivery.reason ? { reason: ttDelivery.reason } : {}),
+        };
+        if (ttDelivery.updatedChannel) {
+          await upsertTenantChannels(user.id, (cur) => ({
+            ...cur,
+            tiktok: ttDelivery.updatedChannel,
+          }));
+        }
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    let updatedLead: SocialLeadRecord = target;
+
+    await updateTenantSocialLeadsWorkspace(user.id, (cur) => ({
+      ...cur,
+      leads: cur.leads.map((l) => {
+        if (l.id !== target.id) return l;
+        const nextStatus = l.status === "converted" ? "converted" : "replied_dm";
+        const base = { ...l };
+        if (input.productId === null) {
+          delete base.productId;
+          delete base.productName;
+          delete base.productPrice;
+        } else if (selectedProduct) {
+          base.productId = selectedProduct.id;
+          base.productName = selectedProduct.name;
+          base.productPrice = selectedProduct.price;
+        }
+        updatedLead = {
+          ...base,
+          status: nextStatus,
+          dmReplyText: input.message,
+          dmDeliveryProvider: delivery.provider,
+          repliedAt: l.repliedAt || nowIso,
+          updatedAt: nowIso,
+        };
+        return updatedLead;
+      }),
+    }));
+
+    return jsonResponse({
+      lead: updatedLead,
+      delivered: delivery.delivered,
+      provider: delivery.provider,
+      reason: delivery.reason,
+    });
+  }
+
+  if (pathname === "/api/social-leads/reply-public" && method === "POST") {
+    const user = await verifySupabaseUser(request);
+    if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+    let rawBody: unknown;
+    try {
+      rawBody = await request.json();
+    } catch {
+      return jsonResponse({ error: "Invalid JSON payload." }, 400);
+    }
+    const parsed = ReplyPublicSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return jsonResponse(
+        { error: parsed.error.issues[0]?.message || "Invalid public reply request." },
+        400,
+      );
+    }
+
+    const input = parsed.data;
+    const [workspace, channels] = await Promise.all([
+      getTenantSocialLeadsWorkspace(user.id),
+      getTenantChannels(user.id),
+    ]);
+
+    const target = workspace.leads.find((l) => l.id === input.leadId);
+    if (!target) return jsonResponse({ error: "Lead not found." }, 404);
+
+    let delivery: { delivered: boolean; provider: string; reason?: string } = {
+      delivered: false,
+      provider: `${target.platform}_manual`,
+      reason: `Reply saved. Connect ${platformDisplayName(target.platform)} in Settings to auto-post under comments.`,
+    };
+
+    if (target.platform === "instagram" || target.platform === "facebook") {
+      const ch = target.platform === "instagram" ? channels?.instagram : channels?.facebook;
+      if (ch?.connected && ch.accessToken) {
+        delivery = await sendMetaPublicReply({
+          platform: target.platform,
+          accessToken: ch.accessToken,
+          commentId: target.commentId,
+          message: input.message,
+        });
+      }
+    } else if (target.platform === "tiktok") {
+      if (channels?.tiktok?.connected && channels.tiktok.accessToken) {
+        const ttReply = await sendTikTokBusinessCommentReply({
+          channel: channels.tiktok,
+          videoId: target.postId,
+          commentId: target.commentId,
+          text: input.message,
+        });
+        delivery = {
+          delivered: ttReply.delivered,
+          provider: ttReply.provider,
+          ...(ttReply.reason ? { reason: ttReply.reason } : {}),
+        };
+        if (ttReply.updatedChannel) {
+          await upsertTenantChannels(user.id, (cur) => ({
+            ...cur,
+            tiktok: ttReply.updatedChannel,
+          }));
+        }
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    let updatedLead: SocialLeadRecord = target;
+
+    await updateTenantSocialLeadsWorkspace(user.id, (cur) => ({
+      ...cur,
+      leads: cur.leads.map((l) => {
+        if (l.id !== target.id) return l;
+        const nextStatus = l.status === "pending" ? "replied_public" : l.status;
+        updatedLead = {
+          ...l,
+          status: nextStatus,
+          publicReplyText: input.message,
+          publicDeliveryProvider: delivery.provider,
+          repliedAt: l.repliedAt || nowIso,
+          updatedAt: nowIso,
+        };
+        return updatedLead;
+      }),
+    }));
+
+    return jsonResponse({
+      lead: updatedLead,
+      delivered: delivery.delivered,
+      provider: delivery.provider,
+      reason: delivery.reason,
+    });
+  }
+
+  if (pathname === "/api/social-leads/convert-customer" && method === "POST") {
+    const user = await verifySupabaseUser(request);
+    const db = getUserScopedSupabaseClient(request);
+    if (!user || !db) return jsonResponse({ error: "Authentication required." }, 401);
+
+    let rawBody: unknown;
+    try {
+      rawBody = await request.json();
+    } catch {
+      return jsonResponse({ error: "Invalid JSON payload." }, 400);
+    }
+    const parsed = ConvertCustomerSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return jsonResponse({ error: "Select a lead to add to Customers." }, 400);
+    }
+
+    const workspace = await getTenantSocialLeadsWorkspace(user.id);
+    const target = workspace.leads.find((l) => l.id === parsed.data.leadId);
+    if (!target) return jsonResponse({ error: "Lead not found." }, 404);
+
+    const platformName = platformDisplayName(target.platform);
+    const candidateName =
+      target.commenterName && target.commenterName !== target.commenterHandle
+        ? `${target.commenterName} (${target.commenterHandle})`
+        : target.commenterHandle;
+    const noteLine = `[Social Lead · ${platformName}] "${target.commentText}"${target.productName ? ` (Product: ${target.productName})` : ""}`;
+
+    const { data: existingRows } = await db
+      .from("customers")
+      .select("id, name, tags, notes")
+      .eq("user_id", user.id);
+
+    const handleLower = target.commenterHandle.toLowerCase();
+    const candidateLower = candidateName.toLowerCase();
+    const existing = (existingRows ?? []).find(
+      (c) =>
+        c.name.trim().toLowerCase() === candidateLower ||
+        c.name.trim().toLowerCase() === handleLower ||
+        c.name.toLowerCase().includes(handleLower),
+    );
+
+    let customerId = existing?.id;
+
+    if (existing) {
+      const mergedTags = Array.from(
+        new Set([...(existing.tags ?? []), "Social Lead", platformName]),
+      );
+      const mergedNotes = existing.notes?.includes(target.commentText)
+        ? existing.notes
+        : [existing.notes, noteLine].filter(Boolean).join("\n");
+      const { error: updErr } = await db
+        .from("customers")
+        .update({ tags: mergedTags, notes: mergedNotes.slice(0, 2000) })
+        .eq("id", existing.id)
+        .eq("user_id", user.id);
+      if (updErr) {
+        return jsonResponse({ error: updErr.message || "Could not update customer." }, 500);
+      }
+    } else {
+      const { data: created, error: insErr } = await db
+        .from("customers")
+        .insert({
+          user_id: user.id,
+          name: candidateName.slice(0, 120),
+          phone: "",
+          channel: platformName,
+          notes: noteLine.slice(0, 2000),
+          tags: ["Social Lead", platformName],
+        })
+        .select("id")
+        .single();
+      if (insErr || !created) {
+        return jsonResponse({ error: insErr?.message || "Could not create customer." }, 500);
+      }
+      customerId = created.id;
+    }
+
+    const nowIso = new Date().toISOString();
+    let updatedLead: SocialLeadRecord = target;
+    await updateTenantSocialLeadsWorkspace(user.id, (cur) => ({
+      ...cur,
+      leads: cur.leads.map((l) => {
+        if (l.id !== target.id) return l;
+        updatedLead = {
+          ...l,
+          status: "converted",
+          ...(customerId ? { customerId } : {}),
+          updatedAt: nowIso,
+        };
+        return updatedLead;
+      }),
+    }));
+
+    return jsonResponse({
+      lead: updatedLead,
+      customerId,
+      alreadyExisted: Boolean(existing),
+    });
+  }
+
+  if (pathname === "/api/social-leads/status" && method === "POST") {
+    const user = await verifySupabaseUser(request);
+    const db = getUserScopedSupabaseClient(request);
+    if (!user || !db) return jsonResponse({ error: "Authentication required." }, 401);
+
+    let rawBody: unknown;
+    try {
+      rawBody = await request.json();
+    } catch {
+      return jsonResponse({ error: "Invalid JSON payload." }, 400);
+    }
+    const parsed = UpdateLeadStatusSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return jsonResponse(
+        { error: parsed.error.issues[0]?.message || "Invalid lead update." },
+        400,
+      );
+    }
+
+    const input = parsed.data;
+    const [workspace, catalogInfo] = await Promise.all([
+      getTenantSocialLeadsWorkspace(user.id),
+      loadCatalogOptionsForUser(user.id, db),
+    ]);
+
+    const target = workspace.leads.find((l) => l.id === input.leadId);
+    if (!target) return jsonResponse({ error: "Lead not found." }, 404);
+
+    const chosenProduct =
+      input.productId === null
+        ? null
+        : input.productId
+          ? catalogInfo.products.find((p) => p.id === input.productId)
+          : undefined;
+
+    if (input.productId && !chosenProduct) {
+      return jsonResponse({ error: "Selected product not found." }, 404);
+    }
+
+    const nowIso = new Date().toISOString();
+    let updatedLead: SocialLeadRecord = target;
+
+    await updateTenantSocialLeadsWorkspace(user.id, (cur) => ({
+      ...cur,
+      leads: cur.leads.map((l) => {
+        const shouldUpdateProduct =
+          input.productId !== undefined &&
+          (l.id === target.id ||
+            (Boolean(input.applyProductToPost) &&
+              l.platform === target.platform &&
+              l.postId === target.postId));
+
+        if (l.id !== target.id && !shouldUpdateProduct) return l;
+
+        const next = { ...l };
+        if (shouldUpdateProduct) {
+          if (chosenProduct === null) {
+            delete next.productId;
+            delete next.productName;
+            delete next.productPrice;
+          } else if (chosenProduct) {
+            next.productId = chosenProduct.id;
+            next.productName = chosenProduct.name;
+            next.productPrice = chosenProduct.price;
+          }
+        }
+        if (l.id === target.id && input.status) {
+          next.status = input.status;
+          if (
+            (input.status === "replied_dm" || input.status === "replied_public") &&
+            !next.repliedAt
+          ) {
+            next.repliedAt = nowIso;
+          }
+        }
+        next.updatedAt = nowIso;
+        if (l.id === target.id) updatedLead = next;
+        return next;
+      }),
+    }));
+
+    return jsonResponse({ lead: updatedLead });
+  }
+
+  return null;
+}

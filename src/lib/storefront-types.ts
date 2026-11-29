@@ -565,11 +565,16 @@ export interface TenantChannelsPublicStatus {
     health?: ChannelHealthStatus | undefined;
   };
   tiktokOAuthAvailable?: boolean | undefined;
+  tiktokStandardOAuthAvailable?: boolean | undefined;
+  tiktokBusinessOAuthAvailable?: boolean | undefined;
   tiktok?:
     | {
         connected: boolean;
+        accountType?: "standard" | "business" | undefined;
         openId: string;
         displayName: string;
+        username?: string | undefined;
+        scopes?: string[] | undefined;
         hasAccessToken: boolean;
         webhookPath: string;
         health?: ChannelHealthStatus | undefined;

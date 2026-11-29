@@ -127,6 +127,12 @@ export function AuthLayout({
             <Link to="/features" className="font-medium hover:text-[#6039F5] hover:underline">
               Features
             </Link>
+            <Link to="/terms" className="font-medium hover:text-[#6039F5] hover:underline">
+              Terms
+            </Link>
+            <Link to="/privacy" className="font-medium hover:text-[#6039F5] hover:underline">
+              Privacy
+            </Link>
           </div>
         </footer>
       </main>

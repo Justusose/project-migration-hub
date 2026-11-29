@@ -80,7 +80,9 @@ export function ChannelsSubPage({
   const [oauthBusy, setOauthBusy] = useState<SocialKey | "all" | null>(null);
   const [modalChannel, setModalChannel] = useState<SocialKey | null>(null);
   const [disconnectTarget, setDisconnectTarget] = useState<SocialKey | "tiktok" | null>(null);
-  const [tiktokBusy, setTiktokBusy] = useState(false);
+  const [tiktokModalOpen, setTiktokModalOpen] = useState(false);
+  const [showTikTokUrls, setShowTikTokUrls] = useState(false);
+  const [tiktokBusy, setTiktokBusy] = useState<"standard" | "business" | null>(null);
   const [saving, setSaving] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
@@ -103,29 +105,39 @@ export function ChannelsSubPage({
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      const origin = event.origin;
-      if (
-        !origin.endsWith(".run.app") &&
-        !origin.endsWith(".vercel.app") &&
-        !origin.endsWith(".selliboo.com.ng") &&
-        !origin.endsWith(".selliboo.ng") &&
-        !origin.endsWith(".selliboo.app") &&
-        !origin.endsWith(".selliboo.com") &&
-        !origin.includes("localhost") &&
-        !origin.includes("127.0.0.1")
-      ) {
-        return;
+      let allowed = event.origin === window.location.origin;
+      if (!allowed) {
+        try {
+          const parsed = new URL(event.origin);
+          const host = parsed.hostname.toLowerCase();
+          allowed =
+            [
+              "run.app",
+              "vercel.app",
+              "selliboo.com.ng",
+              "selliboo.ng",
+              "selliboo.app",
+              "selliboo.com",
+            ].some((d) => host === d || host.endsWith(`.${d}`)) ||
+            host === "localhost" ||
+            host === "127.0.0.1";
+        } catch {
+          allowed = false;
+        }
       }
+      if (!allowed) return;
+
       if (event.data?.type === "OJA_META_OAUTH_SUCCESS") {
         setOauthBusy(null);
-        setTiktokBusy(false);
+        setTiktokBusy(null);
         setModalChannel(null);
-        onToast(event.data?.message || "Meta channel connected automatically.");
+        setTiktokModalOpen(false);
+        onToast(event.data?.message || "Channel connected automatically.");
         void onRefresh();
       } else if (event.data?.type === "OJA_META_OAUTH_ERROR") {
         setOauthBusy(null);
-        setTiktokBusy(false);
-        onToast(event.data?.message || "Meta sign-in did not complete.");
+        setTiktokBusy(null);
+        onToast(event.data?.message || "Channel sign-in did not complete.");
       }
     };
     window.addEventListener("message", handleMessage);
@@ -181,22 +193,31 @@ export function ChannelsSubPage({
     }
   }
 
-  async function handleConnectTikTok() {
-    setTiktokBusy(true);
+  async function handleConnectTikTok(accountType: "standard" | "business") {
+    setTiktokBusy(accountType);
     try {
-      const res = await startTikTokOAuth();
+      const res = await startTikTokOAuth(accountType);
       if (!res.configured || !res.url) {
-        setTiktokBusy(false);
-        onToast(res.error || "TikTok connection is not available yet.");
+        setTiktokBusy(null);
+        setTiktokModalOpen(true);
+        setShowTikTokUrls(true);
+        onToast(res.error || "TikTok connection is not configured yet.");
         return;
       }
       const popup = window.open(res.url, "selliboo_tiktok_oauth", "width=620,height=760");
       if (!popup) {
-        setTiktokBusy(false);
+        setTiktokBusy(null);
         onToast("Please allow popups for this site so you can sign in with TikTok.");
+        return;
       }
+      const watch = window.setInterval(() => {
+        if (popup.closed) {
+          window.clearInterval(watch);
+          setTiktokBusy(null);
+        }
+      }, 600);
     } catch {
-      setTiktokBusy(false);
+      setTiktokBusy(null);
       onToast("Could not start TikTok sign-in. Please try again.");
     }
   }
@@ -541,26 +562,54 @@ export function ChannelsSubPage({
                   ·
                 </span>
                 <HealthBadge health={channelsStatus?.tiktok?.health} />
+                {channelsStatus?.tiktok?.connected && (
+                  <span className="inline-flex items-center rounded-md bg-[#F2EEFE] px-2 py-0.5 text-[11px] font-semibold text-[#4C26DC]">
+                    {channelsStatus.tiktok.accountType === "business"
+                      ? "Business API"
+                      : "Standard Account"}
+                  </span>
+                )}
               </div>
               <p className="mt-1 text-sm text-[#524E6E]">
                 {channelsStatus?.tiktok?.connected
-                  ? `${channelsStatus.tiktok.displayName || "TikTok account"} · Connected with TikTok`
+                  ? `${channelsStatus.tiktok.displayName || "TikTok account"}${
+                      channelsStatus.tiktok.username ? ` (@${channelsStatus.tiktok.username})` : ""
+                    } · Connected with TikTok`
                   : channelsStatus?.tiktokOAuthAvailable === false
-                    ? "Coming soon — TikTok sign-in opens as soon as our TikTok app is approved."
-                    : "Bring TikTok buyer messages into your Inbox so late-night viewers never wait."}
+                    ? "Configure TikTok Portal keys in server Secrets to enable 1-click Business & Standard TikTok sign-in."
+                    : "Connect any TikTok account (Normal Personal/Creator or approved TikTok Business API) in 1 click."}
               </p>
+              {channelsStatus?.tiktok?.health?.detail && channelsStatus.tiktok.connected && (
+                <p className="mt-1 text-xs text-[#524E6E]">
+                  {channelsStatus.tiktok.health.detail}
+                  {channelsStatus.tiktok.health.checkedAt && (
+                    <span className="ml-2 font-mono tabular-nums text-[#524E6E]">
+                      · Checked{" "}
+                      {new Date(channelsStatus.tiktok.health.checkedAt).toLocaleTimeString([], {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </span>
+                  )}
+                </p>
+              )}
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              disabled={tiktokBusy}
-              onClick={() => void handleConnectTikTok()}
+              disabled={tiktokBusy !== null}
+              onClick={() => {
+                setShowTikTokUrls(false);
+                setTiktokModalOpen(true);
+              }}
               className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap disabled:opacity-60"
             >
-              {tiktokBusy && <Loader2 size={16} className="animate-spin" aria-hidden="true" />}
-              {channelsStatus?.tiktok?.connected ? "Reconnect" : "Connect TikTok"}
+              {tiktokBusy !== null && (
+                <Loader2 size={16} className="animate-spin" aria-hidden="true" />
+              )}
+              {channelsStatus?.tiktok?.connected ? "Manage / Reconnect" : "Connect TikTok"}
             </button>
             {channelsStatus?.tiktok?.connected && (
               <button
@@ -923,6 +972,181 @@ export function ChannelsSubPage({
               >
                 {saving ? "Saving…" : `Save ${channelLabel(modalChannel)}`}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TikTok Connect Modal (Normal User + Business API) */}
+      {tiktokModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+          onClick={() => setTiktokModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Connect TikTok"
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[90vh] w-full max-w-[540px] overflow-y-auto rounded-2xl border border-[#E5E2F5] bg-white p-6 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h3 className="text-xl font-bold text-[#16132B]">Connect TikTok</h3>
+                <p className="mt-1 text-sm text-[#524E6E]">
+                  Choose how you want to sign in — both TikTok Business API accounts and normal
+                  personal or creator accounts are supported.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setTiktokModalOpen(false)}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E5E2F5] text-[#524E6E] hover:bg-[#F7F6FC]"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="mt-5 space-y-3.5">
+              {/* Business API Option */}
+              <div className="rounded-xl border border-[#C6C0DE] bg-[#F7F6FC] p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-semibold text-[#16132B]">
+                      TikTok Business Account (Business API)
+                    </p>
+                    <p className="mt-1 text-xs leading-relaxed text-[#524E6E]">
+                      Best for store brands — unlocks live video comment ingestion, automated
+                      comment replies, and Business Messaging DM sync.
+                    </p>
+                  </div>
+                  <span
+                    className={`shrink-0 text-[11px] font-semibold ${
+                      channelsStatus?.tiktokBusinessOAuthAvailable
+                        ? "text-[#4C26DC]"
+                        : "text-[#8A5300]"
+                    }`}
+                  >
+                    {channelsStatus?.tiktokBusinessOAuthAvailable ? "Ready" : "Needs Business Keys"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={tiktokBusy !== null}
+                  onClick={() => void handleConnectTikTok("business")}
+                  className="mt-3 inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-[#16132B] px-4 text-sm font-semibold text-white hover:bg-[#28234A] disabled:opacity-60"
+                >
+                  {tiktokBusy === "business" && (
+                    <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+                  )}
+                  <span>Connect TikTok Business</span>
+                </button>
+              </div>
+
+              {/* Standard Normal Account Option */}
+              <div className="rounded-xl border border-[#E5E2F5] bg-white p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-semibold text-[#16132B]">
+                      Normal TikTok Account (Personal / Creator)
+                    </p>
+                    <p className="mt-1 text-xs leading-relaxed text-[#524E6E]">
+                      Standard Login Kit sign-in (<code className="font-mono">user.info.basic</code>
+                      ) so any normal TikTok user can connect smoothly without Business-only scope
+                      errors.
+                    </p>
+                  </div>
+                  <span
+                    className={`shrink-0 text-[11px] font-semibold ${
+                      channelsStatus?.tiktokStandardOAuthAvailable
+                        ? "text-[#4C26DC]"
+                        : "text-[#8A5300]"
+                    }`}
+                  >
+                    {channelsStatus?.tiktokStandardOAuthAvailable
+                      ? "Ready"
+                      : "Needs Login Kit Keys"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={tiktokBusy !== null}
+                  onClick={() => void handleConnectTikTok("standard")}
+                  className="mt-3 inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60"
+                >
+                  {tiktokBusy === "standard" && (
+                    <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+                  )}
+                  <span>Connect Normal TikTok</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Portal Callback & Webhook URLs */}
+            <div className="mt-4 border-t border-[#E5E2F5] pt-3">
+              <button
+                type="button"
+                onClick={() => setShowTikTokUrls((v) => !v)}
+                className="flex w-full items-center justify-between py-1.5 text-left text-xs font-semibold text-[#524E6E] hover:text-[#16132B]"
+              >
+                <span>TikTok Developer & Business Portal Redirect / Webhook URLs</span>
+                {showTikTokUrls ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+              </button>
+
+              {showTikTokUrls && (
+                <div className="mt-3 space-y-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3.5">
+                  <div>
+                    <span className="block text-xs font-semibold text-[#28234A]">
+                      OAuth Redirect / Callback URI (paste into TikTok Portal)
+                    </span>
+                    <div className="mt-1 flex items-center gap-2">
+                      <code className="flex-1 truncate rounded border border-[#E5E2F5] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#16132B]">
+                        {`${origin}/api/oauth/tiktok/callback`}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (navigator.clipboard) {
+                            void navigator.clipboard.writeText(
+                              `${origin}/api/oauth/tiktok/callback`,
+                            );
+                            onToast("TikTok Callback URL copied");
+                          }
+                        }}
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B]"
+                      >
+                        <Copy size={13} />
+                        <span>Copy</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <span className="block text-xs font-semibold text-[#28234A]">
+                      TikTok Events Webhook URL
+                    </span>
+                    <div className="mt-1 flex items-center gap-2">
+                      <code className="flex-1 truncate rounded border border-[#E5E2F5] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#16132B]">
+                        {`${origin}/api/webhooks/tiktok`}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (navigator.clipboard) {
+                            void navigator.clipboard.writeText(`${origin}/api/webhooks/tiktok`);
+                            onToast("TikTok Webhook URL copied");
+                          }
+                        }}
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B]"
+                      >
+                        <Copy size={13} />
+                        <span>Copy</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
