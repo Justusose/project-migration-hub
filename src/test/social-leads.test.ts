@@ -122,6 +122,30 @@ describe("Social Leads Intent Detection Engine", () => {
     const phonePraise = classifyCommentIntent("Your phone camera is crisp");
     expect(phonePraise.isLead).toBe(false);
   });
+
+  it("catches everyday sales-intent phrases commonly posted on TikTok and IG reels", () => {
+    const cases: Array<[string, string]> = [
+      ["I'm interested", "purchase"],
+      ["Interested!", "purchase"],
+      ["What's the price?", "price"],
+      ["Can I get this?", "purchase"],
+      ["I'd like to buy", "purchase"],
+      ["What sizes do you have?", "stock_size"],
+      ["How do I pay?", "purchase"],
+      ["Where can I buy?", "purchase"],
+      ["I want 2", "purchase"],
+      ["Still selling?", "purchase"],
+      ["Pay on delivery?", "purchase"],
+    ];
+    for (const [comment, expectedCategory] of cases) {
+      const res = classifyCommentIntent(comment);
+      expect(res.isLead, `Expected lead for: ${comment}`).toBe(true);
+      expect(res.category, `Expected ${expectedCategory} for: ${comment}`).toBe(expectedCategory);
+    }
+
+    const noise = classifyCommentIntent("Nice video, keep it up!");
+    expect(noise.isLead).toBe(false);
+  });
 });
 
 describe("Social Leads Helpers", () => {

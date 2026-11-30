@@ -144,6 +144,7 @@ import {
   checkTikTokChannelHealth,
   exchangeTikTokOAuthCode,
   fetchTikTokUserProfile,
+  findTikTokCommentFromVideo,
   formatTikTokOAuthError,
   getTikTokRuntimeConfig,
   isBusinessTikTokConfigured,
@@ -8580,10 +8581,6 @@ async function handleTikTokWebhookPost(request: Request): Promise<Response> {
   const event = (payload.event || "").toLowerCase();
   if (!/(message|msg|comment)/.test(event)) return jsonResponse({ ok: true, ingested: 0 });
 
-  const targetAccountId = payload.user_openid || payload.business_id || payload.open_id || "";
-  const matched = await findTenantByTikTokOpenId(targetAccountId);
-  if (!matched) return jsonResponse({ ok: true, ingested: 0 });
-
   let content: Record<string, unknown> = {};
   if (typeof payload.content === "string") {
     try {
@@ -8603,43 +8600,96 @@ async function handleTikTokWebhookPost(request: Request): Promise<Response> {
     content[key] && typeof content[key] === "object"
       ? (content[key] as Record<string, unknown>)
       : {};
-  const text = pickStr(
+
+  const targetAccountId = pickStr(
+    payload.user_openid,
+    payload.business_id,
+    payload.open_id,
+    content["business_id"],
+    content["user_openid"],
+    content["open_id"],
+  );
+  const matched = await findTenantByTikTokOpenId(targetAccountId);
+  if (!matched) return jsonResponse({ ok: true, ingested: 0 });
+
+  const isCommentEvent = event.includes("comment");
+  const commentId = pickStr(content["comment_id"], content["id"]) || `tt_c_${crypto.randomUUID()}`;
+  const postId =
+    pickStr(content["video_id"], content["item_id"], content["object_id"]) || "general";
+  let postCaption = pickStr(content["video_title"], content["title"], content["caption"]);
+  let postMediaUrl = pickStr(content["cover_image_url"], content["thumbnail_url"]);
+
+  let text = pickStr(
     content["text"],
     content["message"],
     nested("message")["text"],
     content["comment"],
   );
-  if (!text) return jsonResponse({ ok: true, ingested: 0 });
   const sender = nested("sender");
-  const senderId = pickStr(
+  let senderId = pickStr(
     content["from_user_id"],
+    content["user_id"],
     content["sender_id"],
     sender["id"],
     content["conversation_id"],
   );
-  if (senderId && senderId === matched.channels.tiktok?.openId) {
+  let customerName = pickStr(
+    content["from_user_name"],
+    content["display_name"],
+    sender["display_name"],
+    sender["name"],
+  );
+  let commenterHandle = pickStr(content["from_username"], content["username"], sender["username"]);
+  let commenterAvatar = pickStr(content["profile_image"], sender["profile_image"]);
+  const parentCommentId = pickStr(content["parent_comment_id"]);
+  let isReply = Boolean(parentCommentId && parentCommentId !== "0");
+
+  // TikTok comment.update webhooks often omit text — fetch comment body from Business API if needed
+  if (isCommentEvent && !text && matched.channels.tiktok && postId !== "general") {
+    const hydrated = await findTikTokCommentFromVideo({
+      channel: matched.channels.tiktok,
+      videoId: postId,
+      commentId,
+    });
+    if (hydrated.updatedChannel) {
+      await upsertTenantChannels(matched.userId, (cur) => ({
+        ...cur,
+        tiktok: hydrated.updatedChannel,
+      }));
+    }
+    if (hydrated.comment) {
+      text = hydrated.comment.commentText;
+      if (!postCaption) postCaption = hydrated.comment.postCaption;
+      if (!postMediaUrl && hydrated.comment.postMediaUrl) {
+        postMediaUrl = hydrated.comment.postMediaUrl;
+      }
+      if (!commenterHandle) commenterHandle = hydrated.comment.commenterHandle;
+      if (!customerName) customerName = hydrated.comment.commenterName;
+      if (!senderId && hydrated.comment.commenterId) senderId = hydrated.comment.commenterId;
+      if (!commenterAvatar && hydrated.comment.commenterAvatar) {
+        commenterAvatar = hydrated.comment.commenterAvatar;
+      }
+      isReply = hydrated.comment.isReply;
+    }
+  }
+
+  if (!text) return jsonResponse({ ok: true, ingested: 0 });
+  if (isReply && senderId && senderId === matched.channels.tiktok?.openId) {
     return jsonResponse({ ok: true, ingested: 0 });
   }
-  const customerName =
-    pickStr(
-      content["from_user_name"],
-      content["display_name"],
-      sender["display_name"],
-      sender["name"],
-    ) || `TikTok ${senderId.slice(-6) || "buyer"}`;
+  if (!isCommentEvent && senderId && senderId === matched.channels.tiktok?.openId) {
+    return jsonResponse({ ok: true, ingested: 0 });
+  }
 
-  if (senderId) await saveTenantExternalContact(matched.userId, "TikTok", customerName, senderId);
+  const resolvedCustomerName = customerName || `TikTok ${senderId.slice(-6) || "buyer"}`;
+  const resolvedHandle = commenterHandle || resolvedCustomerName;
 
-  if (event.includes("comment")) {
-    const commentId =
-      pickStr(content["comment_id"], content["id"]) || `tt_c_${crypto.randomUUID()}`;
-    const postId =
-      pickStr(content["video_id"], content["item_id"], content["object_id"]) || "general";
-    const postCaption = pickStr(content["video_title"], content["title"], content["caption"]);
-    const postMediaUrl = pickStr(content["cover_image_url"], content["thumbnail_url"]);
-    const commenterHandle =
-      pickStr(content["from_username"], content["username"], sender["username"]) || customerName;
+  if (senderId) {
+    await saveTenantExternalContact(matched.userId, "TikTok", resolvedCustomerName, senderId);
+  }
 
+  if (isCommentEvent) {
+    if (isReply) return jsonResponse({ ok: true, ingested: 0 });
     const leadOutcome = await ingestSocialCommentWebhook({
       userId: matched.userId,
       platform: "tiktok",
@@ -8647,8 +8697,9 @@ async function handleTikTokWebhookPost(request: Request): Promise<Response> {
       postCaption,
       postMediaUrl: postMediaUrl || undefined,
       commentId,
-      commenterHandle,
-      commenterName: customerName,
+      commenterHandle: resolvedHandle,
+      commenterName: resolvedCustomerName,
+      commenterAvatar: commenterAvatar || undefined,
       commenterId: senderId || undefined,
       commentText: text.slice(0, 2000),
     });
@@ -8662,9 +8713,9 @@ async function handleTikTokWebhookPost(request: Request): Promise<Response> {
     id: `tiktok_${crypto.randomUUID()}`,
     slug: matched.slug,
     userId: matched.userId,
-    customerName,
+    customerName: resolvedCustomerName,
     channel: "TikTok",
-    sectionTitle: event.includes("comment") ? "TikTok comment" : "TikTok message",
+    sectionTitle: isCommentEvent ? "TikTok comment" : "TikTok message",
     body: text.slice(0, 4000),
     createdAt: new Date().toISOString(),
     syncedToSupabase: false,

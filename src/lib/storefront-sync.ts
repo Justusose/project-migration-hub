@@ -2092,12 +2092,15 @@ export async function fetchSocialLeadsUnreadCount(): Promise<number> {
   }
 }
 
-export async function fetchSocialLeadsWorkspace(): Promise<SocialLeadsWorkspaceResponse> {
+export async function fetchSocialLeadsWorkspace(
+  forceSync = false,
+): Promise<SocialLeadsWorkspaceResponse> {
   const token = await getAccessToken();
   if (!token) {
     throw new Error("Sign in to view Social Leads.");
   }
-  const res = await fetch("/api/social-leads", {
+  const endpoint = forceSync ? "/api/social-leads?sync=1" : "/api/social-leads";
+  const res = await fetch(endpoint, {
     headers: { Authorization: `Bearer ${token}` },
   });
   const json = (await res.json()) as SocialLeadsWorkspaceResponse & { error?: string };

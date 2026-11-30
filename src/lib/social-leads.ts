@@ -100,6 +100,17 @@ export interface SocialLeadMetrics {
   avgResponseMinutes: number | null;
 }
 
+export interface TikTokLeadSyncStatus {
+  connected: boolean;
+  accountType?: "standard" | "business" | undefined;
+  canAutoSync: boolean;
+  synced: boolean;
+  importedCount: number;
+  videoCount?: number | undefined;
+  lastSyncedAt?: string | undefined;
+  note?: string | undefined;
+}
+
 export interface SocialLeadsWorkspaceResponse {
   leads: SocialLeadRecord[];
   posts: SocialLeadPostSummary[];
@@ -113,6 +124,7 @@ export interface SocialLeadsWorkspaceResponse {
     facebook: boolean;
   };
   suppressedNoiseCount: number;
+  tiktokSyncStatus?: TikTokLeadSyncStatus | undefined;
 }
 
 export const INTENT_CATEGORY_META: Record<
@@ -190,9 +202,9 @@ const INTENT_RULES: IntentRule[] = [
     category: "purchase",
     weight: 3,
     patterns: [
-      /\b(?:i\s+want\s+to\s+buy|i\s+will\s+buy|i\s+want\s+to\s+order|how\s+do\s+i\s+order|how\s+to\s+order|can\s+i\s+order|ready\s+to\s+buy|i['’]?m\s+buying|sold\s+to\s+me|i\s+want\s+to\s+pay\s+now)\b/i,
-      /\b(?:i\s+want\s+this|i\s+need\s+this|i\s+want\s+one|i\s+need\s+one|get\s+me\s+one|pack\s+one\s+for\s+me|keep\s+one\s+for\s+me|save\s+one\s+for\s+me|reserve\s+one\s+for\s+me|send\s+me\s+this|i\s+want|i\s+need)\b/i,
-      /\b(?:send\s+account\s+details|send\s+acct|account\s+details(?:\s+pls)?|drop\s+acct|acct\s+no|send\s+account\s+number|send\s+link\s+to\s+pay|payment\s+link|where\s+do\s+i\s+pay|can\s+i\s+transfer|send\s+acc|send\s+bank\s+details)\b/i,
+      /\b(?:i\s+want\s+to\s+buy|i\s+will\s+buy|i['’]?d\s+like\s+to\s+(?:buy|order|get)|i\s+would\s+like\s+to\s+(?:buy|order|get)|want\s+to\s+(?:buy|order|get|pay)|looking\s+to\s+(?:buy|order)|i['’]?ll\s+take\s+(?:it|one|this|two|\d+)|i\s+want\s+to\s+order|how\s+(?:do|can)\s+i\s+(?:order|buy|get|pay)|where\s+(?:can|do)\s+i\s+(?:buy|order|get|pay)|how\s+to\s+(?:order|buy|pay)|can\s+i\s+(?:order|buy|get\s+(?:this|one|it|\d+))|ready\s+to\s+buy|i['’]?m\s+buying|sold\s+to\s+me|i\s+want\s+to\s+pay\s+now|i['’]?m\s+interested|interested\s+in\s+this|interested|still\s+selling|order\s+link|buy\s+link|store\s+link|shop\s+link|website\s+link|checkout\s+link|pay\s+on\s+delivery|cash\s+on\s+delivery)\b/i,
+      /\b(?:i\s+want\s+this|i\s+need\s+this|i\s+want\s+(?:\d+|one|two|three)|i\s+need\s+(?:\d+|one|two|three)|get\s+me\s+(?:\d+|one|two)|pack\s+(?:\d+|one|two)\s+for\s+me|keep\s+(?:\d+|one|two)\s+for\s+me|save\s+(?:\d+|one|two)\s+for\s+me|reserve\s+(?:\d+|one|two)\s+for\s+me|send\s+me\s+(?:this|one|\d+)|i\s+want|i\s+need)\b/i,
+      /\b(?:send\s+account\s+details|send\s+acct|account\s+details(?:\s+pls)?|acct\s+details|drop\s+acct|acct\s+no|account\s+(?:no|number)|send\s+account\s+number|send\s+link\s+to\s+pay|link\s+to\s+(?:buy|order|pay)|payment\s+link|where\s+do\s+i\s+pay|can\s+i\s+transfer|bank\s+(?:details|transfer|account)|send\s+acc|send\s+bank\s+details)\b/i,
       /\b(?:abeg\s+keep\s+this\s+for\s+me|abeg\s+i\s+want|abeg\s+send\s+am|i\s+dey\s+buy|abeg\s+how\s+i\s+fit\s+order|i\s+wan\s+buy|i\s+wan\s+get\s+this|how\s+i\s+fit\s+get\s+am|oya\s+send\s+am|pack\s+am\s+for\s+me)\b/i,
     ],
   },
@@ -200,7 +212,7 @@ const INTENT_RULES: IntentRule[] = [
     category: "price",
     weight: 3,
     patterns: [
-      /\b(?:what\s+is\s+the\s+price|how\s+much\s+is\s+this|how\s+much\s+for\s+it|tell\s+me\s+the\s+price|how\s+much\s+last|last\s+price|how\s+much\s+pls|how\s+much|price\s+pls|drop\s+price|price\s+check|pricing|price|cost|rate)\b/i,
+      /\b(?:what['’]?s\s+the\s+price|whats\s+the\s+price|what\s+is\s+the\s+price|how\s+much\s+(?:is\s+this|is\s+it|for\s+it|does\s+it\s+cost|are\s+they|be\s+this|be|to\s+\w+)|tell\s+me\s+the\s+price|how\s+much\s+last|last\s+price|how\s+much\s+pls|how\s+much|send\s+price|dm\s+(?:me\s+)?(?:the\s+)?price|price\s+pls|drop\s+price|price\s+check|pricing|price|cost|rate|amount)\b/i,
       /\b(?:how\s+mch|hw\s+much|hw\s+mch|hm\s+pls|h\s+m|hm|prc)\b/i,
       /\b(?:how\s+much\s+in\s+naira|how\s+many\s+k|is\s+it\s+up\s+to\s+10k|in\s+box\s+price|naira)\b/i,
       /\b(?:how\s+much\s+be\s+this|abeg\s+how\s+much|na\s+how\s+much|wetin\s+be\s+the\s+price)\b/i,
@@ -211,9 +223,9 @@ const INTENT_RULES: IntentRule[] = [
     category: "stock_size",
     weight: 2,
     patterns: [
-      /\b(?:is\s+it\s+available|still\s+available|is\s+this\s+available|still\s+in\s+stock|is\s+it\s+in\s+stock|in\s+stock|any\s+left|still\s+on\s+ground|how\s+many\s+left|do\s+you\s+still\s+have\s+it|e\s+still\s+dey|remain|available)\b\??/i,
-      /\b(?:what\s+size|does\s+it\s+have\s+size|plus\s+size|small\s+size|medium\s+size|big\s+size|sizes|size\s*(?:3[6-9]|4[0-6]|[6-9]|1\d|2[0-2]|xs|s|m|l|xl|xxl)|size|fitted|stretchy|oversized|length)\b/i,
-      /\b(?:what\s+colors|other\s+colors|do\s+you\s+have\s+black|black\s+available|white\s+available|red\s+available|other\s+designs|other\s+styles|which\s+color\s+remain|is\s+there\s+other\s+color)\b/i,
+      /\b(?:is\s+it\s+still\s+(?:available|up|there)|is\s+it\s+available|still\s+available|is\s+this\s+available|still\s+in\s+stock|is\s+it\s+in\s+stock|any\s+(?:in\s+)?stock|in\s+stock|any\s+left|still\s+on\s+ground|how\s+many\s+left|do\s+you\s+(?:still\s+)?(?:have|sell)(?:\s+(?:it|this|these|size|sizes))?|e\s+still\s+dey|remain|available|avail)\b\??/i,
+      /\b(?:what\s+sizes|what\s+size|does\s+it\s+have\s+size|got\s+size|have\s+size|plus\s+size|small\s+size|medium\s+size|big\s+size|sizes|size\s*(?:3[6-9]|4[0-6]|[6-9]|1\d|2[0-2]|xs|s|m|l|xl|xxl)|size|fitted|stretchy|oversized|length)\b/i,
+      /\b(?:what\s+colou?rs|other\s+colou?rs|do\s+you\s+have\s+black|black\s+available|white\s+available|red\s+available|other\s+designs|other\s+styles|which\s+colou?r\s+remain|is\s+there\s+other\s+colou?r)\b/i,
     ],
   },
   {
@@ -229,8 +241,8 @@ const INTENT_RULES: IntentRule[] = [
     category: "contact_dm",
     weight: 1,
     patterns: [
-      /\b(?:check\s+your\s+dm|sent\s+you\s+a\s+dm|check\s+dm|dm\s+me|check\s+inbox|inbox\s+me|pm\s+me|send\s+a\s+message|i\s+sent\s+you\s+a\s+message|inbox|dm)\b/i,
-      /\b(?:what['’]?s\s+your\s+whatsapp|whatsapp\s+number|send\s+your\s+whatsapp|can\s+i\s+message\s+on\s+whatsapp|drop\s+your\s+number|phone\s+number|whatsapp)\b/i,
+      /\b(?:check\s+your\s+dm|sent\s+you\s+a\s+dm|check\s+dm|dm\s+me|dm\s+sent|check\s+inbox|inbox\s+me|pm\s+me|send\s+a\s+message|i\s+sent\s+you\s+a\s+message|how\s+(?:do|can)\s+i\s+(?:reach|contact|message)\s+you|drop\s+(?:your\s+)?(?:contact|number|digits)|send\s+(?:your\s+)?(?:number|contact)|inbox|dm)\b/i,
+      /\b(?:what['’]?s\s+your\s+whatsapp|whatsapp\s+number|send\s+your\s+whatsapp|can\s+i\s+message\s+on\s+whatsapp|drop\s+(?:your\s+)?whatsapp|drop\s+your\s+number|phone\s+number|whatsapp)\b/i,
     ],
   },
   {

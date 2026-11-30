@@ -5,6 +5,7 @@ import {
   assertRegisteredTikTokRedirectUri,
   checkTikTokChannelHealth,
   exchangeTikTokOAuthCode,
+  fetchTikTokBusinessRecentComments,
   fetchTikTokUserProfile,
   formatTikTokOAuthError,
   getTikTokRuntimeConfig,
@@ -14,6 +15,7 @@ import {
   TIKTOK_REDIRECT_URI,
   verifyTikTokWebhookSignature,
 } from "../server/tiktok.server";
+import { upsertTenantChannels } from "../server/storefront-store.server";
 
 const ENV_KEYS = [
   "TIKTOK_CLIENT_KEY",
@@ -478,5 +480,262 @@ describe("TikTok dual-mode OAuth & webhook helpers", () => {
     });
     expect(healthCheck.health.status).toBe("warning");
     expect(healthCheck.health.detail).toContain("@adanna.lagos");
+  });
+
+  it("fetches top-level comments for TikTok Business accounts and rejects standard Login Kit sync", async () => {
+    const stdSync = await fetchTikTokBusinessRecentComments({
+      connected: true,
+      connectionMode: "oauth",
+      accountType: "standard",
+      apiMode: "open_v2",
+      openId: "std_open_1",
+      displayName: "Creator",
+      accessToken: "std_tok",
+      updatedAt: new Date().toISOString(),
+    });
+    expect(stdSync.ok).toBe(false);
+    expect(stdSync.canAutoSync).toBe(false);
+
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.startsWith("https://business-api.tiktok.com/open_api/v1.3/business/video/list/")) {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              videos: [
+                {
+                  item_id: "vid_101",
+                  caption: "Silk Boubou restock #lagos",
+                  create_time: 1732800000,
+                  video_views: 1200,
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.startsWith("https://business-api.tiktok.com/open_api/v1.3/business/comment/list/")) {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              comments: [
+                {
+                  comment_id: "c_top_1",
+                  text: "I'm interested, what's the price?",
+                  username: "tolu_buyer",
+                  display_name: "Tolu",
+                  user_id: "u_tolu",
+                },
+                {
+                  comment_id: "c_reply_1",
+                  parent_comment_id: "c_top_1",
+                  text: "Sent you a DM!",
+                  username: "seller_reply",
+                  user_id: "biz_open_sync",
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected fetch in comment sync test: ${url}`);
+    });
+    globalThis.fetch = fetchMock as typeof globalThis.fetch;
+
+    const bizSync = await fetchTikTokBusinessRecentComments({
+      connected: true,
+      connectionMode: "oauth",
+      accountType: "business",
+      apiMode: "business_v1_3",
+      openId: "biz_open_sync",
+      displayName: "Adanna Store",
+      accessToken: "biz_tok_sync",
+      tokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    expect(bizSync.ok).toBe(true);
+    expect(bizSync.canAutoSync).toBe(true);
+    expect(bizSync.videoCount).toBe(1);
+    expect(bizSync.comments).toHaveLength(1);
+    expect(bizSync.comments[0]?.commentId).toBe("c_top_1");
+    expect(bizSync.comments[0]?.commentText).toBe("I'm interested, what's the price?");
+  });
+
+  it("syncs TikTok Business comments on /api/social-leads?sync=1 without double-counting noise and hydrates thin comment.update webhooks", async () => {
+    process.env["TIKTOK_BUSINESS_APP_SECRET"] = "biz_webhook_secret";
+    const testUserId = "tt_leads_sync_user_1";
+    const bizOpenId = "biz_sync_open_999";
+
+    await upsertTenantChannels(testUserId, (cur) => ({
+      ...cur,
+      tiktok: {
+        connected: true,
+        connectionMode: "oauth",
+        accountType: "business",
+        apiMode: "business_v1_3",
+        openId: bizOpenId,
+        displayName: "Adanna Lagos",
+        accessToken: "biz_access_tok",
+        tokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    }));
+
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/auth/v1/user")) {
+        return new Response(JSON.stringify({ id: testUserId, email: "seller@selliboo.test" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/rest/v1/")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.startsWith("https://business-api.tiktok.com/open_api/v1.3/business/video/list/")) {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: { videos: [{ item_id: "vid_999", caption: "New Gown" }] },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.startsWith("https://business-api.tiktok.com/open_api/v1.3/business/comment/list/")) {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              comments: [
+                {
+                  comment_id: "c_lead_1",
+                  text: "I'm interested, how much?",
+                  user_info: {
+                    user_id: "u_buyer_1",
+                    username: "chioma_styles",
+                    display_name: "Chioma",
+                  },
+                },
+                {
+                  comment_id: "c_noise_1",
+                  text: "Nice video!",
+                  user_info: {
+                    user_id: "u_fan_1",
+                    username: "fan_1",
+                    display_name: "Fan",
+                  },
+                },
+                {
+                  comment_id: "c_thin_wh_1",
+                  text: "Can I get this in Lekki?",
+                  user_info: {
+                    user_id: "u_buyer_2",
+                    username: "kemi_lagos",
+                    display_name: "Kemi",
+                  },
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected fetch in social-leads sync test: ${url}`);
+    });
+    globalThis.fetch = fetchMock as typeof globalThis.fetch;
+
+    const firstSyncRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/social-leads?sync=1", {
+        headers: { Authorization: "Bearer test_jwt_sync" },
+      }),
+    );
+    expect(firstSyncRes?.status).toBe(200);
+    const firstJson = (await firstSyncRes!.json()) as {
+      leads: Array<{ commentId: string; intentCategory: string }>;
+      suppressedNoiseCount: number;
+      tiktokSyncStatus?: { synced: boolean; importedCount: number };
+    };
+    expect(firstJson.tiktokSyncStatus?.synced).toBe(true);
+    expect(firstJson.tiktokSyncStatus?.importedCount).toBe(2);
+    expect(firstJson.leads.map((l) => l.commentId)).toContain("c_lead_1");
+    expect(firstJson.suppressedNoiseCount).toBe(1);
+
+    // Repeating ?sync=1 must not increment suppressedNoiseCount again for the same comment_id
+    const secondSyncRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/social-leads?sync=1", {
+        headers: { Authorization: "Bearer test_jwt_sync" },
+      }),
+    );
+    const secondJson = (await secondSyncRes!.json()) as {
+      suppressedNoiseCount: number;
+      tiktokSyncStatus?: { importedCount: number };
+    };
+    expect(secondJson.tiktokSyncStatus?.importedCount).toBe(0);
+    expect(secondJson.suppressedNoiseCount).toBe(1);
+
+    // Thin TikTok comment.update webhook (nested business_id inside content + no text) hydrates from comment/list
+    const webhookPayload = JSON.stringify({
+      event: "comment.update",
+      content: JSON.stringify({
+        business_id: bizOpenId,
+        video_id: "vid_999",
+        comment_id: "c_thin_wh_2",
+      }),
+    });
+
+    // Update mock for c_thin_wh_2 so webhook hydration finds a new buying-intent comment
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.startsWith("https://business-api.tiktok.com/open_api/v1.3/business/comment/list/")) {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              comments: [
+                {
+                  comment_id: "c_thin_wh_2",
+                  text: "I want 2 please, send account details",
+                  user_info: {
+                    user_id: "u_buyer_3",
+                    username: "bisi_shopper",
+                    display_name: "Bisi",
+                  },
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return fetchMock(input);
+    }) as typeof globalThis.fetch;
+
+    const ts = Math.floor(Date.now() / 1000).toString();
+    const sig = crypto
+      .createHmac("sha256", "biz_webhook_secret")
+      .update(`${ts}.${webhookPayload}`)
+      .digest("hex");
+
+    const whRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/webhooks/tiktok", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "tiktok-signature": `t=${ts},s=${sig}`,
+        },
+        body: webhookPayload,
+      }),
+    );
+    expect(whRes?.status).toBe(200);
+    const whJson = (await whRes!.json()) as { ok: boolean; ingested: number };
+    expect(whJson.ok).toBe(true);
+    expect(whJson.ingested).toBe(1);
   });
 });

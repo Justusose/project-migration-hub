@@ -15,6 +15,7 @@ import {
   type SocialLeadPlatform,
   type SocialLeadPostSummary,
   type SocialLeadRecord,
+  type TikTokLeadSyncStatus,
 } from "../lib/social-leads";
 import {
   appendTenantSocialLead,
@@ -27,7 +28,11 @@ import {
   updateTenantSocialLeadsWorkspace,
   upsertTenantChannels,
 } from "./storefront-store.server";
-import { sendTikTokBusinessCommentReply, sendTikTokBusinessDirectMessage } from "./tiktok.server";
+import {
+  fetchTikTokBusinessRecentComments,
+  sendTikTokBusinessCommentReply,
+  sendTikTokBusinessDirectMessage,
+} from "./tiktok.server";
 
 export interface SocialLeadsRouteDeps {
   verifySupabaseUser: (
@@ -508,6 +513,161 @@ async function sendMetaPublicReply(params: {
   }
 }
 
+const tiktokSyncTimestampByUser = new Map<string, number>();
+const tiktokSeenCommentIdsByUser = new Map<string, Set<string>>();
+const TIKTOK_AUTO_SYNC_INTERVAL_MS = 25_000;
+
+async function syncTikTokCommentsForUser(
+  userId: string,
+  channels: Awaited<ReturnType<typeof getTenantChannels>>,
+  existingLeads: SocialLeadRecord[],
+  forceSync: boolean,
+): Promise<{ status: TikTokLeadSyncStatus; workspaceChanged: boolean }> {
+  const tt = channels?.tiktok;
+  if (!tt?.connected) {
+    return {
+      status: {
+        connected: false,
+        canAutoSync: false,
+        synced: false,
+        importedCount: 0,
+      },
+      workspaceChanged: false,
+    };
+  }
+
+  const accountType = tt.accountType === "business" ? "business" : "standard";
+  if (!tt.accessToken) {
+    return {
+      status: {
+        connected: true,
+        accountType,
+        canAutoSync: false,
+        synced: false,
+        importedCount: 0,
+        note: "TikTok handle is linked without OAuth access. Connect TikTok Business API in Settings to auto-fetch comments.",
+      },
+      workspaceChanged: false,
+    };
+  }
+
+  if (accountType !== "business" && tt.apiMode !== "business_v1_3") {
+    return {
+      status: {
+        connected: true,
+        accountType: "standard",
+        canAutoSync: false,
+        synced: false,
+        importedCount: 0,
+        note: "Personal/Creator TikTok Login Kit cannot fetch video comments via TikTok API. Connect a TikTok Business account in Settings for live sync, or use Log comment.",
+      },
+      workspaceChanged: false,
+    };
+  }
+
+  const now = Date.now();
+  const lastSyncMs = tiktokSyncTimestampByUser.get(userId) ?? 0;
+  if (!forceSync && now - lastSyncMs < TIKTOK_AUTO_SYNC_INTERVAL_MS) {
+    return {
+      status: {
+        connected: true,
+        accountType: "business",
+        canAutoSync: true,
+        synced: true,
+        importedCount: 0,
+        lastSyncedAt: new Date(lastSyncMs).toISOString(),
+      },
+      workspaceChanged: false,
+    };
+  }
+
+  tiktokSyncTimestampByUser.set(userId, now);
+  const fetched = await fetchTikTokBusinessRecentComments(tt);
+  if (fetched.updatedChannel) {
+    await upsertTenantChannels(userId, (cur) => ({
+      ...cur,
+      tiktok: fetched.updatedChannel,
+    }));
+  }
+
+  if (!fetched.ok) {
+    return {
+      status: {
+        connected: true,
+        accountType: "business",
+        canAutoSync: fetched.canAutoSync,
+        synced: false,
+        importedCount: 0,
+        videoCount: fetched.videoCount,
+        lastSyncedAt: new Date(now).toISOString(),
+        ...(fetched.reason ? { note: fetched.reason } : {}),
+      },
+      workspaceChanged: false,
+    };
+  }
+
+  let seenSet = tiktokSeenCommentIdsByUser.get(userId);
+  if (!seenSet) {
+    seenSet = new Set<string>();
+    tiktokSeenCommentIdsByUser.set(userId, seenSet);
+  }
+  const existingTikTokCommentIds = new Set(
+    existingLeads.filter((l) => l.platform === "tiktok").map((l) => l.commentId),
+  );
+
+  let importedCount = 0;
+  let suppressedAdded = 0;
+
+  for (const item of fetched.comments) {
+    if (existingTikTokCommentIds.has(item.commentId) || seenSet.has(item.commentId)) {
+      continue;
+    }
+    if (seenSet.size >= 1500) {
+      seenSet.clear();
+    }
+    seenSet.add(item.commentId);
+
+    const outcome = await ingestSocialCommentWebhook({
+      userId,
+      platform: "tiktok",
+      postId: item.postId,
+      postCaption: item.postCaption,
+      postMediaUrl: item.postMediaUrl,
+      postTimestamp: item.postTimestamp,
+      postViewCount: item.postViewCount,
+      commentId: item.commentId,
+      commenterHandle: item.commenterHandle,
+      commenterName: item.commenterName,
+      commenterAvatar: item.commenterAvatar,
+      commenterId: item.commenterId,
+      commentText: item.commentText,
+    });
+    if (outcome.stored && outcome.inserted) {
+      importedCount++;
+    } else if (!outcome.stored) {
+      suppressedAdded++;
+    }
+  }
+
+  return {
+    status: {
+      connected: true,
+      accountType: "business",
+      canAutoSync: true,
+      synced: true,
+      importedCount,
+      videoCount: fetched.videoCount,
+      lastSyncedAt: new Date(now).toISOString(),
+      ...(fetched.videoCount === 0
+        ? { note: "No TikTok videos found on this account yet." }
+        : importedCount === 0 && suppressedAdded > 0
+          ? { note: `Filtered ${suppressedAdded} non-buying comments during sync.` }
+          : {}),
+    },
+    workspaceChanged: importedCount > 0 || suppressedAdded > 0,
+  };
+}
+
 export async function handleSocialLeadsRoute(
   request: Request,
   deps: SocialLeadsRouteDeps,
@@ -525,16 +685,31 @@ export async function handleSocialLeadsRoute(
     if (!user || !db) return jsonResponse({ error: "Authentication required." }, 401);
 
     const countOnly = url.searchParams.get("countOnly") === "1";
-    const workspace = await getTenantSocialLeadsWorkspace(user.id);
+    const forceSync = url.searchParams.get("sync") === "1";
+
+    let workspace = await getTenantSocialLeadsWorkspace(user.id);
+    const channels = await getTenantChannels(user.id);
+
+    let tiktokSyncStatus: TikTokLeadSyncStatus | undefined;
+    if (!countOnly || forceSync) {
+      const syncResult = await syncTikTokCommentsForUser(
+        user.id,
+        channels,
+        workspace.leads,
+        forceSync,
+      );
+      tiktokSyncStatus = syncResult.status;
+      if (syncResult.workspaceChanged) {
+        workspace = await getTenantSocialLeadsWorkspace(user.id);
+      }
+    }
+
     if (countOnly) {
       const pendingCount = workspace.leads.filter((l) => l.status === "pending").length;
       return jsonResponse({ pendingCount });
     }
 
-    const [catalogInfo, channels] = await Promise.all([
-      loadCatalogOptionsForUser(user.id, db),
-      getTenantChannels(user.id),
-    ]);
+    const catalogInfo = await loadCatalogOptionsForUser(user.id, db);
 
     const sortedLeads = [...workspace.leads].sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
@@ -554,6 +729,7 @@ export async function handleSocialLeadsRoute(
         facebook: Boolean(channels?.facebook?.connected),
       },
       suppressedNoiseCount: workspace.suppressedNoiseCount,
+      ...(tiktokSyncStatus ? { tiktokSyncStatus } : {}),
     });
   }
 

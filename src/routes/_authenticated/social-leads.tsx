@@ -191,6 +191,8 @@ function SocialLeadsPage() {
     }, 4200);
   };
 
+  const [syncingComments, setSyncingComments] = useState(false);
+
   const {
     data: workspace,
     isLoading,
@@ -199,7 +201,7 @@ function SocialLeadsPage() {
     refetch,
   } = useQuery({
     queryKey: ["socialLeadsWorkspace"],
-    queryFn: fetchSocialLeadsWorkspace,
+    queryFn: () => fetchSocialLeadsWorkspace(false),
     refetchInterval: 20000,
   });
 
@@ -238,6 +240,37 @@ function SocialLeadsPage() {
       qc.invalidateQueries({ queryKey: ["socialLeadsUnreadCount"] }),
     ]);
   };
+
+  async function handleManualSync() {
+    setSyncingComments(true);
+    try {
+      const fresh = await fetchSocialLeadsWorkspace(true);
+      qc.setQueryData(["socialLeadsWorkspace"], fresh);
+      await qc.invalidateQueries({ queryKey: ["socialLeadsUnreadCount"] });
+      const tt = fresh.tiktokSyncStatus;
+      if (tt?.connected) {
+        if (!tt.canAutoSync || !tt.synced) {
+          showToast(tt.note || "Could not auto-sync TikTok comments.");
+        } else if (tt.importedCount > 0) {
+          showToast(
+            `Synced TikTok comments — ${tt.importedCount} new ${tt.importedCount === 1 ? "lead" : "leads"} captured.`,
+          );
+        } else if (tt.note) {
+          showToast(tt.note);
+        } else {
+          showToast(
+            `Checked ${tt.videoCount ?? 0} TikTok ${tt.videoCount === 1 ? "video" : "videos"} — no new buying comments found.`,
+          );
+        }
+      } else {
+        showToast("Social Leads refreshed.");
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not refresh Social Leads.");
+    } finally {
+      setSyncingComments(false);
+    }
+  }
 
   const channelCounts = useMemo(() => {
     const counts = { all: 0, instagram: 0, tiktok: 0, facebook: 0 };
@@ -362,12 +395,22 @@ function SocialLeadsPage() {
         <>
           <button
             type="button"
-            onClick={() => void refetch()}
+            onClick={() => void handleManualSync()}
             className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap shrink-0"
-            disabled={isFetching}
+            disabled={isFetching || syncingComments}
           >
-            <RefreshCw size={14} className={isFetching ? "animate-spin" : ""} aria-hidden="true" />
-            <span>Refresh</span>
+            <RefreshCw
+              size={14}
+              className={isFetching || syncingComments ? "animate-spin" : ""}
+              aria-hidden="true"
+            />
+            <span>
+              {syncingComments
+                ? "Syncing..."
+                : connectedChannels.tiktok
+                  ? "Sync & Refresh"
+                  : "Refresh"}
+            </span>
           </button>
           <button
             type="button"
@@ -783,6 +826,11 @@ function SocialLeadsPage() {
               Questions asking for price, sizes, delivery, or account details on your posts appear
               here automatically while emoji tags and praise are filtered out.
             </p>
+            {workspace?.tiktokSyncStatus?.connected && workspace.tiktokSyncStatus.note && (
+              <p className="mt-2.5 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 py-2 text-xs text-[#524E6E]">
+                {workspace.tiktokSyncStatus.note}
+              </p>
+            )}
             <div className="mt-4 flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
@@ -792,6 +840,16 @@ function SocialLeadsPage() {
                 <MessageSquarePlus size={15} aria-hidden="true" />
                 <span>Log a comment</span>
               </button>
+              {connectedChannels.tiktok && (
+                <Link
+                  to="/settings"
+                  search={{ tab: "channels" }}
+                  className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap"
+                >
+                  <span>Check TikTok channel</span>
+                  <ExternalLink size={14} aria-hidden="true" />
+                </Link>
+              )}
               {!anySocialConnected && (
                 <Link to="/settings" className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap">
                   <span>Connect social channels</span>
@@ -1054,6 +1112,9 @@ function SocialLeadsPage() {
       {/* Modal 3: Log / Classify Social Comment */}
       {logModalOpen && (
         <LogCommentModal
+          defaultPlatform={
+            connectedChannels.tiktok && !connectedChannels.instagram ? "tiktok" : "instagram"
+          }
           catalogProducts={catalogProducts}
           onClose={() => setLogModalOpen(false)}
           onSaved={async (msg) => {
@@ -1407,15 +1468,17 @@ function PublicReplyModal({
 }
 
 function LogCommentModal({
+  defaultPlatform = "instagram",
   catalogProducts,
   onClose,
   onSaved,
 }: {
+  defaultPlatform?: SocialLeadPlatform | undefined;
   catalogProducts: SocialLeadCatalogOption[];
   onClose: () => void;
   onSaved: (message: string) => Promise<void>;
 }) {
-  const [platform, setPlatform] = useState<SocialLeadPlatform>("instagram");
+  const [platform, setPlatform] = useState<SocialLeadPlatform>(defaultPlatform);
   const [commenterHandle, setCommenterHandle] = useState("");
   const [postCaption, setPostCaption] = useState("");
   const [productId, setProductId] = useState("");

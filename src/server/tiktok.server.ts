@@ -954,3 +954,345 @@ export async function sendTikTokBusinessDirectMessage(params: {
     };
   }
 }
+
+export interface FetchedTikTokComment {
+  postId: string;
+  postCaption: string;
+  postMediaUrl?: string | undefined;
+  postTimestamp?: string | undefined;
+  postViewCount?: number | undefined;
+  commentId: string;
+  commenterHandle: string;
+  commenterName: string;
+  commenterAvatar?: string | undefined;
+  commenterId?: string | undefined;
+  commentText: string;
+  isReply: boolean;
+}
+
+interface RawTikTokBusinessComment {
+  comment_id?: string | number;
+  id?: string | number;
+  video_id?: string | number;
+  text?: string;
+  create_time?: number | string;
+  parent_comment_id?: string | number;
+  user_id?: string;
+  unique_identifier?: string;
+  username?: string;
+  display_name?: string;
+  profile_image?: string;
+  owner?: boolean;
+  user_info?: {
+    user_id?: string;
+    username?: string;
+    display_name?: string;
+    profile_image?: string;
+  };
+}
+
+function parseTikTokEpochToIso(raw: number | string | undefined): string | undefined {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    const ms = raw > 1e12 ? raw : raw * 1000;
+    return new Date(ms).toISOString();
+  }
+  if (typeof raw === "string" && raw.trim()) {
+    const num = Number(raw);
+    if (Number.isFinite(num) && num > 0) {
+      const ms = num > 1e12 ? num : num * 1000;
+      return new Date(ms).toISOString();
+    }
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) return new Date(parsed).toISOString();
+  }
+  return undefined;
+}
+
+function normalizeRawTikTokComment(
+  c: RawTikTokBusinessComment,
+  videoMeta: {
+    postId: string;
+    postCaption: string;
+    postMediaUrl?: string | undefined;
+    postTimestamp?: string | undefined;
+    postViewCount?: number | undefined;
+  },
+): FetchedTikTokComment | null {
+  const commentId = String(c.comment_id ?? c.id ?? "").trim();
+  const commentText = typeof c.text === "string" ? c.text.trim() : "";
+  if (!commentId || !commentText) return null;
+
+  const parentId = String(c.parent_comment_id ?? "").trim();
+  const isReply = Boolean(parentId && parentId !== "0");
+  const commenterId = String(c.user_id ?? c.unique_identifier ?? c.user_info?.user_id ?? "").trim();
+  const rawUsername = String(
+    c.username ?? c.user_info?.username ?? c.display_name ?? c.user_info?.display_name ?? "",
+  )
+    .trim()
+    .replace(/^@/, "");
+  const commenterHandle = rawUsername || "tiktok_buyer";
+  const commenterName =
+    String(c.display_name ?? c.user_info?.display_name ?? commenterHandle).trim() ||
+    commenterHandle;
+  const commenterAvatar = String(c.profile_image ?? c.user_info?.profile_image ?? "").trim();
+
+  return {
+    postId: videoMeta.postId,
+    postCaption: videoMeta.postCaption,
+    ...(videoMeta.postMediaUrl ? { postMediaUrl: videoMeta.postMediaUrl } : {}),
+    ...(videoMeta.postTimestamp ? { postTimestamp: videoMeta.postTimestamp } : {}),
+    ...(typeof videoMeta.postViewCount === "number"
+      ? { postViewCount: videoMeta.postViewCount }
+      : {}),
+    commentId,
+    commenterHandle,
+    commenterName,
+    ...(commenterAvatar ? { commenterAvatar } : {}),
+    ...(commenterId ? { commenterId } : {}),
+    commentText,
+    isReply,
+  };
+}
+
+export async function fetchTikTokBusinessRecentComments(channel: TenantTikTokChannel): Promise<{
+  ok: boolean;
+  canAutoSync: boolean;
+  comments: FetchedTikTokComment[];
+  videoCount: number;
+  reason?: string | undefined;
+  updatedChannel?: TenantTikTokChannel | undefined;
+}> {
+  if (!channel.connected || !channel.accessToken) {
+    return {
+      ok: false,
+      canAutoSync: false,
+      comments: [],
+      videoCount: 0,
+      reason: "Connect TikTok in Settings to sync post comments.",
+    };
+  }
+
+  if (channel.accountType !== "business" && channel.apiMode !== "business_v1_3") {
+    return {
+      ok: false,
+      canAutoSync: false,
+      comments: [],
+      videoCount: 0,
+      reason:
+        "Connected via Normal TikTok (Login Kit). Connect with TikTok Business API in Settings to auto-fetch live post comments, or use Log comment.",
+    };
+  }
+
+  const {
+    channel: freshChannel,
+    didMutate,
+    refreshError,
+  } = await ensureFreshTikTokChannel(channel);
+  if (refreshError && !freshChannel.accessToken) {
+    return {
+      ok: false,
+      canAutoSync: true,
+      comments: [],
+      videoCount: 0,
+      reason: refreshError,
+      ...(didMutate ? { updatedChannel: freshChannel } : {}),
+    };
+  }
+
+  try {
+    const videoUrl = new URL("https://business-api.tiktok.com/open_api/v1.3/business/video/list/");
+    videoUrl.searchParams.set("business_id", freshChannel.openId);
+    videoUrl.searchParams.set(
+      "fields",
+      JSON.stringify([
+        "item_id",
+        "caption",
+        "create_time",
+        "thumbnail_url",
+        "cover_image_url",
+        "video_views",
+      ]),
+    );
+    videoUrl.searchParams.set("max_count", "15");
+
+    const videoRes = await fetch(videoUrl.toString(), {
+      headers: { "Access-Token": freshChannel.accessToken! },
+    });
+    const videoJson = (await videoRes.json()) as {
+      code?: number;
+      message?: string;
+      data?: {
+        videos?: Array<{
+          item_id?: string | number;
+          video_id?: string | number;
+          id?: string | number;
+          caption?: string;
+          title?: string;
+          video_description?: string;
+          create_time?: number | string;
+          thumbnail_url?: string;
+          cover_image_url?: string;
+          video_views?: number;
+        }>;
+      };
+    };
+
+    if (!videoRes.ok || videoJson.code !== 0) {
+      return {
+        ok: false,
+        canAutoSync: true,
+        comments: [],
+        videoCount: 0,
+        reason:
+          videoJson.message ||
+          "Could not list TikTok Business videos. Confirm video/comment permissions are approved.",
+        ...(didMutate ? { updatedChannel: freshChannel } : {}),
+      };
+    }
+
+    const rawVideos = Array.isArray(videoJson.data?.videos) ? videoJson.data.videos : [];
+    const targetVideos = rawVideos.slice(0, 10);
+    const collected: FetchedTikTokComment[] = [];
+    let commentApiError: string | undefined;
+    let successfulCommentCalls = 0;
+
+    for (const v of targetVideos) {
+      const videoId = String(v.item_id ?? v.video_id ?? v.id ?? "").trim();
+      if (!videoId) continue;
+
+      const postCaption = String(v.caption ?? v.title ?? v.video_description ?? "").trim();
+      const postMediaUrl = String(v.thumbnail_url ?? v.cover_image_url ?? "").trim() || undefined;
+      const postTimestamp = parseTikTokEpochToIso(v.create_time);
+      const postViewCount =
+        typeof v.video_views === "number" && Number.isFinite(v.video_views)
+          ? Math.max(0, Math.round(v.video_views))
+          : undefined;
+
+      const commentUrl = new URL(
+        "https://business-api.tiktok.com/open_api/v1.3/business/comment/list/",
+      );
+      commentUrl.searchParams.set("business_id", freshChannel.openId);
+      commentUrl.searchParams.set("video_id", videoId);
+      commentUrl.searchParams.set("max_count", "30");
+      commentUrl.searchParams.set("include_replies", "false");
+
+      const commentRes = await fetch(commentUrl.toString(), {
+        headers: { "Access-Token": freshChannel.accessToken! },
+      });
+      const commentJson = (await commentRes.json()) as {
+        code?: number;
+        message?: string;
+        data?: { comments?: RawTikTokBusinessComment[] };
+      };
+
+      if (!commentRes.ok || commentJson.code !== 0) {
+        if (!commentApiError && commentJson.message) {
+          commentApiError = commentJson.message;
+        }
+        continue;
+      }
+
+      successfulCommentCalls++;
+      const rawComments = Array.isArray(commentJson.data?.comments)
+        ? commentJson.data.comments
+        : [];
+      for (const c of rawComments) {
+        const normalized = normalizeRawTikTokComment(c, {
+          postId: videoId,
+          postCaption,
+          postMediaUrl,
+          postTimestamp,
+          postViewCount,
+        });
+        if (!normalized || normalized.isReply) continue;
+        collected.push(normalized);
+      }
+    }
+
+    if (targetVideos.length > 0 && successfulCommentCalls === 0 && commentApiError) {
+      return {
+        ok: false,
+        canAutoSync: true,
+        comments: [],
+        videoCount: targetVideos.length,
+        reason: commentApiError,
+        ...(didMutate ? { updatedChannel: freshChannel } : {}),
+      };
+    }
+
+    return {
+      ok: true,
+      canAutoSync: true,
+      comments: collected,
+      videoCount: targetVideos.length,
+      ...(didMutate ? { updatedChannel: freshChannel } : {}),
+    };
+  } catch {
+    return {
+      ok: false,
+      canAutoSync: true,
+      comments: [],
+      videoCount: 0,
+      reason: "Could not reach TikTok Business API to sync comments.",
+      ...(didMutate ? { updatedChannel: freshChannel } : {}),
+    };
+  }
+}
+
+export async function findTikTokCommentFromVideo(params: {
+  channel: TenantTikTokChannel;
+  videoId: string;
+  commentId: string;
+}): Promise<{
+  comment: FetchedTikTokComment | null;
+  updatedChannel?: TenantTikTokChannel | undefined;
+}> {
+  if (
+    !params.channel.connected ||
+    !params.channel.accessToken ||
+    (params.channel.accountType !== "business" && params.channel.apiMode !== "business_v1_3") ||
+    !params.videoId ||
+    params.videoId === "general"
+  ) {
+    return { comment: null };
+  }
+
+  const { channel: freshChannel, didMutate } = await ensureFreshTikTokChannel(params.channel);
+  try {
+    const commentUrl = new URL(
+      "https://business-api.tiktok.com/open_api/v1.3/business/comment/list/",
+    );
+    commentUrl.searchParams.set("business_id", freshChannel.openId);
+    commentUrl.searchParams.set("video_id", params.videoId);
+    commentUrl.searchParams.set("max_count", "50");
+    commentUrl.searchParams.set("include_replies", "true");
+
+    const res = await fetch(commentUrl.toString(), {
+      headers: { "Access-Token": freshChannel.accessToken! },
+    });
+    const json = (await res.json()) as {
+      code?: number;
+      data?: { comments?: RawTikTokBusinessComment[] };
+    };
+    if (!res.ok || json.code !== 0 || !Array.isArray(json.data?.comments)) {
+      return { comment: null, ...(didMutate ? { updatedChannel: freshChannel } : {}) };
+    }
+
+    const match = json.data.comments.find(
+      (c) => String(c.comment_id ?? c.id ?? "").trim() === params.commentId.trim(),
+    );
+    if (!match) {
+      return { comment: null, ...(didMutate ? { updatedChannel: freshChannel } : {}) };
+    }
+
+    return {
+      comment: normalizeRawTikTokComment(match, {
+        postId: params.videoId,
+        postCaption: "",
+      }),
+      ...(didMutate ? { updatedChannel: freshChannel } : {}),
+    };
+  } catch {
+    return { comment: null, ...(didMutate ? { updatedChannel: freshChannel } : {}) };
+  }
+}

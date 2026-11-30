@@ -149,9 +149,15 @@ const STORAGE_BUCKET = "oja-storefronts";
 const STORAGE_OBJECT = "storefronts.json";
 
 const IS_VERCEL = Boolean(process.env["VERCEL"]);
-const DATA_DIR = IS_VERCEL
-  ? path.resolve(os.tmpdir(), "oja-data")
-  : path.resolve(process.cwd(), ".oja-data");
+const VITEST_WORKER =
+  process.env["VITEST"] === "true"
+    ? process.env["VITEST_WORKER_ID"] || process.env["VITEST_POOL_ID"] || String(process.pid)
+    : "";
+const DATA_DIR = VITEST_WORKER
+  ? path.resolve(os.tmpdir(), `oja-vitest-${VITEST_WORKER}`)
+  : IS_VERCEL
+    ? path.resolve(os.tmpdir(), "oja-data")
+    : path.resolve(process.cwd(), ".oja-data");
 const DATA_FILE = path.resolve(DATA_DIR, "storefronts.json");
 
 function assertConfinedDataPath(target: string): void {
