@@ -20,6 +20,7 @@ import {
 import {
   appendTenantSocialLead,
   getStorefrontByUserId,
+  getTenantBusinessTikTok,
   getTenantCatalogWorkspace,
   getTenantChannels,
   getTenantSocialLeadsWorkspace,
@@ -523,7 +524,9 @@ async function syncTikTokCommentsForUser(
   existingLeads: SocialLeadRecord[],
   forceSync: boolean,
 ): Promise<{ status: TikTokLeadSyncStatus; workspaceChanged: boolean }> {
-  const tt = channels?.tiktok;
+  // Only run TikTok Business API comment sync when a Business account is connected.
+  // Personal/Creator (Login Kit open_v2) accounts are isolated and never touched by Business sync.
+  const tt = getTenantBusinessTikTok(channels);
   if (!tt?.connected) {
     return {
       status: {
@@ -536,30 +539,15 @@ async function syncTikTokCommentsForUser(
     };
   }
 
-  const accountType = tt.accountType === "business" ? "business" : "standard";
   if (!tt.accessToken) {
     return {
       status: {
         connected: true,
-        accountType,
+        accountType: "business",
         canAutoSync: false,
         synced: false,
         importedCount: 0,
-        note: "TikTok handle is linked without OAuth access. Connect TikTok Business API in Settings to auto-fetch comments.",
-      },
-      workspaceChanged: false,
-    };
-  }
-
-  if (accountType !== "business" && tt.apiMode !== "business_v1_3") {
-    return {
-      status: {
-        connected: true,
-        accountType: "standard",
-        canAutoSync: false,
-        synced: false,
-        importedCount: 0,
-        note: "Personal/Creator TikTok Login Kit cannot fetch video comments via TikTok API. Connect a TikTok Business account in Settings for live sync, or use Log comment.",
+        note: "TikTok Business handle is linked without OAuth access. Connect TikTok Business API in Settings to auto-fetch comments.",
       },
       workspaceChanged: false,
     };
@@ -586,7 +574,10 @@ async function syncTikTokCommentsForUser(
   if (fetched.updatedChannel) {
     await upsertTenantChannels(userId, (cur) => ({
       ...cur,
-      tiktok: fetched.updatedChannel,
+      tiktokBusiness: fetched.updatedChannel,
+      ...(cur.tiktok?.accountType === "business" || cur.tiktok?.apiMode === "business_v1_3"
+        ? { tiktok: fetched.updatedChannel }
+        : {}),
     }));
   }
 
@@ -725,7 +716,7 @@ export async function handleSocialLeadsRoute(
       businessName: catalogInfo.businessName,
       connectedChannels: {
         instagram: Boolean(channels?.instagram?.connected),
-        tiktok: Boolean(channels?.tiktok?.connected),
+        tiktok: Boolean(getTenantBusinessTikTok(channels)?.connected),
         facebook: Boolean(channels?.facebook?.connected),
       },
       suppressedNoiseCount: workspace.suppressedNoiseCount,
@@ -831,9 +822,10 @@ export async function handleSocialLeadsRoute(
         });
       }
     } else if (target.platform === "tiktok") {
-      if (channels?.tiktok?.connected && channels.tiktok.accessToken) {
+      const bizTt = getTenantBusinessTikTok(channels);
+      if (bizTt?.connected && bizTt.accessToken) {
         const ttDelivery = await sendTikTokBusinessDirectMessage({
-          channel: channels.tiktok,
+          channel: bizTt,
           recipientId: target.commenterId,
           text: input.message,
         });
@@ -845,7 +837,10 @@ export async function handleSocialLeadsRoute(
         if (ttDelivery.updatedChannel) {
           await upsertTenantChannels(user.id, (cur) => ({
             ...cur,
-            tiktok: ttDelivery.updatedChannel,
+            tiktokBusiness: ttDelivery.updatedChannel,
+            ...(cur.tiktok?.accountType === "business" || cur.tiktok?.apiMode === "business_v1_3"
+              ? { tiktok: ttDelivery.updatedChannel }
+              : {}),
           }));
         }
       }
@@ -933,9 +928,10 @@ export async function handleSocialLeadsRoute(
         });
       }
     } else if (target.platform === "tiktok") {
-      if (channels?.tiktok?.connected && channels.tiktok.accessToken) {
+      const bizTt = getTenantBusinessTikTok(channels);
+      if (bizTt?.connected && bizTt.accessToken) {
         const ttReply = await sendTikTokBusinessCommentReply({
-          channel: channels.tiktok,
+          channel: bizTt,
           videoId: target.postId,
           commentId: target.commentId,
           text: input.message,
@@ -948,7 +944,10 @@ export async function handleSocialLeadsRoute(
         if (ttReply.updatedChannel) {
           await upsertTenantChannels(user.id, (cur) => ({
             ...cur,
-            tiktok: ttReply.updatedChannel,
+            tiktokBusiness: ttReply.updatedChannel,
+            ...(cur.tiktok?.accountType === "business" || cur.tiktok?.apiMode === "business_v1_3"
+              ? { tiktok: ttReply.updatedChannel }
+              : {}),
           }));
         }
       }

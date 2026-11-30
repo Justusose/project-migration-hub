@@ -567,8 +567,9 @@ describe("TikTok dual-mode OAuth & webhook helpers", () => {
 
   it("syncs TikTok Business comments on /api/social-leads?sync=1 without double-counting noise and hydrates thin comment.update webhooks", async () => {
     process.env["TIKTOK_BUSINESS_APP_SECRET"] = "biz_webhook_secret";
-    const testUserId = "tt_leads_sync_user_1";
-    const bizOpenId = "biz_sync_open_999";
+    const runTag = crypto.randomUUID().slice(0, 8);
+    const testUserId = `tt_leads_sync_user_${runTag}`;
+    const bizOpenId = `biz_sync_open_${runTag}`;
 
     await upsertTenantChannels(testUserId, (cur) => ({
       ...cur,
@@ -737,5 +738,421 @@ describe("TikTok dual-mode OAuth & webhook helpers", () => {
     const whJson = (await whRes!.json()) as { ok: boolean; ingested: number };
     expect(whJson.ok).toBe(true);
     expect(whJson.ingested).toBe(1);
+  });
+
+  it("isolates Personal/Creator (open_v2) from Business API on the same workspace and manages Personal videos, stats, session, and posting independently", async () => {
+    process.env["SESSION_SECRET"] = "test_oauth_signing_secret_isolated_12345";
+    process.env["TIKTOK_CLIENT_KEY"] = "std_ck_iso";
+    process.env["TIKTOK_CLIENT_SECRET"] = "std_cs_iso";
+    process.env["TIKTOK_SCOPES"] =
+      "user.info.basic,user.info.profile,user.info.stats,video.list,video.upload,video.publish";
+    process.env["TIKTOK_BUSINESS_APP_ID"] = "biz_ck_iso";
+    process.env["TIKTOK_BUSINESS_APP_SECRET"] = "biz_cs_iso";
+    process.env["TIKTOK_BUSINESS_SCOPES"] =
+      "biz.creator.info,comment.list,comment.list.manage,message.list.send";
+
+    const isoUserId = `tt_dual_isolated_user_${crypto.randomUUID().slice(0, 8)}`;
+    const revokeBodies: string[] = [];
+    const publishCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const businessFetchUrls: string[] = [];
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+
+      if (url.includes("/auth/v1/user")) {
+        return new Response(JSON.stringify({ id: isoUserId, email: "dual@selliboo.test" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/rest/v1/")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url === "https://open.tiktokapis.com/v2/oauth/token/") {
+        const params = new URLSearchParams(String(init?.body ?? ""));
+        if (params.get("grant_type") === "refresh_token") {
+          return new Response(
+            JSON.stringify({
+              access_token: "personal_tok_refreshed",
+              refresh_token: "personal_rt_refreshed",
+              expires_in: 86400,
+              open_id: "personal_open_iso",
+              scope:
+                "user.info.basic,user.info.profile,user.info.stats,video.list,video.upload,video.publish",
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            access_token: "personal_tok_1",
+            refresh_token: "personal_rt_1",
+            expires_in: 86400,
+            open_id: "personal_open_iso",
+            scope:
+              "user.info.basic,user.info.profile,user.info.stats,video.list,video.upload,video.publish",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.startsWith("https://open.tiktokapis.com/v2/user/info/")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              user: {
+                open_id: "personal_open_iso",
+                union_id: "union_iso_1",
+                display_name: "Ada Creator Studio",
+                username: "ada.studio",
+                avatar_url: "https://cdn.tiktok.com/avatar_ada.jpg",
+                bio_description: "Lagos luxury lifestyle & studio reels",
+                profile_deep_link: "https://www.tiktok.com/@ada.studio",
+                is_verified: true,
+                follower_count: 18400,
+                following_count: 210,
+                likes_count: 340500,
+                video_count: 42,
+              },
+            },
+            error: { code: "ok" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.startsWith("https://open.tiktokapis.com/v2/video/list/")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              videos: [
+                {
+                  id: "p_vid_1",
+                  title: "Weekend Silk Drop",
+                  video_description: "Unboxing our latest collection",
+                  cover_image_url: "https://cdn.tiktok.com/cover_1.jpg",
+                  share_url: "https://www.tiktok.com/@ada.studio/video/p_vid_1",
+                  duration: 34,
+                  create_time: 1732800000,
+                  view_count: 9200,
+                  like_count: 840,
+                  comment_count: 45,
+                  share_count: 19,
+                },
+              ],
+              has_more: false,
+              cursor: 1732800000,
+            },
+            error: { code: "ok" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url === "https://open.tiktokapis.com/v2/post/publish/creator_info/query/") {
+        return new Response(
+          JSON.stringify({
+            data: {
+              creator_avatar_url: "https://cdn.tiktok.com/avatar_ada.jpg",
+              creator_username: "ada.studio",
+              creator_nickname: "Ada Creator Studio",
+              privacy_level_options: ["PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS", "SELF_ONLY"],
+              stitch_disabled: false,
+              comment_disabled: false,
+              duet_disabled: false,
+              max_video_post_duration_sec: 180,
+            },
+            error: { code: "ok" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (
+        url === "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/" ||
+        url === "https://open.tiktokapis.com/v2/post/publish/video/init/"
+      ) {
+        publishCalls.push({ url, body: JSON.parse(String(init?.body ?? "{}")) });
+        return new Response(
+          JSON.stringify({
+            data: { publish_id: "pub_v2_9001" },
+            error: { code: "ok" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url === "https://open.tiktokapis.com/v2/post/publish/status/fetch/") {
+        return new Response(
+          JSON.stringify({
+            data: {
+              status: "PUBLISH_COMPLETE",
+              publicaly_available_post_id: ["7441009988"],
+            },
+            error: { code: "ok" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url === "https://open.tiktokapis.com/v2/oauth/revoke/") {
+        revokeBodies.push(String(init?.body ?? ""));
+        return new Response(JSON.stringify({ error: { code: "ok" } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url === "https://business-api.tiktok.com/open_api/v1.3/tt_user/oauth2/token/") {
+        businessFetchUrls.push(url);
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              access_token: "biz_tok_iso",
+              refresh_token: "biz_rt_iso",
+              expires_in: 86400,
+              open_id: "biz_open_iso",
+              scope: "biz.creator.info,comment.list,comment.list.manage,message.list.send",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.startsWith("https://business-api.tiktok.com/")) {
+        businessFetchUrls.push(url);
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: { display_name: "Selliboo Storefront Biz", username: "selliboo.biz" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      throw new Error(`Unexpected fetch in isolation test: ${url}`);
+    }) as typeof globalThis.fetch;
+
+    // 1. Start Personal OAuth with forcePrompt=1 (switch account) and connect Personal account
+    const startPersonalRes = await handleApiRequest(
+      new Request(
+        "https://selliboo.com.ng/api/oauth/tiktok/start?accountType=standard&forcePrompt=1&origin=https://selliboo.com.ng",
+        { headers: { Authorization: "Bearer tok_dual" } },
+      ),
+    );
+    const startPersonalJson = (await startPersonalRes!.json()) as { url: string };
+    const pAuthUrl = new URL(startPersonalJson.url);
+    expect(pAuthUrl.searchParams.get("disable_auto_auth")).toBe("1");
+
+    const pCb = await handleApiRequest(
+      new Request(
+        `${TIKTOK_REDIRECT_URI}?code=p_code_1&state=${encodeURIComponent(pAuthUrl.searchParams.get("state")!)}`,
+      ),
+    );
+    expect(pCb?.status).toBe(200);
+
+    // 2. While ONLY Personal is connected, /api/social-leads?sync=1 & /api/channels/reply MUST NOT touch Personal or invoke Business API
+    const leadsPersonalOnlyRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/social-leads?sync=1", {
+        headers: { Authorization: "Bearer tok_dual" },
+      }),
+    );
+    const leadsPersonalOnlyJson = (await leadsPersonalOnlyRes!.json()) as {
+      connectedChannels: { tiktok: boolean };
+      tiktokSyncStatus?: { connected: boolean; note?: string };
+    };
+    expect(leadsPersonalOnlyJson.connectedChannels.tiktok).toBe(false);
+    expect(leadsPersonalOnlyJson.tiktokSyncStatus?.connected).toBe(false);
+    expect(leadsPersonalOnlyJson.tiktokSyncStatus?.note).toBeUndefined();
+    expect(businessFetchUrls).toHaveLength(0);
+
+    const replyPersonalOnlyRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/channels/reply", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer tok_dual",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          channel: "TikTok",
+          customerName: "Ada",
+          message: "Hello",
+        }),
+      }),
+    );
+    const replyPersonalOnlyJson = (await replyPersonalOnlyRes!.json()) as {
+      delivered: boolean;
+      reason?: string;
+    };
+    expect(replyPersonalOnlyJson.delivered).toBe(false);
+    expect(replyPersonalOnlyJson.reason).toContain("TikTok Business");
+
+    // 3. Test Personal/Creator Management APIs (Overview, Refresh Token, Draft & Direct Publish, Publish Status)
+    const overviewRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/tiktok/personal/overview", {
+        headers: { Authorization: "Bearer tok_dual" },
+      }),
+    );
+    expect(overviewRes?.status).toBe(200);
+    const overviewJson = (await overviewRes!.json()) as {
+      connected: boolean;
+      isVerified?: boolean;
+      bioDescription?: string;
+      stats?: { followerCount?: number; videoCount?: number };
+      videos: Array<{ id: string; title: string }>;
+      creatorInfo?: { privacyLevelOptions: string[] };
+    };
+    expect(overviewJson.connected).toBe(true);
+    expect(overviewJson.isVerified).toBe(true);
+    expect(overviewJson.bioDescription).toBe("Lagos luxury lifestyle & studio reels");
+    expect(overviewJson.stats?.followerCount).toBe(18400);
+    expect(overviewJson.videos[0]?.id).toBe("p_vid_1");
+    expect(overviewJson.creatorInfo?.privacyLevelOptions).toContain("PUBLIC_TO_EVERYONE");
+
+    const refreshRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/tiktok/personal/refresh-token", {
+        method: "POST",
+        headers: { Authorization: "Bearer tok_dual" },
+      }),
+    );
+    expect(refreshRes?.status).toBe(200);
+    const refreshJson = (await refreshRes!.json()) as { ok: boolean; tokenExpiresAt?: string };
+    expect(refreshJson.ok).toBe(true);
+    expect(refreshJson.tokenExpiresAt).toBeTruthy();
+
+    const draftPublishRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/tiktok/personal/publish", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer tok_dual",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          mode: "inbox_draft",
+          videoUrl: "https://selliboo.com.ng/media/silk.mp4",
+        }),
+      }),
+    );
+    expect(draftPublishRes?.status).toBe(200);
+    const draftJson = (await draftPublishRes!.json()) as { ok: boolean; publishId: string };
+    expect(draftJson.ok).toBe(true);
+    expect(draftJson.publishId).toBe("pub_v2_9001");
+    expect(publishCalls[0]?.url).toContain("/post/publish/inbox/video/init/");
+
+    const directPublishRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/tiktok/personal/publish", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer tok_dual",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          mode: "direct",
+          videoUrl: "https://selliboo.com.ng/media/silk.mp4",
+          title: "New Silk Drop",
+          privacyLevel: "PUBLIC_TO_EVERYONE",
+        }),
+      }),
+    );
+    expect(directPublishRes?.status).toBe(200);
+    expect(publishCalls[1]?.url).toContain("/post/publish/video/init/");
+
+    const statusRes = await handleApiRequest(
+      new Request(
+        "https://selliboo.com.ng/api/tiktok/personal/publish-status?publishId=pub_v2_9001",
+        {
+          headers: { Authorization: "Bearer tok_dual" },
+        },
+      ),
+    );
+    const statusJson = (await statusRes!.json()) as {
+      ok: boolean;
+      status: string;
+      publicPostIds?: string[];
+    };
+    expect(statusJson.ok).toBe(true);
+    expect(statusJson.status).toBe("PUBLISH_COMPLETE");
+    expect(statusJson.publicPostIds).toEqual(["7441009988"]);
+
+    // 4. Now ALSO connect Business API on the SAME workspace — Personal slot must remain untouched!
+    const startBizRes = await handleApiRequest(
+      new Request(
+        "https://selliboo.com.ng/api/oauth/tiktok/start?accountType=business&origin=https://selliboo.com.ng",
+        { headers: { Authorization: "Bearer tok_dual" } },
+      ),
+    );
+    const startBizJson = (await startBizRes!.json()) as { url: string };
+    const bizState = new URL(startBizJson.url).searchParams.get("state")!;
+    await handleApiRequest(
+      new Request(`${TIKTOK_REDIRECT_URI}?code=b_code_1&state=${encodeURIComponent(bizState)}`),
+    );
+
+    const bothChRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/channels", {
+        headers: { Authorization: "Bearer tok_dual" },
+      }),
+    );
+    const bothChJson = (await bothChRes!.json()) as {
+      channels: {
+        tiktokPersonal?: { connected: boolean; username?: string };
+        tiktokBusiness?: { connected: boolean; username?: string };
+      };
+    };
+    expect(bothChJson.channels.tiktokPersonal?.connected).toBe(true);
+    expect(bothChJson.channels.tiktokPersonal?.username).toBe("ada.studio");
+    expect(bothChJson.channels.tiktokBusiness?.connected).toBe(true);
+    expect(bothChJson.channels.tiktokBusiness?.username).toBe("selliboo.biz");
+
+    // 5. Reject webhook signed with Personal secret (Business webhook endpoint accepts Business signature only)
+    const ts = Math.floor(Date.now() / 1000).toString();
+    const whBody = JSON.stringify({ event: "comment.create", business_id: "personal_open_iso" });
+    const badStdSig = crypto
+      .createHmac("sha256", "std_cs_iso")
+      .update(`${ts}.${whBody}`)
+      .digest("hex");
+    const whRejectRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/webhooks/tiktok", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "tiktok-signature": `t=${ts},s=${badStdSig}`,
+        },
+        body: whBody,
+      }),
+    );
+    expect(whRejectRes?.status).toBe(401);
+
+    // 6. Disconnecting Business preserves Personal intact; disconnecting Personal revokes token & preserves Business intact
+    const discBizRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/channels/tiktok?accountType=business", {
+        method: "DELETE",
+        headers: { Authorization: "Bearer tok_dual" },
+      }),
+    );
+    const discBizJson = (await discBizRes!.json()) as {
+      channels: {
+        tiktokPersonal?: { connected: boolean };
+        tiktokBusiness?: { connected: boolean };
+      };
+    };
+    expect(discBizJson.channels.tiktokBusiness?.connected).toBe(false);
+    expect(discBizJson.channels.tiktokPersonal?.connected).toBe(true);
+
+    // Reconnect Business, then disconnect Personal -> calls v2/oauth/revoke/ & leaves Business connected
+    await handleApiRequest(
+      new Request(`${TIKTOK_REDIRECT_URI}?code=b_code_2&state=${encodeURIComponent(bizState)}`),
+    );
+    const discPersonalRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/channels/tiktok?accountType=personal", {
+        method: "DELETE",
+        headers: { Authorization: "Bearer tok_dual" },
+      }),
+    );
+    const discPersonalJson = (await discPersonalRes!.json()) as {
+      channels: {
+        tiktokPersonal?: { connected: boolean };
+        tiktokBusiness?: { connected: boolean };
+      };
+    };
+    expect(discPersonalJson.channels.tiktokPersonal?.connected).toBe(false);
+    expect(discPersonalJson.channels.tiktokBusiness?.connected).toBe(true);
+    expect(revokeBodies.length).toBeGreaterThanOrEqual(1);
+    expect(revokeBodies[0]).toContain("token=personal_tok_refreshed");
   });
 });

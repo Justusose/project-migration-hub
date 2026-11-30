@@ -29,6 +29,7 @@ import type {
   TenantSettingsWorkspace,
   TenantStorefrontAnalytics,
   ThreadStatusLabel,
+  TikTokPersonalOverviewResponse,
   WhatsAppTemplateItem,
 } from "@/lib/storefront-types";
 import type { HydratedPipelineOrder } from "@/lib/orders-pipeline";
@@ -213,10 +214,13 @@ export async function connectTenantChannel(
 
 export async function disconnectTenantChannel(
   channel: "whatsapp" | "instagram" | "facebook" | "tiktok",
+  accountType?: "personal" | "business",
 ): Promise<{ channels?: TenantChannelsPublicStatus | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to disconnect channels." };
-  const res = await fetch(`/api/channels/${channel}`, {
+  const suffix =
+    channel === "tiktok" && accountType ? `?accountType=${encodeURIComponent(accountType)}` : "";
+  const res = await fetch(`/api/channels/${channel}${suffix}`, {
     method: "DELETE",
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -483,7 +487,10 @@ export async function startMetaOAuth(
   };
 }
 
-export async function startTikTokOAuth(accountType: "standard" | "business" = "standard"): Promise<{
+export async function startTikTokOAuth(
+  accountType: "standard" | "business" = "standard",
+  options?: { forcePrompt?: boolean },
+): Promise<{
   configured: boolean;
   accountType?: "standard" | "business" | undefined;
   url?: string | undefined;
@@ -494,6 +501,9 @@ export async function startTikTokOAuth(accountType: "standard" | "business" = "s
   if (!token) return { configured: false, error: "Sign in to connect channels." };
   const origin = typeof window !== "undefined" ? window.location.origin : "";
   const params = new URLSearchParams({ origin, accountType });
+  if (options?.forcePrompt) {
+    params.set("forcePrompt", "1");
+  }
   const res = await fetch(`/api/oauth/tiktok/start?${params.toString()}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -504,6 +514,117 @@ export async function startTikTokOAuth(accountType: "standard" | "business" = "s
     callbackUrl?: string;
     error?: string;
   };
+}
+
+export async function fetchPersonalTikTokOverview(
+  cursor?: number,
+): Promise<{ data?: TikTokPersonalOverviewResponse | undefined; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to manage Personal / Creator TikTok." };
+  const params = new URLSearchParams();
+  if (cursor && Number.isFinite(cursor) && cursor > 0) {
+    params.set("cursor", String(Math.floor(cursor)));
+  }
+  const qs = params.toString();
+  const res = await fetch(`/api/tiktok/personal/overview${qs ? `?${qs}` : ""}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const json = (await res.json()) as TikTokPersonalOverviewResponse & { error?: string };
+  if (!res.ok) {
+    return { error: json.error || "Could not load Personal TikTok overview." };
+  }
+  return { data: json };
+}
+
+export async function refreshPersonalTikTokSession(): Promise<{
+  ok?: boolean | undefined;
+  tokenExpiresAt?: string | undefined;
+  channels?: TenantChannelsPublicStatus | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to refresh TikTok session." };
+  const res = await fetch("/api/tiktok/personal/refresh-token", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const json = (await res.json()) as {
+    ok?: boolean;
+    tokenExpiresAt?: string;
+    channels?: TenantChannelsPublicStatus;
+    error?: string;
+  };
+  if (!res.ok) {
+    return { error: json.error || "Could not refresh Personal TikTok session." };
+  }
+  return json;
+}
+
+export async function publishPersonalTikTokVideo(payload: {
+  mode: "direct" | "inbox_draft";
+  videoUrl: string;
+  title?: string | undefined;
+  privacyLevel?:
+    | "PUBLIC_TO_EVERYONE"
+    | "MUTUAL_FOLLOW_FRIENDS"
+    | "FOLLOWER_OF_CREATOR"
+    | "SELF_ONLY"
+    | undefined;
+  disableComment?: boolean | undefined;
+  disableDuet?: boolean | undefined;
+  disableStitch?: boolean | undefined;
+}): Promise<{
+  ok?: boolean | undefined;
+  publishId?: string | undefined;
+  mode?: string | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to publish videos." };
+  const res = await fetch("/api/tiktok/personal/publish", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as {
+    ok?: boolean;
+    publishId?: string;
+    mode?: string;
+    error?: string;
+  };
+  if (!res.ok) {
+    return { error: json.error || "Could not send video to TikTok." };
+  }
+  return json;
+}
+
+export async function fetchPersonalTikTokPublishStatus(publishId: string): Promise<{
+  ok?: boolean | undefined;
+  status?: string | undefined;
+  failReason?: string | undefined;
+  publicPostIds?: string[] | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to check publish status." };
+  const params = new URLSearchParams({ publishId });
+  const res = await fetch(`/api/tiktok/personal/publish-status?${params.toString()}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const json = (await res.json()) as {
+    ok?: boolean;
+    status?: string;
+    failReason?: string;
+    publicPostIds?: string[];
+    error?: string;
+  };
+  if (!res.ok) {
+    return { error: json.error || "Could not check publish status." };
+  }
+  return json;
 }
 
 export async function syncWhatsAppTemplates(): Promise<{

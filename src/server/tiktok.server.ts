@@ -1,6 +1,16 @@
 import crypto from "node:crypto";
 import type { ChannelHealthStatus } from "../lib/storefront-types";
 import type { TenantTikTokChannel } from "./storefront-store.server";
+import {
+  checkPersonalTikTokHealth,
+  ensureFreshPersonalTikTokChannel,
+  exchangePersonalTikTokCode,
+  fetchPersonalTikTokUserInfo,
+  getPersonalTikTokConfig,
+  isPersonalTikTokConfigured,
+  refreshPersonalTikTokToken,
+  resolvePersonalTikTokAuthorizeUrl,
+} from "./tiktok-personal.server";
 
 export type TikTokAccountType = "standard" | "business";
 export type TikTokApiMode = "open_v2" | "business_v1_3";
@@ -20,15 +30,6 @@ export const TIKTOK_ACCOUNT_HOLDER_AUTH_URL = "https://www.tiktok.com/v2/auth/au
 export const DEFAULT_TIKTOK_BUSINESS_SCOPES =
   "user.info.basic,biz.creator.info,comment.list,comment.list.manage,message.list.send";
 
-const STANDARD_LOGIN_KIT_ALLOWED_SCOPES = new Set([
-  "user.info.basic",
-  "user.info.profile",
-  "user.info.stats",
-  "video.list",
-  "video.publish",
-  "video.upload",
-]);
-
 function safeTimingEqual(a: string, b: string): boolean {
   const bufA = Buffer.from(a, "utf8");
   const bufB = Buffer.from(b, "utf8");
@@ -45,9 +46,7 @@ function readFirstEnv(names: string[]): string {
 }
 
 export function getTikTokRuntimeConfig(): TikTokRuntimeConfig {
-  const clientKey = readFirstEnv(["TIKTOK_CLIENT_KEY", "TIKTOK_APP_ID", "TIKTOK_CLIENT_ID"]);
-  const clientSecret = readFirstEnv(["TIKTOK_CLIENT_SECRET", "TIKTOK_APP_SECRET"]);
-  const rawStandardScopes = process.env["TIKTOK_SCOPES"]?.trim() || "user.info.basic";
+  const personal = getPersonalTikTokConfig();
   const businessAppId = readFirstEnv([
     "TIKTOK_BUSINESS_APP_ID",
     "TIKTOK_BUSINESS_CLIENT_KEY",
@@ -63,17 +62,10 @@ export function getTikTokRuntimeConfig(): TikTokRuntimeConfig {
   const businessAuthUrl =
     process.env["TIKTOK_BUSINESS_AUTH_URL"]?.trim() || TIKTOK_ACCOUNT_HOLDER_AUTH_URL;
 
-  // Ensure standard/normal TikTok accounts never accidentally request Business-only scopes
-  // even if someone entered Business scopes into TIKTOK_SCOPES.
-  const filteredStandard = rawStandardScopes
-    .split(",")
-    .map((s) => s.trim())
-    .filter((s) => s && STANDARD_LOGIN_KIT_ALLOWED_SCOPES.has(s));
-
   return {
-    clientKey,
-    clientSecret,
-    standardScopes: filteredStandard.length > 0 ? filteredStandard.join(",") : "user.info.basic",
+    clientKey: personal.clientKey,
+    clientSecret: personal.clientSecret,
+    standardScopes: personal.standardScopes,
     businessAppId,
     businessAppSecret,
     businessScopes,
@@ -82,8 +74,7 @@ export function getTikTokRuntimeConfig(): TikTokRuntimeConfig {
 }
 
 export function isStandardTikTokConfigured(): boolean {
-  const cfg = getTikTokRuntimeConfig();
-  return Boolean(cfg.clientKey && cfg.clientSecret);
+  return isPersonalTikTokConfigured();
 }
 
 export function isBusinessTikTokConfigured(): boolean {
@@ -127,6 +118,7 @@ export function resolveTikTokAuthorizeUrl(params: {
   accountType: TikTokAccountType;
   redirectUri?: string;
   state: string;
+  forcePrompt?: boolean;
 }): {
   configured: boolean;
   accountType: TikTokAccountType;
@@ -135,56 +127,24 @@ export function resolveTikTokAuthorizeUrl(params: {
   url?: string;
   error?: string;
 } {
+  if (params.accountType === "standard") {
+    return resolvePersonalTikTokAuthorizeUrl({
+      ...(params.redirectUri !== undefined ? { redirectUri: params.redirectUri } : {}),
+      state: params.state,
+      ...(params.forcePrompt !== undefined ? { forcePrompt: params.forcePrompt } : {}),
+    });
+  }
+
   const cfg = getTikTokRuntimeConfig();
   const redirectUri = params.redirectUri ?? TIKTOK_REDIRECT_URI;
 
   if (redirectUri !== TIKTOK_REDIRECT_URI) {
     return {
       configured: false,
-      accountType: params.accountType,
-      apiMode: params.accountType === "business" ? "business_v1_3" : "open_v2",
+      accountType: "business",
+      apiMode: "business_v1_3",
       redirectUri,
       error: `TikTok redirect_uri validation failed: expected ${TIKTOK_REDIRECT_URI}.`,
-    };
-  }
-
-  if (params.accountType === "standard") {
-    if (!cfg.clientKey || !cfg.clientSecret) {
-      return {
-        configured: false,
-        accountType: "standard",
-        apiMode: "open_v2",
-        redirectUri,
-        error:
-          "TikTok Login Kit is waiting on TIKTOK_CLIENT_KEY and TIKTOK_CLIENT_SECRET in server Secrets.",
-      };
-    }
-
-    const authUrl = new URL(TIKTOK_ACCOUNT_HOLDER_AUTH_URL);
-    authUrl.searchParams.set("client_key", cfg.clientKey);
-    authUrl.searchParams.set("redirect_uri", redirectUri);
-    authUrl.searchParams.set("state", params.state);
-    authUrl.searchParams.set("response_type", "code");
-    authUrl.searchParams.set("scope", cfg.standardScopes);
-
-    const outgoing = authUrl.toString();
-    const verified = assertRegisteredTikTokRedirectUri(outgoing, redirectUri);
-    if (!verified.ok) {
-      return {
-        configured: false,
-        accountType: "standard",
-        apiMode: "open_v2",
-        redirectUri,
-        error: verified.error,
-      };
-    }
-
-    return {
-      configured: true,
-      accountType: "standard",
-      apiMode: "open_v2",
-      redirectUri,
-      url: outgoing,
     };
   }
 
@@ -206,6 +166,9 @@ export function resolveTikTokAuthorizeUrl(params: {
   businessAuthUrl.searchParams.set("state", params.state);
   businessAuthUrl.searchParams.set("response_type", "code");
   businessAuthUrl.searchParams.set("scope", cfg.businessScopes);
+  if (params.forcePrompt) {
+    businessAuthUrl.searchParams.set("disable_auto_auth", "1");
+  }
 
   const outgoing = businessAuthUrl.toString();
   const verified = assertRegisteredTikTokRedirectUri(outgoing, redirectUri);
@@ -278,56 +241,6 @@ function parseScopesList(raw: unknown): string[] {
       .filter(Boolean);
   }
   return [];
-}
-
-async function exchangeOpenV2Code(params: {
-  clientKey: string;
-  clientSecret: string;
-  code: string;
-  redirectUri: string;
-}): Promise<TikTokTokenExchangeSuccess | TikTokTokenExchangeFailure> {
-  const res = await fetch("https://open.tiktokapis.com/v2/oauth/token/", {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      client_key: params.clientKey,
-      client_secret: params.clientSecret,
-      code: params.code,
-      grant_type: "authorization_code",
-      redirect_uri: params.redirectUri,
-    }).toString(),
-  });
-
-  const json = (await res.json()) as {
-    access_token?: string;
-    refresh_token?: string;
-    expires_in?: number;
-    refresh_expires_in?: number;
-    open_id?: string;
-    scope?: string;
-    error?: string;
-    error_description?: string;
-  };
-
-  if (!res.ok || !json.access_token || !json.open_id) {
-    return {
-      ok: false,
-      message: formatTikTokOAuthError(json.error || "", json.error_description),
-    };
-  }
-
-  return {
-    ok: true,
-    apiMode: "open_v2",
-    accessToken: json.access_token,
-    ...(json.refresh_token ? { refreshToken: json.refresh_token } : {}),
-    openId: json.open_id,
-    expiresInSec: typeof json.expires_in === "number" ? json.expires_in : 86400,
-    ...(typeof json.refresh_expires_in === "number"
-      ? { refreshExpiresInSec: json.refresh_expires_in }
-      : {}),
-    scopes: parseScopesList(json.scope),
-  };
 }
 
 async function exchangeBusinessAccountCode(params: {
@@ -403,6 +316,13 @@ export async function exchangeTikTokOAuthCode(params: {
   code: string;
   redirectUri?: string;
 }): Promise<TikTokTokenExchangeSuccess | TikTokTokenExchangeFailure> {
+  if (params.accountType === "standard") {
+    return exchangePersonalTikTokCode({
+      code: params.code,
+      ...(params.redirectUri !== undefined ? { redirectUri: params.redirectUri } : {}),
+    });
+  }
+
   const cfg = getTikTokRuntimeConfig();
   const redirectUri = params.redirectUri ?? TIKTOK_REDIRECT_URI;
 
@@ -413,26 +333,13 @@ export async function exchangeTikTokOAuthCode(params: {
     };
   }
 
-  if (params.accountType === "business") {
-    if (!cfg.businessAppId || !cfg.businessAppSecret) {
-      return { ok: false, message: "TikTok Business API credentials are not configured." };
-    }
-    return exchangeBusinessAccountCode({
-      appId: cfg.businessAppId,
-      appSecret: cfg.businessAppSecret,
-      authCode: params.code,
-      redirectUri,
-    });
+  if (!cfg.businessAppId || !cfg.businessAppSecret) {
+    return { ok: false, message: "TikTok Business API credentials are not configured." };
   }
-
-  if (!cfg.clientKey || !cfg.clientSecret) {
-    return { ok: false, message: "TikTok Login Kit credentials are not configured." };
-  }
-
-  return exchangeOpenV2Code({
-    clientKey: cfg.clientKey,
-    clientSecret: cfg.clientSecret,
-    code: params.code,
+  return exchangeBusinessAccountCode({
+    appId: cfg.businessAppId,
+    appSecret: cfg.businessAppSecret,
+    authCode: params.code,
     redirectUri,
   });
 }
@@ -443,71 +350,48 @@ export async function fetchTikTokUserProfile(params: {
   apiMode: TikTokApiMode;
   scopes: string[];
 }): Promise<{ ok: boolean; displayName: string; username: string; errorMessage?: string }> {
-  if (params.apiMode === "business_v1_3") {
-    try {
-      const url = new URL("https://business-api.tiktok.com/open_api/v1.3/business/get/");
-      url.searchParams.set("business_id", params.openId);
-      url.searchParams.set("fields", JSON.stringify(["username", "display_name", "profile_image"]));
-      const res = await fetch(url.toString(), {
-        headers: { "Access-Token": params.accessToken },
-      });
-      const json = (await res.json()) as {
-        code?: number;
-        message?: string;
-        data?: { display_name?: string; username?: string };
-      };
-      if (res.ok && json.code === 0 && json.data) {
-        const username = json.data.username?.trim().replace(/^@/, "") || "";
-        const displayName = json.data.display_name?.trim() || (username ? `@${username}` : "");
-        return { ok: true, displayName, username };
-      }
-      return {
-        ok: false,
-        displayName: "",
-        username: "",
-        errorMessage: json.message || "TikTok Business token could not be verified.",
-      };
-    } catch {
-      return {
-        ok: false,
-        displayName: "",
-        username: "",
-        errorMessage: "Could not reach TikTok Business API.",
-      };
-    }
+  if (params.apiMode !== "business_v1_3") {
+    const info = await fetchPersonalTikTokUserInfo({
+      accessToken: params.accessToken,
+      scopes: params.scopes,
+    });
+    return {
+      ok: info.ok,
+      displayName: info.displayName,
+      username: info.username,
+      ...(info.errorMessage ? { errorMessage: info.errorMessage } : {}),
+    };
   }
 
-  const fields = params.scopes.includes("user.info.profile")
-    ? "open_id,display_name,username,avatar_url"
-    : "open_id,display_name,avatar_url";
-
   try {
-    const res = await fetch(`https://open.tiktokapis.com/v2/user/info/?fields=${fields}`, {
-      headers: { Authorization: `Bearer ${params.accessToken}` },
+    const url = new URL("https://business-api.tiktok.com/open_api/v1.3/business/get/");
+    url.searchParams.set("business_id", params.openId);
+    url.searchParams.set("fields", JSON.stringify(["username", "display_name", "profile_image"]));
+    const res = await fetch(url.toString(), {
+      headers: { "Access-Token": params.accessToken },
     });
     const json = (await res.json()) as {
-      data?: { user?: { display_name?: string; username?: string } };
-      error?: { code?: string; message?: string };
+      code?: number;
+      message?: string;
+      data?: { display_name?: string; username?: string };
     };
-
-    if (!res.ok || (json.error?.code && json.error.code !== "ok")) {
-      return {
-        ok: false,
-        displayName: "",
-        username: "",
-        errorMessage: json.error?.message || "TikTok token could not be verified.",
-      };
+    if (res.ok && json.code === 0 && json.data) {
+      const username = json.data.username?.trim().replace(/^@/, "") || "";
+      const displayName = json.data.display_name?.trim() || (username ? `@${username}` : "");
+      return { ok: true, displayName, username };
     }
-
-    const username = json.data?.user?.username?.trim().replace(/^@/, "") || "";
-    const displayName = json.data?.user?.display_name?.trim() || (username ? `@${username}` : "");
-    return { ok: true, displayName, username };
+    return {
+      ok: false,
+      displayName: "",
+      username: "",
+      errorMessage: json.message || "TikTok Business token could not be verified.",
+    };
   } catch {
     return {
       ok: false,
       displayName: "",
       username: "",
-      errorMessage: "Could not reach TikTok API.",
+      errorMessage: "Could not reach TikTok Business API.",
     };
   }
 }
@@ -520,127 +404,74 @@ export async function refreshTikTokChannelToken(channel: TenantTikTokChannel): P
   refreshExpiresAt?: string;
   error?: string;
 }> {
+  if (channel.accountType !== "business" && channel.apiMode !== "business_v1_3") {
+    return refreshPersonalTikTokToken(channel);
+  }
+
   if (!channel.refreshToken) {
-    return { refreshed: false, error: "No TikTok refresh token saved. Please reconnect TikTok." };
+    return { refreshed: false, error: "No TikTok Business refresh token saved. Please reconnect." };
   }
 
   const cfg = getTikTokRuntimeConfig();
-  if (channel.accountType === "business" || channel.apiMode === "business_v1_3") {
-    if (!cfg.businessAppId || !cfg.businessAppSecret) {
-      return {
-        refreshed: false,
-        error: "TikTok Business API credentials are not configured on the server.",
-      };
-    }
-    try {
-      const res = await fetch(
-        "https://business-api.tiktok.com/open_api/v1.3/tt_user/oauth2/refresh_token/",
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            client_id: cfg.businessAppId,
-            client_secret: cfg.businessAppSecret,
-            grant_type: "refresh_token",
-            refresh_token: channel.refreshToken,
-          }),
-        },
-      );
-      const json = (await res.json()) as {
-        code?: number;
-        message?: string;
-        data?: {
-          access_token?: string;
-          refresh_token?: string;
-          expires_in?: number;
-          refresh_token_expires_in?: number;
-        };
-      };
-      if (res.ok && json.code === 0 && json.data?.access_token) {
-        const out: {
-          refreshed: boolean;
-          accessToken: string;
-          tokenExpiresAt: string;
-          refreshToken?: string;
-          refreshExpiresAt?: string;
-        } = {
-          refreshed: true,
-          accessToken: json.data.access_token,
-          tokenExpiresAt: new Date(
-            Date.now() + (json.data.expires_in ?? 86400) * 1000,
-          ).toISOString(),
-        };
-        if (json.data.refresh_token || channel.refreshToken) {
-          out.refreshToken = json.data.refresh_token || channel.refreshToken;
-        }
-        if (typeof json.data.refresh_token_expires_in === "number") {
-          out.refreshExpiresAt = new Date(
-            Date.now() + json.data.refresh_token_expires_in * 1000,
-          ).toISOString();
-        }
-        return out;
-      }
-      return {
-        refreshed: false,
-        error: json.message || "TikTok Business refresh token expired. Click Reconnect.",
-      };
-    } catch {
-      return { refreshed: false, error: "Could not reach TikTok Business API to refresh session." };
-    }
-  }
-
-  if (!cfg.clientKey || !cfg.clientSecret) {
+  if (!cfg.businessAppId || !cfg.businessAppSecret) {
     return {
       refreshed: false,
-      error: "TikTok Login Kit credentials are not configured on the server.",
+      error: "TikTok Business API credentials are not configured on the server.",
     };
   }
 
   try {
-    const res = await fetch("https://open.tiktokapis.com/v2/oauth/token/", {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        client_key: cfg.clientKey,
-        client_secret: cfg.clientSecret,
-        grant_type: "refresh_token",
-        refresh_token: channel.refreshToken,
-      }).toString(),
-    });
+    const res = await fetch(
+      "https://business-api.tiktok.com/open_api/v1.3/tt_user/oauth2/refresh_token/",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          client_id: cfg.businessAppId,
+          client_secret: cfg.businessAppSecret,
+          grant_type: "refresh_token",
+          refresh_token: channel.refreshToken,
+        }),
+      },
+    );
     const json = (await res.json()) as {
-      access_token?: string;
-      refresh_token?: string;
-      expires_in?: number;
-      refresh_expires_in?: number;
-      error_description?: string;
-    };
-    if (!res.ok || !json.access_token) {
-      return {
-        refreshed: false,
-        error: json.error_description || "TikTok refresh token expired. Click Reconnect.",
+      code?: number;
+      message?: string;
+      data?: {
+        access_token?: string;
+        refresh_token?: string;
+        expires_in?: number;
+        refresh_token_expires_in?: number;
       };
-    }
-
-    const out: {
-      refreshed: boolean;
-      accessToken: string;
-      tokenExpiresAt: string;
-      refreshToken?: string;
-      refreshExpiresAt?: string;
-    } = {
-      refreshed: true,
-      accessToken: json.access_token,
-      tokenExpiresAt: new Date(Date.now() + (json.expires_in ?? 86400) * 1000).toISOString(),
     };
-    if (json.refresh_token || channel.refreshToken) {
-      out.refreshToken = json.refresh_token || channel.refreshToken;
+    if (res.ok && json.code === 0 && json.data?.access_token) {
+      const out: {
+        refreshed: boolean;
+        accessToken: string;
+        tokenExpiresAt: string;
+        refreshToken?: string;
+        refreshExpiresAt?: string;
+      } = {
+        refreshed: true,
+        accessToken: json.data.access_token,
+        tokenExpiresAt: new Date(Date.now() + (json.data.expires_in ?? 86400) * 1000).toISOString(),
+      };
+      if (json.data.refresh_token || channel.refreshToken) {
+        out.refreshToken = json.data.refresh_token || channel.refreshToken;
+      }
+      if (typeof json.data.refresh_token_expires_in === "number") {
+        out.refreshExpiresAt = new Date(
+          Date.now() + json.data.refresh_token_expires_in * 1000,
+        ).toISOString();
+      }
+      return out;
     }
-    if (typeof json.refresh_expires_in === "number") {
-      out.refreshExpiresAt = new Date(Date.now() + json.refresh_expires_in * 1000).toISOString();
-    }
-    return out;
+    return {
+      refreshed: false,
+      error: json.message || "TikTok Business refresh token expired. Click Reconnect.",
+    };
   } catch {
-    return { refreshed: false, error: "Could not reach TikTok to refresh session." };
+    return { refreshed: false, error: "Could not reach TikTok Business API to refresh session." };
   }
 }
 
@@ -649,6 +480,10 @@ export async function ensureFreshTikTokChannel(channel: TenantTikTokChannel): Pr
   didMutate: boolean;
   refreshError?: string;
 }> {
+  if (channel.accountType !== "business" && channel.apiMode !== "business_v1_3") {
+    return ensureFreshPersonalTikTokChannel(channel);
+  }
+
   if (!channel.connected || !channel.accessToken) {
     return { channel, didMutate: false };
   }
@@ -684,13 +519,17 @@ export async function checkTikTokChannelHealth(channel: TenantTikTokChannel): Pr
   health: ChannelHealthStatus;
   updatedChannel: TenantTikTokChannel;
 }> {
+  if (channel.accountType !== "business" && channel.apiMode !== "business_v1_3") {
+    return checkPersonalTikTokHealth(channel);
+  }
+
   const now = new Date().toISOString();
   if (channel.connected && channel.connectionMode === "easy" && !channel.accessToken) {
     const label = channel.username ? `@${channel.username}` : channel.displayName || "TikTok";
     return {
       health: {
         status: "warning",
-        detail: `Handle linked (${label}) · Connect TikTok OAuth for live auto-sync`,
+        detail: `Handle linked (${label}) · Connect TikTok Business OAuth for live auto-sync`,
         checkedAt: now,
       },
       updatedChannel: channel,
@@ -700,7 +539,7 @@ export async function checkTikTokChannelHealth(channel: TenantTikTokChannel): Pr
     return {
       health: {
         status: "error",
-        detail: "TikTok access token missing — click Reconnect.",
+        detail: "TikTok Business access token missing — click Reconnect.",
         checkedAt: now,
       },
       updatedChannel: channel,
@@ -726,16 +565,14 @@ export async function checkTikTokChannelHealth(channel: TenantTikTokChannel): Pr
   const profile = await fetchTikTokUserProfile({
     accessToken: freshChannel.accessToken!,
     openId: freshChannel.openId,
-    apiMode:
-      freshChannel.apiMode ??
-      (freshChannel.accountType === "business" ? "business_v1_3" : "open_v2"),
-    scopes: freshChannel.scopes ?? ["user.info.basic"],
+    apiMode: "business_v1_3",
+    scopes: freshChannel.scopes ?? ["biz.creator.info"],
   });
 
   if (!profile.ok) {
     const health: ChannelHealthStatus = {
       status: "error",
-      detail: profile.errorMessage || "TikTok token needs reconnection",
+      detail: profile.errorMessage || "TikTok Business token needs reconnection",
       checkedAt: now,
     };
     return {
@@ -744,14 +581,10 @@ export async function checkTikTokChannelHealth(channel: TenantTikTokChannel): Pr
     };
   }
 
-  const resolvedName = profile.displayName || freshChannel.displayName || "TikTok account";
-  const modeLabel =
-    freshChannel.accountType === "business"
-      ? "TikTok Business API verified"
-      : "TikTok Login Kit verified";
+  const resolvedName = profile.displayName || freshChannel.displayName || "TikTok Business Account";
   const health: ChannelHealthStatus = {
     status: "healthy",
-    detail: `${modeLabel} (${resolvedName})`,
+    detail: `TikTok Business API verified (${resolvedName})`,
     checkedAt: now,
   };
 
@@ -759,6 +592,8 @@ export async function checkTikTokChannelHealth(channel: TenantTikTokChannel): Pr
     health,
     updatedChannel: {
       ...freshChannel,
+      accountType: "business",
+      apiMode: "business_v1_3",
       displayName: resolvedName,
       ...(profile.username ? { username: profile.username } : {}),
       lastHealthCheck: health,
@@ -766,9 +601,7 @@ export async function checkTikTokChannelHealth(channel: TenantTikTokChannel): Pr
   };
 }
 
-export function verifyTikTokWebhookSignature(header: string, rawBody: string): boolean {
-  const cfg = getTikTokRuntimeConfig();
-  const secrets = [cfg.clientSecret, cfg.businessAppSecret].filter(Boolean);
+function parseTikTokSignatureHeader(header: string, rawBody: string, secrets: string[]): boolean {
   if (secrets.length === 0) return false;
 
   const parts = Object.fromEntries(
@@ -788,6 +621,20 @@ export function verifyTikTokWebhookSignature(header: string, rawBody: string): b
     const expected = crypto.createHmac("sha256", secret).update(`${t}.${rawBody}`).digest("hex");
     return safeTimingEqual(sig, expected);
   });
+}
+
+export function verifyTikTokWebhookSignature(header: string, rawBody: string): boolean {
+  const cfg = getTikTokRuntimeConfig();
+  return parseTikTokSignatureHeader(
+    header,
+    rawBody,
+    [cfg.clientSecret, cfg.businessAppSecret].filter(Boolean),
+  );
+}
+
+export function verifyTikTokBusinessWebhookSignature(header: string, rawBody: string): boolean {
+  const cfg = getTikTokRuntimeConfig();
+  return parseTikTokSignatureHeader(header, rawBody, [cfg.businessAppSecret].filter(Boolean));
 }
 
 export async function sendTikTokBusinessCommentReply(params: {

@@ -567,24 +567,94 @@ export interface TenantChannelsPublicStatus {
   tiktokOAuthAvailable?: boolean | undefined;
   tiktokStandardOAuthAvailable?: boolean | undefined;
   tiktokBusinessOAuthAvailable?: boolean | undefined;
-  tiktok?:
-    | {
-        connected: boolean;
-        connectionMode?: "oauth" | "easy" | "manual" | undefined;
-        accountType?: "standard" | "business" | undefined;
-        openId: string;
-        displayName: string;
-        username?: string | undefined;
-        scopes?: string[] | undefined;
-        hasAccessToken: boolean;
-        webhookPath: string;
-        health?: ChannelHealthStatus | undefined;
-      }
-    | undefined;
+  tiktokPersonal?: TikTokPublicChannelSlot | undefined;
+  tiktokBusiness?: TikTokPublicChannelSlot | undefined;
+  tiktok?: TikTokPublicChannelSlot | undefined;
   websiteChat: {
     connected: boolean;
     shopPath: string;
   };
+}
+
+export interface TikTokCreatorStats {
+  followerCount?: number | undefined;
+  followingCount?: number | undefined;
+  likesCount?: number | undefined;
+  videoCount?: number | undefined;
+}
+
+export interface TikTokPublicChannelSlot {
+  connected: boolean;
+  connectionMode?: "oauth" | "easy" | "manual" | undefined;
+  accountType?: "standard" | "business" | undefined;
+  openId: string;
+  unionId?: string | undefined;
+  displayName: string;
+  username?: string | undefined;
+  avatarUrl?: string | undefined;
+  bioDescription?: string | undefined;
+  profileDeepLink?: string | undefined;
+  isVerified?: boolean | undefined;
+  stats?: TikTokCreatorStats | undefined;
+  scopes?: string[] | undefined;
+  hasAccessToken: boolean;
+  hasRefreshToken?: boolean | undefined;
+  tokenExpiresAt?: string | undefined;
+  refreshExpiresAt?: string | undefined;
+  webhookPath: string;
+  health?: ChannelHealthStatus | undefined;
+}
+
+export interface TikTokPersonalVideo {
+  id: string;
+  title: string;
+  videoDescription: string;
+  coverImageUrl?: string | undefined;
+  shareUrl?: string | undefined;
+  embedLink?: string | undefined;
+  duration?: number | undefined;
+  createTime?: number | undefined;
+  viewCount?: number | undefined;
+  likeCount?: number | undefined;
+  commentCount?: number | undefined;
+  shareCount?: number | undefined;
+}
+
+export interface TikTokCreatorPublishInfo {
+  creatorAvatarUrl?: string | undefined;
+  creatorUsername?: string | undefined;
+  creatorNickname?: string | undefined;
+  privacyLevelOptions: string[];
+  stitchDisabled?: boolean | undefined;
+  commentDisabled?: boolean | undefined;
+  duetDisabled?: boolean | undefined;
+  maxVideoPostDurationSec?: number | undefined;
+}
+
+export interface TikTokPersonalOverviewResponse {
+  connected: boolean;
+  connectionMode?: "oauth" | "easy" | "manual" | undefined;
+  openId: string;
+  unionId?: string | undefined;
+  displayName: string;
+  username?: string | undefined;
+  avatarUrl?: string | undefined;
+  bioDescription?: string | undefined;
+  profileDeepLink?: string | undefined;
+  isVerified?: boolean | undefined;
+  scopes: string[];
+  hasAccessToken: boolean;
+  hasRefreshToken: boolean;
+  tokenExpiresAt?: string | undefined;
+  refreshExpiresAt?: string | undefined;
+  stats?: TikTokCreatorStats | undefined;
+  videos: TikTokPersonalVideo[];
+  videoHasMore?: boolean | undefined;
+  videoCursor?: number | undefined;
+  videosNotice?: string | undefined;
+  creatorInfo?: TikTokCreatorPublishInfo | undefined;
+  creatorInfoNotice?: string | undefined;
+  health?: ChannelHealthStatus | undefined;
 }
 
 export const BusinessHourDaySchema = z.object({

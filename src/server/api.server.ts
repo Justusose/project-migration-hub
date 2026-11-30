@@ -46,6 +46,8 @@ import {
   type PublicStorefrontReview,
   type StoreSection,
   type TenantChannelsPublicStatus,
+  type TikTokPersonalOverviewResponse,
+  type TikTokPublicChannelSlot,
 } from "../lib/storefront-types";
 import {
   loadPublicStorefrontPayload,
@@ -95,6 +97,7 @@ import {
   getStorefrontBySlug,
   getStorefrontByUserId,
   getSupabaseAdminConfig,
+  getTenantBusinessTikTok,
   getTenantCatalogWorkspace,
   getTenantChannels,
   getTenantCustomersWorkspace,
@@ -103,6 +106,7 @@ import {
   getTenantInboxWorkspace,
   getTenantOrdersWorkspace,
   getTenantPaymentsWorkspace,
+  getTenantPersonalTikTok,
   getTenantSettingsWorkspace,
   getTenantStorefrontAnalytics,
   isPersistentStorageConfigured,
@@ -129,6 +133,7 @@ import {
   upsertStorefront,
   upsertTenantChannels,
   type TenantSocialChannels,
+  type TenantTikTokChannel,
 } from "./storefront-store.server";
 import {
   computeEffectiveStock,
@@ -153,9 +158,19 @@ import {
   resolveTikTokAuthorizeUrl,
   sendTikTokBusinessDirectMessage,
   TIKTOK_REDIRECT_URI,
-  verifyTikTokWebhookSignature,
+  verifyTikTokBusinessWebhookSignature,
   type TikTokAccountType,
 } from "./tiktok.server";
+import {
+  checkPersonalTikTokHealth,
+  fetchPersonalTikTokPublishStatus,
+  fetchPersonalTikTokUserInfo,
+  fetchPersonalTikTokVideos,
+  initPersonalTikTokVideoPost,
+  queryPersonalTikTokCreatorInfo,
+  refreshPersonalTikTokToken,
+  revokePersonalTikTokToken,
+} from "./tiktok-personal.server";
 
 const DEFAULT_SUPABASE_URL = "https://vjmftozvmglitnkeikiz.supabase.co";
 const DEFAULT_SUPABASE_KEY = "sb_publishable_m0T17Vd-N3l67Yb3LUwGWQ_6xbkOZcl";
@@ -3579,6 +3594,52 @@ function defaultHealthForChannel(
   };
 }
 
+function toPublicTikTokSlot(
+  slotType: "standard" | "business",
+  ch?: TenantTikTokChannel,
+): TikTokPublicChannelSlot {
+  const connected = Boolean(ch?.connected);
+  const resolvedAccountType = ch?.accountType ?? slotType;
+  return {
+    connected,
+    ...(ch?.connectionMode ? { connectionMode: ch.connectionMode } : {}),
+    ...(ch?.accountType ? { accountType: ch.accountType } : {}),
+    openId: ch?.openId ?? "",
+    ...(ch?.unionId ? { unionId: ch.unionId } : {}),
+    displayName: ch?.displayName ?? "",
+    ...(ch?.username ? { username: ch.username } : {}),
+    ...(ch?.avatarUrl ? { avatarUrl: ch.avatarUrl } : {}),
+    ...(ch?.bioDescription !== undefined ? { bioDescription: ch.bioDescription } : {}),
+    ...(ch?.profileDeepLink ? { profileDeepLink: ch.profileDeepLink } : {}),
+    ...(ch?.isVerified !== undefined ? { isVerified: ch.isVerified } : {}),
+    ...(ch?.stats ? { stats: ch.stats } : {}),
+    ...(ch?.scopes ? { scopes: ch.scopes } : {}),
+    hasAccessToken: Boolean(ch?.accessToken),
+    hasRefreshToken: Boolean(ch?.refreshToken),
+    ...(ch?.tokenExpiresAt ? { tokenExpiresAt: ch.tokenExpiresAt } : {}),
+    ...(ch?.refreshExpiresAt ? { refreshExpiresAt: ch.refreshExpiresAt } : {}),
+    webhookPath: "/api/webhooks/tiktok",
+    health: connected
+      ? (ch?.lastHealthCheck ??
+        (ch?.connectionMode === "easy" && !ch?.accessToken
+          ? {
+              status: "warning",
+              detail:
+                resolvedAccountType === "business"
+                  ? "Handle linked · Connect TikTok Business OAuth for live auto-sync"
+                  : "Handle linked · Connect TikTok Login Kit to manage profile & videos",
+            }
+          : {
+              status: "healthy",
+              detail:
+                resolvedAccountType === "business"
+                  ? "TikTok Business API connected · comments & Business DMs active"
+                  : "Signed in with TikTok Login Kit · Personal / Creator controls ready",
+            }))
+      : { status: "disconnected", detail: "Not connected" },
+  };
+}
+
 async function buildPublicChannelsStatus(userId: string): Promise<TenantChannelsPublicStatus> {
   const [storefront, profile, tenantCh] = await Promise.all([
     getStorefrontByUserId(userId),
@@ -3588,6 +3649,14 @@ async function buildPublicChannelsStatus(userId: string): Promise<TenantChannels
 
   const slug = storefront?.slug || profile?.slug || `shop-${userId.slice(0, 6)}`;
   const published = storefront?.published ?? profile?.published ?? false;
+
+  const personalTt = getTenantPersonalTikTok(tenantCh);
+  const businessTt = getTenantBusinessTikTok(tenantCh);
+  const primaryTt = businessTt?.connected
+    ? businessTt
+    : personalTt?.connected
+      ? personalTt
+      : tenantCh?.tiktok;
 
   return {
     slug,
@@ -3628,34 +3697,14 @@ async function buildPublicChannelsStatus(userId: string): Promise<TenantChannels
     tiktokOAuthAvailable: isTikTokOAuthConfigured(),
     tiktokStandardOAuthAvailable: isStandardTikTokConfigured(),
     tiktokBusinessOAuthAvailable: isBusinessTikTokConfigured(),
-    tiktok: {
-      connected: Boolean(tenantCh?.tiktok?.connected),
-      ...(tenantCh?.tiktok?.connectionMode
-        ? { connectionMode: tenantCh.tiktok.connectionMode }
-        : {}),
-      ...(tenantCh?.tiktok?.accountType ? { accountType: tenantCh.tiktok.accountType } : {}),
-      openId: tenantCh?.tiktok?.openId ?? "",
-      displayName: tenantCh?.tiktok?.displayName ?? "",
-      ...(tenantCh?.tiktok?.username ? { username: tenantCh.tiktok.username } : {}),
-      ...(tenantCh?.tiktok?.scopes ? { scopes: tenantCh.tiktok.scopes } : {}),
-      hasAccessToken: Boolean(tenantCh?.tiktok?.accessToken),
-      webhookPath: "/api/webhooks/tiktok",
-      health: tenantCh?.tiktok?.connected
-        ? (tenantCh.tiktok.lastHealthCheck ??
-          (tenantCh.tiktok.connectionMode === "easy" && !tenantCh.tiktok.accessToken
-            ? {
-                status: "warning",
-                detail: "Handle linked · Connect TikTok OAuth for live auto-sync",
-              }
-            : {
-                status: "healthy",
-                detail:
-                  tenantCh.tiktok.accountType === "business"
-                    ? "TikTok Business API connected · comments & Business DMs active"
-                    : "Signed in with TikTok · account verified",
-              }))
-        : { status: "disconnected", detail: "Not connected" },
-    },
+    tiktokPersonal: toPublicTikTokSlot("standard", personalTt),
+    tiktokBusiness: toPublicTikTokSlot("business", businessTt),
+    tiktok: toPublicTikTokSlot(
+      primaryTt?.accountType === "business" || primaryTt?.apiMode === "business_v1_3"
+        ? "business"
+        : "standard",
+      primaryTt,
+    ),
     websiteChat: {
       connected: published,
       shopPath: `/shop/${encodeURIComponent(slug)}`,
@@ -3801,27 +3850,44 @@ async function handleConnectChannel(
     const cleanHandle = d.handle.replace(/^@/, "").trim();
     const resolvedDisplayName =
       d.displayName.trim() || (cleanHandle ? `@${cleanHandle}` : "TikTok");
-    await upsertTenantChannels(user.id, (cur) => ({
-      ...cur,
-      tiktok: {
+    const isBiz = d.accountType === "business";
+
+    await upsertTenantChannels(user.id, (cur) => {
+      const existingSlot = isBiz ? getTenantBusinessTikTok(cur) : getTenantPersonalTikTok(cur);
+      const nextSlot: TenantTikTokChannel = {
         connected: true,
         connectionMode: "easy",
-        accountType: d.accountType,
-        openId: cur.tiktok?.openId || `handle:${cleanHandle || user.id.slice(0, 8)}`,
+        accountType: isBiz ? "business" : "standard",
+        apiMode: isBiz ? "business_v1_3" : "open_v2",
+        openId: existingSlot?.openId || `handle:${cleanHandle || user.id.slice(0, 8)}`,
         displayName: resolvedDisplayName,
         ...(cleanHandle ? { username: cleanHandle } : {}),
-        ...(cur.tiktok?.accessToken ? { accessToken: cur.tiktok.accessToken } : {}),
-        ...(cur.tiktok?.refreshToken ? { refreshToken: cur.tiktok.refreshToken } : {}),
+        ...(existingSlot?.accessToken ? { accessToken: existingSlot.accessToken } : {}),
+        ...(existingSlot?.refreshToken ? { refreshToken: existingSlot.refreshToken } : {}),
+        ...(existingSlot?.scopes ? { scopes: existingSlot.scopes } : {}),
         lastHealthCheck: {
           status: "warning",
           detail: cleanHandle
-            ? `Handle linked (@${cleanHandle}) · Connect TikTok OAuth for live auto-sync`
-            : "TikTok handle linked · Connect TikTok OAuth for live auto-sync",
+            ? `Handle linked (@${cleanHandle}) · Connect ${isBiz ? "TikTok Business OAuth" : "TikTok Login Kit"} for live sync`
+            : `TikTok handle linked · Connect ${isBiz ? "TikTok Business OAuth" : "TikTok Login Kit"} for live sync`,
           checkedAt: now,
         },
         updatedAt: now,
-      },
-    }));
+      };
+      if (isBiz) {
+        return {
+          ...cur,
+          tiktokBusiness: nextSlot,
+          tiktok: nextSlot,
+        };
+      }
+      const existingBiz = getTenantBusinessTikTok(cur);
+      return {
+        ...cur,
+        tiktokPersonal: nextSlot,
+        ...(existingBiz?.connected ? {} : { tiktok: nextSlot }),
+      };
+    });
   }
 
   const status = await buildPublicChannelsStatus(user.id);
@@ -3834,6 +3900,51 @@ async function handleDisconnectChannel(
 ): Promise<Response> {
   const user = await verifySupabaseUser(request);
   if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  if (channel === "tiktok") {
+    const reqUrl = new URL(request.url);
+    const scopeParam = (reqUrl.searchParams.get("accountType") || "").trim().toLowerCase();
+    const cur = await getTenantChannels(user.id);
+
+    if (scopeParam === "personal" || scopeParam === "standard") {
+      await revokePersonalTikTokToken(getTenantPersonalTikTok(cur));
+      await upsertTenantChannels(user.id, (prev) => {
+        const next: TenantSocialChannels = { ...prev };
+        delete next.tiktokPersonal;
+        const biz = getTenantBusinessTikTok(prev);
+        if (biz?.connected) {
+          next.tiktok = biz;
+        } else {
+          delete next.tiktok;
+        }
+        return next;
+      });
+    } else if (scopeParam === "business") {
+      await upsertTenantChannels(user.id, (prev) => {
+        const next: TenantSocialChannels = { ...prev };
+        delete next.tiktokBusiness;
+        const personal = getTenantPersonalTikTok(prev);
+        if (personal?.connected) {
+          next.tiktok = personal;
+        } else {
+          delete next.tiktok;
+        }
+        return next;
+      });
+    } else {
+      await revokePersonalTikTokToken(getTenantPersonalTikTok(cur));
+      await upsertTenantChannels(user.id, (prev) => {
+        const next: TenantSocialChannels = { ...prev };
+        delete next.tiktok;
+        delete next.tiktokPersonal;
+        delete next.tiktokBusiness;
+        return next;
+      });
+    }
+
+    const status = await buildPublicChannelsStatus(user.id);
+    return jsonResponse({ channels: status });
+  }
 
   await upsertTenantChannels(user.id, (cur) => {
     const next: TenantSocialChannels = { ...cur };
@@ -3866,22 +3977,27 @@ async function handleChannelReply(request: Request): Promise<Response> {
   const recipientId = await getTenantExternalContact(user.id, channel, customerName);
 
   if (channel === "TikTok") {
-    if (!tenantCh?.tiktok?.connected) {
+    const bizTt = getTenantBusinessTikTok(tenantCh);
+    if (!bizTt?.connected) {
       return jsonResponse({
         ok: true,
         delivered: false,
-        reason: "Connect your TikTok account in Settings first.",
+        reason:
+          "Connect a TikTok Business account in Settings to send Business Messaging DMs automatically.",
       });
     }
     const ttRes = await sendTikTokBusinessDirectMessage({
-      channel: tenantCh.tiktok,
+      channel: bizTt,
       recipientId: recipientId || undefined,
       text: message,
     });
     if (ttRes.updatedChannel) {
       await upsertTenantChannels(user.id, (cur) => ({
         ...cur,
-        tiktok: ttRes.updatedChannel,
+        tiktokBusiness: ttRes.updatedChannel,
+        ...(cur.tiktok?.accountType === "business" || cur.tiktok?.apiMode === "business_v1_3"
+          ? { tiktok: ttRes.updatedChannel }
+          : {}),
       }));
     }
     return jsonResponse({
@@ -4988,26 +5104,43 @@ async function handleCheckChannelsHealth(request: Request): Promise<Response> {
     }
   }
 
-  let updatedTikTokChannel = cur?.tiktok;
-  if (cur?.tiktok?.connected) {
-    const ttCheck = await checkTikTokChannelHealth(cur.tiktok);
-    updatedTikTokChannel = ttCheck.updatedChannel;
+  const personalTt = getTenantPersonalTikTok(cur);
+  let updatedPersonalTikTok = personalTt;
+  if (personalTt?.connected) {
+    const personalCheck = await checkPersonalTikTokHealth(personalTt);
+    updatedPersonalTikTok = personalCheck.updatedChannel;
   }
 
-  if (cur && (waHealth || igHealth || fbHealth || updatedTikTokChannel)) {
-    await upsertTenantChannels(user.id, (prev) => ({
-      ...prev,
-      ...(prev.whatsapp && waHealth
-        ? { whatsapp: { ...prev.whatsapp, lastHealthCheck: waHealth } }
-        : {}),
-      ...(prev.instagram && igHealth
-        ? { instagram: { ...prev.instagram, lastHealthCheck: igHealth } }
-        : {}),
-      ...(prev.facebook && fbHealth
-        ? { facebook: { ...prev.facebook, lastHealthCheck: fbHealth } }
-        : {}),
-      ...(prev.tiktok && updatedTikTokChannel ? { tiktok: updatedTikTokChannel } : {}),
-    }));
+  const businessTt = getTenantBusinessTikTok(cur);
+  let updatedBusinessTikTok = businessTt;
+  if (businessTt?.connected) {
+    const bizCheck = await checkTikTokChannelHealth(businessTt);
+    updatedBusinessTikTok = bizCheck.updatedChannel;
+  }
+
+  if (cur && (waHealth || igHealth || fbHealth || updatedPersonalTikTok || updatedBusinessTikTok)) {
+    await upsertTenantChannels(user.id, (prev) => {
+      const nextPrimary = updatedBusinessTikTok?.connected
+        ? updatedBusinessTikTok
+        : updatedPersonalTikTok?.connected
+          ? updatedPersonalTikTok
+          : prev.tiktok;
+      return {
+        ...prev,
+        ...(prev.whatsapp && waHealth
+          ? { whatsapp: { ...prev.whatsapp, lastHealthCheck: waHealth } }
+          : {}),
+        ...(prev.instagram && igHealth
+          ? { instagram: { ...prev.instagram, lastHealthCheck: igHealth } }
+          : {}),
+        ...(prev.facebook && fbHealth
+          ? { facebook: { ...prev.facebook, lastHealthCheck: fbHealth } }
+          : {}),
+        ...(updatedPersonalTikTok ? { tiktokPersonal: updatedPersonalTikTok } : {}),
+        ...(updatedBusinessTikTok ? { tiktokBusiness: updatedBusinessTikTok } : {}),
+        ...(nextPrimary ? { tiktok: nextPrimary } : {}),
+      };
+    });
   }
 
   const channels = await buildPublicChannelsStatus(user.id);
@@ -8391,6 +8524,7 @@ async function handleTikTokOAuthStart(request: Request): Promise<Response> {
   const clientOrigin = reqUrl.searchParams.get("origin") || "";
   const rawType = (reqUrl.searchParams.get("accountType") || "standard").toLowerCase();
   const accountType: TikTokAccountType = rawType === "business" ? "business" : "standard";
+  const forcePrompt = reqUrl.searchParams.get("forcePrompt") === "1";
   const returnOrigin = resolveOAuthBaseOrigin(request, clientOrigin);
   const redirectUri = TIKTOK_REDIRECT_URI;
 
@@ -8403,7 +8537,7 @@ async function handleTikTokOAuthStart(request: Request): Promise<Response> {
     exp: Date.now() + 15 * 60_000,
   });
 
-  const resolved = resolveTikTokAuthorizeUrl({ accountType, redirectUri, state });
+  const resolved = resolveTikTokAuthorizeUrl({ accountType, redirectUri, state, forcePrompt });
   if (!resolved.configured || !resolved.url) {
     return jsonResponse({
       configured: false,
@@ -8479,28 +8613,28 @@ async function handleTikTokOAuthCallback(request: Request): Promise<Response> {
       return fail(exchanged.message);
     }
 
-    const profile = await fetchTikTokUserProfile({
-      accessToken: exchanged.accessToken,
-      openId: exchanged.openId,
-      apiMode: exchanged.apiMode,
-      scopes: exchanged.scopes,
-    });
-
-    const displayName =
-      profile.displayName ||
-      (accountType === "business" ? "TikTok Business Account" : "TikTok Account");
     const nowIso = new Date().toISOString();
 
-    await upsertTenantChannels(verifiedState.userId, (cur) => ({
-      ...cur,
-      tiktok: {
+    if (accountType === "standard") {
+      const info = await fetchPersonalTikTokUserInfo({
+        accessToken: exchanged.accessToken,
+        scopes: exchanged.scopes,
+      });
+      const displayName = info.displayName || "TikTok Creator";
+      const personalChannel: TenantTikTokChannel = {
         connected: true,
         connectionMode: "oauth",
-        accountType,
-        apiMode: exchanged.apiMode,
+        accountType: "standard",
+        apiMode: "open_v2",
         openId: exchanged.openId,
+        ...(info.unionId ? { unionId: info.unionId } : {}),
         displayName,
-        ...(profile.username ? { username: profile.username } : {}),
+        ...(info.username ? { username: info.username } : {}),
+        ...(info.avatarUrl ? { avatarUrl: info.avatarUrl } : {}),
+        ...(info.bioDescription !== undefined ? { bioDescription: info.bioDescription } : {}),
+        ...(info.profileDeepLink ? { profileDeepLink: info.profileDeepLink } : {}),
+        ...(info.isVerified !== undefined ? { isVerified: info.isVerified } : {}),
+        ...(info.stats ? { stats: info.stats } : {}),
         ...(exchanged.scopes.length > 0 ? { scopes: exchanged.scopes } : {}),
         accessToken: exchanged.accessToken,
         ...(exchanged.refreshToken ? { refreshToken: exchanged.refreshToken } : {}),
@@ -8514,20 +8648,76 @@ async function handleTikTokOAuthCallback(request: Request): Promise<Response> {
           : {}),
         lastHealthCheck: {
           status: "healthy",
-          detail:
-            accountType === "business"
-              ? `TikTok Business API verified (${displayName})`
-              : `TikTok Login Kit verified (${displayName})`,
+          detail: `TikTok Login Kit verified (${displayName})`,
           checkedAt: nowIso,
         },
         updatedAt: nowIso,
+      };
+
+      await upsertTenantChannels(verifiedState.userId, (cur) => {
+        const existingBiz = getTenantBusinessTikTok(cur);
+        return {
+          ...cur,
+          tiktokPersonal: personalChannel,
+          ...(existingBiz?.connected ? {} : { tiktok: personalChannel }),
+        };
+      });
+
+      return oauthPopupHtml({
+        ok: true,
+        channel: "tiktok",
+        message: `${displayName} connected (Personal / Creator).`,
+        targetOrigin: verifiedState.returnOrigin,
+        grantedScopes: exchanged.scopes,
+      });
+    }
+
+    // Business API account connection — strictly isolated in tiktokBusiness without touching tiktokPersonal
+    const profile = await fetchTikTokUserProfile({
+      accessToken: exchanged.accessToken,
+      openId: exchanged.openId,
+      apiMode: "business_v1_3",
+      scopes: exchanged.scopes,
+    });
+    const displayName = profile.displayName || "TikTok Business Account";
+
+    const businessChannel: TenantTikTokChannel = {
+      connected: true,
+      connectionMode: "oauth",
+      accountType: "business",
+      apiMode: "business_v1_3",
+      openId: exchanged.openId,
+      displayName,
+      ...(profile.username ? { username: profile.username } : {}),
+      ...(exchanged.scopes.length > 0 ? { scopes: exchanged.scopes } : {}),
+      accessToken: exchanged.accessToken,
+      ...(exchanged.refreshToken ? { refreshToken: exchanged.refreshToken } : {}),
+      tokenExpiresAt: new Date(Date.now() + exchanged.expiresInSec * 1000).toISOString(),
+      ...(exchanged.refreshExpiresInSec
+        ? {
+            refreshExpiresAt: new Date(
+              Date.now() + exchanged.refreshExpiresInSec * 1000,
+            ).toISOString(),
+          }
+        : {}),
+      lastHealthCheck: {
+        status: "healthy",
+        detail: `TikTok Business API verified (${displayName})`,
+        checkedAt: nowIso,
       },
+      updatedAt: nowIso,
+    };
+
+    await upsertTenantChannels(verifiedState.userId, (cur) => ({
+      ...cur,
+      tiktokBusiness: businessChannel,
+      tiktok: businessChannel,
     }));
 
     return oauthPopupHtml({
       ok: true,
       channel: "tiktok",
-      message: `${displayName} connected (${accountType === "business" ? "Business API" : "Personal / Creator"}).`,
+      message: `${displayName} connected (Business API).`,
       targetOrigin: verifiedState.returnOrigin,
       grantedScopes: exchanged.scopes,
     });
@@ -8535,6 +8725,271 @@ async function handleTikTokOAuthCallback(request: Request): Promise<Response> {
     console.error("TikTok OAuth callback error", err);
     return fail("Could not reach TikTok. Please try again.");
   }
+}
+
+const PersonalPublishSchema = z.object({
+  mode: z.enum(["direct", "inbox_draft"]),
+  videoUrl: z.string().trim().url("Provide a valid public HTTPS video URL").max(1500),
+  title: z.string().trim().max(150).optional(),
+  privacyLevel: z
+    .enum(["PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS", "FOLLOWER_OF_CREATOR", "SELF_ONLY"])
+    .optional(),
+  disableComment: z.boolean().optional(),
+  disableDuet: z.boolean().optional(),
+  disableStitch: z.boolean().optional(),
+});
+
+async function handleGetPersonalTikTokOverview(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const reqUrl = new URL(request.url);
+  const rawCursor = reqUrl.searchParams.get("cursor");
+  const parsedCursor = rawCursor ? Number(rawCursor) : undefined;
+  const cursor =
+    parsedCursor !== undefined && Number.isFinite(parsedCursor) && parsedCursor > 0
+      ? parsedCursor
+      : undefined;
+
+  const tenantCh = await getTenantChannels(user.id);
+  const personal = getTenantPersonalTikTok(tenantCh);
+
+  if (!personal?.connected) {
+    const empty: TikTokPersonalOverviewResponse = {
+      connected: false,
+      openId: "",
+      displayName: "",
+      scopes: [],
+      hasAccessToken: false,
+      hasRefreshToken: false,
+      videos: [],
+    };
+    return jsonResponse(empty);
+  }
+
+  const healthCheck = await checkPersonalTikTokHealth(personal);
+  let activePersonal = healthCheck.updatedChannel;
+
+  const [videoRes, creatorRes] = await Promise.all([
+    activePersonal.accessToken
+      ? fetchPersonalTikTokVideos({
+          channel: activePersonal,
+          ...(cursor ? { cursor } : {}),
+          maxCount: 12,
+        })
+      : Promise.resolve<Awaited<ReturnType<typeof fetchPersonalTikTokVideos>>>({
+          ok: false,
+          videos: [],
+          hasMore: false,
+          notice: "Connect via TikTok Login Kit to load videos.",
+        }),
+    activePersonal.accessToken
+      ? queryPersonalTikTokCreatorInfo(activePersonal)
+      : Promise.resolve<Awaited<ReturnType<typeof queryPersonalTikTokCreatorInfo>>>({
+          ok: false,
+          notice: "Connect via TikTok Login Kit to manage creator posting settings.",
+        }),
+  ]);
+
+  if (videoRes.updatedChannel) activePersonal = videoRes.updatedChannel;
+  if (creatorRes.updatedChannel) activePersonal = creatorRes.updatedChannel;
+
+  await upsertTenantChannels(user.id, (cur) => {
+    const biz = getTenantBusinessTikTok(cur);
+    return {
+      ...cur,
+      tiktokPersonal: activePersonal,
+      ...(biz?.connected ? {} : { tiktok: activePersonal }),
+    };
+  });
+
+  const payload: TikTokPersonalOverviewResponse = {
+    connected: true,
+    ...(activePersonal.connectionMode ? { connectionMode: activePersonal.connectionMode } : {}),
+    openId: activePersonal.openId,
+    ...(activePersonal.unionId ? { unionId: activePersonal.unionId } : {}),
+    displayName: activePersonal.displayName,
+    ...(activePersonal.username ? { username: activePersonal.username } : {}),
+    ...(activePersonal.avatarUrl ? { avatarUrl: activePersonal.avatarUrl } : {}),
+    ...(activePersonal.bioDescription !== undefined
+      ? { bioDescription: activePersonal.bioDescription }
+      : {}),
+    ...(activePersonal.profileDeepLink ? { profileDeepLink: activePersonal.profileDeepLink } : {}),
+    ...(activePersonal.isVerified !== undefined ? { isVerified: activePersonal.isVerified } : {}),
+    scopes: activePersonal.scopes ?? [],
+    hasAccessToken: Boolean(activePersonal.accessToken),
+    hasRefreshToken: Boolean(activePersonal.refreshToken),
+    ...(activePersonal.tokenExpiresAt ? { tokenExpiresAt: activePersonal.tokenExpiresAt } : {}),
+    ...(activePersonal.refreshExpiresAt
+      ? { refreshExpiresAt: activePersonal.refreshExpiresAt }
+      : {}),
+    ...(activePersonal.stats ? { stats: activePersonal.stats } : {}),
+    videos: videoRes.videos,
+    videoHasMore: videoRes.hasMore,
+    ...(videoRes.cursor !== undefined ? { videoCursor: videoRes.cursor } : {}),
+    ...(videoRes.notice ? { videosNotice: videoRes.notice } : {}),
+    ...(creatorRes.creatorInfo ? { creatorInfo: creatorRes.creatorInfo } : {}),
+    ...(creatorRes.notice ? { creatorInfoNotice: creatorRes.notice } : {}),
+    health: healthCheck.health,
+  };
+
+  return jsonResponse(payload);
+}
+
+async function handleRefreshPersonalTikTokSession(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const cur = await getTenantChannels(user.id);
+  const personal = getTenantPersonalTikTok(cur);
+  if (!personal?.connected) {
+    return jsonResponse({ error: "Personal / Creator TikTok account is not connected." }, 400);
+  }
+
+  const refreshed = await refreshPersonalTikTokToken(personal);
+  if (!refreshed.refreshed || !refreshed.accessToken) {
+    return jsonResponse(
+      { error: refreshed.error || "Could not refresh Personal TikTok session." },
+      400,
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const updated: TenantTikTokChannel = {
+    ...personal,
+    accountType: "standard",
+    apiMode: "open_v2",
+    accessToken: refreshed.accessToken,
+    ...(refreshed.refreshToken ? { refreshToken: refreshed.refreshToken } : {}),
+    ...(refreshed.tokenExpiresAt ? { tokenExpiresAt: refreshed.tokenExpiresAt } : {}),
+    ...(refreshed.refreshExpiresAt ? { refreshExpiresAt: refreshed.refreshExpiresAt } : {}),
+    ...(refreshed.scopes && refreshed.scopes.length > 0 ? { scopes: refreshed.scopes } : {}),
+    lastHealthCheck: {
+      status: "healthy",
+      detail: `TikTok Login Kit session refreshed (${personal.displayName})`,
+      checkedAt: nowIso,
+    },
+    updatedAt: nowIso,
+  };
+
+  await upsertTenantChannels(user.id, (prev) => {
+    const biz = getTenantBusinessTikTok(prev);
+    return {
+      ...prev,
+      tiktokPersonal: updated,
+      ...(biz?.connected ? {} : { tiktok: updated }),
+    };
+  });
+
+  const channels = await buildPublicChannelsStatus(user.id);
+  return jsonResponse({
+    ok: true,
+    tokenExpiresAt: updated.tokenExpiresAt,
+    channels,
+  });
+}
+
+async function handlePublishPersonalTikTokVideo(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const parsed = PersonalPublishSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse(
+      { error: parsed.error.issues[0]?.message || "Invalid video publish details." },
+      400,
+    );
+  }
+
+  const cur = await getTenantChannels(user.id);
+  const personal = getTenantPersonalTikTok(cur);
+  if (!personal?.connected) {
+    return jsonResponse({ error: "Connect your Personal / Creator TikTok account first." }, 400);
+  }
+
+  const d = parsed.data;
+  const result = await initPersonalTikTokVideoPost({
+    channel: personal,
+    mode: d.mode,
+    videoUrl: d.videoUrl,
+    ...(d.title !== undefined ? { title: d.title } : {}),
+    ...(d.privacyLevel !== undefined ? { privacyLevel: d.privacyLevel } : {}),
+    ...(d.disableComment !== undefined ? { disableComment: d.disableComment } : {}),
+    ...(d.disableDuet !== undefined ? { disableDuet: d.disableDuet } : {}),
+    ...(d.disableStitch !== undefined ? { disableStitch: d.disableStitch } : {}),
+  });
+
+  if (result.updatedChannel) {
+    await upsertTenantChannels(user.id, (prev) => {
+      const biz = getTenantBusinessTikTok(prev);
+      return {
+        ...prev,
+        tiktokPersonal: result.updatedChannel,
+        ...(biz?.connected ? {} : { tiktok: result.updatedChannel }),
+      };
+    });
+  }
+
+  if (!result.ok || !result.publishId) {
+    return jsonResponse({ error: result.message || "Could not submit video to TikTok." }, 400);
+  }
+
+  return jsonResponse({
+    ok: true,
+    publishId: result.publishId,
+    mode: d.mode,
+  });
+}
+
+async function handleGetPersonalTikTokPublishStatus(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const reqUrl = new URL(request.url);
+  const publishId = (reqUrl.searchParams.get("publishId") || "").trim();
+  if (!publishId) {
+    return jsonResponse({ error: "publishId is required." }, 400);
+  }
+
+  const cur = await getTenantChannels(user.id);
+  const personal = getTenantPersonalTikTok(cur);
+  if (!personal?.connected) {
+    return jsonResponse({ error: "Personal / Creator TikTok account is not connected." }, 400);
+  }
+
+  const result = await fetchPersonalTikTokPublishStatus({
+    channel: personal,
+    publishId,
+  });
+
+  if (result.updatedChannel) {
+    await upsertTenantChannels(user.id, (prev) => {
+      const biz = getTenantBusinessTikTok(prev);
+      return {
+        ...prev,
+        tiktokPersonal: result.updatedChannel,
+        ...(biz?.connected ? {} : { tiktok: result.updatedChannel }),
+      };
+    });
+  }
+
+  if (!result.ok) {
+    return jsonResponse({ error: result.message || "Could not fetch publish status." }, 400);
+  }
+
+  return jsonResponse({
+    ok: true,
+    ...(result.status ? { status: result.status } : {}),
+    ...(result.failReason ? { failReason: result.failReason } : {}),
+    ...(result.publicPostIds ? { publicPostIds: result.publicPostIds } : {}),
+  });
 }
 
 function handleTikTokWebhookGet(request: Request): Response {
@@ -8552,11 +9007,12 @@ function handleTikTokWebhookGet(request: Request): Response {
 
 async function handleTikTokWebhookPost(request: Request): Promise<Response> {
   const ttCfg = getTikTokRuntimeConfig();
-  const hasAnySecret = Boolean(ttCfg.clientSecret || ttCfg.businessAppSecret);
-  if (!hasAnySecret) return jsonResponse({ error: "TikTok webhooks not configured." }, 503);
+  if (!ttCfg.businessAppSecret) {
+    return jsonResponse({ error: "TikTok Business webhooks not configured." }, 503);
+  }
   const rawBody = await request.text();
   const sigHeader = request.headers.get("tiktok-signature") ?? "";
-  if (!verifyTikTokWebhookSignature(sigHeader, rawBody)) {
+  if (!verifyTikTokBusinessWebhookSignature(sigHeader, rawBody)) {
     return jsonResponse({ error: "Invalid TikTok webhook signature." }, 401);
   }
 
@@ -8602,15 +9058,18 @@ async function handleTikTokWebhookPost(request: Request): Promise<Response> {
       : {};
 
   const targetAccountId = pickStr(
-    payload.user_openid,
     payload.business_id,
+    payload.user_openid,
     payload.open_id,
     content["business_id"],
     content["user_openid"],
     content["open_id"],
   );
-  const matched = await findTenantByTikTokOpenId(targetAccountId);
+  // Business comment/message webhooks match Business accounts strictly; Personal/Creator is never touched
+  const matched = await findTenantByTikTokOpenId(targetAccountId, "business");
   if (!matched) return jsonResponse({ ok: true, ingested: 0 });
+  const bizTikTok = getTenantBusinessTikTok(matched.channels);
+  if (!bizTikTok) return jsonResponse({ ok: true, ingested: 0 });
 
   const isCommentEvent = event.includes("comment");
   const commentId = pickStr(content["comment_id"], content["id"]) || `tt_c_${crypto.randomUUID()}`;
@@ -8645,16 +9104,19 @@ async function handleTikTokWebhookPost(request: Request): Promise<Response> {
   let isReply = Boolean(parentCommentId && parentCommentId !== "0");
 
   // TikTok comment.update webhooks often omit text — fetch comment body from Business API if needed
-  if (isCommentEvent && !text && matched.channels.tiktok && postId !== "general") {
+  if (isCommentEvent && !text && postId !== "general") {
     const hydrated = await findTikTokCommentFromVideo({
-      channel: matched.channels.tiktok,
+      channel: bizTikTok,
       videoId: postId,
       commentId,
     });
     if (hydrated.updatedChannel) {
       await upsertTenantChannels(matched.userId, (cur) => ({
         ...cur,
-        tiktok: hydrated.updatedChannel,
+        tiktokBusiness: hydrated.updatedChannel,
+        ...(cur.tiktok?.accountType === "business" || cur.tiktok?.apiMode === "business_v1_3"
+          ? { tiktok: hydrated.updatedChannel }
+          : {}),
       }));
     }
     if (hydrated.comment) {
@@ -8674,10 +9136,10 @@ async function handleTikTokWebhookPost(request: Request): Promise<Response> {
   }
 
   if (!text) return jsonResponse({ ok: true, ingested: 0 });
-  if (isReply && senderId && senderId === matched.channels.tiktok?.openId) {
+  if (isReply && senderId && senderId === bizTikTok.openId) {
     return jsonResponse({ ok: true, ingested: 0 });
   }
-  if (!isCommentEvent && senderId && senderId === matched.channels.tiktok?.openId) {
+  if (!isCommentEvent && senderId && senderId === bizTikTok.openId) {
     return jsonResponse({ ok: true, ingested: 0 });
   }
 
@@ -8760,6 +9222,22 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
     method === "GET"
   ) {
     return handleTikTokOAuthCallback(request);
+  }
+
+  if (pathname === "/api/tiktok/personal/overview" && method === "GET") {
+    return handleGetPersonalTikTokOverview(request);
+  }
+
+  if (pathname === "/api/tiktok/personal/refresh-token" && method === "POST") {
+    return handleRefreshPersonalTikTokSession(request);
+  }
+
+  if (pathname === "/api/tiktok/personal/publish" && method === "POST") {
+    return handlePublishPersonalTikTokVideo(request);
+  }
+
+  if (pathname === "/api/tiktok/personal/publish-status" && method === "GET") {
+    return handleGetPersonalTikTokPublishStatus(request);
   }
 
   if (pathname === "/api/webhooks/tiktok" && method === "GET") {

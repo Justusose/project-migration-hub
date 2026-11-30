@@ -85,8 +85,21 @@ export interface TenantTikTokChannel {
   accountType?: "standard" | "business" | undefined;
   apiMode?: "open_v2" | "business_v1_3" | undefined;
   openId: string;
+  unionId?: string | undefined;
   displayName: string;
   username?: string | undefined;
+  avatarUrl?: string | undefined;
+  bioDescription?: string | undefined;
+  profileDeepLink?: string | undefined;
+  isVerified?: boolean | undefined;
+  stats?:
+    | {
+        followerCount?: number | undefined;
+        followingCount?: number | undefined;
+        likesCount?: number | undefined;
+        videoCount?: number | undefined;
+      }
+    | undefined;
   scopes?: string[] | undefined;
   accessToken?: string | undefined;
   refreshToken?: string | undefined;
@@ -99,10 +112,35 @@ export interface TenantTikTokChannel {
 export interface TenantSocialChannels {
   userId: string;
   tiktok?: TenantTikTokChannel | undefined;
+  tiktokPersonal?: TenantTikTokChannel | undefined;
+  tiktokBusiness?: TenantTikTokChannel | undefined;
   whatsapp?: TenantWhatsAppChannel | undefined;
   instagram?: TenantInstagramChannel | undefined;
   facebook?: TenantFacebookChannel | undefined;
   externalContacts?: Record<string, string> | undefined;
+}
+
+export function getTenantPersonalTikTok(
+  ch?: TenantSocialChannels | null,
+): TenantTikTokChannel | undefined {
+  if (ch?.tiktokPersonal) return ch.tiktokPersonal;
+  if (ch?.tiktok && ch.tiktok.accountType !== "business" && ch.tiktok.apiMode !== "business_v1_3") {
+    return ch.tiktok;
+  }
+  return undefined;
+}
+
+export function getTenantBusinessTikTok(
+  ch?: TenantSocialChannels | null,
+): TenantTikTokChannel | undefined {
+  if (ch?.tiktokBusiness) return ch.tiktokBusiness;
+  if (
+    ch?.tiktok &&
+    (ch.tiktok.accountType === "business" || ch.tiktok.apiMode === "business_v1_3")
+  ) {
+    return ch.tiktok;
+  }
+  return undefined;
 }
 
 export interface StoredInboxMediaMeta {
@@ -464,11 +502,12 @@ function socialConnectionRows(ch: TenantSocialChannels) {
     );
   if (ch.facebook?.connected)
     rows.push(base("facebook", ch.facebook.pageId, ch.facebook.pageName, ch.facebook.accessToken));
-  if (ch.tiktok?.connected)
+  const primaryTikTok = getTenantBusinessTikTok(ch) ?? getTenantPersonalTikTok(ch) ?? ch.tiktok;
+  if (primaryTikTok?.connected)
     rows.push({
-      ...base("tiktok", ch.tiktok.openId, ch.tiktok.displayName, ch.tiktok.accessToken),
-      refresh_token: ch.tiktok.refreshToken || null,
-      token_expires_at: ch.tiktok.tokenExpiresAt || null,
+      ...base("tiktok", primaryTikTok.openId, primaryTikTok.displayName, primaryTikTok.accessToken),
+      refresh_token: primaryTikTok.refreshToken || null,
+      token_expires_at: primaryTikTok.tokenExpiresAt || null,
     });
   return rows;
 }
@@ -614,20 +653,61 @@ export async function findTenantByMetaChannelId(
   };
 }
 
-export async function findTenantByTikTokOpenId(openId: string): Promise<{
+export async function findTenantByTikTokOpenId(
+  openId: string,
+  accountType?: "standard" | "business",
+): Promise<{
   userId: string;
   slug: string;
   channels: TenantSocialChannels;
+  matchedAccountType: "standard" | "business";
 } | null> {
   const cleanId = openId.trim();
   if (!cleanId) return null;
   const data = await readStoreFile();
-  const matchedCh = Object.values(data.channels).find(
-    (ch) => ch.tiktok?.connected && ch.tiktok.openId.trim() === cleanId,
-  );
+  let matchedAccountType: "standard" | "business" = "business";
+  const matchedCh = Object.values(data.channels).find((ch) => {
+    const biz = getTenantBusinessTikTok(ch);
+    const personal = getTenantPersonalTikTok(ch);
+    if (accountType === "business") {
+      if (biz?.connected && biz.openId.trim() === cleanId) {
+        matchedAccountType = "business";
+        return true;
+      }
+      return false;
+    }
+    if (accountType === "standard") {
+      if (personal?.connected && personal.openId.trim() === cleanId) {
+        matchedAccountType = "standard";
+        return true;
+      }
+      return false;
+    }
+    if (biz?.connected && biz.openId.trim() === cleanId) {
+      matchedAccountType = "business";
+      return true;
+    }
+    if (personal?.connected && personal.openId.trim() === cleanId) {
+      matchedAccountType = "standard";
+      return true;
+    }
+    if (ch.tiktok?.connected && ch.tiktok.openId.trim() === cleanId) {
+      matchedAccountType =
+        ch.tiktok.accountType === "business" || ch.tiktok.apiMode === "business_v1_3"
+          ? "business"
+          : "standard";
+      return true;
+    }
+    return false;
+  });
   if (!matchedCh) return null;
   const sf = Object.values(data.storefronts).find((s) => s.userId === matchedCh.userId);
-  return { userId: matchedCh.userId, slug: sf?.slug || "shop", channels: matchedCh };
+  return {
+    userId: matchedCh.userId,
+    slug: sf?.slug || "shop",
+    channels: matchedCh,
+    matchedAccountType,
+  };
 }
 
 export function upsertStorefront(
