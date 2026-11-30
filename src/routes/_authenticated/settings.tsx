@@ -47,6 +47,8 @@ export type SettingsTabId = (typeof SETTINGS_TABS)[number];
 interface SettingsSearch {
   tab?: SettingsTabId | undefined;
   reference?: string | undefined;
+  tiktok?: "connected" | "error" | undefined;
+  tiktok_msg?: string | undefined;
 }
 
 function isSettingsTabId(val: unknown): val is SettingsTabId {
@@ -96,6 +98,12 @@ export const Route = createFileRoute("/_authenticated/settings")({
     if (typeof search["reference"] === "string" && search["reference"].trim()) {
       out.reference = search["reference"].trim();
     }
+    if (search["tiktok"] === "connected" || search["tiktok"] === "error") {
+      out.tiktok = search["tiktok"];
+    }
+    if (typeof search["tiktok_msg"] === "string" && search["tiktok_msg"].trim()) {
+      out.tiktok_msg = search["tiktok_msg"].trim();
+    }
     return out;
   },
   head: () => ({
@@ -118,7 +126,7 @@ export const Route = createFileRoute("/_authenticated/settings")({
 });
 
 function SettingsPage() {
-  const { tab, reference } = Route.useSearch();
+  const { tab, reference, tiktok, tiktok_msg } = Route.useSearch();
   const navigate = useNavigate();
   const qc = useQueryClient();
 
@@ -180,6 +188,27 @@ function SettingsPage() {
       qc.invalidateQueries({ queryKey: ["profile"] }),
     ]);
   }, [qc]);
+
+  const handledTikTokReturnRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!tiktok) return;
+    const signature = `${tiktok}:${tiktok_msg ?? ""}`;
+    if (handledTikTokReturnRef.current === signature) return;
+    handledTikTokReturnRef.current = signature;
+
+    showToast(
+      tiktok_msg ||
+        (tiktok === "connected"
+          ? "TikTok account connected to Selliboo."
+          : "TikTok connection did not complete."),
+    );
+    void handleRefreshWorkspace();
+    void navigate({
+      to: "/settings",
+      search: { tab: "channels" },
+      replace: true,
+    });
+  }, [tiktok, tiktok_msg, showToast, handleRefreshWorkspace, navigate]);
 
   const activeNavMeta = FLAT_NAV_ITEMS.find((i) => i.id === activeTab) ?? FLAT_NAV_ITEMS[0];
 

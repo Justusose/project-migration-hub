@@ -190,7 +190,7 @@ export async function fetchMyChannels(): Promise<TenantChannelsPublicStatus | nu
 }
 
 export async function connectTenantChannel(
-  channel: "whatsapp" | "instagram" | "facebook",
+  channel: "whatsapp" | "instagram" | "facebook" | "tiktok",
   payload: Record<string, string>,
 ): Promise<{ channels?: TenantChannelsPublicStatus | undefined; error?: string | undefined }> {
   const token = await getAccessToken();

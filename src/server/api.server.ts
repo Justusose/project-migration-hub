@@ -140,15 +140,18 @@ import { handleCustomersAndFollowUpsRoute } from "./customers-followups.server";
 import { handleInsightsRoute } from "./insights.server";
 import { handleSocialLeadsRoute, ingestSocialCommentWebhook } from "./social-leads.server";
 import {
+  assertRegisteredTikTokRedirectUri,
   checkTikTokChannelHealth,
   exchangeTikTokOAuthCode,
   fetchTikTokUserProfile,
   formatTikTokOAuthError,
+  getTikTokRuntimeConfig,
   isBusinessTikTokConfigured,
   isStandardTikTokConfigured,
   isTikTokOAuthConfigured,
   resolveTikTokAuthorizeUrl,
   sendTikTokBusinessDirectMessage,
+  TIKTOK_REDIRECT_URI,
   verifyTikTokWebhookSignature,
   type TikTokAccountType,
 } from "./tiktok.server";
@@ -739,6 +742,17 @@ const ConnectFacebookSchema = z
   })
   .refine((d) => d.pageName.length >= 2 || d.pageId.length >= 2, {
     message: "Enter your Facebook Page name or connect with Meta",
+  });
+
+const ConnectTikTokSchema = z
+  .object({
+    handle: z.string().trim().max(80).default(""),
+    displayName: z.string().trim().max(120).default(""),
+    accountType: z.enum(["standard", "business"]).default("standard"),
+    connectionMode: z.enum(["oauth", "easy", "manual"]).optional(),
+  })
+  .refine((d) => d.handle.replace(/^@/, "").length >= 2 || d.displayName.length >= 2, {
+    message: "Enter your TikTok @handle (e.g. @mybrand)",
   });
 
 const ChannelReplySchema = z.object({
@@ -3615,6 +3629,9 @@ async function buildPublicChannelsStatus(userId: string): Promise<TenantChannels
     tiktokBusinessOAuthAvailable: isBusinessTikTokConfigured(),
     tiktok: {
       connected: Boolean(tenantCh?.tiktok?.connected),
+      ...(tenantCh?.tiktok?.connectionMode
+        ? { connectionMode: tenantCh.tiktok.connectionMode }
+        : {}),
       ...(tenantCh?.tiktok?.accountType ? { accountType: tenantCh.tiktok.accountType } : {}),
       openId: tenantCh?.tiktok?.openId ?? "",
       displayName: tenantCh?.tiktok?.displayName ?? "",
@@ -3623,13 +3640,19 @@ async function buildPublicChannelsStatus(userId: string): Promise<TenantChannels
       hasAccessToken: Boolean(tenantCh?.tiktok?.accessToken),
       webhookPath: "/api/webhooks/tiktok",
       health: tenantCh?.tiktok?.connected
-        ? (tenantCh.tiktok.lastHealthCheck ?? {
-            status: "healthy",
-            detail:
-              tenantCh.tiktok.accountType === "business"
-                ? "TikTok Business API connected · comments & Business DMs active"
-                : "Signed in with TikTok · account verified",
-          })
+        ? (tenantCh.tiktok.lastHealthCheck ??
+          (tenantCh.tiktok.connectionMode === "easy" && !tenantCh.tiktok.accessToken
+            ? {
+                status: "warning",
+                detail: "Handle linked · Connect TikTok OAuth for live auto-sync",
+              }
+            : {
+                status: "healthy",
+                detail:
+                  tenantCh.tiktok.accountType === "business"
+                    ? "TikTok Business API connected · comments & Business DMs active"
+                    : "Signed in with TikTok · account verified",
+              }))
         : { status: "disconnected", detail: "Not connected" },
     },
     websiteChat: {
@@ -3648,7 +3671,7 @@ async function handleGetChannels(request: Request): Promise<Response> {
 
 async function handleConnectChannel(
   request: Request,
-  channel: "whatsapp" | "instagram" | "facebook",
+  channel: "whatsapp" | "instagram" | "facebook" | "tiktok",
 ): Promise<Response> {
   const user = await verifySupabaseUser(request);
   if (!user) return jsonResponse({ error: "Authentication required." }, 401);
@@ -3731,7 +3754,7 @@ async function handleConnectChannel(
         },
       };
     });
-  } else {
+  } else if (channel === "facebook") {
     const parsed = ConnectFacebookSchema.safeParse(rawBody);
     if (!parsed.success) {
       return jsonResponse(
@@ -3765,6 +3788,39 @@ async function handleConnectChannel(
         },
       };
     });
+  } else {
+    const parsed = ConnectTikTokSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return jsonResponse(
+        { error: parsed.error.issues[0]?.message || "Invalid TikTok details." },
+        400,
+      );
+    }
+    const d = parsed.data;
+    const cleanHandle = d.handle.replace(/^@/, "").trim();
+    const resolvedDisplayName =
+      d.displayName.trim() || (cleanHandle ? `@${cleanHandle}` : "TikTok");
+    await upsertTenantChannels(user.id, (cur) => ({
+      ...cur,
+      tiktok: {
+        connected: true,
+        connectionMode: "easy",
+        accountType: d.accountType,
+        openId: cur.tiktok?.openId || `handle:${cleanHandle || user.id.slice(0, 8)}`,
+        displayName: resolvedDisplayName,
+        ...(cleanHandle ? { username: cleanHandle } : {}),
+        ...(cur.tiktok?.accessToken ? { accessToken: cur.tiktok.accessToken } : {}),
+        ...(cur.tiktok?.refreshToken ? { refreshToken: cur.tiktok.refreshToken } : {}),
+        lastHealthCheck: {
+          status: "warning",
+          detail: cleanHandle
+            ? `Handle linked (@${cleanHandle}) · Connect TikTok OAuth for live auto-sync`
+            : "TikTok handle linked · Connect TikTok OAuth for live auto-sync",
+          checkedAt: now,
+        },
+        updatedAt: now,
+      },
+    }));
   }
 
   const status = await buildPublicChannelsStatus(user.id);
@@ -4352,11 +4408,12 @@ async function handleGetInboxMedia(request: Request, mediaId: string): Promise<R
 const EPHEMERAL_OAUTH_SECRET = crypto.randomBytes(32).toString("hex");
 
 function getMetaOAuthSigningKey(): string {
+  const ttCfg = getTikTokRuntimeConfig();
   return (
     process.env["SESSION_SECRET"]?.trim() ||
     process.env["META_APP_SECRET"]?.trim() ||
-    process.env["TIKTOK_CLIENT_SECRET"]?.trim() ||
-    process.env["TIKTOK_BUSINESS_APP_SECRET"]?.trim() ||
+    ttCfg.clientSecret ||
+    ttCfg.businessAppSecret ||
     EPHEMERAL_OAUTH_SECRET
   );
 }
@@ -4365,10 +4422,22 @@ function isAllowedOAuthOrigin(rawOrigin: string): boolean {
   try {
     const parsed = new URL(rawOrigin);
     const host = parsed.hostname.toLowerCase();
+    const envAppUrl = process.env["APP_URL"]?.trim();
+    if (envAppUrl) {
+      try {
+        const appHost = new URL(envAppUrl).hostname.toLowerCase();
+        if (parsed.protocol === "https:" && host === appHost) return true;
+      } catch {
+        // Ignore malformed APP_URL
+      }
+    }
     if (parsed.protocol === "https:") {
       const allowedDomains = [
         "run.app",
         "vercel.app",
+        "lovable.app",
+        "lovableproject.com",
+        "netlify.app",
         "selliboo.com.ng",
         "selliboo.ng",
         "selliboo.app",
@@ -4383,6 +4452,23 @@ function isAllowedOAuthOrigin(rawOrigin: string): boolean {
   } catch {
     return false;
   }
+}
+
+function resolveOAuthBaseOrigin(request: Request, clientOrigin: string): string {
+  if (clientOrigin && isAllowedOAuthOrigin(clientOrigin)) {
+    return clientOrigin.replace(/\/$/, "");
+  }
+  const envAppUrl = process.env["APP_URL"]?.trim();
+  if (envAppUrl) {
+    return envAppUrl.replace(/\/$/, "");
+  }
+  const fwdHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() || "";
+  const fwdProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || "https";
+  if (fwdHost && !fwdHost.startsWith("localhost") && !fwdHost.startsWith("127.0.0.1")) {
+    const candidate = `${fwdProto}://${fwdHost}`;
+    if (isAllowedOAuthOrigin(candidate)) return candidate;
+  }
+  return new URL(request.url).origin;
 }
 
 function escapeHtml(text: string): string {
@@ -4459,10 +4545,7 @@ async function handleMetaOAuthStart(request: Request): Promise<Response> {
   const reqUrl = new URL(request.url);
   const channel = reqUrl.searchParams.get("channel") || "all";
   const clientOrigin = reqUrl.searchParams.get("origin") || "";
-  const envAppUrl = process.env["APP_URL"]?.trim() || "";
-  const baseOrigin =
-    (clientOrigin && isAllowedOAuthOrigin(clientOrigin) ? clientOrigin : "") ||
-    (envAppUrl ? envAppUrl.replace(/\/$/, "") : reqUrl.origin);
+  const baseOrigin = resolveOAuthBaseOrigin(request, clientOrigin);
   const redirectUri = `${baseOrigin}/api/oauth/meta/callback`;
 
   const metaAppId = process.env["META_APP_ID"]?.trim() || "";
@@ -4508,28 +4591,56 @@ function oauthPopupHtml(opts: {
   channel: string;
   message: string;
   targetOrigin: string;
+  grantedScopes?: string[] | undefined;
 }): Response {
   const payload = JSON.stringify({
     type: opts.ok ? "OJA_META_OAUTH_SUCCESS" : "OJA_META_OAUTH_ERROR",
     channel: opts.channel,
     message: opts.message,
+    ...(opts.grantedScopes ? { scopes: opts.grantedScopes } : {}),
   });
   const originLiteral = JSON.stringify(
     opts.targetOrigin && isAllowedOAuthOrigin(opts.targetOrigin) ? opts.targetOrigin : "*",
   );
+  const safeOrigin =
+    opts.targetOrigin && isAllowedOAuthOrigin(opts.targetOrigin)
+      ? opts.targetOrigin.replace(/\/$/, "")
+      : new URL(TIKTOK_REDIRECT_URI).origin;
+  const settingsUrlObj = new URL("/settings", safeOrigin);
+  settingsUrlObj.searchParams.set("tab", "channels");
+  if (opts.channel === "tiktok") {
+    settingsUrlObj.searchParams.set("tiktok", opts.ok ? "connected" : "error");
+    if (opts.message) {
+      settingsUrlObj.searchParams.set("tiktok_msg", opts.message);
+    }
+  }
+  const settingsUrl = settingsUrlObj.toString();
+  const settingsUrlLiteral = JSON.stringify(settingsUrl);
   const html = `<!doctype html>
 <html>
-<head><meta charset="utf-8"><title>Selliboo Channel Connection</title></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Selliboo Channel Connection</title></head>
 <body style="font-family:system-ui,sans-serif;padding:32px;text-align:center;color:#16132B;background:#F7F6FC;">
-  <div style="max-width:420px;margin:40px auto;background:#fff;border:1px solid #E5E2F5;border-radius:14px;padding:24px;">
+  <div style="max-width:440px;margin:40px auto;background:#fff;border:1px solid #E5E2F5;border-radius:14px;padding:24px;">
     <h2 style="margin:0 0 8px;font-size:18px;">${opts.ok ? "Connected to Selliboo" : "Connection not completed"}</h2>
-    <p style="margin:0;font-size:14px;color:#524E6E;">${escapeHtml(opts.message)}</p>
+    <p style="margin:0 0 18px;font-size:14px;line-height:1.5;color:#524E6E;">${escapeHtml(opts.message)}</p>
+    <a href="${escapeHtml(settingsUrl)}" style="display:inline-block;padding:10px 18px;border-radius:8px;background:#6039F5;color:#fff;text-decoration:none;font-size:14px;font-weight:600;">Return to Selliboo Settings</a>
   </div>
   <script>
-    if (window.opener) {
-      window.opener.postMessage(${payload}, ${originLiteral});
-      setTimeout(function() { window.close(); }, 600);
-    }
+    (function() {
+      var hasOpener = false;
+      try {
+        hasOpener = Boolean(window.opener && !window.opener.closed);
+      } catch (e) {
+        hasOpener = Boolean(window.opener);
+      }
+      if (hasOpener) {
+        window.opener.postMessage(${payload}, ${originLiteral});
+        setTimeout(function() { window.close(); }, 600);
+        setTimeout(function() { window.location.replace(${settingsUrlLiteral}); }, 1800);
+      } else {
+        setTimeout(function() { window.location.replace(${settingsUrlLiteral}); }, 350);
+      }
+    })();
   </script>
 </body>
 </html>`;
@@ -4556,7 +4667,7 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       ok: false,
       channel: "all",
       message:
-        "Authorization session expired or invalid. Please return to Oja Settings and try again.",
+        "Authorization session expired or invalid. Please return to Selliboo Settings and try again.",
       targetOrigin: "",
     });
   }
@@ -4734,7 +4845,7 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       channel: verifiedState.channel,
       message:
         discoveredCount > 0
-          ? "Your Meta business account has been connected to Oja."
+          ? "Your Meta business account has been connected to Selliboo."
           : "Meta login succeeded, though no active WhatsApp or Instagram business assets were found on that Meta profile.",
       targetOrigin: verifiedState.returnOrigin,
     });
@@ -8279,17 +8390,14 @@ async function handleTikTokOAuthStart(request: Request): Promise<Response> {
   const clientOrigin = reqUrl.searchParams.get("origin") || "";
   const rawType = (reqUrl.searchParams.get("accountType") || "standard").toLowerCase();
   const accountType: TikTokAccountType = rawType === "business" ? "business" : "standard";
-  const envAppUrl = process.env["APP_URL"]?.trim() || "";
-  const baseOrigin =
-    (clientOrigin && isAllowedOAuthOrigin(clientOrigin) ? clientOrigin : "") ||
-    (envAppUrl ? envAppUrl.replace(/\/$/, "") : reqUrl.origin);
-  const redirectUri = `${baseOrigin}/api/oauth/tiktok/callback`;
+  const returnOrigin = resolveOAuthBaseOrigin(request, clientOrigin);
+  const redirectUri = TIKTOK_REDIRECT_URI;
 
   const state = signOAuthState({
     userId: user.id,
     channel: "tiktok",
     accountType,
-    returnOrigin: baseOrigin,
+    returnOrigin,
     redirectUri,
     exp: Date.now() + 15 * 60_000,
   });
@@ -8304,6 +8412,16 @@ async function handleTikTokOAuthStart(request: Request): Promise<Response> {
     });
   }
 
+  const verifiedOutgoing = assertRegisteredTikTokRedirectUri(resolved.url, TIKTOK_REDIRECT_URI);
+  if (!verifiedOutgoing.ok) {
+    return jsonResponse({
+      configured: false,
+      accountType,
+      callbackUrl: redirectUri,
+      error: verifiedOutgoing.error,
+    });
+  }
+
   return jsonResponse({
     configured: true,
     accountType,
@@ -8314,9 +8432,7 @@ async function handleTikTokOAuthStart(request: Request): Promise<Response> {
 
 async function handleTikTokOAuthCallback(request: Request): Promise<Response> {
   const reqUrl = new URL(request.url);
-  const rawCode = reqUrl.searchParams.get("code") || "";
-  const rawPortalAuthCode = reqUrl.searchParams.get("auth_code") || "";
-  const code = rawCode || rawPortalAuthCode;
+  const code = reqUrl.searchParams.get("code") || "";
   const errCode = reqUrl.searchParams.get("error") || "";
   const errDesc =
     reqUrl.searchParams.get("error_description") || reqUrl.searchParams.get("error_msg") || "";
@@ -8337,6 +8453,11 @@ async function handleTikTokOAuthCallback(request: Request): Promise<Response> {
       message,
       targetOrigin: verifiedState.returnOrigin,
     });
+
+  if (verifiedState.redirectUri !== TIKTOK_REDIRECT_URI) {
+    return fail(`TikTok redirect_uri validation failed. Expected ${TIKTOK_REDIRECT_URI}.`);
+  }
+
   if (errCode || errDesc || !code) {
     return fail(
       formatTikTokOAuthError(errCode, errDesc || "TikTok sign-in was cancelled or not approved."),
@@ -8350,7 +8471,6 @@ async function handleTikTokOAuthCallback(request: Request): Promise<Response> {
     const exchanged = await exchangeTikTokOAuthCode({
       accountType,
       code,
-      cameFromPortalAuthCode: Boolean(!rawCode && rawPortalAuthCode),
       redirectUri: verifiedState.redirectUri,
     });
 
@@ -8406,8 +8526,9 @@ async function handleTikTokOAuthCallback(request: Request): Promise<Response> {
     return oauthPopupHtml({
       ok: true,
       channel: "tiktok",
-      message: `${displayName} connected (${accountType === "business" ? "Business API" : "Standard account"}).`,
+      message: `${displayName} connected (${accountType === "business" ? "Business API" : "Personal / Creator"}).`,
       targetOrigin: verifiedState.returnOrigin,
+      grantedScopes: exchanged.scopes,
     });
   } catch (err) {
     console.error("TikTok OAuth callback error", err);
@@ -8429,10 +8550,8 @@ function handleTikTokWebhookGet(request: Request): Response {
 }
 
 async function handleTikTokWebhookPost(request: Request): Promise<Response> {
-  const hasAnySecret = Boolean(
-    process.env["TIKTOK_CLIENT_SECRET"]?.trim() ||
-    process.env["TIKTOK_BUSINESS_APP_SECRET"]?.trim(),
-  );
+  const ttCfg = getTikTokRuntimeConfig();
+  const hasAnySecret = Boolean(ttCfg.clientSecret || ttCfg.businessAppSecret);
   if (!hasAnySecret) return jsonResponse({ error: "TikTok webhooks not configured." }, 503);
   const rawBody = await request.text();
   const sigHeader = request.headers.get("tiktok-signature") ?? "";
@@ -8598,6 +8717,10 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
 
   if (pathname === "/api/webhooks/tiktok" && method === "POST") {
     return handleTikTokWebhookPost(request);
+  }
+
+  if (pathname === "/api/channels/tiktok" && method === "POST") {
+    return handleConnectChannel(request, "tiktok");
   }
 
   if (pathname === "/api/channels/tiktok" && method === "DELETE") {

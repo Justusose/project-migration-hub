@@ -30,6 +30,26 @@ import { Link } from "@tanstack/react-router";
 
 type SocialKey = "whatsapp" | "instagram" | "facebook";
 
+const TIKTOK_PRODUCTION_REDIRECT_URI = "https://selliboo.com.ng/api/oauth/tiktok/callback";
+
+const TIKTOK_CAPABILITY_LABELS: Record<string, string> = {
+  "user.info.basic": "Basic profile",
+  "user.info.profile": "Username & bio",
+  "user.info.stats": "Account stats",
+  "biz.creator.info": "Business profile",
+  "comment.list": "Read comments",
+  "comment.list.manage": "Reply to comments",
+  "message.list.send": "Business DMs",
+  "video.list": "Video catalog",
+  "video.publish": "Publish videos",
+  "video.upload": "Upload videos",
+};
+
+function formatTikTokCapability(scope: string): string {
+  const clean = scope.trim();
+  return TIKTOK_CAPABILITY_LABELS[clean] ?? clean;
+}
+
 interface ChannelsSubPageProps {
   channelsStatus: TenantChannelsPublicStatus | null | undefined;
   defaultPhone: string;
@@ -83,6 +103,9 @@ export function ChannelsSubPage({
   const [tiktokModalOpen, setTiktokModalOpen] = useState(false);
   const [showTikTokUrls, setShowTikTokUrls] = useState(false);
   const [tiktokBusy, setTiktokBusy] = useState<"standard" | "business" | null>(null);
+  const [tiktokConfigNotice, setTiktokConfigNotice] = useState<string | null>(null);
+  const [tiktokHandle, setTiktokHandle] = useState("");
+  const [savingTiktokHandle, setSavingTiktokHandle] = useState(false);
   const [saving, setSaving] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
@@ -114,6 +137,9 @@ export function ChannelsSubPage({
             [
               "run.app",
               "vercel.app",
+              "lovable.app",
+              "lovableproject.com",
+              "netlify.app",
               "selliboo.com.ng",
               "selliboo.ng",
               "selliboo.app",
@@ -195,17 +221,25 @@ export function ChannelsSubPage({
 
   async function handleConnectTikTok(accountType: "standard" | "business") {
     setTiktokBusy(accountType);
+    setTiktokConfigNotice(null);
     try {
       const res = await startTikTokOAuth(accountType);
       if (!res.configured || !res.url) {
         setTiktokBusy(null);
         setTiktokModalOpen(true);
         setShowTikTokUrls(true);
-        onToast(res.error || "TikTok connection is not configured yet.");
+        setTiktokConfigNotice(
+          res.error ||
+            "1-click TikTok sign-in is waiting on server environment variables. Link your @handle below in the meantime, or add your TikTok keys to server Secrets.",
+        );
         return;
       }
       const popup = window.open(res.url, "selliboo_tiktok_oauth", "width=620,height=760");
       if (!popup) {
+        if (window.self === window.top) {
+          window.location.assign(res.url);
+          return;
+        }
         setTiktokBusy(null);
         onToast("Please allow popups for this site so you can sign in with TikTok.");
         return;
@@ -219,6 +253,32 @@ export function ChannelsSubPage({
     } catch {
       setTiktokBusy(null);
       onToast("Could not start TikTok sign-in. Please try again.");
+    }
+  }
+
+  async function handleSaveTikTokHandle() {
+    const clean = tiktokHandle.trim().replace(/^@/, "");
+    if (clean.length < 2) {
+      onToast("Enter your TikTok @handle (e.g. @mybrand).");
+      return;
+    }
+    setSavingTiktokHandle(true);
+    try {
+      const res = await connectTenantChannel("tiktok", {
+        handle: clean,
+        displayName: `@${clean}`,
+        connectionMode: "easy",
+      });
+      if (res.error) {
+        onToast(res.error);
+        return;
+      }
+      await onRefresh();
+      setTiktokModalOpen(false);
+      setTiktokConfigNotice(null);
+      onToast(`TikTok handle @${clean} linked.`);
+    } finally {
+      setSavingTiktokHandle(false);
     }
   }
 
@@ -566,19 +626,45 @@ export function ChannelsSubPage({
                   <span className="inline-flex items-center rounded-md bg-[#F2EEFE] px-2 py-0.5 text-[11px] font-semibold text-[#4C26DC]">
                     {channelsStatus.tiktok.accountType === "business"
                       ? "Business API"
-                      : "Standard Account"}
+                      : "Personal / Creator"}
                   </span>
                 )}
               </div>
               <p className="mt-1 text-sm text-[#524E6E]">
                 {channelsStatus?.tiktok?.connected
                   ? `${channelsStatus.tiktok.displayName || "TikTok account"}${
-                      channelsStatus.tiktok.username ? ` (@${channelsStatus.tiktok.username})` : ""
-                    } · Connected with TikTok`
+                      channelsStatus.tiktok.username &&
+                      channelsStatus.tiktok.displayName !== `@${channelsStatus.tiktok.username}`
+                        ? ` (@${channelsStatus.tiktok.username})`
+                        : ""
+                    } · ${
+                      channelsStatus.tiktok.connectionMode === "easy" &&
+                      !channelsStatus.tiktok.hasAccessToken
+                        ? "Handle linked"
+                        : "Connected with TikTok"
+                    }`
                   : channelsStatus?.tiktokOAuthAvailable === false
-                    ? "Configure TikTok Portal keys in server Secrets to enable 1-click Business & Standard TikTok sign-in."
-                    : "Connect any TikTok account (Normal Personal/Creator or approved TikTok Business API) in 1 click."}
+                    ? "Link your TikTok @handle right away, or add TikTok server Secrets for 1-click Login Kit & Business API."
+                    : "Connect any TikTok account (Personal / Creator or approved TikTok Business API) in 1 click."}
               </p>
+              {channelsStatus?.tiktok?.connected &&
+                channelsStatus.tiktok.scopes &&
+                channelsStatus.tiktok.scopes.length > 0 && (
+                  <div
+                    className="mt-2 flex flex-wrap items-center gap-1.5"
+                    aria-label="Granted TikTok capabilities"
+                  >
+                    <span className="text-[11px] font-semibold text-[#524E6E]">Capabilities:</span>
+                    {channelsStatus.tiktok.scopes.map((scope) => (
+                      <span
+                        key={scope}
+                        className="inline-flex items-center rounded-md border border-[#E5E2F5] bg-[#F7F6FC] px-2 py-0.5 text-[11px] font-medium text-[#28234A]"
+                      >
+                        {formatTikTokCapability(scope)}
+                      </span>
+                    ))}
+                  </div>
+                )}
               {channelsStatus?.tiktok?.health?.detail && channelsStatus.tiktok.connected && (
                 <p className="mt-1 text-xs text-[#524E6E]">
                   {channelsStatus.tiktok.health.detail}
@@ -601,7 +687,11 @@ export function ChannelsSubPage({
               type="button"
               disabled={tiktokBusy !== null}
               onClick={() => {
-                setShowTikTokUrls(false);
+                setTiktokHandle(
+                  channelsStatus?.tiktok?.username ? `@${channelsStatus.tiktok.username}` : "",
+                );
+                setTiktokConfigNotice(null);
+                setShowTikTokUrls(channelsStatus?.tiktokOAuthAvailable === false);
                 setTiktokModalOpen(true);
               }}
               className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap disabled:opacity-60"
@@ -1009,6 +1099,41 @@ export function ChannelsSubPage({
             </div>
 
             <div className="mt-5 space-y-3.5">
+              {channelsStatus?.tiktok?.connected && (
+                <div className="rounded-xl border border-[#C6C0DE] bg-[#F7F6FC] p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-[#16132B]">
+                      Connected:{" "}
+                      {channelsStatus.tiktok.displayName ||
+                        (channelsStatus.tiktok.username
+                          ? `@${channelsStatus.tiktok.username}`
+                          : "TikTok Account")}
+                      {channelsStatus.tiktok.username &&
+                      channelsStatus.tiktok.displayName !== `@${channelsStatus.tiktok.username}`
+                        ? ` (@${channelsStatus.tiktok.username})`
+                        : ""}
+                    </p>
+                    <span className="rounded-md bg-white px-2 py-0.5 text-[11px] font-semibold text-[#4C26DC] border border-[#E5E2F5]">
+                      {channelsStatus.tiktok.accountType === "business"
+                        ? "Business API"
+                        : "Personal / Creator"}
+                    </span>
+                  </div>
+                  {channelsStatus.tiktok.scopes && channelsStatus.tiktok.scopes.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {channelsStatus.tiktok.scopes.map((scope) => (
+                        <span
+                          key={scope}
+                          className="rounded-md border border-[#E5E2F5] bg-white px-2 py-0.5 text-[11px] font-medium text-[#28234A]"
+                        >
+                          {formatTikTokCapability(scope)}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Business API Option */}
               <div className="rounded-xl border border-[#C6C0DE] bg-[#F7F6FC] p-4">
                 <div className="flex items-start justify-between gap-3">
@@ -1081,6 +1206,56 @@ export function ChannelsSubPage({
                   <span>Connect Normal TikTok</span>
                 </button>
               </div>
+
+              {(tiktokConfigNotice || channelsStatus?.tiktokOAuthAvailable === false) && (
+                <div className="rounded-xl border border-[#F5D0A9] bg-[#FFFBEB] p-3.5 text-xs leading-relaxed text-[#7A4A00]">
+                  <p className="font-semibold text-[#5C3600]">
+                    1-Click TikTok OAuth needs server Secrets on this deployment
+                  </p>
+                  <p className="mt-1">
+                    {tiktokConfigNotice ||
+                      "Add your TikTok app keys to your live deployment's Environment Variables / Secrets, then redeploy or refresh:"}
+                  </p>
+                  <ul className="mt-1.5 list-disc space-y-0.5 pl-4 font-mono text-[11px]">
+                    <li>
+                      Normal Login Kit: <strong>TIKTOK_CLIENT_KEY</strong> &amp;{" "}
+                      <strong>TIKTOK_CLIENT_SECRET</strong>
+                    </li>
+                    <li>
+                      Business API: <strong>TIKTOK_BUSINESS_APP_ID</strong> &amp;{" "}
+                      <strong>TIKTOK_BUSINESS_APP_SECRET</strong>
+                    </li>
+                  </ul>
+                </div>
+              )}
+
+              {/* Quick Connect Fallback by @handle */}
+              <div className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC]/60 p-4">
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#524E6E]">
+                  Or Quick Connect with your TikTok @handle
+                </p>
+                <p className="mt-1 text-xs text-[#524E6E]">
+                  Link your public TikTok handle right now so buyers see your verified shop profile
+                  while 1-click OAuth secrets are configured.
+                </p>
+                <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
+                  <input
+                    type="text"
+                    placeholder="e.g. @adanna.lagos"
+                    value={tiktokHandle}
+                    onChange={(e) => setTiktokHandle(e.target.value)}
+                    className="min-h-[42px] flex-1 rounded-lg border border-[#7A7499] bg-white px-3.5 text-sm text-[#16132B] focus:border-[#6039F5] focus:outline-none focus:ring-2 focus:ring-[#6039F5]/25"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingTiktokHandle}
+                    onClick={() => void handleSaveTikTokHandle()}
+                    className="min-h-[42px] shrink-0 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+                  >
+                    {savingTiktokHandle ? "Saving…" : "Link @handle"}
+                  </button>
+                </div>
+              </div>
             </div>
 
             {/* Portal Callback & Webhook URLs */}
@@ -1098,19 +1273,17 @@ export function ChannelsSubPage({
                 <div className="mt-3 space-y-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3.5">
                   <div>
                     <span className="block text-xs font-semibold text-[#28234A]">
-                      OAuth Redirect / Callback URI (paste into TikTok Portal)
+                      Fixed OAuth Redirect / Callback URI (registered in TikTok Portal)
                     </span>
                     <div className="mt-1 flex items-center gap-2">
                       <code className="flex-1 truncate rounded border border-[#E5E2F5] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#16132B]">
-                        {`${origin}/api/oauth/tiktok/callback`}
+                        {TIKTOK_PRODUCTION_REDIRECT_URI}
                       </code>
                       <button
                         type="button"
                         onClick={() => {
                           if (navigator.clipboard) {
-                            void navigator.clipboard.writeText(
-                              `${origin}/api/oauth/tiktok/callback`,
-                            );
+                            void navigator.clipboard.writeText(TIKTOK_PRODUCTION_REDIRECT_URI);
                             onToast("TikTok Callback URL copied");
                           }
                         }}

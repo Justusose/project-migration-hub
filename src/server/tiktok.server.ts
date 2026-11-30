@@ -15,6 +15,11 @@ export interface TikTokRuntimeConfig {
   businessAuthUrl: string;
 }
 
+export const TIKTOK_REDIRECT_URI = "https://selliboo.com.ng/api/oauth/tiktok/callback";
+export const TIKTOK_ACCOUNT_HOLDER_AUTH_URL = "https://www.tiktok.com/v2/auth/authorize/";
+export const DEFAULT_TIKTOK_BUSINESS_SCOPES =
+  "user.info.basic,biz.creator.info,comment.list,comment.list.manage,message.list.send";
+
 const STANDARD_LOGIN_KIT_ALLOWED_SCOPES = new Set([
   "user.info.basic",
   "user.info.profile",
@@ -31,14 +36,32 @@ function safeTimingEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+function readFirstEnv(names: string[]): string {
+  for (const name of names) {
+    const val = process.env[name]?.trim();
+    if (val) return val;
+  }
+  return "";
+}
+
 export function getTikTokRuntimeConfig(): TikTokRuntimeConfig {
-  const clientKey = process.env["TIKTOK_CLIENT_KEY"]?.trim() || "";
-  const clientSecret = process.env["TIKTOK_CLIENT_SECRET"]?.trim() || "";
+  const clientKey = readFirstEnv(["TIKTOK_CLIENT_KEY", "TIKTOK_APP_ID", "TIKTOK_CLIENT_ID"]);
+  const clientSecret = readFirstEnv(["TIKTOK_CLIENT_SECRET", "TIKTOK_APP_SECRET"]);
   const rawStandardScopes = process.env["TIKTOK_SCOPES"]?.trim() || "user.info.basic";
-  const businessAppId = process.env["TIKTOK_BUSINESS_APP_ID"]?.trim() || "";
-  const businessAppSecret = process.env["TIKTOK_BUSINESS_APP_SECRET"]?.trim() || "";
-  const businessScopes = process.env["TIKTOK_BUSINESS_SCOPES"]?.trim() || "";
-  const businessAuthUrl = process.env["TIKTOK_BUSINESS_AUTH_URL"]?.trim() || "";
+  const businessAppId = readFirstEnv([
+    "TIKTOK_BUSINESS_APP_ID",
+    "TIKTOK_BUSINESS_CLIENT_KEY",
+    "TIKTOK_BUSINESS_CLIENT_ID",
+  ]);
+  const businessAppSecret = readFirstEnv([
+    "TIKTOK_BUSINESS_APP_SECRET",
+    "TIKTOK_BUSINESS_CLIENT_SECRET",
+    "TIKTOK_BUSINESS_SECRET",
+  ]);
+  const businessScopes =
+    process.env["TIKTOK_BUSINESS_SCOPES"]?.trim() || DEFAULT_TIKTOK_BUSINESS_SCOPES;
+  const businessAuthUrl =
+    process.env["TIKTOK_BUSINESS_AUTH_URL"]?.trim() || TIKTOK_ACCOUNT_HOLDER_AUTH_URL;
 
   // Ensure standard/normal TikTok accounts never accidentally request Business-only scopes
   // even if someone entered Business scopes into TIKTOK_SCOPES.
@@ -65,145 +88,143 @@ export function isStandardTikTokConfigured(): boolean {
 
 export function isBusinessTikTokConfigured(): boolean {
   const cfg = getTikTokRuntimeConfig();
-  return Boolean(
-    (cfg.businessAppId && cfg.businessAppSecret) ||
-    (cfg.clientKey && cfg.clientSecret && cfg.businessScopes),
-  );
+  return Boolean(cfg.businessAppId && cfg.businessAppSecret);
 }
 
 export function isTikTokOAuthConfigured(): boolean {
   return isStandardTikTokConfigured() || isBusinessTikTokConfigured();
 }
 
+export function assertRegisteredTikTokRedirectUri(
+  outgoingAuthorizeUrl: string,
+  expectedRedirectUri: string = TIKTOK_REDIRECT_URI,
+): { ok: true; redirectUri: string } | { ok: false; error: string } {
+  if (expectedRedirectUri !== TIKTOK_REDIRECT_URI) {
+    return {
+      ok: false,
+      error: `TikTok redirect_uri must match the registered production callback URL (${TIKTOK_REDIRECT_URI}).`,
+    };
+  }
+  try {
+    const parsed = new URL(outgoingAuthorizeUrl);
+    const actualRedirectUri = parsed.searchParams.get("redirect_uri") ?? "";
+    if (actualRedirectUri !== TIKTOK_REDIRECT_URI) {
+      return {
+        ok: false,
+        error: `Outgoing TikTok OAuth redirect_uri (${actualRedirectUri || "missing"}) does not match registered URI (${TIKTOK_REDIRECT_URI}).`,
+      };
+    }
+    return { ok: true, redirectUri: actualRedirectUri };
+  } catch {
+    return {
+      ok: false,
+      error: "Outgoing TikTok authorization URL is invalid.",
+    };
+  }
+}
+
 export function resolveTikTokAuthorizeUrl(params: {
   accountType: TikTokAccountType;
-  redirectUri: string;
+  redirectUri?: string;
   state: string;
 }): {
   configured: boolean;
   accountType: TikTokAccountType;
   apiMode: TikTokApiMode;
+  redirectUri: string;
   url?: string;
   error?: string;
 } {
   const cfg = getTikTokRuntimeConfig();
+  const redirectUri = params.redirectUri ?? TIKTOK_REDIRECT_URI;
+
+  if (redirectUri !== TIKTOK_REDIRECT_URI) {
+    return {
+      configured: false,
+      accountType: params.accountType,
+      apiMode: params.accountType === "business" ? "business_v1_3" : "open_v2",
+      redirectUri,
+      error: `TikTok redirect_uri validation failed: expected ${TIKTOK_REDIRECT_URI}.`,
+    };
+  }
 
   if (params.accountType === "standard") {
     if (!cfg.clientKey || !cfg.clientSecret) {
-      if (cfg.businessAppId && cfg.businessAppSecret) {
-        return {
-          configured: false,
-          accountType: "standard",
-          apiMode: "open_v2",
-          error:
-            "Normal (personal/creator) TikTok accounts require TIKTOK_CLIENT_KEY and TIKTOK_CLIENT_SECRET from TikTok for Developers (Login Kit). Use Business Connect for TikTok Business API accounts.",
-        };
-      }
       return {
         configured: false,
         accountType: "standard",
         apiMode: "open_v2",
+        redirectUri,
         error:
           "TikTok Login Kit is waiting on TIKTOK_CLIENT_KEY and TIKTOK_CLIENT_SECRET in server Secrets.",
       };
     }
 
-    const q = new URLSearchParams({
-      client_key: cfg.clientKey,
-      redirect_uri: params.redirectUri,
-      state: params.state,
-      response_type: "code",
-      scope: cfg.standardScopes,
-    });
+    const authUrl = new URL(TIKTOK_ACCOUNT_HOLDER_AUTH_URL);
+    authUrl.searchParams.set("client_key", cfg.clientKey);
+    authUrl.searchParams.set("redirect_uri", redirectUri);
+    authUrl.searchParams.set("state", params.state);
+    authUrl.searchParams.set("response_type", "code");
+    authUrl.searchParams.set("scope", cfg.standardScopes);
+
+    const outgoing = authUrl.toString();
+    const verified = assertRegisteredTikTokRedirectUri(outgoing, redirectUri);
+    if (!verified.ok) {
+      return {
+        configured: false,
+        accountType: "standard",
+        apiMode: "open_v2",
+        redirectUri,
+        error: verified.error,
+      };
+    }
 
     return {
       configured: true,
       accountType: "standard",
       apiMode: "open_v2",
-      url: `https://www.tiktok.com/v2/auth/authorize/?${q.toString()}`,
+      redirectUri,
+      url: outgoing,
     };
   }
 
-  // Business account path
-  if (cfg.businessAppId && cfg.businessAppSecret) {
-    // Custom portal URL or Business Account Holder OAuth
-    if (cfg.businessAuthUrl) {
-      try {
-        const authUrl = new URL(cfg.businessAuthUrl);
-        authUrl.searchParams.set(
-          authUrl.hostname.includes("business-api.tiktok.com") ? "app_id" : "client_key",
-          cfg.businessAppId,
-        );
-        authUrl.searchParams.set("redirect_uri", params.redirectUri);
-        authUrl.searchParams.set("state", params.state);
-        if (!authUrl.hostname.includes("business-api.tiktok.com")) {
-          authUrl.searchParams.set("response_type", "code");
-          if (cfg.businessScopes) authUrl.searchParams.set("scope", cfg.businessScopes);
-        }
-        return {
-          configured: true,
-          accountType: "business",
-          apiMode: "business_v1_3",
-          url: authUrl.toString(),
-        };
-      } catch {
-        // Fall through to standard Business URL builder
-      }
-    }
-
-    if (cfg.businessScopes) {
-      const q = new URLSearchParams({
-        client_key: cfg.businessAppId,
-        redirect_uri: params.redirectUri,
-        state: params.state,
-        response_type: "code",
-        scope: cfg.businessScopes,
-      });
-      return {
-        configured: true,
-        accountType: "business",
-        apiMode: "business_v1_3",
-        url: `https://www.tiktok.com/v2/auth/authorize/?${q.toString()}`,
-      };
-    }
-
-    const portalParams = new URLSearchParams({
-      app_id: cfg.businessAppId,
-      redirect_uri: params.redirectUri,
-      state: params.state,
-    });
+  // Business account path — strictly isolated from standard Login Kit credentials
+  if (!cfg.businessAppId || !cfg.businessAppSecret) {
     return {
-      configured: true,
+      configured: false,
       accountType: "business",
       apiMode: "business_v1_3",
-      url: `https://business-api.tiktok.com/portal/auth?${portalParams.toString()}`,
+      redirectUri,
+      error:
+        "TikTok for Business is waiting on TIKTOK_BUSINESS_APP_ID and TIKTOK_BUSINESS_APP_SECRET in server Secrets.",
     };
   }
 
-  // Fallback when Business scopes are configured on the main TikTok Developer app keypair
-  if (cfg.clientKey && cfg.clientSecret) {
-    const scope = cfg.businessScopes || cfg.standardScopes;
-    const q = new URLSearchParams({
-      client_key: cfg.clientKey,
-      redirect_uri: params.redirectUri,
-      state: params.state,
-      response_type: "code",
-      scope,
-    });
+  const businessAuthUrl = new URL(TIKTOK_ACCOUNT_HOLDER_AUTH_URL);
+  businessAuthUrl.searchParams.set("client_key", cfg.businessAppId);
+  businessAuthUrl.searchParams.set("redirect_uri", redirectUri);
+  businessAuthUrl.searchParams.set("state", params.state);
+  businessAuthUrl.searchParams.set("response_type", "code");
+  businessAuthUrl.searchParams.set("scope", cfg.businessScopes);
+
+  const outgoing = businessAuthUrl.toString();
+  const verified = assertRegisteredTikTokRedirectUri(outgoing, redirectUri);
+  if (!verified.ok) {
     return {
-      configured: true,
+      configured: false,
       accountType: "business",
-      apiMode: cfg.businessScopes ? "business_v1_3" : "open_v2",
-      url: `https://www.tiktok.com/v2/auth/authorize/?${q.toString()}`,
+      apiMode: "business_v1_3",
+      redirectUri,
+      error: verified.error,
     };
   }
 
   return {
-    configured: false,
+    configured: true,
     accountType: "business",
     apiMode: "business_v1_3",
-    error:
-      "TikTok Business API needs TIKTOK_BUSINESS_APP_ID and TIKTOK_BUSINESS_APP_SECRET (or TIKTOK_CLIENT_KEY / TIKTOK_CLIENT_SECRET) in server Secrets.",
+    redirectUri,
+    url: outgoing,
   };
 }
 
@@ -309,161 +330,99 @@ async function exchangeOpenV2Code(params: {
   };
 }
 
-async function exchangeBusinessPortalCode(params: {
+async function exchangeBusinessAccountCode(params: {
   appId: string;
   appSecret: string;
   authCode: string;
   redirectUri: string;
-  preferTtUserEndpoint: boolean;
 }): Promise<TikTokTokenExchangeSuccess | TikTokTokenExchangeFailure> {
-  const endpoints: Array<{
-    url: string;
-    body: Record<string, string>;
-  }> = params.preferTtUserEndpoint
-    ? [
-        {
-          url: "https://business-api.tiktok.com/open_api/v1.3/tt_user/oauth2/token/",
-          body: {
-            client_id: params.appId,
-            client_secret: params.appSecret,
-            auth_code: params.authCode,
-            grant_type: "authorization_code",
-            redirect_uri: params.redirectUri,
-          },
-        },
-        {
-          url: "https://business-api.tiktok.com/open_api/v1.3/oauth2/access_token/",
-          body: {
-            app_id: params.appId,
-            secret: params.appSecret,
-            auth_code: params.authCode,
-          },
-        },
-      ]
-    : [
-        {
-          url: "https://business-api.tiktok.com/open_api/v1.3/oauth2/access_token/",
-          body: {
-            app_id: params.appId,
-            secret: params.appSecret,
-            auth_code: params.authCode,
-          },
-        },
-        {
-          url: "https://business-api.tiktok.com/open_api/v1.3/tt_user/oauth2/token/",
-          body: {
-            client_id: params.appId,
-            client_secret: params.appSecret,
-            auth_code: params.authCode,
-            grant_type: "authorization_code",
-            redirect_uri: params.redirectUri,
-          },
-        },
-      ];
-
-  let lastMessage = "TikTok Business API did not confirm the authorization code.";
-
-  for (const attempt of endpoints) {
-    try {
-      const res = await fetch(attempt.url, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(attempt.body),
-      });
-      const json = (await res.json()) as {
-        code?: number;
-        message?: string;
-        data?: {
-          access_token?: string;
-          refresh_token?: string;
-          expires_in?: number;
-          refresh_token_expires_in?: number;
-          refresh_expires_in?: number;
-          open_id?: string;
-          creator_id?: string;
-          advertiser_ids?: string[];
-          scope?: string | string[];
-          scope_list?: string[];
-        };
+  try {
+    const res = await fetch("https://business-api.tiktok.com/open_api/v1.3/tt_user/oauth2/token/", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        client_id: params.appId,
+        client_secret: params.appSecret,
+        auth_code: params.authCode,
+        grant_type: "authorization_code",
+        redirect_uri: params.redirectUri,
+      }),
+    });
+    const json = (await res.json()) as {
+      code?: number;
+      message?: string;
+      data?: {
+        access_token?: string;
+        refresh_token?: string;
+        expires_in?: number;
+        refresh_token_expires_in?: number;
+        refresh_expires_in?: number;
+        open_id?: string;
+        creator_id?: string;
+        advertiser_ids?: string[];
+        scope?: string | string[];
+        scope_list?: string[];
       };
+    };
 
-      const data = json.data;
-      const openId =
-        data?.open_id?.trim() ||
-        data?.creator_id?.trim() ||
-        data?.advertiser_ids?.[0]?.trim() ||
-        "";
+    const data = json.data;
+    const openId =
+      data?.open_id?.trim() || data?.creator_id?.trim() || data?.advertiser_ids?.[0]?.trim() || "";
 
-      if (res.ok && json.code === 0 && data?.access_token && openId) {
-        return {
-          ok: true,
-          apiMode: "business_v1_3",
-          accessToken: data.access_token,
-          ...(data.refresh_token ? { refreshToken: data.refresh_token } : {}),
-          openId,
-          expiresInSec: typeof data.expires_in === "number" ? data.expires_in : 86400,
-          ...(typeof (data.refresh_token_expires_in ?? data.refresh_expires_in) === "number"
-            ? { refreshExpiresInSec: data.refresh_token_expires_in ?? data.refresh_expires_in }
-            : {}),
-          scopes: parseScopesList(data.scope_list ?? data.scope),
-        };
-      }
-
-      if (json.message) {
-        lastMessage = formatTikTokOAuthError(String(json.code ?? ""), json.message);
-      }
-    } catch {
-      lastMessage = "Could not reach TikTok Business API token endpoint.";
+    if (res.ok && json.code === 0 && data?.access_token && openId) {
+      return {
+        ok: true,
+        apiMode: "business_v1_3",
+        accessToken: data.access_token,
+        ...(data.refresh_token ? { refreshToken: data.refresh_token } : {}),
+        openId,
+        expiresInSec: typeof data.expires_in === "number" ? data.expires_in : 86400,
+        ...(typeof (data.refresh_token_expires_in ?? data.refresh_expires_in) === "number"
+          ? { refreshExpiresInSec: data.refresh_token_expires_in ?? data.refresh_expires_in }
+          : {}),
+        scopes: parseScopesList(data.scope_list ?? data.scope),
+      };
     }
-  }
 
-  return { ok: false, message: lastMessage };
+    return {
+      ok: false,
+      message: json.message
+        ? formatTikTokOAuthError(String(json.code ?? ""), json.message)
+        : "TikTok Business API did not confirm the authorization code.",
+    };
+  } catch {
+    return {
+      ok: false,
+      message: "Could not reach TikTok Business API token endpoint.",
+    };
+  }
 }
 
 export async function exchangeTikTokOAuthCode(params: {
   accountType: TikTokAccountType;
   code: string;
-  cameFromPortalAuthCode: boolean;
-  redirectUri: string;
+  redirectUri?: string;
 }): Promise<TikTokTokenExchangeSuccess | TikTokTokenExchangeFailure> {
   const cfg = getTikTokRuntimeConfig();
+  const redirectUri = params.redirectUri ?? TIKTOK_REDIRECT_URI;
+
+  if (redirectUri !== TIKTOK_REDIRECT_URI) {
+    return {
+      ok: false,
+      message: `TikTok redirect URI mismatch during token exchange. Expected ${TIKTOK_REDIRECT_URI}.`,
+    };
+  }
 
   if (params.accountType === "business") {
-    if (cfg.businessAppId && cfg.businessAppSecret) {
-      const bizRes = await exchangeBusinessPortalCode({
-        appId: cfg.businessAppId,
-        appSecret: cfg.businessAppSecret,
-        authCode: params.code,
-        redirectUri: params.redirectUri,
-        preferTtUserEndpoint: !params.cameFromPortalAuthCode,
-      });
-      if (bizRes.ok) return bizRes;
-
-      // Some TikTok Business apps issued via developers.tiktok.com exchange via open.tiktokapis.com/v2
-      if (!params.cameFromPortalAuthCode) {
-        const openFallback = await exchangeOpenV2Code({
-          clientKey: cfg.businessAppId,
-          clientSecret: cfg.businessAppSecret,
-          code: params.code,
-          redirectUri: params.redirectUri,
-        });
-        if (openFallback.ok) {
-          return { ...openFallback, apiMode: "business_v1_3" };
-        }
-      }
-      return bizRes;
+    if (!cfg.businessAppId || !cfg.businessAppSecret) {
+      return { ok: false, message: "TikTok Business API credentials are not configured." };
     }
-
-    if (cfg.clientKey && cfg.clientSecret) {
-      return exchangeOpenV2Code({
-        clientKey: cfg.clientKey,
-        clientSecret: cfg.clientSecret,
-        code: params.code,
-        redirectUri: params.redirectUri,
-      });
-    }
-
-    return { ok: false, message: "TikTok Business API credentials are not configured." };
+    return exchangeBusinessAccountCode({
+      appId: cfg.businessAppId,
+      appSecret: cfg.businessAppSecret,
+      authCode: params.code,
+      redirectUri,
+    });
   }
 
   if (!cfg.clientKey || !cfg.clientSecret) {
@@ -474,7 +433,7 @@ export async function exchangeTikTokOAuthCode(params: {
     clientKey: cfg.clientKey,
     clientSecret: cfg.clientSecret,
     code: params.code,
-    redirectUri: params.redirectUri,
+    redirectUri,
   });
 }
 
@@ -502,9 +461,19 @@ export async function fetchTikTokUserProfile(params: {
         const displayName = json.data.display_name?.trim() || (username ? `@${username}` : "");
         return { ok: true, displayName, username };
       }
-      // Fall through to open_v2 user info in case the token was issued by Login Kit
+      return {
+        ok: false,
+        displayName: "",
+        username: "",
+        errorMessage: json.message || "TikTok Business token could not be verified.",
+      };
     } catch {
-      // Try open_v2 fallback below
+      return {
+        ok: false,
+        displayName: "",
+        username: "",
+        errorMessage: "Could not reach TikTok Business API.",
+      };
     }
   }
 
@@ -556,9 +525,13 @@ export async function refreshTikTokChannelToken(channel: TenantTikTokChannel): P
   }
 
   const cfg = getTikTokRuntimeConfig();
-  const isBiz = channel.accountType === "business" && cfg.businessAppId && cfg.businessAppSecret;
-
-  if (isBiz && channel.apiMode === "business_v1_3") {
+  if (channel.accountType === "business" || channel.apiMode === "business_v1_3") {
+    if (!cfg.businessAppId || !cfg.businessAppSecret) {
+      return {
+        refreshed: false,
+        error: "TikTok Business API credentials are not configured on the server.",
+      };
+    }
     try {
       const res = await fetch(
         "https://business-api.tiktok.com/open_api/v1.3/tt_user/oauth2/refresh_token/",
@@ -607,15 +580,20 @@ export async function refreshTikTokChannelToken(channel: TenantTikTokChannel): P
         }
         return out;
       }
+      return {
+        refreshed: false,
+        error: json.message || "TikTok Business refresh token expired. Click Reconnect.",
+      };
     } catch {
-      // Fallback below to open.tiktokapis.com
+      return { refreshed: false, error: "Could not reach TikTok Business API to refresh session." };
     }
   }
 
-  const clientKey = isBiz ? cfg.businessAppId : cfg.clientKey;
-  const clientSecret = isBiz ? cfg.businessAppSecret : cfg.clientSecret;
-  if (!clientKey || !clientSecret) {
-    return { refreshed: false, error: "TikTok app credentials are not configured on the server." };
+  if (!cfg.clientKey || !cfg.clientSecret) {
+    return {
+      refreshed: false,
+      error: "TikTok Login Kit credentials are not configured on the server.",
+    };
   }
 
   try {
@@ -623,8 +601,8 @@ export async function refreshTikTokChannelToken(channel: TenantTikTokChannel): P
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
-        client_key: clientKey,
-        client_secret: clientSecret,
+        client_key: cfg.clientKey,
+        client_secret: cfg.clientSecret,
         grant_type: "refresh_token",
         refresh_token: channel.refreshToken,
       }).toString(),
@@ -707,6 +685,17 @@ export async function checkTikTokChannelHealth(channel: TenantTikTokChannel): Pr
   updatedChannel: TenantTikTokChannel;
 }> {
   const now = new Date().toISOString();
+  if (channel.connected && channel.connectionMode === "easy" && !channel.accessToken) {
+    const label = channel.username ? `@${channel.username}` : channel.displayName || "TikTok";
+    return {
+      health: {
+        status: "warning",
+        detail: `Handle linked (${label}) · Connect TikTok OAuth for live auto-sync`,
+        checkedAt: now,
+      },
+      updatedChannel: channel,
+    };
+  }
   if (!channel.connected || !channel.accessToken) {
     return {
       health: {
@@ -778,10 +767,8 @@ export async function checkTikTokChannelHealth(channel: TenantTikTokChannel): Pr
 }
 
 export function verifyTikTokWebhookSignature(header: string, rawBody: string): boolean {
-  const secrets = [
-    process.env["TIKTOK_CLIENT_SECRET"]?.trim() || "",
-    process.env["TIKTOK_BUSINESS_APP_SECRET"]?.trim() || "",
-  ].filter(Boolean);
+  const cfg = getTikTokRuntimeConfig();
+  const secrets = [cfg.clientSecret, cfg.businessAppSecret].filter(Boolean);
   if (secrets.length === 0) return false;
 
   const parts = Object.fromEntries(

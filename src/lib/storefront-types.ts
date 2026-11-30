@@ -570,6 +570,7 @@ export interface TenantChannelsPublicStatus {
   tiktok?:
     | {
         connected: boolean;
+        connectionMode?: "oauth" | "easy" | "manual" | undefined;
         accountType?: "standard" | "business" | undefined;
         openId: string;
         displayName: string;

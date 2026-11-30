@@ -81,7 +81,7 @@ export interface TenantFacebookChannel {
 
 export interface TenantTikTokChannel {
   connected: boolean;
-  connectionMode?: "oauth" | undefined;
+  connectionMode?: "oauth" | "easy" | "manual" | undefined;
   accountType?: "standard" | "business" | undefined;
   apiMode?: "open_v2" | "business_v1_3" | undefined;
   openId: string;
