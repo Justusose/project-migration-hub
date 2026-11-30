@@ -2,8 +2,6 @@ import "./lib/error-capture";
 
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
-import { handleApiRequest } from "./server/api.server";
-import { findStorefrontSlugByHost } from "./server/storefront-store.server";
 
 type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
@@ -46,9 +44,26 @@ function isH3SwallowedErrorBody(body: string): boolean {
   }
 }
 
+function isLocalOrPlatformPreviewHost(hostHeader: string): boolean {
+  const cleanHost =
+    (hostHeader || "").split(",")[0]?.trim().toLowerCase().replace(/:\d+$/, "") ?? "";
+  if (!cleanHost) return true;
+  return (
+    cleanHost === "localhost" ||
+    cleanHost === "127.0.0.1" ||
+    cleanHost === "::1" ||
+    cleanHost === "[::1]" ||
+    cleanHost === "0.0.0.0" ||
+    cleanHost.endsWith(".run.app") ||
+    cleanHost.endsWith(".lovable.app") ||
+    cleanHost.endsWith(".lovableproject.com") ||
+    cleanHost.endsWith(".vercel.app")
+  );
+}
+
 async function attachSubdomainStorefrontHeader(request: Request): Promise<Request> {
   const hostHeader = request.headers.get("x-forwarded-host") || request.headers.get("host") || "";
-  if (!hostHeader) return request;
+  if (!hostHeader || isLocalOrPlatformPreviewHost(hostHeader)) return request;
 
   const url = new URL(request.url);
   if (
@@ -61,27 +76,28 @@ async function attachSubdomainStorefrontHeader(request: Request): Promise<Reques
     return request;
   }
 
+  const cleanPath = url.pathname.replace(/\/+$/, "") || "/";
+  if (
+    cleanPath !== "/" &&
+    cleanPath !== "/products" &&
+    !cleanPath.startsWith("/products/") &&
+    cleanPath !== "/track"
+  ) {
+    return request;
+  }
+
+  const { findStorefrontSlugByHost } = await import("./server/storefront-store.server");
   const storeSlug = await findStorefrontSlugByHost(hostHeader);
   if (!storeSlug) return request;
 
-  const cleanPath = url.pathname.replace(/\/+$/, "") || "/";
-  if (
-    cleanPath === "/" ||
-    cleanPath === "/products" ||
-    cleanPath.startsWith("/products/") ||
-    cleanPath === "/track"
-  ) {
-    const headers = new Headers(request.headers);
-    headers.set("x-selliboo-store-slug", storeSlug);
-    const hasBody = request.method !== "GET" && request.method !== "HEAD" && request.body !== null;
-    return new Request(request.url, {
-      method: request.method,
-      headers,
-      ...(hasBody ? { body: request.body, duplex: "half" } : {}),
-    } as RequestInit);
-  }
-
-  return request;
+  const headers = new Headers(request.headers);
+  headers.set("x-selliboo-store-slug", storeSlug);
+  const hasBody = request.method !== "GET" && request.method !== "HEAD" && request.body !== null;
+  return new Request(request.url, {
+    method: request.method,
+    headers,
+    ...(hasBody ? { body: request.body, duplex: "half" } : {}),
+  } as RequestInit);
 }
 
 // Hosting compresses every response at the edge. Never compress a body (gzip, brotli,
@@ -90,8 +106,12 @@ async function attachSubdomainStorefrontHeader(request: Request): Promise<Reques
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     try {
-      const apiResponse = await handleApiRequest(request);
-      if (apiResponse) return apiResponse;
+      const url = new URL(request.url);
+      if (url.pathname.startsWith("/api/")) {
+        const { handleApiRequest } = await import("./server/api.server");
+        const apiResponse = await handleApiRequest(request);
+        if (apiResponse) return apiResponse;
+      }
 
       const routedRequest = await attachSubdomainStorefrontHeader(request);
       const handler = await getServerEntry();

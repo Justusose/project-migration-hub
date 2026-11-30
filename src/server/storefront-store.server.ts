@@ -359,7 +359,20 @@ export async function findStorefrontSlugByHost(hostHeader: string): Promise<stri
 
   const cleanHost =
     (hostHeader || "").split(",")[0]?.trim().toLowerCase().replace(/:\d+$/, "") ?? "";
-  if (!cleanHost) return null;
+  if (
+    !cleanHost ||
+    cleanHost === "localhost" ||
+    cleanHost === "127.0.0.1" ||
+    cleanHost === "::1" ||
+    cleanHost === "[::1]" ||
+    cleanHost === "0.0.0.0" ||
+    cleanHost.endsWith(".run.app") ||
+    cleanHost.endsWith(".lovable.app") ||
+    cleanHost.endsWith(".lovableproject.com") ||
+    cleanHost.endsWith(".vercel.app")
+  ) {
+    return null;
+  }
 
   const data = await readStoreFile();
   const matched = Object.values(data.storefronts).find(
