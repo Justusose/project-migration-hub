@@ -29,9 +29,15 @@ import type {
   TenantSettingsWorkspace,
   TenantStorefrontAnalytics,
   ThreadStatusLabel,
-  TikTokPersonalOverviewResponse,
   WhatsAppTemplateItem,
 } from "@/lib/storefront-types";
+import type {
+  SocialContentItem,
+  SocialContentMediaType,
+  SocialContentWorkspaceResponse,
+  SocialPublishPlatform,
+  TikTokPostOptions,
+} from "@/lib/social-content";
 import type { HydratedPipelineOrder } from "@/lib/orders-pipeline";
 import type {
   HydratedPaymentRow,
@@ -214,7 +220,7 @@ export async function connectTenantChannel(
 
 export async function disconnectTenantChannel(
   channel: "whatsapp" | "instagram" | "facebook" | "tiktok",
-  accountType?: "personal" | "business",
+  accountType?: "business",
 ): Promise<{ channels?: TenantChannelsPublicStatus | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to disconnect channels." };
@@ -488,11 +494,11 @@ export async function startMetaOAuth(
 }
 
 export async function startTikTokOAuth(
-  accountType: "standard" | "business" = "standard",
+  accountType: "business" = "business",
   options?: { forcePrompt?: boolean },
 ): Promise<{
   configured: boolean;
-  accountType?: "standard" | "business" | undefined;
+  accountType?: "business" | undefined;
   url?: string | undefined;
   callbackUrl?: string | undefined;
   error?: string | undefined;
@@ -509,122 +515,11 @@ export async function startTikTokOAuth(
   });
   return (await res.json()) as {
     configured: boolean;
-    accountType?: "standard" | "business";
+    accountType?: "business";
     url?: string;
     callbackUrl?: string;
     error?: string;
   };
-}
-
-export async function fetchPersonalTikTokOverview(
-  cursor?: number,
-): Promise<{ data?: TikTokPersonalOverviewResponse | undefined; error?: string | undefined }> {
-  const token = await getAccessToken();
-  if (!token) return { error: "Sign in to manage Personal / Creator TikTok." };
-  const params = new URLSearchParams();
-  if (cursor && Number.isFinite(cursor) && cursor > 0) {
-    params.set("cursor", String(Math.floor(cursor)));
-  }
-  const qs = params.toString();
-  const res = await fetch(`/api/tiktok/personal/overview${qs ? `?${qs}` : ""}`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  const json = (await res.json()) as TikTokPersonalOverviewResponse & { error?: string };
-  if (!res.ok) {
-    return { error: json.error || "Could not load Personal TikTok overview." };
-  }
-  return { data: json };
-}
-
-export async function refreshPersonalTikTokSession(): Promise<{
-  ok?: boolean | undefined;
-  tokenExpiresAt?: string | undefined;
-  channels?: TenantChannelsPublicStatus | undefined;
-  error?: string | undefined;
-}> {
-  const token = await getAccessToken();
-  if (!token) return { error: "Sign in to refresh TikTok session." };
-  const res = await fetch("/api/tiktok/personal/refresh-token", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  const json = (await res.json()) as {
-    ok?: boolean;
-    tokenExpiresAt?: string;
-    channels?: TenantChannelsPublicStatus;
-    error?: string;
-  };
-  if (!res.ok) {
-    return { error: json.error || "Could not refresh Personal TikTok session." };
-  }
-  return json;
-}
-
-export async function publishPersonalTikTokVideo(payload: {
-  mode: "direct" | "inbox_draft";
-  videoUrl: string;
-  title?: string | undefined;
-  privacyLevel?:
-    | "PUBLIC_TO_EVERYONE"
-    | "MUTUAL_FOLLOW_FRIENDS"
-    | "FOLLOWER_OF_CREATOR"
-    | "SELF_ONLY"
-    | undefined;
-  disableComment?: boolean | undefined;
-  disableDuet?: boolean | undefined;
-  disableStitch?: boolean | undefined;
-}): Promise<{
-  ok?: boolean | undefined;
-  publishId?: string | undefined;
-  mode?: string | undefined;
-  error?: string | undefined;
-}> {
-  const token = await getAccessToken();
-  if (!token) return { error: "Sign in to publish videos." };
-  const res = await fetch("/api/tiktok/personal/publish", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify(payload),
-  });
-  const json = (await res.json()) as {
-    ok?: boolean;
-    publishId?: string;
-    mode?: string;
-    error?: string;
-  };
-  if (!res.ok) {
-    return { error: json.error || "Could not send video to TikTok." };
-  }
-  return json;
-}
-
-export async function fetchPersonalTikTokPublishStatus(publishId: string): Promise<{
-  ok?: boolean | undefined;
-  status?: string | undefined;
-  failReason?: string | undefined;
-  publicPostIds?: string[] | undefined;
-  error?: string | undefined;
-}> {
-  const token = await getAccessToken();
-  if (!token) return { error: "Sign in to check publish status." };
-  const params = new URLSearchParams({ publishId });
-  const res = await fetch(`/api/tiktok/personal/publish-status?${params.toString()}`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  const json = (await res.json()) as {
-    ok?: boolean;
-    status?: string;
-    failReason?: string;
-    publicPostIds?: string[];
-    error?: string;
-  };
-  if (!res.ok) {
-    return { error: json.error || "Could not check publish status." };
-  }
-  return json;
 }
 
 export async function syncWhatsAppTemplates(): Promise<{
@@ -2389,4 +2284,146 @@ export async function updateSocialLeadStatus(payload: {
   const json = (await res.json()) as { lead?: SocialLeadRecord; error?: string };
   if (!res.ok) return { error: json.error || "Could not update lead." };
   return { lead: json.lead };
+}
+
+export async function fetchSocialContentWorkspace(
+  sync = false,
+): Promise<SocialContentWorkspaceResponse | null> {
+  const token = await getAccessToken();
+  if (!token) return null;
+  const res = await fetch(`/api/social-content${sync ? "?sync=1" : ""}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as SocialContentWorkspaceResponse;
+}
+
+export async function uploadSocialMedia(payload: {
+  kind: "image" | "video";
+  mimeType: string;
+  base64Data: string;
+  label?: string | undefined;
+}): Promise<{
+  url?: string | undefined;
+  mimeType?: string | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Please sign in again." };
+  const res = await fetch("/api/social-content/media", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as {
+    url?: string;
+    mimeType?: string;
+    error?: string;
+  };
+  if (!res.ok || !json.url) {
+    return { error: json.error || "Could not upload media." };
+  }
+  return { url: json.url, mimeType: json.mimeType };
+}
+
+export async function createOrPublishSocialContent(payload: {
+  action: "save_draft" | "publish";
+  caption: string;
+  mediaType: SocialContentMediaType;
+  mediaUrl?: string | undefined;
+  targets: SocialPublishPlatform[];
+  linkedProductId?: string | undefined;
+  note?: string | undefined;
+  tiktokOptions?: TikTokPostOptions | undefined;
+}): Promise<{
+  item?: SocialContentItem | undefined;
+  workspace?: SocialContentWorkspaceResponse | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to manage social content." };
+  const res = await fetch("/api/social-content", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as {
+    item?: SocialContentItem;
+    workspace?: SocialContentWorkspaceResponse;
+    error?: string;
+  };
+  if (!res.ok) return { error: json.error || "Could not save or publish post." };
+  return { item: json.item, workspace: json.workspace };
+}
+
+export async function updateSocialContentItem(
+  id: string,
+  payload: {
+    caption?: string | undefined;
+    mediaType?: SocialContentMediaType | undefined;
+    mediaUrl?: string | undefined;
+    targets?: SocialPublishPlatform[] | undefined;
+    linkedProductId?: string | null | undefined;
+    note?: string | null | undefined;
+    publishNow?: boolean | undefined;
+    tiktokOptions?: TikTokPostOptions | undefined;
+  },
+): Promise<{
+  item?: SocialContentItem | undefined;
+  workspace?: SocialContentWorkspaceResponse | undefined;
+  notices?: string[] | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to update social content." };
+  const res = await fetch(`/api/social-content/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as {
+    item?: SocialContentItem;
+    workspace?: SocialContentWorkspaceResponse;
+    notices?: string[];
+    error?: string;
+  };
+  if (!res.ok) return { error: json.error || "Could not update post." };
+  return { item: json.item, workspace: json.workspace, notices: json.notices };
+}
+
+export async function deleteSocialContentItem(
+  id: string,
+  deleteRemote = false,
+): Promise<{
+  deleted?: boolean | undefined;
+  notices?: string[] | undefined;
+  workspace?: SocialContentWorkspaceResponse | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to delete social content." };
+  const res = await fetch(
+    `/api/social-content/${encodeURIComponent(id)}${deleteRemote ? "?deleteRemote=1" : ""}`,
+    {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+    },
+  );
+  const json = (await res.json()) as {
+    deleted?: boolean;
+    notices?: string[];
+    workspace?: SocialContentWorkspaceResponse;
+    error?: string;
+  };
+  if (!res.ok) return { error: json.error || "Could not delete post." };
+  return { deleted: json.deleted, notices: json.notices, workspace: json.workspace };
 }

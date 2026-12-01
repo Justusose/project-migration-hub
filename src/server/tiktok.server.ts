@@ -1,24 +1,11 @@
 import crypto from "node:crypto";
 import type { ChannelHealthStatus } from "../lib/storefront-types";
 import type { TenantTikTokChannel } from "./storefront-store.server";
-import {
-  checkPersonalTikTokHealth,
-  ensureFreshPersonalTikTokChannel,
-  exchangePersonalTikTokCode,
-  fetchPersonalTikTokUserInfo,
-  getPersonalTikTokConfig,
-  isPersonalTikTokConfigured,
-  refreshPersonalTikTokToken,
-  resolvePersonalTikTokAuthorizeUrl,
-} from "./tiktok-personal.server";
 
-export type TikTokAccountType = "standard" | "business";
-export type TikTokApiMode = "open_v2" | "business_v1_3";
+export type TikTokAccountType = "business";
+export type TikTokApiMode = "business_v1_3";
 
 export interface TikTokRuntimeConfig {
-  clientKey: string;
-  clientSecret: string;
-  standardScopes: string;
   businessAppId: string;
   businessAppSecret: string;
   businessScopes: string;
@@ -28,7 +15,7 @@ export interface TikTokRuntimeConfig {
 export const TIKTOK_REDIRECT_URI = "https://selliboo.com.ng/api/oauth/tiktok/callback";
 export const TIKTOK_ACCOUNT_HOLDER_AUTH_URL = "https://www.tiktok.com/v2/auth/authorize/";
 export const DEFAULT_TIKTOK_BUSINESS_SCOPES =
-  "user.info.basic,biz.creator.info,comment.list,comment.list.manage,message.list.send";
+  "user.info.basic,biz.creator.info,video.list,video.publish,comment.list,comment.list.manage,message.list.send";
 
 function safeTimingEqual(a: string, b: string): boolean {
   const bufA = Buffer.from(a, "utf8");
@@ -46,7 +33,6 @@ function readFirstEnv(names: string[]): string {
 }
 
 export function getTikTokRuntimeConfig(): TikTokRuntimeConfig {
-  const personal = getPersonalTikTokConfig();
   const businessAppId = readFirstEnv([
     "TIKTOK_BUSINESS_APP_ID",
     "TIKTOK_BUSINESS_CLIENT_KEY",
@@ -63,18 +49,11 @@ export function getTikTokRuntimeConfig(): TikTokRuntimeConfig {
     process.env["TIKTOK_BUSINESS_AUTH_URL"]?.trim() || TIKTOK_ACCOUNT_HOLDER_AUTH_URL;
 
   return {
-    clientKey: personal.clientKey,
-    clientSecret: personal.clientSecret,
-    standardScopes: personal.standardScopes,
     businessAppId,
     businessAppSecret,
     businessScopes,
     businessAuthUrl,
   };
-}
-
-export function isStandardTikTokConfigured(): boolean {
-  return isPersonalTikTokConfigured();
 }
 
 export function isBusinessTikTokConfigured(): boolean {
@@ -83,7 +62,7 @@ export function isBusinessTikTokConfigured(): boolean {
 }
 
 export function isTikTokOAuthConfigured(): boolean {
-  return isStandardTikTokConfigured() || isBusinessTikTokConfigured();
+  return isBusinessTikTokConfigured();
 }
 
 export function assertRegisteredTikTokRedirectUri(
@@ -115,7 +94,7 @@ export function assertRegisteredTikTokRedirectUri(
 }
 
 export function resolveTikTokAuthorizeUrl(params: {
-  accountType: TikTokAccountType;
+  accountType?: TikTokAccountType;
   redirectUri?: string;
   state: string;
   forcePrompt?: boolean;
@@ -127,14 +106,6 @@ export function resolveTikTokAuthorizeUrl(params: {
   url?: string;
   error?: string;
 } {
-  if (params.accountType === "standard") {
-    return resolvePersonalTikTokAuthorizeUrl({
-      ...(params.redirectUri !== undefined ? { redirectUri: params.redirectUri } : {}),
-      state: params.state,
-      ...(params.forcePrompt !== undefined ? { forcePrompt: params.forcePrompt } : {}),
-    });
-  }
-
   const cfg = getTikTokRuntimeConfig();
   const redirectUri = params.redirectUri ?? TIKTOK_REDIRECT_URI;
 
@@ -148,7 +119,6 @@ export function resolveTikTokAuthorizeUrl(params: {
     };
   }
 
-  // Business account path — strictly isolated from standard Login Kit credentials
   if (!cfg.businessAppId || !cfg.businessAppSecret) {
     return {
       configured: false,
@@ -199,10 +169,10 @@ export function formatTikTokOAuthError(errCode: string, errDesc?: string): strin
     return "TikTok authorization was cancelled before approval.";
   }
   if (code.includes("redirect_uri") || desc.toLowerCase().includes("redirect_uri")) {
-    return "TikTok redirect URI mismatch. Confirm this app's /api/oauth/tiktok/callback URL is registered in your TikTok Portal.";
+    return "TikTok redirect URI mismatch. Confirm this app's /api/oauth/tiktok/callback URL is registered in your TikTok Business Portal.";
   }
   if (code.includes("scope") || desc.toLowerCase().includes("scope")) {
-    return "TikTok rejected a requested permission scope. For personal/creator accounts, use Normal TikTok Connect; for Business scopes, ensure your TikTok app has Business approval.";
+    return "TikTok Business API rejected a requested permission scope. Ensure your TikTok Business app has the required Business scopes approved and that you are signing in with a TikTok Business Account.";
   }
   if (desc.toLowerCase().includes("sandbox") || desc.toLowerCase().includes("target user")) {
     return "This TikTok app is still in Sandbox mode or only allows approved tester accounts. Promote the app to Live or add this TikTok user as a Sandbox Tester.";
@@ -312,17 +282,10 @@ async function exchangeBusinessAccountCode(params: {
 }
 
 export async function exchangeTikTokOAuthCode(params: {
-  accountType: TikTokAccountType;
+  accountType?: TikTokAccountType;
   code: string;
   redirectUri?: string;
 }): Promise<TikTokTokenExchangeSuccess | TikTokTokenExchangeFailure> {
-  if (params.accountType === "standard") {
-    return exchangePersonalTikTokCode({
-      code: params.code,
-      ...(params.redirectUri !== undefined ? { redirectUri: params.redirectUri } : {}),
-    });
-  }
-
   const cfg = getTikTokRuntimeConfig();
   const redirectUri = params.redirectUri ?? TIKTOK_REDIRECT_URI;
 
@@ -347,22 +310,15 @@ export async function exchangeTikTokOAuthCode(params: {
 export async function fetchTikTokUserProfile(params: {
   accessToken: string;
   openId: string;
-  apiMode: TikTokApiMode;
-  scopes: string[];
-}): Promise<{ ok: boolean; displayName: string; username: string; errorMessage?: string }> {
-  if (params.apiMode !== "business_v1_3") {
-    const info = await fetchPersonalTikTokUserInfo({
-      accessToken: params.accessToken,
-      scopes: params.scopes,
-    });
-    return {
-      ok: info.ok,
-      displayName: info.displayName,
-      username: info.username,
-      ...(info.errorMessage ? { errorMessage: info.errorMessage } : {}),
-    };
-  }
-
+  apiMode?: TikTokApiMode;
+  scopes?: string[];
+}): Promise<{
+  ok: boolean;
+  displayName: string;
+  username: string;
+  avatarUrl?: string;
+  errorMessage?: string;
+}> {
   try {
     const url = new URL("https://business-api.tiktok.com/open_api/v1.3/business/get/");
     url.searchParams.set("business_id", params.openId);
@@ -373,12 +329,18 @@ export async function fetchTikTokUserProfile(params: {
     const json = (await res.json()) as {
       code?: number;
       message?: string;
-      data?: { display_name?: string; username?: string };
+      data?: { display_name?: string; username?: string; profile_image?: string };
     };
     if (res.ok && json.code === 0 && json.data) {
       const username = json.data.username?.trim().replace(/^@/, "") || "";
       const displayName = json.data.display_name?.trim() || (username ? `@${username}` : "");
-      return { ok: true, displayName, username };
+      const avatarUrl = json.data.profile_image?.trim() || undefined;
+      return {
+        ok: true,
+        displayName,
+        username,
+        ...(avatarUrl ? { avatarUrl } : {}),
+      };
     }
     return {
       ok: false,
@@ -404,10 +366,6 @@ export async function refreshTikTokChannelToken(channel: TenantTikTokChannel): P
   refreshExpiresAt?: string;
   error?: string;
 }> {
-  if (channel.accountType !== "business" && channel.apiMode !== "business_v1_3") {
-    return refreshPersonalTikTokToken(channel);
-  }
-
   if (!channel.refreshToken) {
     return { refreshed: false, error: "No TikTok Business refresh token saved. Please reconnect." };
   }
@@ -480,10 +438,6 @@ export async function ensureFreshTikTokChannel(channel: TenantTikTokChannel): Pr
   didMutate: boolean;
   refreshError?: string;
 }> {
-  if (channel.accountType !== "business" && channel.apiMode !== "business_v1_3") {
-    return ensureFreshPersonalTikTokChannel(channel);
-  }
-
   if (!channel.connected || !channel.accessToken) {
     return { channel, didMutate: false };
   }
@@ -505,6 +459,8 @@ export async function ensureFreshTikTokChannel(channel: TenantTikTokChannel): Pr
 
   const updated: TenantTikTokChannel = {
     ...channel,
+    accountType: "business",
+    apiMode: "business_v1_3",
     accessToken: refreshed.accessToken,
     ...(refreshed.refreshToken ? { refreshToken: refreshed.refreshToken } : {}),
     ...(refreshed.tokenExpiresAt ? { tokenExpiresAt: refreshed.tokenExpiresAt } : {}),
@@ -519,10 +475,6 @@ export async function checkTikTokChannelHealth(channel: TenantTikTokChannel): Pr
   health: ChannelHealthStatus;
   updatedChannel: TenantTikTokChannel;
 }> {
-  if (channel.accountType !== "business" && channel.apiMode !== "business_v1_3") {
-    return checkPersonalTikTokHealth(channel);
-  }
-
   const now = new Date().toISOString();
   if (channel.connected && channel.connectionMode === "easy" && !channel.accessToken) {
     const label = channel.username ? `@${channel.username}` : channel.displayName || "TikTok";
@@ -596,6 +548,7 @@ export async function checkTikTokChannelHealth(channel: TenantTikTokChannel): Pr
       apiMode: "business_v1_3",
       displayName: resolvedName,
       ...(profile.username ? { username: profile.username } : {}),
+      ...(profile.avatarUrl ? { avatarUrl: profile.avatarUrl } : {}),
       lastHealthCheck: health,
     },
   };
@@ -625,16 +578,336 @@ function parseTikTokSignatureHeader(header: string, rawBody: string, secrets: st
 
 export function verifyTikTokWebhookSignature(header: string, rawBody: string): boolean {
   const cfg = getTikTokRuntimeConfig();
-  return parseTikTokSignatureHeader(
-    header,
-    rawBody,
-    [cfg.clientSecret, cfg.businessAppSecret].filter(Boolean),
-  );
+  return parseTikTokSignatureHeader(header, rawBody, [cfg.businessAppSecret].filter(Boolean));
 }
 
 export function verifyTikTokBusinessWebhookSignature(header: string, rawBody: string): boolean {
-  const cfg = getTikTokRuntimeConfig();
-  return parseTikTokSignatureHeader(header, rawBody, [cfg.businessAppSecret].filter(Boolean));
+  return verifyTikTokWebhookSignature(header, rawBody);
+}
+
+export interface TikTokBusinessVideoSummary {
+  itemId: string;
+  caption: string;
+  mediaUrl?: string | undefined;
+  shareUrl?: string | undefined;
+  createdAt?: string | undefined;
+  views?: number | undefined;
+  likes?: number | undefined;
+  comments?: number | undefined;
+  shares?: number | undefined;
+}
+
+export async function fetchTikTokBusinessVideos(
+  channel: TenantTikTokChannel,
+  options?: { maxCount?: number },
+): Promise<{
+  ok: boolean;
+  videos: TikTokBusinessVideoSummary[];
+  reason?: string;
+  updatedChannel?: TenantTikTokChannel;
+}> {
+  if (!channel.connected || !channel.accessToken) {
+    return {
+      ok: false,
+      videos: [],
+      reason: "Connect your TikTok Business account in Settings to sync videos.",
+    };
+  }
+
+  const {
+    channel: freshChannel,
+    didMutate,
+    refreshError,
+  } = await ensureFreshTikTokChannel(channel);
+  if (refreshError && !freshChannel.accessToken) {
+    return {
+      ok: false,
+      videos: [],
+      reason: refreshError,
+      ...(didMutate ? { updatedChannel: freshChannel } : {}),
+    };
+  }
+
+  try {
+    const videoUrl = new URL("https://business-api.tiktok.com/open_api/v1.3/business/video/list/");
+    videoUrl.searchParams.set("business_id", freshChannel.openId);
+    videoUrl.searchParams.set(
+      "fields",
+      JSON.stringify([
+        "item_id",
+        "caption",
+        "share_url",
+        "thumbnail_url",
+        "cover_image_url",
+        "create_time",
+        "video_views",
+        "likes",
+        "comments",
+        "shares",
+      ]),
+    );
+    videoUrl.searchParams.set(
+      "max_count",
+      String(Math.min(20, Math.max(1, options?.maxCount ?? 15))),
+    );
+
+    const res = await fetch(videoUrl.toString(), {
+      headers: { "Access-Token": freshChannel.accessToken! },
+    });
+    const json = (await res.json()) as {
+      code?: number;
+      message?: string;
+      data?: {
+        videos?: Array<{
+          item_id?: string | number;
+          video_id?: string | number;
+          id?: string | number;
+          caption?: string;
+          title?: string;
+          video_description?: string;
+          share_url?: string;
+          thumbnail_url?: string;
+          cover_image_url?: string;
+          create_time?: number | string;
+          video_views?: number;
+          likes?: number;
+          comments?: number;
+          shares?: number;
+        }>;
+      };
+    };
+
+    if (!res.ok || json.code !== 0) {
+      return {
+        ok: false,
+        videos: [],
+        reason:
+          json.message ||
+          "Could not load TikTok Business videos. Confirm video.list permission is approved.",
+        ...(didMutate ? { updatedChannel: freshChannel } : {}),
+      };
+    }
+
+    const rawVideos = Array.isArray(json.data?.videos) ? json.data.videos : [];
+    const videos: TikTokBusinessVideoSummary[] = [];
+    for (const v of rawVideos) {
+      const itemId = String(v.item_id ?? v.video_id ?? v.id ?? "").trim();
+      if (!itemId) continue;
+      const caption = String(v.caption ?? v.title ?? v.video_description ?? "").trim();
+      const mediaUrl = String(v.thumbnail_url ?? v.cover_image_url ?? "").trim() || undefined;
+      const shareUrl = String(v.share_url ?? "").trim() || undefined;
+      const createdAt = parseTikTokEpochToIso(v.create_time);
+      videos.push({
+        itemId,
+        caption,
+        ...(mediaUrl ? { mediaUrl } : {}),
+        ...(shareUrl ? { shareUrl } : {}),
+        ...(createdAt ? { createdAt } : {}),
+        ...(typeof v.video_views === "number"
+          ? { views: Math.max(0, Math.round(v.video_views)) }
+          : {}),
+        ...(typeof v.likes === "number" ? { likes: Math.max(0, Math.round(v.likes)) } : {}),
+        ...(typeof v.comments === "number"
+          ? { comments: Math.max(0, Math.round(v.comments)) }
+          : {}),
+        ...(typeof v.shares === "number" ? { shares: Math.max(0, Math.round(v.shares)) } : {}),
+      });
+    }
+
+    return {
+      ok: true,
+      videos,
+      ...(didMutate ? { updatedChannel: freshChannel } : {}),
+    };
+  } catch {
+    return {
+      ok: false,
+      videos: [],
+      reason: "Could not reach TikTok Business video list API.",
+      ...(didMutate ? { updatedChannel: freshChannel } : {}),
+    };
+  }
+}
+
+export async function publishTikTokBusinessVideo(params: {
+  channel: TenantTikTokChannel;
+  videoUrl: string;
+  caption?: string | undefined;
+  disableComment?: boolean | undefined;
+  disableDuet?: boolean | undefined;
+  disableStitch?: boolean | undefined;
+}): Promise<{
+  ok: boolean;
+  shareId?: string | undefined;
+  itemId?: string | undefined;
+  reason?: string | undefined;
+  updatedChannel?: TenantTikTokChannel | undefined;
+}> {
+  if (!params.channel.connected || !params.channel.accessToken) {
+    return {
+      ok: false,
+      reason: "Connect your TikTok Business account via OAuth in Settings to publish videos.",
+    };
+  }
+
+  const {
+    channel: freshChannel,
+    didMutate,
+    refreshError,
+  } = await ensureFreshTikTokChannel(params.channel);
+  if (refreshError && !freshChannel.accessToken) {
+    return {
+      ok: false,
+      reason: refreshError,
+      ...(didMutate ? { updatedChannel: freshChannel } : {}),
+    };
+  }
+
+  try {
+    const res = await fetch(
+      "https://business-api.tiktok.com/open_api/v1.3/business/video/publish/",
+      {
+        method: "POST",
+        headers: {
+          "Access-Token": freshChannel.accessToken!,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          business_id: freshChannel.openId,
+          video_url: params.videoUrl,
+          post_info: {
+            caption: (params.caption || "").slice(0, 2200),
+            disable_comment: Boolean(params.disableComment),
+            disable_duet: Boolean(params.disableDuet),
+            disable_stitch: Boolean(params.disableStitch),
+          },
+        }),
+      },
+    );
+    const json = (await res.json()) as {
+      code?: number;
+      message?: string;
+      data?: {
+        share_id?: string;
+        item_id?: string;
+        publish_id?: string;
+      };
+    };
+
+    const shareId = json.data?.share_id || json.data?.publish_id || undefined;
+    const itemId = json.data?.item_id || shareId;
+    if (res.ok && json.code === 0 && itemId) {
+      return {
+        ok: true,
+        itemId,
+        ...(shareId ? { shareId } : {}),
+        ...(didMutate ? { updatedChannel: freshChannel } : {}),
+      };
+    }
+
+    return {
+      ok: false,
+      reason:
+        json.message ||
+        "TikTok Business API could not publish the video. Confirm video.publish scope and public MP4 URL.",
+      ...(didMutate ? { updatedChannel: freshChannel } : {}),
+    };
+  } catch {
+    return {
+      ok: false,
+      reason: "Could not reach TikTok Business video publish endpoint.",
+      ...(didMutate ? { updatedChannel: freshChannel } : {}),
+    };
+  }
+}
+
+export async function publishTikTokBusinessPhoto(params: {
+  channel: TenantTikTokChannel;
+  photoUrls: string[];
+  caption?: string | undefined;
+  disableComment?: boolean | undefined;
+}): Promise<{
+  ok: boolean;
+  shareId?: string | undefined;
+  itemId?: string | undefined;
+  reason?: string | undefined;
+  updatedChannel?: TenantTikTokChannel | undefined;
+}> {
+  if (!params.channel.connected || !params.channel.accessToken) {
+    return {
+      ok: false,
+      reason: "Connect your TikTok Business account via OAuth in Settings to publish photo posts.",
+    };
+  }
+
+  const {
+    channel: freshChannel,
+    didMutate,
+    refreshError,
+  } = await ensureFreshTikTokChannel(params.channel);
+  if (refreshError && !freshChannel.accessToken) {
+    return {
+      ok: false,
+      reason: refreshError,
+      ...(didMutate ? { updatedChannel: freshChannel } : {}),
+    };
+  }
+
+  try {
+    const res = await fetch(
+      "https://business-api.tiktok.com/open_api/v1.3/business/photo/publish/",
+      {
+        method: "POST",
+        headers: {
+          "Access-Token": freshChannel.accessToken!,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          business_id: freshChannel.openId,
+          photo_images: params.photoUrls,
+          post_info: {
+            caption: (params.caption || "").slice(0, 2200),
+            disable_comment: Boolean(params.disableComment),
+            auto_add_music: true,
+          },
+        }),
+      },
+    );
+    const json = (await res.json()) as {
+      code?: number;
+      message?: string;
+      data?: {
+        share_id?: string;
+        item_id?: string;
+        publish_id?: string;
+      };
+    };
+
+    const shareId = json.data?.share_id || json.data?.publish_id || undefined;
+    const itemId = json.data?.item_id || shareId;
+    if (res.ok && json.code === 0 && itemId) {
+      return {
+        ok: true,
+        itemId,
+        ...(shareId ? { shareId } : {}),
+        ...(didMutate ? { updatedChannel: freshChannel } : {}),
+      };
+    }
+
+    return {
+      ok: false,
+      reason:
+        json.message ||
+        "TikTok Business API could not publish the photo post. Confirm video.publish scope and public HTTPS image URL.",
+      ...(didMutate ? { updatedChannel: freshChannel } : {}),
+    };
+  } catch {
+    return {
+      ok: false,
+      reason: "Could not reach TikTok Business photo publish endpoint.",
+      ...(didMutate ? { updatedChannel: freshChannel } : {}),
+    };
+  }
 }
 
 export async function sendTikTokBusinessCommentReply(params: {
@@ -657,12 +930,11 @@ export async function sendTikTokBusinessCommentReply(params: {
     };
   }
 
-  if (params.channel.accountType !== "business") {
+  if (params.channel.accountType !== "business" && params.channel.apiMode !== "business_v1_3") {
     return {
       delivered: false,
       provider: "tiktok_manual",
-      reason:
-        "Normal TikTok accounts save replies locally. Connect with a TikTok Business account in Settings for automatic comment posting.",
+      reason: "TikTok Business API connection required to post automatic comment replies.",
     };
   }
 
@@ -733,16 +1005,16 @@ export async function sendTikTokBusinessDirectMessage(params: {
     return {
       delivered: false,
       provider: "tiktok_manual",
-      reason: "Connect your TikTok account in Settings to send replies.",
+      reason: "Connect your TikTok Business account in Settings to send replies.",
     };
   }
 
-  if (params.channel.accountType !== "business") {
+  if (params.channel.accountType !== "business" && params.channel.apiMode !== "business_v1_3") {
     return {
       delivered: false,
       provider: "tiktok_manual",
       reason:
-        "Personal/Creator TikTok accounts don't support Business Messaging DMs. Message saved — copy & send in TikTok DM.",
+        "TikTok Business API connection required to send TikTok DMs. Message saved — copy & send manually.",
     };
   }
 
@@ -926,7 +1198,7 @@ export async function fetchTikTokBusinessRecentComments(channel: TenantTikTokCha
       comments: [],
       videoCount: 0,
       reason:
-        "Connected via Normal TikTok (Login Kit). Connect with TikTok Business API in Settings to auto-fetch live post comments, or use Log comment.",
+        "Connect a TikTok Business account in Settings to auto-fetch live post comments, or use Log comment.",
     };
   }
 

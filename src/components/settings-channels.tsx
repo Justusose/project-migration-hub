@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
-  BadgeCheck,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -13,16 +12,16 @@ import {
   MessageSquare,
   Music2,
   RefreshCw,
+  Share2,
   ShieldCheck,
   Sparkles,
   X,
   XCircle,
 } from "lucide-react";
-import {
-  isSafeHttpOrLocalUrl,
-  type ChannelHealthStatus,
-  type TenantChannelsPublicStatus,
-  type TikTokPublicChannelSlot,
+import type {
+  ChannelHealthStatus,
+  TenantChannelsPublicStatus,
+  TikTokPublicChannelSlot,
 } from "@/lib/storefront-types";
 import {
   connectTenantChannel,
@@ -31,12 +30,11 @@ import {
   startMetaOAuth,
   startTikTokOAuth,
 } from "@/lib/storefront-sync";
-import { TikTokPersonalModal } from "@/components/tiktok-personal-modal";
 import { supabase } from "@/integrations/supabase/client";
 import { Link } from "@tanstack/react-router";
 
 type SocialKey = "whatsapp" | "instagram" | "facebook";
-type DisconnectKey = SocialKey | "tiktok_personal" | "tiktok_business";
+type DisconnectKey = SocialKey | "tiktok_business";
 
 const TIKTOK_PRODUCTION_REDIRECT_URI = "https://selliboo.com.ng/api/oauth/tiktok/callback";
 
@@ -108,13 +106,10 @@ export function ChannelsSubPage({
   const [oauthBusy, setOauthBusy] = useState<SocialKey | "all" | null>(null);
   const [modalChannel, setModalChannel] = useState<SocialKey | null>(null);
   const [disconnectTarget, setDisconnectTarget] = useState<DisconnectKey | null>(null);
-  const [tiktokPersonalManagerOpen, setTiktokPersonalManagerOpen] = useState(false);
-  const [tiktokModalMode, setTiktokModalMode] = useState<"standard" | "business" | null>(null);
+  const [tiktokModalOpen, setTiktokModalOpen] = useState(false);
   const [showTikTokUrls, setShowTikTokUrls] = useState(false);
-  const [tiktokBusy, setTiktokBusy] = useState<"standard" | "business" | null>(null);
+  const [tiktokBusy, setTiktokBusy] = useState(false);
   const [tiktokConfigNotice, setTiktokConfigNotice] = useState<string | null>(null);
-  const [tiktokHandle, setTiktokHandle] = useState("");
-  const [savingTiktokHandle, setSavingTiktokHandle] = useState(false);
   const [saving, setSaving] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
@@ -164,14 +159,14 @@ export function ChannelsSubPage({
 
       if (event.data?.type === "OJA_META_OAUTH_SUCCESS") {
         setOauthBusy(null);
-        setTiktokBusy(null);
+        setTiktokBusy(false);
         setModalChannel(null);
-        setTiktokModalMode(null);
+        setTiktokModalOpen(false);
         onToast(event.data?.message || "Channel connected automatically.");
         void onRefresh();
       } else if (event.data?.type === "OJA_META_OAUTH_ERROR") {
         setOauthBusy(null);
-        setTiktokBusy(null);
+        setTiktokBusy(false);
         onToast(event.data?.message || "Channel sign-in did not complete.");
       }
     };
@@ -228,21 +223,18 @@ export function ChannelsSubPage({
     }
   }
 
-  async function handleConnectTikTok(
-    accountType: "standard" | "business",
-    options?: { forcePrompt?: boolean },
-  ) {
-    setTiktokBusy(accountType);
+  async function handleConnectTikTok(options?: { forcePrompt?: boolean }) {
+    setTiktokBusy(true);
     setTiktokConfigNotice(null);
     try {
-      const res = await startTikTokOAuth(accountType, options);
+      const res = await startTikTokOAuth("business", options);
       if (!res.configured || !res.url) {
-        setTiktokBusy(null);
-        setTiktokModalMode(accountType);
+        setTiktokBusy(false);
+        setTiktokModalOpen(true);
         setShowTikTokUrls(true);
         setTiktokConfigNotice(
           res.error ||
-            "1-click TikTok sign-in is waiting on server environment variables. Add your TikTok keys to server Secrets, or link your Personal @handle in the meantime.",
+            "1-click TikTok Business sign-in is waiting on server environment variables. Add TIKTOK_BUSINESS_APP_ID and TIKTOK_BUSINESS_APP_SECRET to server Secrets.",
         );
         return;
       }
@@ -252,46 +244,19 @@ export function ChannelsSubPage({
           window.location.assign(res.url);
           return;
         }
-        setTiktokBusy(null);
+        setTiktokBusy(false);
         onToast("Please allow popups for this site so you can sign in with TikTok.");
         return;
       }
       const watch = window.setInterval(() => {
         if (popup.closed) {
           window.clearInterval(watch);
-          setTiktokBusy(null);
+          setTiktokBusy(false);
         }
       }, 600);
     } catch {
-      setTiktokBusy(null);
-      onToast("Could not start TikTok sign-in. Please try again.");
-    }
-  }
-
-  async function handleSaveTikTokHandle() {
-    const clean = tiktokHandle.trim().replace(/^@/, "");
-    if (clean.length < 2) {
-      onToast("Enter your TikTok @handle (e.g. @mybrand).");
-      return;
-    }
-    setSavingTiktokHandle(true);
-    try {
-      const res = await connectTenantChannel("tiktok", {
-        handle: clean,
-        displayName: `@${clean}`,
-        connectionMode: "easy",
-        accountType: "standard",
-      });
-      if (res.error) {
-        onToast(res.error);
-        return;
-      }
-      await onRefresh();
-      setTiktokModalMode(null);
-      setTiktokConfigNotice(null);
-      onToast(`Personal TikTok handle @${clean} linked.`);
-    } finally {
-      setSavingTiktokHandle(false);
+      setTiktokBusy(false);
+      onToast("Could not start TikTok Business sign-in. Please try again.");
     }
   }
 
@@ -368,20 +333,15 @@ export function ChannelsSubPage({
     setSaving(true);
     try {
       const res =
-        disconnectTarget === "tiktok_personal"
-          ? await disconnectTenantChannel("tiktok", "personal")
-          : disconnectTarget === "tiktok_business"
-            ? await disconnectTenantChannel("tiktok", "business")
-            : await disconnectTenantChannel(disconnectTarget);
+        disconnectTarget === "tiktok_business"
+          ? await disconnectTenantChannel("tiktok", "business")
+          : await disconnectTenantChannel(disconnectTarget);
       if (res.error) {
         onToast(res.error);
         return;
       }
       await onRefresh();
       onToast(`${channelLabel(disconnectTarget)} disconnected.`);
-      if (disconnectTarget === "tiktok_personal") {
-        setTiktokPersonalManagerOpen(false);
-      }
       setDisconnectTarget(null);
     } finally {
       setSaving(false);
@@ -389,18 +349,11 @@ export function ChannelsSubPage({
   }
 
   function channelLabel(ch: DisconnectKey): string {
-    if (ch === "tiktok_personal") return "TikTok (Personal / Creator)";
-    if (ch === "tiktok_business") return "TikTok Business API";
+    if (ch === "tiktok_business") return "TikTok Business Account";
     if (ch === "whatsapp") return "WhatsApp Business";
     if (ch === "instagram") return "Instagram";
     return "Facebook Page";
   }
-
-  const personalTikTok: TikTokPublicChannelSlot | undefined =
-    channelsStatus?.tiktokPersonal ??
-    (channelsStatus?.tiktok?.connected && channelsStatus.tiktok.accountType !== "business"
-      ? channelsStatus.tiktok
-      : undefined);
 
   const businessTikTok: TikTokPublicChannelSlot | undefined =
     channelsStatus?.tiktokBusiness ??
@@ -418,7 +371,6 @@ export function ChannelsSubPage({
     channelsStatus?.whatsapp.connected,
     channelsStatus?.instagram.connected,
     channelsStatus?.facebook.connected,
-    personalTikTok?.connected,
     businessTikTok?.connected,
     channelsStatus?.websiteChat.connected,
   ].filter(Boolean).length;
@@ -436,6 +388,13 @@ export function ChannelsSubPage({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <Link
+              to="/manage-accounts"
+              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
+            >
+              <Share2 size={15} aria-hidden="true" />
+              <span>Social Studio</span>
+            </Link>
             <button
               type="button"
               onClick={() => void handleRunHealthCheck()}
@@ -463,7 +422,7 @@ export function ChannelsSubPage({
 
         <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-[#F2EEFE] pt-3.5 text-xs text-[#524E6E]">
           <span className="font-semibold text-[#16132B] tabular-nums">
-            {connectedCount} of 6 channels active
+            {connectedCount} of 5 channels active
           </span>
           <span aria-hidden="true">·</span>
           <span>
@@ -644,153 +603,25 @@ export function ChannelsSubPage({
           </div>
         </div>
 
-        {/* TikTok Personal / Creator (Login Kit + Open API v2 — Isolated from Business API) */}
+        {/* TikTok Business API (Primary TikTok Integration — Social Leads & Business Messaging) */}
         <div className="p-5 sm:p-6 flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
           <div className="flex items-start gap-3.5 min-w-0">
-            {personalTikTok?.connected &&
-            personalTikTok.avatarUrl &&
-            isSafeHttpOrLocalUrl(personalTikTok.avatarUrl) ? (
-              <img
-                src={personalTikTok.avatarUrl}
-                alt={personalTikTok.displayName || "Personal TikTok avatar"}
-                referrerPolicy="no-referrer"
-                className="h-11 w-11 shrink-0 rounded-xl border border-[#E5E2F5] object-cover"
-              />
-            ) : (
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#16132B] text-white">
-                <Music2 size={20} aria-hidden="true" />
-              </div>
-            )}
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                <h3 className="text-base font-semibold text-[#16132B]">
-                  TikTok (Personal / Creator)
-                </h3>
-                {personalTikTok?.isVerified && (
-                  <BadgeCheck
-                    size={15}
-                    className="text-[#6039F5]"
-                    aria-label="Verified TikTok account"
-                  />
-                )}
-                <span aria-hidden="true" className="text-[#C6C0DE]">
-                  ·
-                </span>
-                <HealthBadge health={personalTikTok?.health} />
-                <span className="inline-flex items-center rounded-md bg-[#F7F6FC] px-2 py-0.5 text-[11px] font-semibold text-[#28234A] border border-[#E5E2F5]">
-                  Login Kit v2
-                </span>
-              </div>
-              <p className="mt-1 text-sm text-[#524E6E]">
-                {personalTikTok?.connected
-                  ? `${personalTikTok.displayName || "TikTok creator"}${
-                      personalTikTok.username &&
-                      personalTikTok.displayName !== `@${personalTikTok.username}`
-                        ? ` (@${personalTikTok.username})`
-                        : ""
-                    } · ${
-                      personalTikTok.connectionMode === "easy" && !personalTikTok.hasAccessToken
-                        ? "Handle linked"
-                        : "Open API v2 active"
-                    }${
-                      personalTikTok.stats?.followerCount !== undefined
-                        ? ` · ${personalTikTok.stats.followerCount.toLocaleString("en-US")} followers`
-                        : ""
-                    }`
-                  : channelsStatus?.tiktokStandardOAuthAvailable === false
-                    ? "Link your Personal @handle right away, or add Login Kit keys (TIKTOK_CLIENT_KEY) for profile, videos & drafts."
-                    : "Manage your personal/creator TikTok profile, creator videos, and video drafts/publishing independently of Business API."}
-              </p>
-              {personalTikTok?.connected &&
-                personalTikTok.scopes &&
-                personalTikTok.scopes.length > 0 && (
-                  <div
-                    className="mt-2 flex flex-wrap items-center gap-1.5"
-                    aria-label="Granted Personal TikTok capabilities"
-                  >
-                    <span className="text-[11px] font-semibold text-[#524E6E]">Capabilities:</span>
-                    {personalTikTok.scopes.map((scope) => (
-                      <span
-                        key={scope}
-                        className="inline-flex items-center rounded-md border border-[#E5E2F5] bg-[#F7F6FC] px-2 py-0.5 text-[11px] font-medium text-[#28234A]"
-                      >
-                        {formatTikTokCapability(scope)}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              {personalTikTok?.health?.detail && personalTikTok.connected && (
-                <p className="mt-1 text-xs text-[#524E6E]">
-                  {personalTikTok.health.detail}
-                  {personalTikTok.health.checkedAt && (
-                    <span className="ml-2 font-mono tabular-nums text-[#524E6E]">
-                      · Checked{" "}
-                      {new Date(personalTikTok.health.checkedAt).toLocaleTimeString([], {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </span>
-                  )}
-                </p>
-              )}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {personalTikTok?.connected ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setTiktokPersonalManagerOpen(true)}
-                  className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] whitespace-nowrap"
-                >
-                  <span>Manage Account</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDisconnectTarget("tiktok_personal")}
-                  className="min-h-[42px] rounded-lg border border-[#E5B8B2] bg-white px-3.5 text-sm font-semibold text-[#B42318] hover:bg-[#FEF3F2] whitespace-nowrap"
-                >
-                  Disconnect
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                disabled={tiktokBusy !== null}
-                onClick={() => {
-                  setTiktokHandle("");
-                  setTiktokConfigNotice(null);
-                  setShowTikTokUrls(channelsStatus?.tiktokStandardOAuthAvailable === false);
-                  setTiktokModalMode("standard");
-                }}
-                className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap disabled:opacity-60"
-              >
-                {tiktokBusy === "standard" && (
-                  <Loader2 size={16} className="animate-spin" aria-hidden="true" />
-                )}
-                <span>Connect Personal</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* TikTok Business API (Social Leads & Business Messaging — Isolated from Personal) */}
-        <div className="p-5 sm:p-6 flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-          <div className="flex items-start gap-3.5 min-w-0">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#F2EEFE] text-[#4C26DC]">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#16132B] text-white">
               <Music2 size={20} aria-hidden="true" />
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                <h3 className="text-base font-semibold text-[#16132B]">TikTok Business API</h3>
+                <h3 className="text-base font-semibold text-[#16132B]">
+                  TikTok (Business Account)
+                </h3>
                 <span aria-hidden="true" className="text-[#C6C0DE]">
                   ·
                 </span>
                 <HealthBadge health={businessTikTok?.health} />
-                <span className="inline-flex items-center rounded-md bg-[#F2EEFE] px-2 py-0.5 text-[11px] font-semibold text-[#4C26DC]">
-                  Social Leads &amp; DMs
+                <span aria-hidden="true" className="text-[#C6C0DE]">
+                  ·
                 </span>
+                <span className="text-xs font-semibold text-[#4C26DC]">Social Leads &amp; DMs</span>
               </div>
               <p className="mt-1 text-sm text-[#524E6E]">
                 {businessTikTok?.connected
@@ -802,25 +633,27 @@ export function ChannelsSubPage({
                     } · Connected with TikTok Business API`
                   : channelsStatus?.tiktokBusinessOAuthAvailable === false
                     ? "Waiting on TIKTOK_BUSINESS_APP_ID & TIKTOK_BUSINESS_APP_SECRET on server Secrets for Social Leads & Business DMs."
-                    : "Connect an approved TikTok Business account for automatic Social Leads comment sync and Business DMs."}
+                    : "Requires a free TikTok Business Account to sync buyer comments to Social Leads, reply publicly, and send TikTok DMs inside Selliboo."}
               </p>
+              {!businessTikTok?.connected && (
+                <p className="mt-1 text-xs text-[#524E6E]">
+                  On a Personal TikTok account? Open TikTok →{" "}
+                  <strong className="text-[#16132B]">
+                    Settings and privacy → Account → Switch to Business Account
+                  </strong>{" "}
+                  (free), then connect here.
+                </p>
+              )}
               {businessTikTok?.connected &&
                 businessTikTok.scopes &&
                 businessTikTok.scopes.length > 0 && (
-                  <div
-                    className="mt-2 flex flex-wrap items-center gap-1.5"
+                  <p
+                    className="mt-1.5 text-xs text-[#524E6E]"
                     aria-label="Granted TikTok Business capabilities"
                   >
-                    <span className="text-[11px] font-semibold text-[#524E6E]">Capabilities:</span>
-                    {businessTikTok.scopes.map((scope) => (
-                      <span
-                        key={scope}
-                        className="inline-flex items-center rounded-md border border-[#E5E2F5] bg-[#F7F6FC] px-2 py-0.5 text-[11px] font-medium text-[#28234A]"
-                      >
-                        {formatTikTokCapability(scope)}
-                      </span>
-                    ))}
-                  </div>
+                    <span className="font-semibold text-[#16132B]">Capabilities: </span>
+                    {businessTikTok.scopes.map((s) => formatTikTokCapability(s)).join(" · ")}
+                  </p>
                 )}
               {businessTikTok?.health?.detail && businessTikTok.connected && (
                 <p className="mt-1 text-xs text-[#524E6E]">
@@ -842,18 +675,18 @@ export function ChannelsSubPage({
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              disabled={tiktokBusy !== null}
+              disabled={tiktokBusy}
               onClick={() => {
                 setTiktokConfigNotice(null);
                 setShowTikTokUrls(channelsStatus?.tiktokBusinessOAuthAvailable === false);
-                setTiktokModalMode("business");
+                setTiktokModalOpen(true);
               }}
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#16132B] px-4 text-sm font-semibold text-white hover:bg-[#28234A] whitespace-nowrap disabled:opacity-60"
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] whitespace-nowrap disabled:opacity-60"
             >
-              {tiktokBusy === "business" && (
-                <Loader2 size={16} className="animate-spin" aria-hidden="true" />
-              )}
-              <span>{businessTikTok?.connected ? "Manage Business" : "Connect Business"}</span>
+              {tiktokBusy && <Loader2 size={16} className="animate-spin" aria-hidden="true" />}
+              <span>
+                {businessTikTok?.connected ? "Manage Business" : "Connect TikTok Business"}
+              </span>
             </button>
             {businessTikTok?.connected && (
               <button
@@ -1221,55 +1054,31 @@ export function ChannelsSubPage({
         </div>
       )}
 
-      {/* Dedicated Personal / Creator Account Management Modal */}
-      <TikTokPersonalModal
-        open={tiktokPersonalManagerOpen}
-        slot={personalTikTok}
-        onClose={() => setTiktokPersonalManagerOpen(false)}
-        onSwitchOrReauthorize={() => handleConnectTikTok("standard", { forcePrompt: true })}
-        onRequestDisconnect={() => setDisconnectTarget("tiktok_personal")}
-        onOpenBusinessConnect={() => {
-          setTiktokPersonalManagerOpen(false);
-          setTiktokModalMode("business");
-        }}
-        onRefreshChannels={onRefresh}
-        onToast={onToast}
-      />
-
-      {/* TikTok Connect Modal (Scoped cleanly to Personal OR Business) */}
-      {tiktokModalMode && (
+      {/* TikTok Business Connect Modal */}
+      {tiktokModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
-          onClick={() => setTiktokModalMode(null)}
+          onClick={() => setTiktokModalOpen(false)}
         >
           <div
             role="dialog"
             aria-modal="true"
-            aria-label={
-              tiktokModalMode === "business"
-                ? "Connect TikTok Business API"
-                : "Connect Personal / Creator TikTok"
-            }
+            aria-label="Connect TikTok Business API"
             onClick={(e) => e.stopPropagation()}
             className="max-h-[90vh] w-full max-w-[540px] overflow-y-auto rounded-2xl border border-[#E5E2F5] bg-white p-6 shadow-xl"
           >
             <div className="flex items-start justify-between gap-4">
               <div>
-                <h3 className="text-xl font-bold text-[#16132B]">
-                  {tiktokModalMode === "business"
-                    ? "Connect TikTok Business API"
-                    : "Connect Personal / Creator TikTok"}
-                </h3>
+                <h3 className="text-xl font-bold text-[#16132B]">Connect TikTok Business API</h3>
                 <p className="mt-1 text-sm text-[#524E6E]">
-                  {tiktokModalMode === "business"
-                    ? "Uses your Business API app keys independently for Social Leads comment ingestion and Business DMs."
-                    : "Uses TikTok Login Kit & Open API v2 independently to manage your profile, creator stats, video catalog, and drafts/publishing."}
+                  Connect your TikTok Business Account to publish videos &amp; photos, sync buyer
+                  comments to Social Leads, and reply via Business DMs inside Selliboo.
                 </p>
               </div>
               <button
                 type="button"
                 aria-label="Close modal"
-                onClick={() => setTiktokModalMode(null)}
+                onClick={() => setTiktokModalOpen(false)}
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E5E2F5] text-[#524E6E] hover:bg-[#F7F6FC]"
               >
                 <X size={18} />
@@ -1277,44 +1086,66 @@ export function ChannelsSubPage({
             </div>
 
             <div className="mt-5 space-y-3.5">
-              {tiktokModalMode === "business" ? (
-                <div className="rounded-xl border border-[#C6C0DE] bg-[#F7F6FC] p-4">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-semibold text-[#16132B]">
-                        TikTok Business Account (Business API)
-                      </p>
-                      <p className="mt-1 text-xs leading-relaxed text-[#524E6E]">
-                        Unlocks live video comment ingestion for Social Leads, automated public
-                        replies, and Business Messaging DM sync without affecting your Personal
-                        TikTok connection.
-                      </p>
-                    </div>
-                    <span
-                      className={`shrink-0 text-[11px] font-semibold ${
-                        channelsStatus?.tiktokBusinessOAuthAvailable
-                          ? "text-[#4C26DC]"
-                          : "text-[#8A5300]"
-                      }`}
-                    >
-                      {channelsStatus?.tiktokBusinessOAuthAvailable
-                        ? "Ready"
-                        : "Needs Business Keys"}
-                    </span>
-                  </div>
-                  {businessTikTok?.connected && (
-                    <p className="mt-2 text-xs font-semibold text-[#16132B]">
-                      Currently connected: {businessTikTok.displayName}
-                      {businessTikTok.username ? ` (@${businessTikTok.username})` : ""}
+              <div className="rounded-xl border border-[#E5E2F5] bg-white p-4">
+                <p className="text-xs font-bold text-[#16132B]">
+                  Using a Personal TikTok account? Switch to Business first (Free)
+                </p>
+                <p className="mt-1 text-xs leading-relaxed text-[#524E6E]">
+                  TikTok restricts publishing management, comment sync, and messaging automation to
+                  Business Accounts. Switching takes 30 seconds and is completely free:
+                </p>
+                <ol className="mt-2 list-decimal space-y-1 pl-4 text-xs leading-relaxed text-[#28234A]">
+                  <li>
+                    Open the TikTok app and tap{" "}
+                    <strong>Profile → Menu (☰) → Settings and privacy</strong>.
+                  </li>
+                  <li>
+                    Tap <strong>Account → Switch to Business Account</strong> and choose your
+                    category.
+                  </li>
+                  <li>Come back here and click Connect TikTok Business below.</li>
+                </ol>
+              </div>
+
+              <div className="rounded-xl border border-[#C6C0DE] bg-[#F7F6FC] p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-semibold text-[#16132B]">
+                      TikTok Business Account (Business API)
                     </p>
-                  )}
+                    <p className="mt-1 text-xs leading-relaxed text-[#524E6E]">
+                      Unlocks content publishing, live video syncing, automatic Social Leads comment
+                      capture, and Business DM replies directly inside Selliboo.
+                    </p>
+                  </div>
+                  <span
+                    className={`shrink-0 text-[11px] font-semibold ${
+                      channelsStatus?.tiktokBusinessOAuthAvailable
+                        ? "text-[#4C26DC]"
+                        : "text-[#8A5300]"
+                    }`}
+                  >
+                    {channelsStatus?.tiktokBusinessOAuthAvailable ? "Ready" : "Needs Business Keys"}
+                  </span>
+                </div>
+                {businessTikTok?.connected && (
+                  <p className="mt-2 text-xs font-semibold text-[#16132B]">
+                    Currently connected: {businessTikTok.displayName}
+                    {businessTikTok.username ? ` (@${businessTikTok.username})` : ""}
+                  </p>
+                )}
+                <div className="mt-3 flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={tiktokBusy !== null}
-                    onClick={() => void handleConnectTikTok("business")}
-                    className="mt-3 inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-[#16132B] px-4 text-sm font-semibold text-white hover:bg-[#28234A] disabled:opacity-60"
+                    disabled={tiktokBusy}
+                    onClick={() =>
+                      void handleConnectTikTok(
+                        businessTikTok?.connected ? { forcePrompt: true } : undefined,
+                      )
+                    }
+                    className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
                   >
-                    {tiktokBusy === "business" && (
+                    {tiktokBusy && (
                       <Loader2 size={15} className="animate-spin" aria-hidden="true" />
                     )}
                     <span>
@@ -1323,104 +1154,30 @@ export function ChannelsSubPage({
                         : "Connect TikTok Business"}
                     </span>
                   </button>
-                </div>
-              ) : (
-                <>
-                  <div className="rounded-xl border border-[#C6C0DE] bg-[#F7F6FC] p-4">
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <p className="text-sm font-semibold text-[#16132B]">
-                          Personal / Creator Account (Login Kit v2)
-                        </p>
-                        <p className="mt-1 text-xs leading-relaxed text-[#524E6E]">
-                          Signs in with TikTok Open API v2 (
-                          <code className="font-mono">user.info.*</code>,{" "}
-                          <code className="font-mono">video.list</code>,{" "}
-                          <code className="font-mono">video.upload</code> /{" "}
-                          <code className="font-mono">video.publish</code>). Kept strictly separate
-                          from Business API logic.
-                        </p>
-                      </div>
-                      <span
-                        className={`shrink-0 text-[11px] font-semibold ${
-                          channelsStatus?.tiktokStandardOAuthAvailable
-                            ? "text-[#4C26DC]"
-                            : "text-[#8A5300]"
-                        }`}
-                      >
-                        {channelsStatus?.tiktokStandardOAuthAvailable
-                          ? "Ready"
-                          : "Needs Login Kit Keys"}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={tiktokBusy !== null}
-                      onClick={() => void handleConnectTikTok("standard")}
-                      className="mt-3 inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+                  {businessTikTok?.connected && (
+                    <Link
+                      to="/manage-accounts"
+                      onClick={() => setTiktokModalOpen(false)}
+                      className="inline-flex min-h-[42px] items-center justify-center rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
                     >
-                      {tiktokBusy === "standard" && (
-                        <Loader2 size={15} className="animate-spin" aria-hidden="true" />
-                      )}
-                      <span>Continue with TikTok (Personal / Creator)</span>
-                    </button>
-                  </div>
+                      Open Social Studio
+                    </Link>
+                  )}
+                </div>
+              </div>
 
-                  {/* Quick Connect Fallback by @handle (Personal/Creator only) */}
-                  <div className="rounded-xl border border-[#E5E2F5] bg-white p-4">
-                    <p className="text-xs font-semibold uppercase tracking-wider text-[#524E6E]">
-                      Or Quick Link your Personal @handle
-                    </p>
-                    <p className="mt-1 text-xs text-[#524E6E]">
-                      Link your public creator handle on your storefront profile while Login Kit
-                      keys are being finalized.
-                    </p>
-                    <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
-                      <input
-                        type="text"
-                        placeholder="e.g. @adanna.lagos"
-                        value={tiktokHandle}
-                        onChange={(e) => setTiktokHandle(e.target.value)}
-                        className="min-h-[42px] flex-1 rounded-lg border border-[#7A7499] bg-white px-3.5 text-sm text-[#16132B] focus:border-[#6039F5] focus:outline-none focus:ring-2 focus:ring-[#6039F5]/25"
-                      />
-                      <button
-                        type="button"
-                        disabled={savingTiktokHandle}
-                        onClick={() => void handleSaveTikTokHandle()}
-                        className="min-h-[42px] shrink-0 rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60"
-                      >
-                        {savingTiktokHandle ? "Saving…" : "Link @handle"}
-                      </button>
-                    </div>
-                  </div>
-                </>
-              )}
-
-              {(tiktokConfigNotice ||
-                (tiktokModalMode === "standard" &&
-                  channelsStatus?.tiktokStandardOAuthAvailable === false) ||
-                (tiktokModalMode === "business" &&
-                  channelsStatus?.tiktokBusinessOAuthAvailable === false)) && (
+              {(tiktokConfigNotice || channelsStatus?.tiktokBusinessOAuthAvailable === false) && (
                 <div className="rounded-xl border border-[#F5D0A9] bg-[#FFFBEB] p-3.5 text-xs leading-relaxed text-[#7A4A00]">
                   <p className="font-semibold text-[#5C3600]">
-                    1-Click TikTok OAuth needs server Secrets on this deployment
+                    1-Click TikTok Business OAuth needs server Secrets on this deployment
                   </p>
                   <p className="mt-1">
                     {tiktokConfigNotice ||
-                      "Add the required TikTok app keys to your deployment Secrets, then refresh:"}
+                      "Add your TikTok Business app keys to deployment Secrets, then refresh:"}
                   </p>
                   <p className="mt-1.5 font-mono text-[11px]">
-                    {tiktokModalMode === "business" ? (
-                      <>
-                        Business API: <strong>TIKTOK_BUSINESS_APP_ID</strong> &amp;{" "}
-                        <strong>TIKTOK_BUSINESS_APP_SECRET</strong>
-                      </>
-                    ) : (
-                      <>
-                        Personal / Creator Login Kit: <strong>TIKTOK_CLIENT_KEY</strong> &amp;{" "}
-                        <strong>TIKTOK_CLIENT_SECRET</strong>
-                      </>
-                    )}
+                    Business API: <strong>TIKTOK_BUSINESS_APP_ID</strong> &amp;{" "}
+                    <strong>TIKTOK_BUSINESS_APP_SECRET</strong>
                   </p>
                 </div>
               )}
@@ -1433,7 +1190,7 @@ export function ChannelsSubPage({
                 onClick={() => setShowTikTokUrls((v) => !v)}
                 className="flex w-full items-center justify-between py-1.5 text-left text-xs font-semibold text-[#524E6E] hover:text-[#16132B]"
               >
-                <span>TikTok Developer &amp; Business Portal Redirect / Webhook URLs</span>
+                <span>TikTok Business Portal Redirect / Webhook URLs</span>
                 {showTikTokUrls ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
               </button>
 
@@ -1463,31 +1220,29 @@ export function ChannelsSubPage({
                     </div>
                   </div>
 
-                  {tiktokModalMode === "business" && (
-                    <div>
-                      <span className="block text-xs font-semibold text-[#28234A]">
-                        TikTok Business Events Webhook URL
-                      </span>
-                      <div className="mt-1 flex items-center gap-2">
-                        <code className="flex-1 truncate rounded border border-[#E5E2F5] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#16132B]">
-                          {`${origin}/api/webhooks/tiktok`}
-                        </code>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (navigator.clipboard) {
-                              void navigator.clipboard.writeText(`${origin}/api/webhooks/tiktok`);
-                              onToast("TikTok Webhook URL copied");
-                            }
-                          }}
-                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B]"
-                        >
-                          <Copy size={13} />
-                          <span>Copy</span>
-                        </button>
-                      </div>
+                  <div>
+                    <span className="block text-xs font-semibold text-[#28234A]">
+                      TikTok Business Events Webhook URL
+                    </span>
+                    <div className="mt-1 flex items-center gap-2">
+                      <code className="flex-1 truncate rounded border border-[#E5E2F5] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#16132B]">
+                        {`${origin}/api/webhooks/tiktok`}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (navigator.clipboard) {
+                            void navigator.clipboard.writeText(`${origin}/api/webhooks/tiktok`);
+                            onToast("TikTok Webhook URL copied");
+                          }
+                        }}
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B]"
+                      >
+                        <Copy size={13} />
+                        <span>Copy</span>
+                      </button>
                     </div>
-                  )}
+                  </div>
                 </div>
               )}
             </div>

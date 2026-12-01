@@ -771,6 +771,32 @@ function SocialLeadsPage() {
         </div>
       )}
 
+      {/* TikTok Business Account Required Prompt when viewing TikTok tab without Business connection */}
+      {!isLoading && !error && channelFilter === "tiktok" && !connectedChannels.tiktok && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#C6C0DE] bg-[#F7F6FC] px-4 py-3.5 text-xs sm:text-sm">
+          <div className="min-w-0 flex-1">
+            <p className="font-bold text-[#16132B]">
+              TikTok requires a free Business Account for automatic comments &amp; DMs
+            </p>
+            <p className="mt-0.5 text-xs leading-relaxed text-[#524E6E]">
+              Personal TikTok accounts cannot sync comments or DMs into Selliboo. In TikTok, go to{" "}
+              <strong className="text-[#16132B]">
+                Settings and privacy → Account → Switch to Business Account
+              </strong>{" "}
+              (free), then connect it in Selliboo Settings.
+            </p>
+          </div>
+          <Link
+            to="/settings"
+            search={{ tab: "channels" }}
+            className="btn btn-primary btn-sm shrink-0 gap-1.5 whitespace-nowrap"
+          >
+            <span>Connect TikTok Business</span>
+            <ExternalLink size={14} aria-hidden="true" />
+          </Link>
+        </div>
+      )}
+
       {/* Error State */}
       {error && (
         <div className="rounded-2xl border border-[#FECACA] bg-[#FEF2F2] p-4 text-sm text-[#991B1B]">
@@ -851,8 +877,12 @@ function SocialLeadsPage() {
                 </Link>
               )}
               {!anySocialConnected && (
-                <Link to="/settings" className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap">
-                  <span>Connect social channels</span>
+                <Link
+                  to="/settings"
+                  search={{ tab: "channels" }}
+                  className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap"
+                >
+                  <span>Connect social channels (TikTok Business, IG, FB)</span>
                   <ExternalLink size={14} aria-hidden="true" />
                 </Link>
               )}

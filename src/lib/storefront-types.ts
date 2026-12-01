@@ -565,9 +565,7 @@ export interface TenantChannelsPublicStatus {
     health?: ChannelHealthStatus | undefined;
   };
   tiktokOAuthAvailable?: boolean | undefined;
-  tiktokStandardOAuthAvailable?: boolean | undefined;
   tiktokBusinessOAuthAvailable?: boolean | undefined;
-  tiktokPersonal?: TikTokPublicChannelSlot | undefined;
   tiktokBusiness?: TikTokPublicChannelSlot | undefined;
   tiktok?: TikTokPublicChannelSlot | undefined;
   websiteChat: {
@@ -586,7 +584,7 @@ export interface TikTokCreatorStats {
 export interface TikTokPublicChannelSlot {
   connected: boolean;
   connectionMode?: "oauth" | "easy" | "manual" | undefined;
-  accountType?: "standard" | "business" | undefined;
+  accountType?: "business" | undefined;
   openId: string;
   unionId?: string | undefined;
   displayName: string;
@@ -602,58 +600,6 @@ export interface TikTokPublicChannelSlot {
   tokenExpiresAt?: string | undefined;
   refreshExpiresAt?: string | undefined;
   webhookPath: string;
-  health?: ChannelHealthStatus | undefined;
-}
-
-export interface TikTokPersonalVideo {
-  id: string;
-  title: string;
-  videoDescription: string;
-  coverImageUrl?: string | undefined;
-  shareUrl?: string | undefined;
-  embedLink?: string | undefined;
-  duration?: number | undefined;
-  createTime?: number | undefined;
-  viewCount?: number | undefined;
-  likeCount?: number | undefined;
-  commentCount?: number | undefined;
-  shareCount?: number | undefined;
-}
-
-export interface TikTokCreatorPublishInfo {
-  creatorAvatarUrl?: string | undefined;
-  creatorUsername?: string | undefined;
-  creatorNickname?: string | undefined;
-  privacyLevelOptions: string[];
-  stitchDisabled?: boolean | undefined;
-  commentDisabled?: boolean | undefined;
-  duetDisabled?: boolean | undefined;
-  maxVideoPostDurationSec?: number | undefined;
-}
-
-export interface TikTokPersonalOverviewResponse {
-  connected: boolean;
-  connectionMode?: "oauth" | "easy" | "manual" | undefined;
-  openId: string;
-  unionId?: string | undefined;
-  displayName: string;
-  username?: string | undefined;
-  avatarUrl?: string | undefined;
-  bioDescription?: string | undefined;
-  profileDeepLink?: string | undefined;
-  isVerified?: boolean | undefined;
-  scopes: string[];
-  hasAccessToken: boolean;
-  hasRefreshToken: boolean;
-  tokenExpiresAt?: string | undefined;
-  refreshExpiresAt?: string | undefined;
-  stats?: TikTokCreatorStats | undefined;
-  videos: TikTokPersonalVideo[];
-  videoHasMore?: boolean | undefined;
-  videoCursor?: number | undefined;
-  videosNotice?: string | undefined;
-  creatorInfo?: TikTokCreatorPublishInfo | undefined;
-  creatorInfoNotice?: string | undefined;
   health?: ChannelHealthStatus | undefined;
 }
 

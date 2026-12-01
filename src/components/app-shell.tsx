@@ -12,6 +12,7 @@ import {
   Package,
   Repeat,
   Settings,
+  Share2,
   ShoppingBag,
   Store,
   Target,
@@ -74,6 +75,7 @@ interface NavItem {
     | "/orders"
     | "/payments"
     | "/social-leads"
+    | "/manage-accounts"
     | "/customers"
     | "/website"
     | "/catalog"
@@ -98,6 +100,7 @@ const navSections: ReadonlyArray<{ heading: string; items: readonly NavItem[] }>
     heading: "Growth & CRM",
     items: [
       { to: "/social-leads", label: "Social Leads", icon: Target },
+      { to: "/manage-accounts", label: "Social Studio", icon: Share2 },
       { to: "/customers", label: "Customers", icon: Users },
       { to: "/follow-ups", label: "Follow-ups", icon: Repeat },
       { to: "/insights", label: "Insights", icon: BarChart3 },

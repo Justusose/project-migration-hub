@@ -524,8 +524,7 @@ async function syncTikTokCommentsForUser(
   existingLeads: SocialLeadRecord[],
   forceSync: boolean,
 ): Promise<{ status: TikTokLeadSyncStatus; workspaceChanged: boolean }> {
-  // Only run TikTok Business API comment sync when a Business account is connected.
-  // Personal/Creator (Login Kit open_v2) accounts are isolated and never touched by Business sync.
+  // Only run TikTok Business API comment sync when a TikTok Business account is connected.
   const tt = getTenantBusinessTikTok(channels);
   if (!tt?.connected) {
     return {

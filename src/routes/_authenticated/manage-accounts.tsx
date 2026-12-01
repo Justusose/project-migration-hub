@@ -1,0 +1,2089 @@
+import { type ChangeEvent, type DragEvent, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  ExternalLink,
+  FileText,
+  Film,
+  Image as ImageIcon,
+  ImagePlus,
+  Loader2,
+  Package,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Send,
+  SlidersHorizontal,
+  StickyNote,
+  Trash2,
+  UploadCloud,
+  X,
+  XCircle,
+} from "lucide-react";
+import { AppShell, useProfile } from "@/components/app-shell";
+import { ResilientImage } from "@/components/resilient-image";
+import { compressProductPhoto, compressProductVideo } from "@/lib/media-compression";
+import {
+  buildProductPostCaption,
+  type ConnectedSocialAccountSummary,
+  type SocialContentCatalogOption,
+  type SocialContentItem,
+  type SocialContentMediaType,
+  type SocialContentWorkspaceResponse,
+  type SocialPublishPlatform,
+  type TikTokPostOptions,
+} from "@/lib/social-content";
+import {
+  createOrPublishSocialContent,
+  deleteSocialContentItem,
+  fetchSocialContentWorkspace,
+  updateSocialContentItem,
+  uploadSocialMedia,
+} from "@/lib/storefront-sync";
+import { formatNaira, isSafeHttpOrLocalUrl } from "@/lib/storefront-types";
+
+interface ManageAccountsSearch {
+  create?: boolean | undefined;
+}
+
+export const Route = createFileRoute("/_authenticated/manage-accounts")({
+  validateSearch: (search: Record<string, unknown>): ManageAccountsSearch => ({
+    create:
+      search["create"] === true ||
+      search["create"] === "1" ||
+      search["create"] === "true" ||
+      undefined,
+  }),
+  head: () => ({
+    meta: [
+      { title: "Social Studio · selliboo" },
+      {
+        name: "description",
+        content:
+          "Create drafts, promote catalog products, upload media, publish posts, and manage content across Facebook Page, Instagram Business, and TikTok Business.",
+      },
+      { property: "og:title", content: "Social Studio · selliboo" },
+      {
+        property: "og:description",
+        content:
+          "Create drafts, upload photos or videos, publish posts, and manage content across Facebook Page, Instagram Business, and TikTok Business.",
+      },
+    ],
+  }),
+  component: SocialStudioPage,
+});
+
+type StatusFilter = "all" | "published" | "draft" | "attention";
+type PlatformFilter = "all" | SocialPublishPlatform;
+
+const PLATFORM_META: Record<
+  SocialPublishPlatform,
+  { label: string; shortLabel: string; labelText: string }
+> = {
+  facebook: {
+    label: "Facebook Page",
+    shortLabel: "Facebook",
+    labelText: "text-[#1877F2]",
+  },
+  instagram: {
+    label: "Instagram Business",
+    shortLabel: "Instagram",
+    labelText: "text-[#C13584]",
+  },
+  tiktok: {
+    label: "TikTok Business",
+    shortLabel: "TikTok",
+    labelText: "text-[#16132B]",
+  },
+};
+
+function OfficialChannelIcon({
+  platform,
+  size = 24,
+}: {
+  platform: SocialPublishPlatform;
+  size?: number;
+}) {
+  if (platform === "facebook") {
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        aria-hidden="true"
+        className="shrink-0"
+      >
+        <circle cx="12" cy="12" r="12" fill="#1877F2" />
+        <path
+          d="M15.6 12.75l.47-3.06h-2.94V7.7c0-.84.41-1.66 1.73-1.66h1.34V3.43s-1.21-.21-2.37-.21c-2.42 0-4 1.47-4 4.12v2.35H7.15v3.06h2.68v7.4c.54.08 1.09.13 1.65.13s1.11-.05 1.65-.13v-7.4h2.47z"
+          fill="#FFFFFF"
+        />
+      </svg>
+    );
+  }
+  if (platform === "instagram") {
+    const gradId = `ig_grad_${size}`;
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        aria-hidden="true"
+        className="shrink-0"
+      >
+        <defs>
+          <linearGradient id={gradId} x1="2" y1="22" x2="22" y2="2" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#F58529" />
+            <stop offset="35%" stopColor="#DD2A7B" />
+            <stop offset="70%" stopColor="#8134AF" />
+            <stop offset="100%" stopColor="#515BD4" />
+          </linearGradient>
+        </defs>
+        <rect x="0" y="0" width="24" height="24" rx="6" fill={`url(#${gradId})`} />
+        <rect x="5.5" y="5.5" width="13" height="13" rx="3.8" stroke="#FFFFFF" strokeWidth="1.7" />
+        <circle cx="12" cy="12" r="3.1" stroke="#FFFFFF" strokeWidth="1.7" />
+        <circle cx="16.2" cy="7.8" r="0.95" fill="#FFFFFF" />
+      </svg>
+    );
+  }
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <rect x="0" y="0" width="24" height="24" rx="6" fill="#16132B" />
+      <path
+        d="M16.95 8.53a4.36 4.36 0 01-2.55-1.26 4.29 4.29 0 01-.99-1.91h-2.3v8.87a1.93 1.93 0 01-1.93 1.92 1.93 1.93 0 01-1.93-1.92 1.93 1.93 0 011.93-1.92c.21 0 .41.03.6.09V10a4.28 4.28 0 00-.6-.04 4.24 4.24 0 00-4.24 4.24 4.24 4.24 0 004.24 4.24 4.24 4.24 0 004.24-4.24V9.8a6.56 6.56 0 003.53 1.03V8.53z"
+        fill="#FFFFFF"
+      />
+    </svg>
+  );
+}
+
+function StatusText({ status }: { status: SocialContentItem["status"] }) {
+  if (status === "published") {
+    return (
+      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#065F46] whitespace-nowrap">
+        <CheckCircle2 size={12} aria-hidden="true" />
+        <span>Published</span>
+      </span>
+    );
+  }
+  if (status === "partial") {
+    return (
+      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#8A5300] whitespace-nowrap">
+        <AlertTriangle size={12} aria-hidden="true" />
+        <span>Partial</span>
+      </span>
+    );
+  }
+  if (status === "failed") {
+    return (
+      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#B42318] whitespace-nowrap">
+        <XCircle size={12} aria-hidden="true" />
+        <span>Failed</span>
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#4C26DC] whitespace-nowrap">
+      <FileText size={12} aria-hidden="true" />
+      <span>Draft</span>
+    </span>
+  );
+}
+
+function formatDateTime(iso?: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function MediaFallbackBox({ type, label }: { type: "image" | "video"; label: string }) {
+  return (
+    <div className="flex h-full w-full flex-col items-center justify-center bg-[#F7F6FC] px-2 text-center text-[#524E6E]">
+      {type === "video" ? (
+        <Film size={16} className="text-[#4C26DC]" aria-hidden="true" />
+      ) : (
+        <ImageIcon size={16} className="text-[#7B7699]" aria-hidden="true" />
+      )}
+      <span className="mt-1 max-w-full truncate text-[10px] font-medium">{label}</span>
+    </div>
+  );
+}
+
+function SocialStudioPage() {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const search = Route.useSearch();
+  const isCreatePage = Boolean(search.create);
+  const { data: profile } = useProfile();
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const editFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const {
+    data: workspace,
+    isLoading,
+    error,
+    refetch,
+  } = useQuery({
+    queryKey: ["socialContentWorkspace"],
+    queryFn: async () => {
+      const res = await fetchSocialContentWorkspace(false);
+      if (!res) throw new Error("Could not load connected social media accounts.");
+      return res;
+    },
+  });
+
+  // Channel target selection (top-right icon bar on Create Post page)
+  const [selectedTargets, setSelectedTargets] = useState<SocialPublishPlatform[]>([]);
+  const [targetsInitialized, setTargetsInitialized] = useState(false);
+
+  // Facebook-style Create post state
+  const [caption, setCaption] = useState("");
+  const [mediaType, setMediaType] = useState<SocialContentMediaType>("text");
+  const [mediaUrl, setMediaUrl] = useState("");
+  const [uploadedFileName, setUploadedFileName] = useState("");
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
+  const [showMediaTray, setShowMediaTray] = useState(false);
+  const [showProductPicker, setShowProductPicker] = useState(false);
+  const [showNoteField, setShowNoteField] = useState(false);
+  const [showTikTokTray, setShowTikTokTray] = useState(false);
+  const [linkedProductId, setLinkedProductId] = useState("");
+  const [note, setNote] = useState("");
+  const [tiktokOptions, setTiktokOptions] = useState<TikTokPostOptions>({
+    disableComment: false,
+    disableDuet: false,
+    disableStitch: false,
+  });
+  const [composerBusy, setComposerBusy] = useState<"draft" | "publish" | null>(null);
+
+  // Library sync & filter state
+  const [syncingLive, setSyncingLive] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [platformFilter, setPlatformFilter] = useState<PlatformFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [toast, setToast] = useState<{ kind: "info" | "error"; text: string } | null>(null);
+
+  // Edit modal state
+  const [editingItem, setEditingItem] = useState<SocialContentItem | null>(null);
+  const [editCaption, setEditCaption] = useState("");
+  const [editMediaType, setEditMediaType] = useState<SocialContentMediaType>("text");
+  const [editMediaUrl, setEditMediaUrl] = useState("");
+  const [editUploadingMedia, setEditUploadingMedia] = useState(false);
+  const [editTargets, setEditTargets] = useState<SocialPublishPlatform[]>([]);
+  const [editProductId, setEditProductId] = useState("");
+  const [editNote, setEditNote] = useState("");
+  const [editTiktokOptions, setEditTiktokOptions] = useState<TikTokPostOptions>({
+    disableComment: false,
+    disableDuet: false,
+    disableStitch: false,
+  });
+  const [savingEdit, setSavingEdit] = useState<"save" | "publish" | null>(null);
+
+  // Delete modal state
+  const [deletingItem, setDeletingItem] = useState<SocialContentItem | null>(null);
+  const [deleteRemoteAlso, setDeleteRemoteAlso] = useState(false);
+  const [deletingBusy, setDeletingBusy] = useState(false);
+
+  const accounts = useMemo<ConnectedSocialAccountSummary[]>(
+    () => workspace?.accounts ?? [],
+    [workspace?.accounts],
+  );
+  const items = useMemo<SocialContentItem[]>(() => workspace?.items ?? [], [workspace?.items]);
+  const catalogProducts = useMemo<SocialContentCatalogOption[]>(
+    () => workspace?.catalogProducts ?? [],
+    [workspace?.catalogProducts],
+  );
+
+  useEffect(() => {
+    if (!workspace || targetsInitialized) return;
+    const ready = workspace.accounts.filter((a) => a.canPublishLive).map((a) => a.platform);
+    if (ready.length > 0) {
+      setSelectedTargets(ready);
+    } else {
+      const connected = workspace.accounts.filter((a) => a.connected).map((a) => a.platform);
+      setSelectedTargets(connected.length > 0 ? connected : ["facebook"]);
+    }
+    setTargetsInitialized(true);
+  }, [workspace, targetsInitialized]);
+
+  useEffect(() => {
+    if (!editingItem && !deletingItem) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (deletingItem && !deletingBusy) setDeletingItem(null);
+        else if (editingItem && !savingEdit) setEditingItem(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [deletingBusy, deletingItem, editingItem, savingEdit]);
+
+  function openCreatePage() {
+    setToast(null);
+    void navigate({ to: "/manage-accounts", search: { create: true } });
+  }
+
+  function closeCreatePage() {
+    void navigate({ to: "/manage-accounts", search: {} });
+  }
+
+  function applyWorkspaceUpdate(next?: SocialContentWorkspaceResponse) {
+    if (next) {
+      qc.setQueryData(["socialContentWorkspace"], next);
+    } else {
+      void qc.invalidateQueries({ queryKey: ["socialContentWorkspace"] });
+    }
+  }
+
+  function toggleTarget(platform: SocialPublishPlatform) {
+    setSelectedTargets((prev) =>
+      prev.includes(platform) ? prev.filter((p) => p !== platform) : [...prev, platform],
+    );
+  }
+
+  function handleSelectCatalogProduct(productId: string) {
+    setLinkedProductId(productId);
+    if (!productId || !workspace) return;
+    const product = catalogProducts.find((p) => p.id === productId);
+    if (!product) return;
+
+    setCaption(
+      buildProductPostCaption({
+        product,
+        storefrontSlug: workspace.storefrontSlug,
+        businessName: workspace.businessName,
+      }),
+    );
+
+    if (product.videoUrl && isSafeHttpOrLocalUrl(product.videoUrl)) {
+      setMediaType("video");
+      setMediaUrl(product.videoUrl);
+      setUploadedFileName(`${product.name} (video)`);
+      setShowMediaTray(true);
+    } else if (product.imageUrl && isSafeHttpOrLocalUrl(product.imageUrl)) {
+      setMediaType("image");
+      setMediaUrl(product.imageUrl);
+      setUploadedFileName(`${product.name} (photo)`);
+      setShowMediaTray(true);
+    }
+  }
+
+  function clearAttachedMedia() {
+    setMediaType("text");
+    setMediaUrl("");
+    setUploadedFileName("");
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  }
+
+  function resetComposer() {
+    setCaption("");
+    clearAttachedMedia();
+    setShowMediaTray(false);
+    setShowProductPicker(false);
+    setShowNoteField(false);
+    setShowTikTokTray(false);
+    setLinkedProductId("");
+    setNote("");
+  }
+
+  async function processUploadedFile(file: File, target: "composer" | "edit") {
+    const isVideo = file.type.startsWith("video/");
+    const isImage = file.type.startsWith("image/");
+    if (!isImage && !isVideo) {
+      setToast({
+        kind: "error",
+        text: "Unsupported file type. Upload a JPG, PNG, WebP, GIF image or MP4/WebM/MOV video.",
+      });
+      return;
+    }
+
+    if (target === "composer") setUploadingMedia(true);
+    else setEditUploadingMedia(true);
+
+    try {
+      const compressed = isVideo
+        ? await compressProductVideo(file)
+        : await compressProductPhoto(file);
+
+      const uploaded = await uploadSocialMedia({
+        kind: isVideo ? "video" : "image",
+        mimeType: compressed.mimeType,
+        base64Data: compressed.base64Data,
+        label: file.name.slice(0, 80),
+      });
+
+      if (uploaded.error || !uploaded.url) {
+        setToast({ kind: "error", text: uploaded.error || "Could not upload media." });
+        return;
+      }
+
+      if (target === "composer") {
+        setMediaType(isVideo ? "video" : "image");
+        setMediaUrl(uploaded.url);
+        setUploadedFileName(file.name);
+        setShowMediaTray(true);
+      } else {
+        setEditMediaType(isVideo ? "video" : "image");
+        setEditMediaUrl(uploaded.url);
+      }
+      setToast(null);
+    } catch (err) {
+      setToast({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Could not process selected file.",
+      });
+    } finally {
+      if (target === "composer") setUploadingMedia(false);
+      else setEditUploadingMedia(false);
+    }
+  }
+
+  function handleFileInputChange(e: ChangeEvent<HTMLInputElement>, target: "composer" | "edit") {
+    const file = e.target.files?.[0];
+    if (file) void processUploadedFile(file, target);
+    e.target.value = "";
+  }
+
+  function handleDrop(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragActive(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) void processUploadedFile(file, "composer");
+  }
+
+  async function handleSyncLivePosts() {
+    setSyncingLive(true);
+    try {
+      const synced = await fetchSocialContentWorkspace(true);
+      if (!synced) {
+        setToast({ kind: "error", text: "Could not sync live posts from your social channels." });
+        return;
+      }
+      applyWorkspaceUpdate(synced);
+      const noticeCount = Object.keys(synced.syncNotices ?? {}).length;
+      setToast({
+        kind: "info",
+        text:
+          noticeCount > 0
+            ? "Synced available live posts. Check channel notices for accounts needing OAuth."
+            : "Live posts and engagement figures refreshed across connected channels.",
+      });
+    } finally {
+      setSyncingLive(false);
+    }
+  }
+
+  async function handleCreateSubmit(action: "save_draft" | "publish") {
+    if (selectedTargets.length === 0) {
+      setToast({
+        kind: "error",
+        text: "Select at least one social channel icon at the top right first.",
+      });
+      return;
+    }
+    if (!caption.trim() && !mediaUrl.trim()) {
+      setToast({
+        kind: "error",
+        text: "Write a caption or upload an image/video first.",
+      });
+      return;
+    }
+
+    setComposerBusy(action === "save_draft" ? "draft" : "publish");
+    try {
+      const res = await createOrPublishSocialContent({
+        action,
+        caption: caption.trim(),
+        mediaType,
+        mediaUrl: mediaUrl.trim() || undefined,
+        targets: selectedTargets,
+        linkedProductId: linkedProductId || undefined,
+        note: note.trim() || undefined,
+        ...(selectedTargets.includes("tiktok") ? { tiktokOptions } : {}),
+      });
+
+      if (res.error || !res.item) {
+        setToast({ kind: "error", text: res.error || "Could not save or publish content." });
+        return;
+      }
+
+      applyWorkspaceUpdate(res.workspace);
+
+      if (action === "save_draft") {
+        resetComposer();
+        closeCreatePage();
+        setToast({ kind: "info", text: "Draft saved to Social Studio." });
+        return;
+      }
+
+      if (res.item.status === "published") {
+        resetComposer();
+        closeCreatePage();
+        setToast({
+          kind: "info",
+          text: `Published to ${res.item.targets.map((t) => PLATFORM_META[t].shortLabel).join(", ")}.`,
+        });
+      } else if (res.item.status === "partial") {
+        resetComposer();
+        closeCreatePage();
+        setToast({
+          kind: "info",
+          text: "Published to ready channels; check the post row for targets needing attention.",
+        });
+      } else {
+        resetComposer();
+        closeCreatePage();
+        setToast({
+          kind: "error",
+          text: "Saved to library, but live publishing failed. Check the error note on the post.",
+        });
+      }
+    } finally {
+      setComposerBusy(null);
+    }
+  }
+
+  function openEditModal(item: SocialContentItem) {
+    setEditingItem(item);
+    setEditCaption(item.caption);
+    setEditMediaType(item.mediaType);
+    setEditMediaUrl(item.mediaUrl ?? "");
+    setEditTargets(item.targets);
+    setEditProductId(item.linkedProductId ?? "");
+    setEditNote(item.note ?? "");
+    setEditTiktokOptions(
+      item.tiktokOptions ?? {
+        disableComment: false,
+        disableDuet: false,
+        disableStitch: false,
+      },
+    );
+  }
+
+  function toggleEditTarget(platform: SocialPublishPlatform) {
+    setEditTargets((prev) =>
+      prev.includes(platform) ? prev.filter((p) => p !== platform) : [...prev, platform],
+    );
+  }
+
+  async function handleSaveEdit(publishNow: boolean) {
+    if (!editingItem) return;
+    if (editTargets.length === 0) {
+      setToast({ kind: "error", text: "Keep at least one target channel selected." });
+      return;
+    }
+
+    setSavingEdit(publishNow ? "publish" : "save");
+    try {
+      const res = await updateSocialContentItem(editingItem.id, {
+        caption: editCaption.trim(),
+        mediaType: editMediaType,
+        mediaUrl: editMediaUrl.trim(),
+        targets: editTargets,
+        linkedProductId: editProductId || null,
+        note: editNote.trim() || null,
+        publishNow,
+        ...(editTargets.includes("tiktok") ? { tiktokOptions: editTiktokOptions } : {}),
+      });
+      if (res.error) {
+        setToast({ kind: "error", text: res.error });
+        return;
+      }
+      applyWorkspaceUpdate(res.workspace);
+      setEditingItem(null);
+      setToast({
+        kind: "info",
+        text:
+          res.notices && res.notices.length > 0
+            ? res.notices.join(" ")
+            : publishNow
+              ? "Post updated and published."
+              : "Post updated.",
+      });
+    } finally {
+      setSavingEdit(null);
+    }
+  }
+
+  function openDeleteModal(item: SocialContentItem) {
+    setDeletingItem(item);
+    const hasFbRemote = Boolean(item.channelResults["facebook"]?.remotePostId);
+    setDeleteRemoteAlso(hasFbRemote);
+  }
+
+  async function handleConfirmDelete() {
+    if (!deletingItem) return;
+    setDeletingBusy(true);
+    try {
+      const res = await deleteSocialContentItem(deletingItem.id, deleteRemoteAlso);
+      if (res.error) {
+        setToast({ kind: "error", text: res.error });
+        return;
+      }
+      applyWorkspaceUpdate(res.workspace);
+      setDeletingItem(null);
+      setToast({
+        kind: "info",
+        text:
+          res.notices && res.notices.length > 0
+            ? res.notices.join(" ")
+            : "Post removed from Social Studio.",
+      });
+    } finally {
+      setDeletingBusy(false);
+    }
+  }
+
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return items.filter((item) => {
+      if (statusFilter === "published" && item.status !== "published") return false;
+      if (statusFilter === "draft" && item.status !== "draft") return false;
+      if (statusFilter === "attention" && item.status !== "partial" && item.status !== "failed") {
+        return false;
+      }
+      if (platformFilter !== "all" && !item.targets.includes(platformFilter)) return false;
+      if (q) {
+        const haystack =
+          `${item.caption} ${item.linkedProductName ?? ""} ${item.note ?? ""}`.toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [items, platformFilter, searchQuery, statusFilter]);
+
+  const stats = useMemo(() => {
+    let publishedCount = 0;
+    let draftCount = 0;
+    let attentionCount = 0;
+    for (const item of items) {
+      if (item.status === "published") publishedCount++;
+      else if (item.status === "draft") draftCount++;
+      else attentionCount++;
+    }
+    return { publishedCount, draftCount, attentionCount };
+  }, [items]);
+
+  const composerNeedsMediaWarning = useMemo(() => {
+    const warnings: string[] = [];
+    if (selectedTargets.includes("instagram") && !mediaUrl.trim()) {
+      warnings.push("Instagram requires an uploaded photo or video to publish live");
+    }
+    if (selectedTargets.includes("tiktok") && !mediaUrl.trim()) {
+      warnings.push("TikTok Business requires an uploaded video or photo to publish live");
+    }
+    return warnings;
+  }, [mediaUrl, selectedTargets]);
+
+  const businessDisplayName =
+    profile?.business_name?.trim() || workspace?.businessName || "Your Business";
+  const businessInitial = businessDisplayName.charAt(0).toUpperCase() || "S";
+
+  const selectedProductOption = useMemo(
+    () => catalogProducts.find((p) => p.id === linkedProductId),
+    [catalogProducts, linkedProductId],
+  );
+
+  const hasActiveFilters =
+    statusFilter !== "all" || platformFilter !== "all" || searchQuery.trim().length > 0;
+
+  const editingFacebookLive = Boolean(editingItem?.channelResults["facebook"]?.remotePostId);
+  const editingIgOrTikTokLive = Boolean(
+    editingItem?.channelResults["instagram"]?.remotePostId ||
+    editingItem?.channelResults["tiktok"]?.remotePostId,
+  );
+  const deletingFacebookRemote = Boolean(deletingItem?.channelResults["facebook"]?.remotePostId);
+  const deletingIgOrTikTokRemote = Boolean(
+    deletingItem?.channelResults["instagram"]?.remotePostId ||
+    deletingItem?.channelResults["tiktok"]?.remotePostId,
+  );
+
+  // =========================================================================
+  // Full-Page "Create post" Workspace (Facebook-style composer + Top-Right icons)
+  // =========================================================================
+  if (isCreatePage) {
+    return (
+      <AppShell
+        title="Create post"
+        intro="Write your update, upload a photo or video, and publish to your selected channels."
+        headerAction={
+          <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end">
+            <span className="text-xs font-medium text-[#524E6E] sm:hidden">Post to:</span>
+            <div
+              role="group"
+              aria-label="Select social channels"
+              className="flex items-center gap-2"
+            >
+              {(["facebook", "instagram", "tiktok"] as const).map((platform) => {
+                const meta = PLATFORM_META[platform];
+                const acct = accounts.find((a) => a.platform === platform);
+                const selected = selectedTargets.includes(platform);
+                const statusSummary = acct?.canPublishLive
+                  ? `${acct.accountName} (Ready)`
+                  : acct?.connected
+                    ? `${acct.accountName} (Needs OAuth)`
+                    : "Not connected (Draft only)";
+
+                return (
+                  <button
+                    key={platform}
+                    type="button"
+                    onClick={() => toggleTarget(platform)}
+                    aria-pressed={selected}
+                    aria-label={`${meta.label} — ${statusSummary}`}
+                    title={`${meta.label}: ${statusSummary}`}
+                    className={`relative flex h-9 w-9 items-center justify-center rounded-lg border transition-all ${
+                      selected
+                        ? "border-[#6039F5] bg-[#FAF9FE] shadow-xs"
+                        : "border-[#E5E2F5] bg-white opacity-45 hover:opacity-80"
+                    }`}
+                  >
+                    <OfficialChannelIcon platform={platform} size={22} />
+                    {selected && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full border-2 border-white bg-[#6039F5] text-white"
+                      >
+                        <Check size={9} strokeWidth={3} />
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        }
+      >
+        {/* Top Back Navigation */}
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={closeCreatePage}
+            className="inline-flex min-h-[34px] items-center gap-1.5 text-xs font-semibold text-[#524E6E] hover:text-[#16132B] whitespace-nowrap"
+          >
+            <ArrowLeft size={14} aria-hidden="true" />
+            <span>Back to Social Studio</span>
+          </button>
+
+          <Link
+            to="/settings"
+            search={{ tab: "channels" }}
+            className="text-xs font-semibold text-[#6039F5] hover:underline whitespace-nowrap"
+          >
+            Manage connected accounts
+          </Link>
+        </div>
+
+        {toast && (
+          <div
+            role={toast.kind === "error" ? "alert" : "status"}
+            aria-live="polite"
+            className={`mb-4 flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs font-medium sm:text-sm ${
+              toast.kind === "error"
+                ? "border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]"
+                : "border-[#D9D3F5] bg-white text-[#16132B]"
+            }`}
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              {toast.kind === "error" ? (
+                <AlertTriangle size={15} className="shrink-0 text-[#B42318]" aria-hidden="true" />
+              ) : (
+                <CheckCircle2 size={15} className="shrink-0 text-[#6039F5]" aria-hidden="true" />
+              )}
+              <span className="break-words">{toast.text}</span>
+            </div>
+            <button
+              type="button"
+              aria-label="Dismiss notification"
+              onClick={() => setToast(null)}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#524E6E] hover:bg-[#F7F6FC]"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
+        {/* Hidden File Input for direct photo/video upload */}
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
+          onChange={(e) => handleFileInputChange(e, "composer")}
+          className="hidden"
+          aria-hidden="true"
+        />
+
+        <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
+          {/* Facebook-Style Create Post Card */}
+          <section
+            aria-label="Post composer"
+            className="overflow-hidden rounded-xl border border-[#E5E2F5] bg-white lg:col-span-7"
+          >
+            {/* Author / Audience Header (Facebook pattern) */}
+            <div className="flex items-center justify-between gap-3 border-b border-[#F1EFF9] px-4 py-3 sm:px-5">
+              <div className="flex min-w-0 items-center gap-3">
+                <div
+                  aria-hidden="true"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#16132B] text-xs font-bold text-[#D8FA78]"
+                >
+                  {businessInitial}
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-bold text-[#16132B]">{businessDisplayName}</p>
+                  <p className="truncate text-xs text-[#524E6E]">
+                    {selectedTargets.length > 0
+                      ? `Posting to ${selectedTargets.map((t) => PLATFORM_META[t].shortLabel).join(", ")}`
+                      : "Select a channel icon at top right"}
+                  </p>
+                </div>
+              </div>
+
+              {(caption.trim() || mediaUrl.trim() || linkedProductId || note.trim()) && (
+                <button
+                  type="button"
+                  onClick={resetComposer}
+                  className="shrink-0 text-xs font-semibold text-[#524E6E] hover:text-[#16132B]"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+
+            {/* Post Body: Large Natural Caption Canvas + Inline Media Dropzone */}
+            <div className="space-y-3 p-4 sm:p-5">
+              <div>
+                <textarea
+                  id="composer-caption"
+                  aria-label="Post caption"
+                  rows={5}
+                  maxLength={2200}
+                  placeholder={`What's new at ${businessDisplayName}? Share an update, price, or product drop…`}
+                  value={caption}
+                  onChange={(e) => setCaption(e.target.value)}
+                  className="w-full resize-y border-0 bg-transparent p-0 text-[15px] leading-relaxed text-[#16132B] placeholder:text-[#7B7699] focus:outline-none"
+                />
+                <div className="mt-1 flex justify-end">
+                  <span className="text-[11px] font-medium text-[#7B7699] tabular-nums">
+                    {caption.length.toLocaleString()} / 2,200
+                  </span>
+                </div>
+              </div>
+
+              {/* Inline Uploaded Media Frame / Drag-Drop Uploader (No URL link box!) */}
+              {(mediaUrl.trim() || showMediaTray || uploadingMedia) && (
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragActive(true);
+                  }}
+                  onDragLeave={() => setDragActive(false)}
+                  onDrop={handleDrop}
+                  className={`relative overflow-hidden rounded-xl border transition-colors ${
+                    dragActive ? "border-[#6039F5] bg-[#F2EEFE]" : "border-[#E5E2F5] bg-[#F7F6FC]"
+                  }`}
+                >
+                  {uploadingMedia ? (
+                    <div className="flex h-40 flex-col items-center justify-center gap-2 p-4 text-center">
+                      <Loader2
+                        size={22}
+                        className="animate-spin text-[#6039F5]"
+                        aria-hidden="true"
+                      />
+                      <p className="text-xs font-semibold text-[#16132B]">
+                        Compressing &amp; uploading media…
+                      </p>
+                    </div>
+                  ) : mediaUrl.trim() && mediaType === "image" ? (
+                    <div className="relative">
+                      <div className="h-52 w-full bg-[#F7F6FC] sm:h-56">
+                        <ResilientImage
+                          src={mediaUrl.trim()}
+                          alt={uploadedFileName || "Uploaded post image"}
+                          className="h-full w-full object-cover"
+                          fallback={<MediaFallbackBox type="image" label="Uploaded image" />}
+                        />
+                      </div>
+                      <div className="absolute right-2.5 top-2.5 flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="inline-flex h-7 items-center rounded-md bg-white/95 px-2.5 text-[11px] font-semibold text-[#16132B] shadow-xs hover:bg-white"
+                        >
+                          Replace
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Remove media"
+                          onClick={clearAttachedMedia}
+                          className="flex h-7 w-7 items-center justify-center rounded-full bg-white/95 text-[#16132B] shadow-xs hover:bg-white"
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  ) : mediaUrl.trim() && mediaType === "video" ? (
+                    <div className="relative flex items-center justify-between gap-3 p-3.5">
+                      <div className="flex min-w-0 items-center gap-3">
+                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-[#16132B] text-[#D8FA78]">
+                          <Film size={18} aria-hidden="true" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-semibold text-[#16132B]">
+                            {uploadedFileName || "Uploaded video clip"}
+                          </p>
+                          <p className="text-[11px] text-[#524E6E]">Ready to attach to post</p>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="inline-flex h-7 items-center rounded-md border border-[#C6C0DE] bg-white px-2.5 text-[11px] font-semibold text-[#16132B]"
+                        >
+                          Replace
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Remove video"
+                          onClick={clearAttachedMedia}
+                          className="flex h-7 w-7 items-center justify-center rounded-full border border-[#E5E2F5] bg-white text-[#524E6E]"
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="relative flex flex-col items-center justify-center px-4 py-7 text-center">
+                      <button
+                        type="button"
+                        aria-label="Close upload tray"
+                        onClick={() => setShowMediaTray(false)}
+                        className="absolute right-2.5 top-2.5 flex h-7 w-7 items-center justify-center rounded-full bg-white text-[#524E6E] shadow-xs hover:text-[#16132B]"
+                      >
+                        <X size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="flex flex-col items-center gap-2 focus-visible:outline-none"
+                      >
+                        <span className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-[#6039F5] shadow-xs">
+                          <UploadCloud size={18} aria-hidden="true" />
+                        </span>
+                        <span className="text-xs font-semibold text-[#16132B]">
+                          Add photos or videos
+                        </span>
+                        <span className="text-[11px] text-[#524E6E]">
+                          Click to upload from your device or drag and drop
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Optional Inline Expanders Triggered by "Add to your post" */}
+              {showProductPicker && (
+                <div className="rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="composer-product"
+                      className="text-xs font-semibold text-[#16132B]"
+                    >
+                      Promote Catalog product
+                    </label>
+                    {linkedProductId && (
+                      <button
+                        type="button"
+                        onClick={() => setLinkedProductId("")}
+                        className="text-[11px] font-semibold text-[#524E6E] hover:text-[#16132B]"
+                      >
+                        Detach
+                      </button>
+                    )}
+                  </div>
+                  <select
+                    id="composer-product"
+                    value={linkedProductId}
+                    onChange={(e) => handleSelectCatalogProduct(e.target.value)}
+                    className="field mt-1.5 bg-white text-xs sm:text-sm"
+                  >
+                    <option value="">Select a product from Catalog…</option>
+                    {catalogProducts.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} — {formatNaira(p.price)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {selectedTargets.includes("tiktok") && showTikTokTray && (
+                <div className="rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3.5 py-2.5">
+                  <p className="text-xs font-semibold text-[#16132B]">
+                    TikTok Business permissions
+                  </p>
+                  <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-[#28234A]">
+                    <label className="inline-flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={!tiktokOptions.disableComment}
+                        onChange={(e) =>
+                          setTiktokOptions((prev) => ({
+                            ...prev,
+                            disableComment: !e.target.checked,
+                          }))
+                        }
+                      />
+                      <span>Comments</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={!tiktokOptions.disableDuet}
+                        onChange={(e) =>
+                          setTiktokOptions((prev) => ({ ...prev, disableDuet: !e.target.checked }))
+                        }
+                      />
+                      <span>Duet</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={!tiktokOptions.disableStitch}
+                        onChange={(e) =>
+                          setTiktokOptions((prev) => ({
+                            ...prev,
+                            disableStitch: !e.target.checked,
+                          }))
+                        }
+                      />
+                      <span>Stitch</span>
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              {showNoteField && (
+                <div>
+                  <label
+                    htmlFor="composer-note"
+                    className="block text-xs font-semibold text-[#16132B]"
+                  >
+                    Internal campaign note
+                  </label>
+                  <input
+                    id="composer-note"
+                    type="text"
+                    maxLength={600}
+                    placeholder="e.g. Weekend Lagos restock push"
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    className="field mt-1 text-xs sm:text-sm"
+                  />
+                </div>
+              )}
+
+              {/* Facebook-Style "Add to your post" Action Tray */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E5E2F5] px-3.5 py-2">
+                <span className="text-xs font-semibold text-[#16132B]">Add to your post</span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={uploadingMedia}
+                    onClick={() => fileInputRef.current?.click()}
+                    title="Upload photo or video"
+                    aria-label="Upload photo or video"
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-[#065F46] transition-colors hover:bg-[#ECFDF5]"
+                  >
+                    <ImagePlus size={17} aria-hidden="true" />
+                    <span className="hidden sm:inline">Photo/Video</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowProductPicker((v) => !v)}
+                    aria-expanded={showProductPicker}
+                    title="Promote a Catalog product"
+                    aria-label="Promote a Catalog product"
+                    className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-colors ${
+                      showProductPicker || linkedProductId
+                        ? "bg-[#F2EEFE] text-[#4C26DC]"
+                        : "text-[#6039F5] hover:bg-[#F7F6FC]"
+                    }`}
+                  >
+                    <Package size={16} aria-hidden="true" />
+                    <span className="hidden sm:inline">Product</span>
+                  </button>
+
+                  {selectedTargets.includes("tiktok") && (
+                    <button
+                      type="button"
+                      onClick={() => setShowTikTokTray((v) => !v)}
+                      aria-expanded={showTikTokTray}
+                      title="TikTok interaction settings"
+                      aria-label="TikTok interaction settings"
+                      className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-colors ${
+                        showTikTokTray
+                          ? "bg-[#16132B] text-white"
+                          : "text-[#16132B] hover:bg-[#F7F6FC]"
+                      }`}
+                    >
+                      <SlidersHorizontal size={15} aria-hidden="true" />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setShowNoteField((v) => !v)}
+                    aria-expanded={showNoteField}
+                    title="Internal campaign note"
+                    aria-label="Internal campaign note"
+                    className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-colors ${
+                      showNoteField || note.trim()
+                        ? "bg-[#FEF3C7] text-[#92400E]"
+                        : "text-[#B45309] hover:bg-[#FFFBEB]"
+                    }`}
+                  >
+                    <StickyNote size={15} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+
+              {composerNeedsMediaWarning.length > 0 && (
+                <p className="rounded-lg border border-[#F5D0A9] bg-[#FFFBEB] px-3 py-2 text-xs text-[#7A4A00]">
+                  {composerNeedsMediaWarning.join(" · ")}. You can still save as a Draft now.
+                </p>
+              )}
+            </div>
+
+            {/* Footer Action Strip */}
+            <div className="flex items-center gap-2.5 border-t border-[#F1EFF9] bg-[#FAF9FE] px-4 py-3 sm:px-5">
+              <button
+                type="button"
+                disabled={composerBusy !== null || uploadingMedia}
+                onClick={() => void handleCreateSubmit("save_draft")}
+                className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap"
+              >
+                {composerBusy === "draft" && (
+                  <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                )}
+                <span>Save Draft</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={composerBusy !== null || uploadingMedia}
+                onClick={() => void handleCreateSubmit("publish")}
+                className="btn btn-primary btn-sm flex-1 gap-1.5 whitespace-nowrap"
+              >
+                {composerBusy === "publish" ? (
+                  <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                ) : (
+                  <Send size={14} aria-hidden="true" />
+                )}
+                <span>
+                  Publish{selectedTargets.length > 0 ? ` (${selectedTargets.length})` : ""}
+                </span>
+              </button>
+            </div>
+          </section>
+
+          {/* Compact Live Feed Preview Card */}
+          <aside className="space-y-3 lg:sticky lg:top-6 lg:col-span-5">
+            <div className="overflow-hidden rounded-xl border border-[#E5E2F5] bg-white">
+              <div className="flex items-center justify-between border-b border-[#F1EFF9] px-4 py-2.5">
+                <h2 className="text-xs font-bold text-[#16132B]">Post preview</h2>
+                <div className="flex items-center gap-1.5">
+                  {selectedTargets.map((t) => (
+                    <OfficialChannelIcon key={t} platform={t} size={16} />
+                  ))}
+                </div>
+              </div>
+
+              <div className="p-4">
+                <div className="flex items-center gap-2.5">
+                  <div
+                    aria-hidden="true"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#16132B] text-[11px] font-bold text-[#D8FA78]"
+                  >
+                    {businessInitial}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-bold text-[#16132B]">
+                      {businessDisplayName}
+                    </p>
+                    <p className="text-[11px] text-[#524E6E]">Just now</p>
+                  </div>
+                </div>
+
+                <div className="mt-3">
+                  {caption.trim() ? (
+                    <p className="whitespace-pre-line break-words text-xs leading-relaxed text-[#16132B] sm:text-[13px]">
+                      {caption}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-[#7B7699]">
+                      Your caption and product details will preview here as you write.
+                    </p>
+                  )}
+                </div>
+
+                {mediaUrl.trim() && mediaType === "image" && (
+                  <div className="mt-3 aspect-[16/10] overflow-hidden rounded-lg border border-[#E5E2F5] bg-[#F7F6FC]">
+                    <ResilientImage
+                      src={mediaUrl.trim()}
+                      alt="Live post preview"
+                      className="h-full w-full object-cover"
+                      fallback={<MediaFallbackBox type="image" label="Image preview" />}
+                    />
+                  </div>
+                )}
+
+                {mediaUrl.trim() && mediaType === "video" && (
+                  <div className="mt-3 flex h-28 flex-col items-center justify-center rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-3 text-center">
+                    <Film size={20} className="text-[#4C26DC]" aria-hidden="true" />
+                    <p className="mt-1.5 truncate max-w-full text-xs font-semibold text-[#16132B]">
+                      {uploadedFileName || "Video attachment ready"}
+                    </p>
+                  </div>
+                )}
+
+                {selectedProductOption && (
+                  <div className="mt-3 flex items-center justify-between gap-2 border-t border-[#F1EFF9] pt-2.5 text-xs">
+                    <span className="inline-flex min-w-0 items-center gap-1.5 font-semibold text-[#4C26DC]">
+                      <Package size={12} className="shrink-0" aria-hidden="true" />
+                      <span className="truncate">{selectedProductOption.name}</span>
+                    </span>
+                    <span className="shrink-0 font-bold text-[#16132B] tabular-nums">
+                      {formatNaira(selectedProductOption.price)}
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+          </aside>
+        </div>
+      </AppShell>
+    );
+  }
+
+  // =========================================================================
+  // Main Social Studio View (Compact Cards + Mobile-Polished Content Library)
+  // =========================================================================
+  return (
+    <AppShell
+      title="Social Studio"
+      intro="Sync live posts, track engagement, edit captions, and publish across your social channels."
+      headerAction={
+        <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:items-center">
+          <button
+            type="button"
+            disabled={syncingLive || isLoading}
+            onClick={() => void handleSyncLivePosts()}
+            className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap"
+          >
+            {syncingLive ? (
+              <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+            ) : (
+              <RefreshCw size={14} aria-hidden="true" />
+            )}
+            <span>{syncingLive ? "Syncing…" : "Sync Posts"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={openCreatePage}
+            className="btn btn-primary btn-sm gap-1.5 whitespace-nowrap"
+          >
+            <Plus size={15} aria-hidden="true" />
+            <span>Create post</span>
+          </button>
+        </div>
+      }
+    >
+      {toast && (
+        <div
+          role={toast.kind === "error" ? "alert" : "status"}
+          aria-live="polite"
+          className={`mb-4 flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs font-medium sm:text-sm ${
+            toast.kind === "error"
+              ? "border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]"
+              : "border-[#D9D3F5] bg-white text-[#16132B]"
+          }`}
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            {toast.kind === "error" ? (
+              <AlertTriangle size={15} className="shrink-0 text-[#B42318]" aria-hidden="true" />
+            ) : (
+              <CheckCircle2 size={15} className="shrink-0 text-[#6039F5]" aria-hidden="true" />
+            )}
+            <span className="break-words">{toast.text}</span>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss notification"
+            onClick={() => setToast(null)}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#524E6E] hover:bg-[#F7F6FC]"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
+      {error && (
+        <div className="mb-4 rounded-xl border border-[#FECACA] bg-[#FEF2F2] p-4 text-sm text-[#991B1B]">
+          <p className="font-semibold">Unable to load Social Studio</p>
+          <p className="mt-1">{error instanceof Error ? error.message : "Unexpected error."}</p>
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            className="btn btn-ghost btn-sm mt-3"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      <div className="space-y-4">
+        {/* Compact 4-Column Tabular KPI Strip */}
+        <div className="grid grid-cols-2 overflow-hidden rounded-xl border border-[#E5E2F5] bg-white sm:grid-cols-4 sm:divide-x sm:divide-[#F1EFF9]">
+          <div className="border-b border-r border-[#F1EFF9] px-3.5 py-2.5 sm:border-b-0 sm:border-r-0 sm:px-4 sm:py-3">
+            <p className="text-[11px] font-medium text-[#524E6E]">Total posts</p>
+            <p className="mt-0.5 text-lg font-bold text-[#16132B] tabular-nums sm:text-xl">
+              {items.length}
+            </p>
+          </div>
+          <div className="border-b border-[#F1EFF9] px-3.5 py-2.5 sm:border-b-0 sm:px-4 sm:py-3">
+            <p className="text-[11px] font-medium text-[#524E6E]">Published</p>
+            <p className="mt-0.5 text-lg font-bold text-[#065F46] tabular-nums sm:text-xl">
+              {stats.publishedCount}
+            </p>
+          </div>
+          <div className="border-r border-[#F1EFF9] px-3.5 py-2.5 sm:border-r-0 sm:px-4 sm:py-3">
+            <p className="text-[11px] font-medium text-[#524E6E]">Drafts</p>
+            <p className="mt-0.5 text-lg font-bold text-[#4C26DC] tabular-nums sm:text-xl">
+              {stats.draftCount}
+            </p>
+          </div>
+          <div className="px-3.5 py-2.5 sm:px-4 sm:py-3">
+            <p className="text-[11px] font-medium text-[#524E6E]">Needs attention</p>
+            <p className="mt-0.5 text-lg font-bold text-[#8A5300] tabular-nums sm:text-xl">
+              {stats.attentionCount}
+            </p>
+          </div>
+        </div>
+
+        {/* Compact Unified Content Library */}
+        <section
+          aria-labelledby="library-heading"
+          className="overflow-hidden rounded-xl border border-[#E5E2F5] bg-white"
+        >
+          <div className="border-b border-[#F1EFF9] p-3.5 sm:p-4">
+            <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-baseline justify-between gap-2 sm:block">
+                <h2 id="library-heading" className="text-sm font-bold text-[#16132B] sm:text-base">
+                  Content library
+                </h2>
+                <p className="text-[11px] text-[#524E6E] tabular-nums">
+                  {filteredItems.length} shown
+                  {workspace?.lastSyncedAt
+                    ? ` · Synced ${formatDateTime(workspace.lastSyncedAt)}`
+                    : ""}
+                </p>
+              </div>
+
+              <div className="relative w-full sm:w-64">
+                <Search
+                  size={14}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#7B7699]"
+                />
+                <input
+                  type="search"
+                  aria-label="Search posts"
+                  placeholder="Search caption or product…"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="field min-h-[38px] pl-8 text-xs sm:text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div
+                className="flex items-center gap-1 overflow-x-auto rounded-lg bg-[#F7F6FC] p-1"
+                role="group"
+                aria-label="Filter by status"
+              >
+                {(
+                  [
+                    { id: "all", label: "All" },
+                    { id: "published", label: "Published" },
+                    { id: "draft", label: "Drafts" },
+                    { id: "attention", label: "Attention" },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-pressed={statusFilter === tab.id}
+                    onClick={() => setStatusFilter(tab.id)}
+                    className={`min-h-[30px] shrink-0 rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      statusFilter === tab.id
+                        ? "bg-white text-[#16132B] shadow-xs"
+                        : "text-[#524E6E] hover:text-[#16132B]"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <div
+                className="flex items-center gap-1 overflow-x-auto rounded-lg bg-[#F7F6FC] p-1"
+                role="group"
+                aria-label="Filter by channel"
+              >
+                {(["all", "facebook", "instagram", "tiktok"] as const).map((plat) => (
+                  <button
+                    key={plat}
+                    type="button"
+                    aria-pressed={platformFilter === plat}
+                    onClick={() => setPlatformFilter(plat)}
+                    className={`min-h-[30px] shrink-0 rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      platformFilter === plat
+                        ? "bg-[#16132B] text-white"
+                        : "text-[#524E6E] hover:text-[#16132B]"
+                    }`}
+                  >
+                    {plat === "all" ? "All Channels" : PLATFORM_META[plat].shortLabel}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {workspace?.syncNotices && Object.keys(workspace.syncNotices).length > 0 && (
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 py-2 text-xs text-[#28234A]">
+                <div className="space-y-0.5">
+                  {Object.entries(workspace.syncNotices).map(([plat, msg]) => (
+                    <p key={plat}>
+                      <strong className="font-semibold">
+                        {PLATFORM_META[plat as SocialPublishPlatform]?.label ?? plat}:
+                      </strong>{" "}
+                      {msg}
+                    </p>
+                  ))}
+                </div>
+                <Link
+                  to="/settings"
+                  search={{ tab: "channels" }}
+                  className="shrink-0 font-semibold text-[#6039F5] hover:underline whitespace-nowrap"
+                >
+                  Channel Settings
+                </Link>
+              </div>
+            )}
+          </div>
+
+          {isLoading ? (
+            <div className="divide-y divide-[#F1EFF9]" aria-busy="true">
+              {[1, 2, 3].map((i) => (
+                <div key={i} className="p-3.5 sm:p-4">
+                  <div className="h-16 animate-pulse rounded-lg bg-[#F7F6FC]" />
+                </div>
+              ))}
+            </div>
+          ) : filteredItems.length === 0 ? (
+            <div className="px-5 py-10 text-center">
+              <p className="text-sm font-semibold text-[#16132B]">
+                {items.length === 0
+                  ? "No posts created or synced yet"
+                  : "No posts match the selected filters"}
+              </p>
+              <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-[#524E6E]">
+                {items.length === 0
+                  ? "Create your first post with uploaded photos or videos, or sync existing posts from your connected accounts."
+                  : "Adjust your search terms or reset filters to view all posts."}
+              </p>
+              <div className="mt-4 flex flex-wrap justify-center gap-2">
+                {items.length === 0 ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={openCreatePage}
+                      className="btn btn-primary btn-sm gap-1.5"
+                    >
+                      <Plus size={14} aria-hidden="true" />
+                      <span>Create post</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={syncingLive}
+                      onClick={() => void handleSyncLivePosts()}
+                      className="btn btn-ghost btn-sm gap-1.5"
+                    >
+                      <RefreshCw size={14} aria-hidden="true" />
+                      <span>Sync Posts</span>
+                    </button>
+                  </>
+                ) : (
+                  hasActiveFilters && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStatusFilter("all");
+                        setPlatformFilter("all");
+                        setSearchQuery("");
+                      }}
+                      className="btn btn-ghost btn-sm"
+                    >
+                      Reset filters
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="divide-y divide-[#F1EFF9]">
+              {filteredItems.map((item) => {
+                const safeImg =
+                  item.mediaType === "image" && item.mediaUrl && isSafeHttpOrLocalUrl(item.mediaUrl)
+                    ? item.mediaUrl
+                    : undefined;
+                const safeVid =
+                  item.mediaType === "video" && item.mediaUrl && isSafeHttpOrLocalUrl(item.mediaUrl)
+                    ? item.mediaUrl
+                    : undefined;
+
+                const timestampText = item.publishedAt
+                  ? formatDateTime(item.publishedAt)
+                  : formatDateTime(item.updatedAt);
+
+                return (
+                  <article
+                    key={item.id}
+                    className="p-3.5 transition-colors hover:bg-[#FAF9FE] sm:p-4"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#524E6E]">
+                        <StatusText status={item.status} />
+                        <span aria-hidden="true">·</span>
+                        <div className="inline-flex flex-wrap items-center gap-2">
+                          {item.targets.map((platform) => {
+                            const chRes = item.channelResults[platform];
+                            const pMeta = PLATFORM_META[platform];
+                            return (
+                              <span
+                                key={platform}
+                                className="inline-flex items-center gap-1 font-semibold text-[#16132B]"
+                              >
+                                <OfficialChannelIcon platform={platform} size={14} />
+                                <span className="hidden sm:inline">{pMeta.shortLabel}</span>
+                                {chRes?.status === "failed" && (
+                                  <XCircle
+                                    size={11}
+                                    className="text-[#B42318]"
+                                    aria-label="Failed"
+                                  />
+                                )}
+                              </span>
+                            );
+                          })}
+                        </div>
+                        {timestampText && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="tabular-nums">{timestampText}</span>
+                          </>
+                        )}
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(item)}
+                          aria-label="Edit post"
+                          className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
+                        >
+                          <Pencil size={12} aria-hidden="true" />
+                          <span className="hidden sm:inline">Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openDeleteModal(item)}
+                          aria-label="Delete post"
+                          className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-[#E5B8B2] bg-white px-2 text-xs font-semibold text-[#B42318] hover:bg-[#FEF3F2]"
+                        >
+                          <Trash2 size={12} aria-hidden="true" />
+                          <span className="hidden sm:inline">Delete</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="mt-2.5 flex gap-3">
+                      {safeImg && (
+                        <div className="h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] sm:h-16 sm:w-16">
+                          <ResilientImage
+                            src={safeImg}
+                            alt="Post thumbnail"
+                            className="h-full w-full object-cover"
+                            fallback={<MediaFallbackBox type="image" label="Image" />}
+                          />
+                        </div>
+                      )}
+                      {!safeImg && safeVid && (
+                        <div className="h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-[#E5E2F5] sm:h-16 sm:w-16">
+                          <MediaFallbackBox type="video" label="Video" />
+                        </div>
+                      )}
+
+                      <div className="min-w-0 flex-1">
+                        <p className="line-clamp-3 whitespace-pre-line break-words text-[13.5px] leading-snug text-[#16132B]">
+                          {item.caption || "(No caption provided)"}
+                        </p>
+
+                        {(item.linkedProductName || item.note) && (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[#524E6E]">
+                            {item.linkedProductName && (
+                              <span className="inline-flex items-center gap-1 font-semibold text-[#4C26DC]">
+                                <Package size={11} aria-hidden="true" />
+                                <span>
+                                  {item.linkedProductName}
+                                  {item.linkedProductPrice !== undefined
+                                    ? ` · ${formatNaira(item.linkedProductPrice)}`
+                                    : ""}
+                                </span>
+                              </span>
+                            )}
+                            {item.note && <span>Note: {item.note}</span>}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {(item.targets.some(
+                      (plat) =>
+                        (item.channelResults[plat]?.status === "failed" &&
+                          item.channelResults[plat]?.error) ||
+                        (item.channelResults[plat]?.status === "published" &&
+                          item.channelResults[plat]?.permalink &&
+                          isSafeHttpOrLocalUrl(item.channelResults[plat]?.permalink ?? "")),
+                    ) ||
+                      item.metrics) && (
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#F7F6FC] pt-2 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          {item.targets.map((plat) => {
+                            const res = item.channelResults[plat];
+                            if (!res) return null;
+                            if (res.status === "failed" && res.error) {
+                              return (
+                                <span key={plat} className="text-[#B42318]">
+                                  <strong>{PLATFORM_META[plat].shortLabel}:</strong> {res.error}
+                                </span>
+                              );
+                            }
+                            if (
+                              res.status === "published" &&
+                              res.permalink &&
+                              isSafeHttpOrLocalUrl(res.permalink)
+                            ) {
+                              return (
+                                <a
+                                  key={plat}
+                                  href={res.permalink}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 font-semibold text-[#6039F5] hover:underline whitespace-nowrap"
+                                >
+                                  <span>View on {PLATFORM_META[plat].shortLabel}</span>
+                                  <ExternalLink size={11} aria-hidden="true" />
+                                </a>
+                              );
+                            }
+                            return null;
+                          })}
+                        </div>
+
+                        {item.metrics && (
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#524E6E] tabular-nums">
+                            {item.metrics.views !== undefined && (
+                              <span>{item.metrics.views.toLocaleString()} views</span>
+                            )}
+                            {item.metrics.likes !== undefined && (
+                              <span>
+                                {item.metrics.views !== undefined ? "· " : ""}
+                                {item.metrics.likes.toLocaleString()} likes
+                              </span>
+                            )}
+                            {item.metrics.comments !== undefined && (
+                              <span>· {item.metrics.comments.toLocaleString()} comments</span>
+                            )}
+                            {item.metrics.shares !== undefined && (
+                              <span>· {item.metrics.shares.toLocaleString()} shares</span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Hidden File Input for Edit Modal Upload */}
+      <input
+        ref={editFileInputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
+        onChange={(e) => handleFileInputChange(e, "edit")}
+        className="hidden"
+        aria-hidden="true"
+      />
+
+      {/* Edit / Update Modal */}
+      {editingItem && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#16132B]/45 p-4 backdrop-blur-[2px]"
+          onClick={() => !savingEdit && setEditingItem(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Update social post"
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[90vh] w-full max-w-[520px] overflow-y-auto rounded-2xl border border-[#E5E2F5] bg-white p-5 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-[#F1EFF9] pb-3.5">
+              <div>
+                <h3 className="text-base font-bold text-[#16132B]">Update post</h3>
+                <p className="mt-0.5 text-xs text-[#524E6E]">
+                  Edit caption, media, or target channels, or publish a saved draft.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => !savingEdit && setEditingItem(null)}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#E5E2F5] text-[#524E6E] hover:bg-[#F7F6FC]"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {(editingFacebookLive || editingIgOrTikTokLive) && (
+              <div className="mt-3.5 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-3 text-xs leading-relaxed text-[#28234A]">
+                {editingFacebookLive && (
+                  <p>
+                    <strong>Facebook Page:</strong> Saving caption edits updates your live Facebook
+                    Page post directly.
+                  </p>
+                )}
+                {editingIgOrTikTokLive && (
+                  <p className={editingFacebookLive ? "mt-1" : ""}>
+                    <strong>Instagram &amp; TikTok Business:</strong> Neither API permits remote
+                    caption edits on already-published media; changes are saved locally.
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div className="mt-4 space-y-3.5">
+              <div>
+                <span className="block text-xs font-semibold text-[#16132B]">Target channels</span>
+                <div className="mt-1.5 flex flex-wrap gap-2">
+                  {(["facebook", "instagram", "tiktok"] as const).map((platform) => {
+                    const active = editTargets.includes(platform);
+                    return (
+                      <button
+                        key={platform}
+                        type="button"
+                        onClick={() => toggleEditTarget(platform)}
+                        aria-pressed={active}
+                        className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold whitespace-nowrap ${
+                          active
+                            ? "border-[#6039F5] bg-[#F2EEFE] text-[#4C26DC]"
+                            : "border-[#E5E2F5] bg-white text-[#524E6E]"
+                        }`}
+                      >
+                        <OfficialChannelIcon platform={platform} size={15} />
+                        <span>{PLATFORM_META[platform].shortLabel}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="edit-product"
+                  className="block text-xs font-semibold text-[#16132B]"
+                >
+                  Linked Catalog product
+                </label>
+                <select
+                  id="edit-product"
+                  value={editProductId}
+                  onChange={(e) => setEditProductId(e.target.value)}
+                  className="field mt-1 text-sm"
+                >
+                  <option value="">No linked product</option>
+                  {catalogProducts.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} — {formatNaira(p.price)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#16132B]">Attached media</span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={editUploadingMedia}
+                      onClick={() => editFileInputRef.current?.click()}
+                      className="text-xs font-semibold text-[#6039F5] hover:underline"
+                    >
+                      {editUploadingMedia
+                        ? "Uploading…"
+                        : editMediaUrl
+                          ? "Replace file"
+                          : "Upload photo/video"}
+                    </button>
+                    {editMediaUrl && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditMediaType("text");
+                          setEditMediaUrl("");
+                        }}
+                        className="text-xs font-semibold text-[#B42318] hover:underline"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {editMediaUrl && editMediaType === "image" && (
+                  <div className="mt-1.5 h-32 overflow-hidden rounded-lg border border-[#E5E2F5] bg-[#F7F6FC]">
+                    <ResilientImage
+                      src={editMediaUrl}
+                      alt="Attached image"
+                      className="h-full w-full object-cover"
+                      fallback={<MediaFallbackBox type="image" label="Uploaded image" />}
+                    />
+                  </div>
+                )}
+
+                {editMediaUrl && editMediaType === "video" && (
+                  <div className="mt-1.5 flex items-center gap-2 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 py-2 text-xs text-[#16132B]">
+                    <Film size={15} className="text-[#4C26DC]" aria-hidden="true" />
+                    <span className="truncate font-medium">Video attachment attached</span>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label
+                  htmlFor="edit-caption"
+                  className="block text-xs font-semibold text-[#16132B]"
+                >
+                  Caption
+                </label>
+                <textarea
+                  id="edit-caption"
+                  rows={4}
+                  maxLength={2200}
+                  value={editCaption}
+                  onChange={(e) => setEditCaption(e.target.value)}
+                  className="field mt-1 text-sm"
+                />
+              </div>
+
+              {editTargets.includes("tiktok") && (
+                <div className="flex flex-wrap gap-4 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-3 text-xs text-[#28234A]">
+                  <label className="inline-flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={!editTiktokOptions.disableComment}
+                      onChange={(e) =>
+                        setEditTiktokOptions((prev) => ({
+                          ...prev,
+                          disableComment: !e.target.checked,
+                        }))
+                      }
+                    />
+                    <span>Comments</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={!editTiktokOptions.disableDuet}
+                      onChange={(e) =>
+                        setEditTiktokOptions((prev) => ({
+                          ...prev,
+                          disableDuet: !e.target.checked,
+                        }))
+                      }
+                    />
+                    <span>Duet</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={!editTiktokOptions.disableStitch}
+                      onChange={(e) =>
+                        setEditTiktokOptions((prev) => ({
+                          ...prev,
+                          disableStitch: !e.target.checked,
+                        }))
+                      }
+                    />
+                    <span>Stitch</span>
+                  </label>
+                </div>
+              )}
+
+              <div>
+                <label htmlFor="edit-note" className="block text-xs font-semibold text-[#16132B]">
+                  Campaign note
+                </label>
+                <input
+                  id="edit-note"
+                  type="text"
+                  maxLength={600}
+                  value={editNote}
+                  onChange={(e) => setEditNote(e.target.value)}
+                  className="field mt-1 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="mt-5 flex flex-wrap justify-end gap-2 border-t border-[#F1EFF9] pt-3.5">
+              <button
+                type="button"
+                disabled={savingEdit !== null}
+                onClick={() => setEditingItem(null)}
+                className="btn btn-ghost btn-sm whitespace-nowrap"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingEdit !== null || editUploadingMedia}
+                onClick={() => void handleSaveEdit(false)}
+                className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap"
+              >
+                {savingEdit === "save" && (
+                  <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                )}
+                <span>Save Changes</span>
+              </button>
+              {editingItem.status !== "published" && (
+                <button
+                  type="button"
+                  disabled={savingEdit !== null || editUploadingMedia}
+                  onClick={() => void handleSaveEdit(true)}
+                  className="btn btn-primary btn-sm gap-1.5 whitespace-nowrap"
+                >
+                  {savingEdit === "publish" ? (
+                    <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Send size={14} aria-hidden="true" />
+                  )}
+                  <span>Save &amp; Publish</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {deletingItem && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#16132B]/45 p-4 backdrop-blur-[2px]"
+          onClick={() => !deletingBusy && setDeletingItem(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Delete social post"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[420px] rounded-2xl border border-[#E5E2F5] bg-white p-5 shadow-xl"
+          >
+            <h3 className="text-base font-bold text-[#16132B]">Delete this post?</h3>
+            <p className="mt-1.5 text-sm text-[#524E6E]">
+              This removes the post record from your Social Studio library.
+            </p>
+
+            {deletingFacebookRemote && (
+              <label className="mt-3 flex items-start gap-2 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-3 text-xs text-[#16132B]">
+                <input
+                  type="checkbox"
+                  checked={deleteRemoteAlso}
+                  onChange={(e) => setDeleteRemoteAlso(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>Also delete this live post from your connected Facebook Page</span>
+              </label>
+            )}
+
+            {deletingIgOrTikTokRemote && (
+              <p className="mt-3 rounded-lg border border-[#F5D0A9] bg-[#FFFBEB] p-3 text-xs leading-relaxed text-[#7A4A00]">
+                Instagram and TikTok Business APIs do not permit third-party apps to delete live
+                media remotely; remove it directly inside the Instagram or TikTok app if needed.
+              </p>
+            )}
+
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingBusy}
+                onClick={() => setDeletingItem(null)}
+                className="btn btn-ghost btn-sm whitespace-nowrap"
+              >
+                Keep Post
+              </button>
+              <button
+                type="button"
+                disabled={deletingBusy}
+                onClick={() => void handleConfirmDelete()}
+                className="min-h-[38px] rounded-lg bg-[#B42318] px-4 text-xs font-semibold text-white hover:bg-[#912018] disabled:opacity-60 whitespace-nowrap"
+              >
+                {deletingBusy ? "Deleting…" : "Delete Post"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </AppShell>
+  );
+}

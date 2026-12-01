@@ -42,6 +42,7 @@ import {
 import type { TenantCatalogWorkspace } from "../lib/catalog";
 import type { TenantInsightsWorkspace } from "../lib/insights";
 import type { SocialLeadRecord, TenantSocialLeadsWorkspace } from "../lib/social-leads";
+import type { TenantSocialContentWorkspace } from "../lib/social-content";
 
 export interface TenantWhatsAppChannel {
   connected: boolean;
@@ -82,8 +83,8 @@ export interface TenantFacebookChannel {
 export interface TenantTikTokChannel {
   connected: boolean;
   connectionMode?: "oauth" | "easy" | "manual" | undefined;
-  accountType?: "standard" | "business" | undefined;
-  apiMode?: "open_v2" | "business_v1_3" | undefined;
+  accountType?: "business" | undefined;
+  apiMode?: "business_v1_3" | undefined;
   openId: string;
   unionId?: string | undefined;
   displayName: string;
@@ -112,7 +113,6 @@ export interface TenantTikTokChannel {
 export interface TenantSocialChannels {
   userId: string;
   tiktok?: TenantTikTokChannel | undefined;
-  tiktokPersonal?: TenantTikTokChannel | undefined;
   tiktokBusiness?: TenantTikTokChannel | undefined;
   whatsapp?: TenantWhatsAppChannel | undefined;
   instagram?: TenantInstagramChannel | undefined;
@@ -120,20 +120,15 @@ export interface TenantSocialChannels {
   externalContacts?: Record<string, string> | undefined;
 }
 
-export function getTenantPersonalTikTok(
-  ch?: TenantSocialChannels | null,
-): TenantTikTokChannel | undefined {
-  if (ch?.tiktokPersonal) return ch.tiktokPersonal;
-  if (ch?.tiktok && ch.tiktok.accountType !== "business" && ch.tiktok.apiMode !== "business_v1_3") {
-    return ch.tiktok;
-  }
-  return undefined;
-}
-
 export function getTenantBusinessTikTok(
   ch?: TenantSocialChannels | null,
 ): TenantTikTokChannel | undefined {
-  if (ch?.tiktokBusiness) return ch.tiktokBusiness;
+  if (
+    ch?.tiktokBusiness &&
+    (ch.tiktokBusiness.accountType === "business" || ch.tiktokBusiness.apiMode === "business_v1_3")
+  ) {
+    return ch.tiktokBusiness;
+  }
   if (
     ch?.tiktok &&
     (ch.tiktok.accountType === "business" || ch.tiktok.apiMode === "business_v1_3")
@@ -176,6 +171,7 @@ interface StoreDataFile {
   catalogWorkspaces: Record<string, TenantCatalogWorkspace>;
   insightsWorkspaces: Record<string, TenantInsightsWorkspace>;
   socialLeadsWorkspaces: Record<string, TenantSocialLeadsWorkspace>;
+  socialContentWorkspaces: Record<string, TenantSocialContentWorkspace>;
   analyticsWorkspaces: Record<string, TenantStorefrontAnalytics>;
   abandonedBags: Record<string, AbandonedBagRecord[]>;
   mediaIndex: Record<string, StoredInboxMediaMeta>;
@@ -288,6 +284,10 @@ function normalizeStoreData(parsed: Partial<StoreDataFile>): StoreDataFile {
     socialLeadsWorkspaces:
       parsed.socialLeadsWorkspaces && typeof parsed.socialLeadsWorkspaces === "object"
         ? parsed.socialLeadsWorkspaces
+        : {},
+    socialContentWorkspaces:
+      parsed.socialContentWorkspaces && typeof parsed.socialContentWorkspaces === "object"
+        ? parsed.socialContentWorkspaces
         : {},
     analyticsWorkspaces:
       parsed.analyticsWorkspaces && typeof parsed.analyticsWorkspaces === "object"
@@ -502,7 +502,7 @@ function socialConnectionRows(ch: TenantSocialChannels) {
     );
   if (ch.facebook?.connected)
     rows.push(base("facebook", ch.facebook.pageId, ch.facebook.pageName, ch.facebook.accessToken));
-  const primaryTikTok = getTenantBusinessTikTok(ch) ?? getTenantPersonalTikTok(ch) ?? ch.tiktok;
+  const primaryTikTok = getTenantBusinessTikTok(ch);
   if (primaryTikTok?.connected)
     rows.push({
       ...base("tiktok", primaryTikTok.openId, primaryTikTok.displayName, primaryTikTok.accessToken),
@@ -655,50 +655,19 @@ export async function findTenantByMetaChannelId(
 
 export async function findTenantByTikTokOpenId(
   openId: string,
-  accountType?: "standard" | "business",
+  _accountType?: "business",
 ): Promise<{
   userId: string;
   slug: string;
   channels: TenantSocialChannels;
-  matchedAccountType: "standard" | "business";
+  matchedAccountType: "business";
 } | null> {
   const cleanId = openId.trim();
   if (!cleanId) return null;
   const data = await readStoreFile();
-  let matchedAccountType: "standard" | "business" = "business";
   const matchedCh = Object.values(data.channels).find((ch) => {
     const biz = getTenantBusinessTikTok(ch);
-    const personal = getTenantPersonalTikTok(ch);
-    if (accountType === "business") {
-      if (biz?.connected && biz.openId.trim() === cleanId) {
-        matchedAccountType = "business";
-        return true;
-      }
-      return false;
-    }
-    if (accountType === "standard") {
-      if (personal?.connected && personal.openId.trim() === cleanId) {
-        matchedAccountType = "standard";
-        return true;
-      }
-      return false;
-    }
-    if (biz?.connected && biz.openId.trim() === cleanId) {
-      matchedAccountType = "business";
-      return true;
-    }
-    if (personal?.connected && personal.openId.trim() === cleanId) {
-      matchedAccountType = "standard";
-      return true;
-    }
-    if (ch.tiktok?.connected && ch.tiktok.openId.trim() === cleanId) {
-      matchedAccountType =
-        ch.tiktok.accountType === "business" || ch.tiktok.apiMode === "business_v1_3"
-          ? "business"
-          : "standard";
-      return true;
-    }
-    return false;
+    return Boolean(biz?.connected && biz.openId.trim() === cleanId);
   });
   if (!matchedCh) return null;
   const sf = Object.values(data.storefronts).find((s) => s.userId === matchedCh.userId);
@@ -706,7 +675,7 @@ export async function findTenantByTikTokOpenId(
     userId: matchedCh.userId,
     slug: sf?.slug || "shop",
     channels: matchedCh,
-    matchedAccountType,
+    matchedAccountType: "business",
   };
 }
 
@@ -2253,6 +2222,44 @@ export function incrementTenantSuppressedNoise(userId: string, amount = 1): Prom
   });
 }
 
+function normalizeSocialContentWorkspace(
+  raw?: Partial<TenantSocialContentWorkspace>,
+): TenantSocialContentWorkspace {
+  return {
+    posts: Array.isArray(raw?.posts) ? raw.posts : [],
+    syncedPosts: Array.isArray(raw?.syncedPosts) ? raw.syncedPosts : [],
+    ...(raw?.lastSyncedAt ? { lastSyncedAt: raw.lastSyncedAt } : {}),
+    updatedAt: raw?.updatedAt || new Date().toISOString(),
+  };
+}
+
+export async function getTenantSocialContentWorkspace(
+  userId: string,
+): Promise<TenantSocialContentWorkspace> {
+  const data = await readStoreFile();
+  return normalizeSocialContentWorkspace(data.socialContentWorkspaces[userId]);
+}
+
+export function updateTenantSocialContentWorkspace(
+  userId: string,
+  updater: (current: TenantSocialContentWorkspace) => TenantSocialContentWorkspace,
+): Promise<TenantSocialContentWorkspace> {
+  return serialized(async () => {
+    const data = await readStoreFile(true);
+    const current = normalizeSocialContentWorkspace(data.socialContentWorkspaces[userId]);
+    const next = updater(current);
+    const saved: TenantSocialContentWorkspace = {
+      posts: next.posts.slice(0, 250),
+      syncedPosts: next.syncedPosts.slice(0, 250),
+      ...(next.lastSyncedAt ? { lastSyncedAt: next.lastSyncedAt } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    data.socialContentWorkspaces[userId] = saved;
+    await writeStoreFile(data);
+    return saved;
+  });
+}
+
 export async function getTenantFullExportData(userId: string): Promise<{
   storefront: StorefrontSnapshot | null;
   channels: Record<string, unknown>;
@@ -2358,6 +2365,7 @@ export function deleteAllTenantData(userId: string): Promise<void> {
     delete data.catalogWorkspaces[userId];
     delete data.insightsWorkspaces[userId];
     delete data.socialLeadsWorkspaces[userId];
+    delete data.socialContentWorkspaces[userId];
     delete data.analyticsWorkspaces[userId];
     delete data.abandonedBags[userId];
     for (const [mediaId, meta] of Object.entries(data.mediaIndex)) {

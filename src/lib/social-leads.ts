@@ -102,7 +102,7 @@ export interface SocialLeadMetrics {
 
 export interface TikTokLeadSyncStatus {
   connected: boolean;
-  accountType?: "standard" | "business" | undefined;
+  accountType?: "business" | undefined;
   canAutoSync: boolean;
   synced: boolean;
   importedCount: number;

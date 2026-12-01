@@ -58,12 +58,14 @@ describe("App routing", () => {
     expect(trackMatches.at(-1)?.routeId).toBe("/shop/$slug_/track");
   });
 
-  it("matches /payments route", () => {
+  it("matches /payments and /manage-accounts routes", () => {
     const router = createRouter({ routeTree, context: { queryClient: new QueryClient() } });
 
     const matches = router.matchRoutes("/payments");
-
     expect(matches.at(-1)?.routeId).toBe("/_authenticated/payments");
+
+    const manageMatches = router.matchRoutes("/manage-accounts");
+    expect(manageMatches.at(-1)?.routeId).toBe("/_authenticated/manage-accounts");
   });
 
   it("matches /doc/$token public invoice and receipt route", () => {
