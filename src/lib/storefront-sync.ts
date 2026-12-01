@@ -2238,6 +2238,7 @@ export async function ingestManualSocialComment(payload: {
   commentText: string;
   postId?: string | undefined;
   postCaption?: string | undefined;
+  postMediaUrl?: string | undefined;
   productId?: string | undefined;
 }): Promise<{
   stored: boolean;

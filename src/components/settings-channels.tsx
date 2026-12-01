@@ -1228,6 +1228,10 @@ export function ChannelsSubPage({
         onClose={() => setTiktokPersonalManagerOpen(false)}
         onSwitchOrReauthorize={() => handleConnectTikTok("standard", { forcePrompt: true })}
         onRequestDisconnect={() => setDisconnectTarget("tiktok_personal")}
+        onOpenBusinessConnect={() => {
+          setTiktokPersonalManagerOpen(false);
+          setTiktokModalMode("business");
+        }}
         onRefreshChannels={onRefresh}
         onToast={onToast}
       />

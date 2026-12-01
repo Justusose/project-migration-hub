@@ -1155,4 +1155,123 @@ describe("TikTok dual-mode OAuth & webhook helpers", () => {
     expect(revokeBodies.length).toBeGreaterThanOrEqual(1);
     expect(revokeBodies[0]).toContain("token=personal_tok_refreshed");
   });
+
+  it("logs and filters per-video buyer comments for a Personal/Creator TikTok postId into Social Leads cleanly", async () => {
+    const runTag = crypto.randomUUID().slice(0, 8);
+    const personalUserId = `tt_personal_video_leads_${runTag}`;
+
+    await upsertTenantChannels(personalUserId, (cur) => ({
+      ...cur,
+      tiktokPersonal: {
+        connected: true,
+        connectionMode: "oauth",
+        accountType: "standard",
+        apiMode: "open_v2",
+        openId: `personal_open_${runTag}`,
+        displayName: "Ada Creator",
+        username: "ada.creator",
+        accessToken: "personal_access_tok",
+        scopes: ["user.info.basic", "video.list"],
+        updatedAt: new Date().toISOString(),
+      },
+    }));
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/auth/v1/user")) {
+        return new Response(
+          JSON.stringify({ id: personalUserId, email: "creator@selliboo.test" }),
+          {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          },
+        );
+      }
+      if (url.includes("/rest/v1/")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected external fetch in personal video lead test: ${url}`);
+    }) as typeof globalThis.fetch;
+
+    // 1. Buying-intent comment captured for Personal video postId
+    const buyerRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/social-leads/ingest-comment", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer tok_personal_leads",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          platform: "tiktok",
+          commenterHandle: "@chidinma.lagos",
+          commenterName: "Chidinma",
+          commentText: "How much is this and do you deliver to Lekki?",
+          postId: "p_vid_7788",
+          postCaption: "Weekend Silk Drop",
+          postMediaUrl: "https://cdn.tiktok.com/cover_7788.jpg",
+        }),
+      }),
+    );
+    expect(buyerRes?.status).toBe(201);
+    const buyerJson = (await buyerRes!.json()) as {
+      stored: boolean;
+      lead?: {
+        platform: string;
+        postId: string;
+        postCaption: string;
+        postMediaUrl?: string;
+        commenterHandle: string;
+        intentCategory: string;
+      };
+    };
+    expect(buyerJson.stored).toBe(true);
+    expect(buyerJson.lead?.platform).toBe("tiktok");
+    expect(buyerJson.lead?.postId).toBe("p_vid_7788");
+    expect(buyerJson.lead?.postMediaUrl).toBe("https://cdn.tiktok.com/cover_7788.jpg");
+    expect(buyerJson.lead?.commenterHandle).toBe("@chidinma.lagos");
+
+    // 2. Non-buying noise comment on the same video is suppressed cleanly
+    const noiseRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/social-leads/ingest-comment", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer tok_personal_leads",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          platform: "tiktok",
+          commenterHandle: "@fan.viewer",
+          commentText: "Nice video! 🔥🔥",
+          postId: "p_vid_7788",
+          postCaption: "Weekend Silk Drop",
+        }),
+      }),
+    );
+    expect(noiseRes?.status).toBe(200);
+    const noiseJson = (await noiseRes!.json()) as {
+      stored: boolean;
+      suppressedReason?: string;
+    };
+    expect(noiseJson.stored).toBe(false);
+    expect(noiseJson.suppressedReason).toBeTruthy();
+
+    // 3. Social Leads workspace returns the saved lead grouped under that Personal video postId
+    const workspaceRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/social-leads", {
+        headers: { Authorization: "Bearer tok_personal_leads" },
+      }),
+    );
+    expect(workspaceRes?.status).toBe(200);
+    const workspaceJson = (await workspaceRes!.json()) as {
+      leads: Array<{ postId: string; commenterHandle: string }>;
+      suppressedNoiseCount: number;
+    };
+    expect(workspaceJson.leads).toHaveLength(1);
+    expect(workspaceJson.leads[0]?.postId).toBe("p_vid_7788");
+    expect(workspaceJson.leads[0]?.commenterHandle).toBe("@chidinma.lagos");
+    expect(workspaceJson.suppressedNoiseCount).toBe(1);
+  });
 });
