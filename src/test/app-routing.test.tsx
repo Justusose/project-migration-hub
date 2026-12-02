@@ -76,7 +76,7 @@ describe("App routing", () => {
     expect(matches.at(-1)?.routeId).toBe("/doc/$token");
   });
 
-  it("matches /terms and /privacy public legal routes", () => {
+  it("matches /terms, /privacy, /delete-account, and /data-deletion public routes", () => {
     const router = createRouter({ routeTree, context: { queryClient: new QueryClient() } });
 
     const termsMatches = router.matchRoutes("/terms");
@@ -84,6 +84,12 @@ describe("App routing", () => {
 
     const privacyMatches = router.matchRoutes("/privacy");
     expect(privacyMatches.at(-1)?.routeId).toBe("/privacy");
+
+    const deleteAccountMatches = router.matchRoutes("/delete-account");
+    expect(deleteAccountMatches.at(-1)?.routeId).toBe("/delete-account");
+
+    const dataDeletionMatches = router.matchRoutes("/data-deletion");
+    expect(dataDeletionMatches.at(-1)?.routeId).toBe("/data-deletion");
   });
 });
 

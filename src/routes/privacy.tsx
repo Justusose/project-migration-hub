@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   LegalDocumentLayout,
   LegalSection,
@@ -857,7 +857,18 @@ function PrivacyPolicyPage() {
         </LegalSubSection>
 
         <LegalSubSection heading="15.2 Requesting Account or Data Deletion">
-          <p>To submit a deletion request:</p>
+          <p>
+            You can view step-by-step removal guidance on our{" "}
+            <Link to="/data-deletion" className="font-semibold text-[#6039F5] hover:underline">
+              Data Deletion Instructions page
+            </Link>{" "}
+            or delete your Selliboo account immediately using our{" "}
+            <Link to="/delete-account" className="font-semibold text-[#6039F5] hover:underline">
+              self-service Delete Account page
+            </Link>{" "}
+            (or from <strong>Settings → Privacy &amp; Compliance</strong> while signed in).
+          </p>
+          <p>To submit a manual deletion request if you no longer have account access:</p>
           <ol className="list-decimal space-y-1.5 pl-5 tabular-nums">
             <li>
               Send an email to{" "}

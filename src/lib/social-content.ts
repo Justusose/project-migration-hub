@@ -42,6 +42,7 @@ export const SocialContentItemSchema = z.object({
   caption: z.string().max(2200).default(""),
   mediaType: SocialContentMediaTypeSchema.default("text"),
   mediaUrl: z.string().max(1500).optional(),
+  mediaUrls: z.array(z.string().max(1500)).max(10).optional(),
   targets: z.array(SocialPublishPlatformSchema).min(1).max(3),
   status: SocialContentStatusSchema.default("draft"),
   linkedProductId: z.string().max(120).optional(),
@@ -123,4 +124,19 @@ export function sanitizeSocialMediaUrl(url?: string): string | undefined {
   const trimmed = url.trim();
   if (!trimmed) return undefined;
   return isSafeHttpOrLocalUrl(trimmed) ? trimmed : undefined;
+}
+
+export function getSocialItemMediaUrls(
+  item: Pick<SocialContentItem, "mediaUrl" | "mediaUrls">,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const candidate of [...(item.mediaUrls ?? []), ...(item.mediaUrl ? [item.mediaUrl] : [])]) {
+    const clean = sanitizeSocialMediaUrl(candidate);
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
 }

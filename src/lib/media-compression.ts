@@ -186,6 +186,104 @@ export async function compressProductPhoto(file: File): Promise<CompressedMediaR
   }
 }
 
+/**
+ * Compresses social post photos cleanly into crisp high-detail JPEG (up to 1600px,
+ * targeting ~220-340 KB) so fine textures stay sharp across Facebook, Instagram,
+ * and TikTok feeds while dramatically reducing upload and storage size.
+ */
+export async function compressSocialPhoto(file: File): Promise<CompressedMediaResult> {
+  if (file.type === "image/gif" && file.size <= 450 * 1024) {
+    const base64Data = await blobToDataUrl(file);
+    return {
+      base64Data,
+      mimeType: "image/gif",
+      originalBytes: file.size,
+      compressedBytes: file.size,
+    };
+  }
+
+  const { img, revoke } = await loadImageElement(file);
+  try {
+    const natW = img.naturalWidth || img.width || 1600;
+    const natH = img.naturalHeight || img.height || 1600;
+    const canvas = document.createElement("canvas");
+    // JPEG guarantees 100% acceptance across Instagram Graph API, Facebook Photos, and TikTok Business
+    const targetMime = "image/jpeg";
+    const TARGET_BYTES = 320 * 1024;
+    const passes: Array<{ maxDim: number; quality: number }> = [
+      { maxDim: 1600, quality: 0.91 },
+      { maxDim: 1600, quality: 0.86 },
+      { maxDim: 1440, quality: 0.85 },
+      { maxDim: 1280, quality: 0.82 },
+      { maxDim: 1080, quality: 0.8 },
+    ];
+
+    let bestBlob: Blob | null = null;
+    let bestWidth = natW;
+    let bestHeight = natH;
+
+    for (const pass of passes) {
+      const dims = computeScaledDimensions(natW, natH, pass.maxDim);
+      canvas.width = dims.width;
+      canvas.height = dims.height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Canvas 2D context unavailable.");
+
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillRect(0, 0, dims.width, dims.height);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(img, 0, 0, dims.width, dims.height);
+
+      const blob = await canvasToBlob(canvas, targetMime, pass.quality);
+      if (!bestBlob || blob.size < bestBlob.size) {
+        bestBlob = blob;
+        bestWidth = dims.width;
+        bestHeight = dims.height;
+      }
+      if (blob.size <= TARGET_BYTES) {
+        bestBlob = blob;
+        bestWidth = dims.width;
+        bestHeight = dims.height;
+        break;
+      }
+    }
+
+    if (!bestBlob) throw new Error("Could not compress image.");
+
+    const passthroughMime = file.type.toLowerCase();
+    if (
+      file.size <= 220 * 1024 &&
+      file.size <= bestBlob.size &&
+      (passthroughMime === "image/jpeg" ||
+        passthroughMime === "image/jpg" ||
+        passthroughMime === "image/png")
+    ) {
+      const base64Data = await blobToDataUrl(file);
+      return {
+        base64Data,
+        mimeType: passthroughMime === "image/jpg" ? "image/jpeg" : passthroughMime,
+        originalBytes: file.size,
+        compressedBytes: file.size,
+        width: natW,
+        height: natH,
+      };
+    }
+
+    const base64Data = await blobToDataUrl(bestBlob);
+    return {
+      base64Data,
+      mimeType: targetMime,
+      originalBytes: file.size,
+      compressedBytes: bestBlob.size,
+      width: bestWidth,
+      height: bestHeight,
+    };
+  } finally {
+    revoke();
+  }
+}
+
 function pickSupportedVideoMime(): string {
   if (typeof MediaRecorder === "undefined") return "";
   const candidates = [

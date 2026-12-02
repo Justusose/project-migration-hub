@@ -1,5 +1,5 @@
 import { useEffect, useState, type ChangeEvent } from "react";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -1940,6 +1940,9 @@ export function PrivacySubPage({
         onToast(res.error);
         return;
       }
+      if (res.deletionRef) {
+        onToast(`Account permanently deleted (${res.deletionRef}).`);
+      }
       await qc.cancelQueries();
       qc.clear();
       await supabase.auth.signOut();
@@ -2121,7 +2124,11 @@ export function PrivacySubPage({
             <h3 className="text-base font-bold text-[#B42318]">Delete account & business data</h3>
             <p className="mt-0.5 text-sm text-[#524E6E]">
               Permanently erases your storefront, orders, connected channels, Inbox notes, and
-              account data.
+              account data. Dedicated page:{" "}
+              <Link to="/delete-account" className="font-semibold text-[#6039F5] hover:underline">
+                /delete-account
+              </Link>
+              .
             </p>
           </div>
           <button

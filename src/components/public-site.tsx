@@ -177,6 +177,9 @@ export function PublicLayout({
                 <Link to="/signin" search={{}} className="text-[#C8C3E6] hover:text-[#D8FA78]">
                   Sign in
                 </Link>
+                <Link to="/delete-account" className="text-[#C8C3E6] hover:text-[#D8FA78]">
+                  Delete account
+                </Link>
               </div>
               <div className="flex flex-col gap-2.5 text-sm">
                 <span className="font-semibold text-white">Legal</span>
@@ -185,6 +188,9 @@ export function PublicLayout({
                 </Link>
                 <Link to="/privacy" className="text-[#C8C3E6] hover:text-[#D8FA78]">
                   Privacy Policy
+                </Link>
+                <Link to="/data-deletion" className="text-[#C8C3E6] hover:text-[#D8FA78]">
+                  Data Deletion Instructions
                 </Link>
               </div>
             </div>

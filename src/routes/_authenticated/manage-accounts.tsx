@@ -27,9 +27,14 @@ import {
 } from "lucide-react";
 import { AppShell, useProfile } from "@/components/app-shell";
 import { ResilientImage } from "@/components/resilient-image";
-import { compressProductPhoto, compressProductVideo } from "@/lib/media-compression";
+import {
+  compressProductVideo,
+  compressSocialPhoto,
+  formatBytesLabel,
+} from "@/lib/media-compression";
 import {
   buildProductPostCaption,
+  getSocialItemMediaUrls,
   type ConnectedSocialAccountSummary,
   type SocialContentCatalogOption,
   type SocialContentItem,
@@ -80,6 +85,13 @@ export const Route = createFileRoute("/_authenticated/manage-accounts")({
 
 type StatusFilter = "all" | "published" | "draft" | "attention";
 type PlatformFilter = "all" | SocialPublishPlatform;
+const MAX_SOCIAL_PHOTOS = 10;
+
+interface UploadedMediaStat {
+  name: string;
+  originalBytes: number;
+  compressedBytes: number;
+}
 
 const PLATFORM_META: Record<
   SocialPublishPlatform,
@@ -260,9 +272,13 @@ function SocialStudioPage() {
   // Facebook-style Create post state
   const [caption, setCaption] = useState("");
   const [mediaType, setMediaType] = useState<SocialContentMediaType>("text");
-  const [mediaUrl, setMediaUrl] = useState("");
+  const [mediaUrls, setMediaUrls] = useState<string[]>([]);
   const [uploadedFileName, setUploadedFileName] = useState("");
-  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [mediaUploadStats, setMediaUploadStats] = useState<UploadedMediaStat[]>([]);
+  const [uploadProgress, setUploadProgress] = useState<{ current: number; total: number } | null>(
+    null,
+  );
+  const uploadingMedia = uploadProgress !== null;
   const [dragActive, setDragActive] = useState(false);
   const [showMediaTray, setShowMediaTray] = useState(false);
   const [showProductPicker, setShowProductPicker] = useState(false);
@@ -288,8 +304,13 @@ function SocialStudioPage() {
   const [editingItem, setEditingItem] = useState<SocialContentItem | null>(null);
   const [editCaption, setEditCaption] = useState("");
   const [editMediaType, setEditMediaType] = useState<SocialContentMediaType>("text");
-  const [editMediaUrl, setEditMediaUrl] = useState("");
-  const [editUploadingMedia, setEditUploadingMedia] = useState(false);
+  const [editMediaUrls, setEditMediaUrls] = useState<string[]>([]);
+  const [editMediaStats, setEditMediaStats] = useState<UploadedMediaStat[]>([]);
+  const [editUploadProgress, setEditUploadProgress] = useState<{
+    current: number;
+    total: number;
+  } | null>(null);
+  const editUploadingMedia = editUploadProgress !== null;
   const [editTargets, setEditTargets] = useState<SocialPublishPlatform[]>([]);
   const [editProductId, setEditProductId] = useState("");
   const [editNote, setEditNote] = useState("");
@@ -378,12 +399,14 @@ function SocialStudioPage() {
 
     if (product.videoUrl && isSafeHttpOrLocalUrl(product.videoUrl)) {
       setMediaType("video");
-      setMediaUrl(product.videoUrl);
+      setMediaUrls([product.videoUrl]);
+      setMediaUploadStats([]);
       setUploadedFileName(`${product.name} (video)`);
       setShowMediaTray(true);
     } else if (product.imageUrl && isSafeHttpOrLocalUrl(product.imageUrl)) {
       setMediaType("image");
-      setMediaUrl(product.imageUrl);
+      setMediaUrls([product.imageUrl]);
+      setMediaUploadStats([]);
       setUploadedFileName(`${product.name} (photo)`);
       setShowMediaTray(true);
     }
@@ -391,9 +414,31 @@ function SocialStudioPage() {
 
   function clearAttachedMedia() {
     setMediaType("text");
-    setMediaUrl("");
+    setMediaUrls([]);
+    setMediaUploadStats([]);
     setUploadedFileName("");
     if (fileInputRef.current) fileInputRef.current.value = "";
+  }
+
+  function removeMediaAt(index: number, target: "composer" | "edit") {
+    if (target === "composer") {
+      setMediaUrls((prev) => {
+        const next = prev.filter((_, i) => i !== index);
+        if (next.length === 0) {
+          setMediaType("text");
+          setUploadedFileName("");
+        }
+        return next;
+      });
+      setMediaUploadStats((prev) => prev.filter((_, i) => i !== index));
+    } else {
+      setEditMediaUrls((prev) => {
+        const next = prev.filter((_, i) => i !== index);
+        if (next.length === 0) setEditMediaType("text");
+        return next;
+      });
+      setEditMediaStats((prev) => prev.filter((_, i) => i !== index));
+    }
   }
 
   function resetComposer() {
@@ -407,61 +452,151 @@ function SocialStudioPage() {
     setNote("");
   }
 
-  async function processUploadedFile(file: File, target: "composer" | "edit") {
-    const isVideo = file.type.startsWith("video/");
-    const isImage = file.type.startsWith("image/");
-    if (!isImage && !isVideo) {
+  async function processUploadedFiles(files: File[], target: "composer" | "edit") {
+    if (files.length === 0) return;
+    const validImages = files.filter((f) => f.type.startsWith("image/"));
+    const validVideos = files.filter((f) => f.type.startsWith("video/"));
+
+    if (validImages.length === 0 && validVideos.length === 0) {
       setToast({
         kind: "error",
-        text: "Unsupported file type. Upload a JPG, PNG, WebP, GIF image or MP4/WebM/MOV video.",
+        text: "Unsupported file type. Upload JPG, PNG, WebP, GIF images or an MP4/WebM/MOV video.",
       });
       return;
     }
 
-    if (target === "composer") setUploadingMedia(true);
-    else setEditUploadingMedia(true);
+    const setProgress = target === "composer" ? setUploadProgress : setEditUploadProgress;
+
+    if (validVideos.length > 0 && validImages.length === 0) {
+      const videoFile = validVideos[0]!;
+      setProgress({ current: 1, total: 1 });
+      try {
+        const compressed = await compressProductVideo(videoFile);
+        const uploaded = await uploadSocialMedia({
+          kind: "video",
+          mimeType: compressed.mimeType,
+          base64Data: compressed.base64Data,
+          label: videoFile.name.slice(0, 80),
+        });
+        if (uploaded.error || !uploaded.url) {
+          setToast({ kind: "error", text: uploaded.error || "Could not upload video." });
+          return;
+        }
+        const stat: UploadedMediaStat = {
+          name: videoFile.name,
+          originalBytes: compressed.originalBytes,
+          compressedBytes: compressed.compressedBytes,
+        };
+        if (target === "composer") {
+          setMediaType("video");
+          setMediaUrls([uploaded.url]);
+          setMediaUploadStats([stat]);
+          setUploadedFileName(videoFile.name);
+          setShowMediaTray(true);
+        } else {
+          setEditMediaType("video");
+          setEditMediaUrls([uploaded.url]);
+          setEditMediaStats([stat]);
+        }
+        setToast(null);
+      } catch (err) {
+        setToast({
+          kind: "error",
+          text: err instanceof Error ? err.message : "Could not process selected video.",
+        });
+      } finally {
+        setProgress(null);
+      }
+      return;
+    }
+
+    const existingImages =
+      target === "composer"
+        ? mediaType === "image"
+          ? mediaUrls
+          : []
+        : editMediaType === "image"
+          ? editMediaUrls
+          : [];
+    const remainingSlots = MAX_SOCIAL_PHOTOS - existingImages.length;
+
+    if (remainingSlots <= 0) {
+      setToast({
+        kind: "error",
+        text: `Maximum ${MAX_SOCIAL_PHOTOS} photos allowed per post. Remove a photo to add another.`,
+      });
+      return;
+    }
+
+    const batch = validImages.slice(0, remainingSlots);
+    const skippedExcess = validImages.length - batch.length;
+    const newUrls: string[] = [];
+    const newStats: UploadedMediaStat[] = [];
 
     try {
-      const compressed = isVideo
-        ? await compressProductVideo(file)
-        : await compressProductPhoto(file);
-
-      const uploaded = await uploadSocialMedia({
-        kind: isVideo ? "video" : "image",
-        mimeType: compressed.mimeType,
-        base64Data: compressed.base64Data,
-        label: file.name.slice(0, 80),
-      });
-
-      if (uploaded.error || !uploaded.url) {
-        setToast({ kind: "error", text: uploaded.error || "Could not upload media." });
-        return;
+      for (let i = 0; i < batch.length; i++) {
+        const file = batch[i]!;
+        setProgress({ current: i + 1, total: batch.length });
+        const compressed = await compressSocialPhoto(file);
+        const uploaded = await uploadSocialMedia({
+          kind: "image",
+          mimeType: compressed.mimeType,
+          base64Data: compressed.base64Data,
+          label: file.name.slice(0, 80),
+        });
+        if (uploaded.error || !uploaded.url) {
+          setToast({
+            kind: "error",
+            text: uploaded.error || `Could not upload ${file.name}.`,
+          });
+          return;
+        }
+        newUrls.push(uploaded.url);
+        newStats.push({
+          name: file.name,
+          originalBytes: compressed.originalBytes,
+          compressedBytes: compressed.compressedBytes,
+        });
       }
 
       if (target === "composer") {
-        setMediaType(isVideo ? "video" : "image");
-        setMediaUrl(uploaded.url);
-        setUploadedFileName(file.name);
+        const baseStats = mediaType === "image" ? mediaUploadStats : [];
+        setMediaType("image");
+        setMediaUrls([...existingImages, ...newUrls]);
+        setMediaUploadStats([...baseStats, ...newStats]);
+        setUploadedFileName(batch[batch.length - 1]?.name ?? "Uploaded photos");
         setShowMediaTray(true);
       } else {
-        setEditMediaType(isVideo ? "video" : "image");
-        setEditMediaUrl(uploaded.url);
+        const baseStats = editMediaType === "image" ? editMediaStats : [];
+        setEditMediaType("image");
+        setEditMediaUrls([...existingImages, ...newUrls]);
+        setEditMediaStats([...baseStats, ...newStats]);
       }
-      setToast(null);
+
+      if (skippedExcess > 0 || validVideos.length > 0) {
+        setToast({
+          kind: "info",
+          text:
+            skippedExcess > 0
+              ? `Added ${batch.length} photos (maximum ${MAX_SOCIAL_PHOTOS} photos per post).`
+              : "Added selected photos. Posts support multiple photos or a single video.",
+        });
+      } else {
+        setToast(null);
+      }
     } catch (err) {
       setToast({
         kind: "error",
-        text: err instanceof Error ? err.message : "Could not process selected file.",
+        text: err instanceof Error ? err.message : "Could not process selected images.",
       });
     } finally {
-      if (target === "composer") setUploadingMedia(false);
-      else setEditUploadingMedia(false);
+      setProgress(null);
     }
   }
 
   function handleFileInputChange(e: ChangeEvent<HTMLInputElement>, target: "composer" | "edit") {
-    const file = e.target.files?.[0];
-    if (file) void processUploadedFile(file, target);
+    const files = Array.from(e.target.files ?? []);
+    if (files.length > 0) void processUploadedFiles(files, target);
     e.target.value = "";
   }
 
@@ -469,8 +604,8 @@ function SocialStudioPage() {
     e.preventDefault();
     e.stopPropagation();
     setDragActive(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) void processUploadedFile(file, "composer");
+    const files = Array.from(e.dataTransfer.files ?? []);
+    if (files.length > 0) void processUploadedFiles(files, "composer");
   }
 
   async function handleSyncLivePosts() {
@@ -503,10 +638,10 @@ function SocialStudioPage() {
       });
       return;
     }
-    if (!caption.trim() && !mediaUrl.trim()) {
+    if (!caption.trim() && mediaUrls.length === 0) {
       setToast({
         kind: "error",
-        text: "Write a caption or upload an image/video first.",
+        text: "Write a caption or upload photos/video first.",
       });
       return;
     }
@@ -517,10 +652,11 @@ function SocialStudioPage() {
         action,
         caption: caption.trim(),
         mediaType,
-        mediaUrl: mediaUrl.trim() || undefined,
+        ...(mediaUrls[0] ? { mediaUrl: mediaUrls[0] } : {}),
+        ...(mediaUrls.length > 0 ? { mediaUrls } : {}),
         targets: selectedTargets,
-        linkedProductId: linkedProductId || undefined,
-        note: note.trim() || undefined,
+        ...(linkedProductId ? { linkedProductId } : {}),
+        ...(note.trim() ? { note: note.trim() } : {}),
         ...(selectedTargets.includes("tiktok") ? { tiktokOptions } : {}),
       });
 
@@ -569,7 +705,8 @@ function SocialStudioPage() {
     setEditingItem(item);
     setEditCaption(item.caption);
     setEditMediaType(item.mediaType);
-    setEditMediaUrl(item.mediaUrl ?? "");
+    setEditMediaUrls(getSocialItemMediaUrls(item));
+    setEditMediaStats([]);
     setEditTargets(item.targets);
     setEditProductId(item.linkedProductId ?? "");
     setEditNote(item.note ?? "");
@@ -600,7 +737,8 @@ function SocialStudioPage() {
       const res = await updateSocialContentItem(editingItem.id, {
         caption: editCaption.trim(),
         mediaType: editMediaType,
-        mediaUrl: editMediaUrl.trim(),
+        mediaUrl: editMediaUrls[0] ?? "",
+        mediaUrls: editMediaUrls,
         targets: editTargets,
         linkedProductId: editProductId || null,
         note: editNote.trim() || null,
@@ -688,14 +826,36 @@ function SocialStudioPage() {
 
   const composerNeedsMediaWarning = useMemo(() => {
     const warnings: string[] = [];
-    if (selectedTargets.includes("instagram") && !mediaUrl.trim()) {
-      warnings.push("Instagram requires an uploaded photo or video to publish live");
+    if (selectedTargets.includes("instagram") && mediaUrls.length === 0) {
+      warnings.push("Instagram requires at least one uploaded photo or video to publish live");
     }
-    if (selectedTargets.includes("tiktok") && !mediaUrl.trim()) {
+    if (selectedTargets.includes("tiktok") && mediaUrls.length === 0) {
       warnings.push("TikTok Business requires an uploaded video or photo to publish live");
     }
     return warnings;
-  }, [mediaUrl, selectedTargets]);
+  }, [mediaUrls.length, selectedTargets]);
+
+  const composerCompressionTotals = useMemo(() => {
+    if (mediaUploadStats.length === 0) return null;
+    const orig = mediaUploadStats.reduce((sum, s) => sum + s.originalBytes, 0);
+    const comp = mediaUploadStats.reduce((sum, s) => sum + s.compressedBytes, 0);
+    if (orig <= 0 || comp <= 0) return null;
+    return {
+      originalLabel: formatBytesLabel(orig),
+      compressedLabel: formatBytesLabel(comp),
+    };
+  }, [mediaUploadStats]);
+
+  const editCompressionTotals = useMemo(() => {
+    if (editMediaStats.length === 0) return null;
+    const orig = editMediaStats.reduce((sum, s) => sum + s.originalBytes, 0);
+    const comp = editMediaStats.reduce((sum, s) => sum + s.compressedBytes, 0);
+    if (orig <= 0 || comp <= 0) return null;
+    return {
+      originalLabel: formatBytesLabel(orig),
+      compressedLabel: formatBytesLabel(comp),
+    };
+  }, [editMediaStats]);
 
   const businessDisplayName =
     profile?.business_name?.trim() || workspace?.businessName || "Your Business";
@@ -825,10 +985,11 @@ function SocialStudioPage() {
           </div>
         )}
 
-        {/* Hidden File Input for direct photo/video upload */}
+        {/* Hidden File Input for direct multi-photo/video upload */}
         <input
           ref={fileInputRef}
           type="file"
+          multiple
           accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
           onChange={(e) => handleFileInputChange(e, "composer")}
           className="hidden"
@@ -860,7 +1021,7 @@ function SocialStudioPage() {
                 </div>
               </div>
 
-              {(caption.trim() || mediaUrl.trim() || linkedProductId || note.trim()) && (
+              {(caption.trim() || mediaUrls.length > 0 || linkedProductId || note.trim()) && (
                 <button
                   type="button"
                   onClick={resetComposer}
@@ -871,7 +1032,7 @@ function SocialStudioPage() {
               )}
             </div>
 
-            {/* Post Body: Large Natural Caption Canvas + Inline Media Dropzone */}
+            {/* Post Body: Large Natural Caption Canvas + Inline Multi-Media Dropzone */}
             <div className="space-y-3 p-4 sm:p-5">
               <div>
                 <textarea
@@ -891,8 +1052,8 @@ function SocialStudioPage() {
                 </div>
               </div>
 
-              {/* Inline Uploaded Media Frame / Drag-Drop Uploader (No URL link box!) */}
-              {(mediaUrl.trim() || showMediaTray || uploadingMedia) && (
+              {/* Inline Uploaded Media Frame / Drag-Drop Multi-Image Uploader */}
+              {(mediaUrls.length > 0 || showMediaTray || uploadingMedia) && (
                 <div
                   onDragOver={(e) => {
                     e.preventDefault();
@@ -904,46 +1065,127 @@ function SocialStudioPage() {
                     dragActive ? "border-[#6039F5] bg-[#F2EEFE]" : "border-[#E5E2F5] bg-[#F7F6FC]"
                   }`}
                 >
-                  {uploadingMedia ? (
-                    <div className="flex h-40 flex-col items-center justify-center gap-2 p-4 text-center">
+                  {uploadProgress && (
+                    <div className="flex items-center justify-center gap-2 border-b border-[#E5E2F5] bg-white/90 px-3 py-2 text-xs font-semibold text-[#16132B] tabular-nums">
                       <Loader2
-                        size={22}
-                        className="animate-spin text-[#6039F5]"
+                        size={15}
+                        className="shrink-0 animate-spin text-[#6039F5]"
                         aria-hidden="true"
                       />
-                      <p className="text-xs font-semibold text-[#16132B]">
-                        Compressing &amp; uploading media…
-                      </p>
+                      <span>
+                        Compressing &amp; uploading {uploadProgress.current} of{" "}
+                        {uploadProgress.total}…
+                      </span>
                     </div>
-                  ) : mediaUrl.trim() && mediaType === "image" ? (
-                    <div className="relative">
-                      <div className="h-52 w-full bg-[#F7F6FC] sm:h-56">
-                        <ResilientImage
-                          src={mediaUrl.trim()}
-                          alt={uploadedFileName || "Uploaded post image"}
-                          className="h-full w-full object-cover"
-                          fallback={<MediaFallbackBox type="image" label="Uploaded image" />}
-                        />
-                      </div>
-                      <div className="absolute right-2.5 top-2.5 flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => fileInputRef.current?.click()}
-                          className="inline-flex h-7 items-center rounded-md bg-white/95 px-2.5 text-[11px] font-semibold text-[#16132B] shadow-xs hover:bg-white"
+                  )}
+
+                  {mediaUrls.length > 0 && mediaType === "image" ? (
+                    <div className="p-2">
+                      {mediaUrls.length === 1 ? (
+                        <div className="relative h-52 w-full overflow-hidden rounded-lg bg-white sm:h-56">
+                          <ResilientImage
+                            src={mediaUrls[0]!}
+                            alt={uploadedFileName || "Uploaded post image"}
+                            className="h-full w-full object-cover"
+                            fallback={<MediaFallbackBox type="image" label="Uploaded image" />}
+                          />
+                          <div className="absolute right-2.5 top-2.5 flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={uploadingMedia}
+                              onClick={() => fileInputRef.current?.click()}
+                              className="inline-flex h-7 items-center gap-1 rounded-md bg-white/95 px-2.5 text-[11px] font-semibold text-[#16132B] shadow-xs hover:bg-white"
+                            >
+                              <Plus size={12} aria-hidden="true" />
+                              <span>Add photos</span>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="Remove image"
+                              onClick={() => removeMediaAt(0, "composer")}
+                              className="flex h-7 w-7 items-center justify-center rounded-full bg-white/95 text-[#16132B] shadow-xs hover:bg-white"
+                            >
+                              <X size={14} />
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div
+                          className={`grid gap-1.5 ${
+                            mediaUrls.length === 2 ? "grid-cols-2" : "grid-cols-2 sm:grid-cols-3"
+                          }`}
                         >
-                          Replace
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="Remove media"
-                          onClick={clearAttachedMedia}
-                          className="flex h-7 w-7 items-center justify-center rounded-full bg-white/95 text-[#16132B] shadow-xs hover:bg-white"
-                        >
-                          <X size={14} />
-                        </button>
+                          {mediaUrls.map((url, idx) => (
+                            <div
+                              key={`${url}-${idx}`}
+                              className={`relative overflow-hidden rounded-lg bg-white ${
+                                mediaUrls.length === 2 ? "h-40 sm:h-44" : "h-28 sm:h-32"
+                              }`}
+                            >
+                              <ResilientImage
+                                src={url}
+                                alt={`Uploaded photo ${idx + 1}`}
+                                className="h-full w-full object-cover"
+                                fallback={
+                                  <MediaFallbackBox type="image" label={`Photo ${idx + 1}`} />
+                                }
+                              />
+                              <button
+                                type="button"
+                                aria-label={`Remove photo ${idx + 1}`}
+                                onClick={() => removeMediaAt(idx, "composer")}
+                                className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-[#16132B]/80 text-white hover:bg-[#16132B]"
+                              >
+                                <X size={12} />
+                              </button>
+                            </div>
+                          ))}
+                          {mediaUrls.length < MAX_SOCIAL_PHOTOS && (
+                            <button
+                              type="button"
+                              disabled={uploadingMedia}
+                              onClick={() => fileInputRef.current?.click()}
+                              className={`flex flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-[#C6C0DE] bg-white/75 text-[#524E6E] transition-colors hover:border-[#6039F5] hover:text-[#6039F5] ${
+                                mediaUrls.length === 2 ? "h-40 sm:h-44" : "h-28 sm:h-32"
+                              }`}
+                            >
+                              <ImagePlus size={18} aria-hidden="true" />
+                              <span className="text-[11px] font-semibold">Add photos</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-[#524E6E] tabular-nums">
+                        <span>
+                          {mediaUrls.length} / {MAX_SOCIAL_PHOTOS} photo
+                          {mediaUrls.length === 1 ? "" : "s"}
+                          {composerCompressionTotals
+                            ? ` · Compressed ${composerCompressionTotals.originalLabel} → ${composerCompressionTotals.compressedLabel} (quality preserved)`
+                            : ""}
+                        </span>
+                        <div className="flex items-center gap-3">
+                          {mediaUrls.length < MAX_SOCIAL_PHOTOS && (
+                            <button
+                              type="button"
+                              disabled={uploadingMedia}
+                              onClick={() => fileInputRef.current?.click()}
+                              className="font-semibold text-[#6039F5] hover:underline"
+                            >
+                              + Add more
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={clearAttachedMedia}
+                            className="font-semibold text-[#B42318] hover:underline"
+                          >
+                            Clear all
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  ) : mediaUrl.trim() && mediaType === "video" ? (
+                  ) : mediaUrls.length > 0 && mediaType === "video" ? (
                     <div className="relative flex items-center justify-between gap-3 p-3.5">
                       <div className="flex min-w-0 items-center gap-3">
                         <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-[#16132B] text-[#D8FA78]">
@@ -953,12 +1195,17 @@ function SocialStudioPage() {
                           <p className="truncate text-xs font-semibold text-[#16132B]">
                             {uploadedFileName || "Uploaded video clip"}
                           </p>
-                          <p className="text-[11px] text-[#524E6E]">Ready to attach to post</p>
+                          <p className="text-[11px] text-[#524E6E] tabular-nums">
+                            {composerCompressionTotals
+                              ? `Compressed ${composerCompressionTotals.originalLabel} → ${composerCompressionTotals.compressedLabel}`
+                              : "Ready to attach to post"}
+                          </p>
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
                         <button
                           type="button"
+                          disabled={uploadingMedia}
                           onClick={() => fileInputRef.current?.click()}
                           className="inline-flex h-7 items-center rounded-md border border-[#C6C0DE] bg-white px-2.5 text-[11px] font-semibold text-[#16132B]"
                         >
@@ -974,7 +1221,7 @@ function SocialStudioPage() {
                         </button>
                       </div>
                     </div>
-                  ) : (
+                  ) : !uploadProgress ? (
                     <div className="relative flex flex-col items-center justify-center px-4 py-7 text-center">
                       <button
                         type="button"
@@ -993,14 +1240,15 @@ function SocialStudioPage() {
                           <UploadCloud size={18} aria-hidden="true" />
                         </span>
                         <span className="text-xs font-semibold text-[#16132B]">
-                          Add photos or videos
+                          Add photos or video
                         </span>
                         <span className="text-[11px] text-[#524E6E]">
-                          Click to upload from your device or drag and drop
+                          Select up to {MAX_SOCIAL_PHOTOS} photos (auto-compressed in high quality)
+                          or 1 video
                         </span>
                       </button>
                     </div>
-                  )}
+                  ) : null}
                 </div>
               )}
 
@@ -1114,12 +1362,12 @@ function SocialStudioPage() {
                     type="button"
                     disabled={uploadingMedia}
                     onClick={() => fileInputRef.current?.click()}
-                    title="Upload photo or video"
-                    aria-label="Upload photo or video"
+                    title="Upload photos or video"
+                    aria-label="Upload photos or video"
                     className="inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-[#065F46] transition-colors hover:bg-[#ECFDF5]"
                   >
                     <ImagePlus size={17} aria-hidden="true" />
-                    <span className="hidden sm:inline">Photo/Video</span>
+                    <span className="hidden sm:inline">Photos/Video</span>
                   </button>
 
                   <button
@@ -1251,21 +1499,86 @@ function SocialStudioPage() {
                   )}
                 </div>
 
-                {mediaUrl.trim() && mediaType === "image" && (
-                  <div className="mt-3 aspect-[16/10] overflow-hidden rounded-lg border border-[#E5E2F5] bg-[#F7F6FC]">
-                    <ResilientImage
-                      src={mediaUrl.trim()}
-                      alt="Live post preview"
-                      className="h-full w-full object-cover"
-                      fallback={<MediaFallbackBox type="image" label="Image preview" />}
-                    />
+                {mediaUrls.length > 0 && mediaType === "image" && (
+                  <div className="mt-3 overflow-hidden rounded-lg border border-[#E5E2F5] bg-[#F7F6FC]">
+                    {mediaUrls.length === 1 ? (
+                      <div className="aspect-[16/10]">
+                        <ResilientImage
+                          src={mediaUrls[0]!}
+                          alt="Live post preview"
+                          className="h-full w-full object-cover"
+                          fallback={<MediaFallbackBox type="image" label="Image preview" />}
+                        />
+                      </div>
+                    ) : mediaUrls.length === 2 ? (
+                      <div className="grid grid-cols-2 gap-1">
+                        {mediaUrls.map((url, idx) => (
+                          <div key={`${url}-prev-${idx}`} className="aspect-square">
+                            <ResilientImage
+                              src={url}
+                              alt={`Preview ${idx + 1}`}
+                              className="h-full w-full object-cover"
+                              fallback={
+                                <MediaFallbackBox type="image" label={`Photo ${idx + 1}`} />
+                              }
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    ) : mediaUrls.length === 3 ? (
+                      <div className="grid grid-cols-2 gap-1">
+                        <div className="col-span-2 aspect-[16/9]">
+                          <ResilientImage
+                            src={mediaUrls[0]!}
+                            alt="Preview 1"
+                            className="h-full w-full object-cover"
+                            fallback={<MediaFallbackBox type="image" label="Photo 1" />}
+                          />
+                        </div>
+                        {mediaUrls.slice(1, 3).map((url, idx) => (
+                          <div key={`${url}-prev-${idx + 1}`} className="aspect-square">
+                            <ResilientImage
+                              src={url}
+                              alt={`Preview ${idx + 2}`}
+                              className="h-full w-full object-cover"
+                              fallback={
+                                <MediaFallbackBox type="image" label={`Photo ${idx + 2}`} />
+                              }
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-1">
+                        {mediaUrls.slice(0, 4).map((url, idx) => {
+                          const extraCount = mediaUrls.length - 4;
+                          return (
+                            <div key={`${url}-prev-${idx}`} className="relative aspect-square">
+                              <ResilientImage
+                                src={url}
+                                alt={`Preview ${idx + 1}`}
+                                className="h-full w-full object-cover"
+                                fallback={
+                                  <MediaFallbackBox type="image" label={`Photo ${idx + 1}`} />
+                                }
+                              />
+                              {idx === 3 && extraCount > 0 && (
+                                <div className="absolute inset-0 flex items-center justify-center bg-[#16132B]/55 text-base font-bold text-white tabular-nums">
+                                  +{extraCount}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
 
-                {mediaUrl.trim() && mediaType === "video" && (
+                {mediaUrls.length > 0 && mediaType === "video" && (
                   <div className="mt-3 flex h-28 flex-col items-center justify-center rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-3 text-center">
                     <Film size={20} className="text-[#4C26DC]" aria-hidden="true" />
-                    <p className="mt-1.5 truncate max-w-full text-xs font-semibold text-[#16132B]">
+                    <p className="mt-1.5 max-w-full truncate text-xs font-semibold text-[#16132B]">
                       {uploadedFileName || "Video attachment ready"}
                     </p>
                   </div>
@@ -1568,14 +1881,9 @@ function SocialStudioPage() {
           ) : (
             <div className="divide-y divide-[#F1EFF9]">
               {filteredItems.map((item) => {
-                const safeImg =
-                  item.mediaType === "image" && item.mediaUrl && isSafeHttpOrLocalUrl(item.mediaUrl)
-                    ? item.mediaUrl
-                    : undefined;
-                const safeVid =
-                  item.mediaType === "video" && item.mediaUrl && isSafeHttpOrLocalUrl(item.mediaUrl)
-                    ? item.mediaUrl
-                    : undefined;
+                const mediaList = getSocialItemMediaUrls(item);
+                const safeImg = item.mediaType === "image" ? mediaList[0] : undefined;
+                const safeVid = item.mediaType === "video" ? mediaList[0] : undefined;
 
                 const timestampText = item.publishedAt
                   ? formatDateTime(item.publishedAt)
@@ -1644,13 +1952,18 @@ function SocialStudioPage() {
 
                     <div className="mt-2.5 flex gap-3">
                       {safeImg && (
-                        <div className="h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] sm:h-16 sm:w-16">
+                        <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] sm:h-16 sm:w-16">
                           <ResilientImage
                             src={safeImg}
                             alt="Post thumbnail"
                             className="h-full w-full object-cover"
                             fallback={<MediaFallbackBox type="image" label="Image" />}
                           />
+                          {mediaList.length > 1 && (
+                            <span className="absolute bottom-0.5 right-0.5 rounded bg-[#16132B]/80 px-1 py-0.5 text-[10px] font-bold leading-none text-white tabular-nums">
+                              +{mediaList.length - 1}
+                            </span>
+                          )}
                         </div>
                       )}
                       {!safeImg && safeVid && (
@@ -1664,8 +1977,13 @@ function SocialStudioPage() {
                           {item.caption || "(No caption provided)"}
                         </p>
 
-                        {(item.linkedProductName || item.note) && (
+                        {(item.linkedProductName || item.note || mediaList.length > 1) && (
                           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[#524E6E]">
+                            {mediaList.length > 1 && item.mediaType === "image" && (
+                              <span className="font-semibold text-[#16132B] tabular-nums">
+                                {mediaList.length} photos
+                              </span>
+                            )}
                             {item.linkedProductName && (
                               <span className="inline-flex items-center gap-1 font-semibold text-[#4C26DC]">
                                 <Package size={11} aria-hidden="true" />
@@ -1755,10 +2073,11 @@ function SocialStudioPage() {
         </section>
       </div>
 
-      {/* Hidden File Input for Edit Modal Upload */}
+      {/* Hidden File Input for Edit Modal Multi-Upload */}
       <input
         ref={editFileInputRef}
         type="file"
+        multiple
         accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
         onChange={(e) => handleFileInputChange(e, "edit")}
         className="hidden"
@@ -1862,50 +2181,94 @@ function SocialStudioPage() {
 
               <div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-[#16132B]">Attached media</span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={editUploadingMedia}
-                      onClick={() => editFileInputRef.current?.click()}
-                      className="text-xs font-semibold text-[#6039F5] hover:underline"
-                    >
-                      {editUploadingMedia
-                        ? "Uploading…"
-                        : editMediaUrl
-                          ? "Replace file"
-                          : "Upload photo/video"}
-                    </button>
-                    {editMediaUrl && (
+                  <span className="text-xs font-semibold text-[#16132B]">
+                    Attached media
+                    {editMediaType === "image" && editMediaUrls.length > 0
+                      ? ` (${editMediaUrls.length}/${MAX_SOCIAL_PHOTOS})`
+                      : ""}
+                  </span>
+                  <div className="flex items-center gap-2.5">
+                    {(editMediaType !== "image" || editMediaUrls.length < MAX_SOCIAL_PHOTOS) && (
+                      <button
+                        type="button"
+                        disabled={editUploadingMedia}
+                        onClick={() => editFileInputRef.current?.click()}
+                        className="text-xs font-semibold text-[#6039F5] hover:underline"
+                      >
+                        {editUploadProgress
+                          ? `Uploading ${editUploadProgress.current}/${editUploadProgress.total}…`
+                          : editMediaUrls.length > 0 && editMediaType === "image"
+                            ? "Add photos"
+                            : editMediaUrls.length > 0
+                              ? "Replace video"
+                              : "Upload photos/video"}
+                      </button>
+                    )}
+                    {editMediaUrls.length > 0 && (
                       <button
                         type="button"
                         onClick={() => {
                           setEditMediaType("text");
-                          setEditMediaUrl("");
+                          setEditMediaUrls([]);
+                          setEditMediaStats([]);
                         }}
                         className="text-xs font-semibold text-[#B42318] hover:underline"
                       >
-                        Remove
+                        Remove all
                       </button>
                     )}
                   </div>
                 </div>
 
-                {editMediaUrl && editMediaType === "image" && (
-                  <div className="mt-1.5 h-32 overflow-hidden rounded-lg border border-[#E5E2F5] bg-[#F7F6FC]">
-                    <ResilientImage
-                      src={editMediaUrl}
-                      alt="Attached image"
-                      className="h-full w-full object-cover"
-                      fallback={<MediaFallbackBox type="image" label="Uploaded image" />}
-                    />
+                {editMediaUrls.length > 0 && editMediaType === "image" && (
+                  <div className="mt-1.5 space-y-1.5">
+                    <div
+                      className={`grid gap-1.5 ${
+                        editMediaUrls.length === 1 ? "grid-cols-1" : "grid-cols-3"
+                      }`}
+                    >
+                      {editMediaUrls.map((url, idx) => (
+                        <div
+                          key={`${url}-edit-${idx}`}
+                          className={`relative overflow-hidden rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] ${
+                            editMediaUrls.length === 1 ? "h-32" : "h-24"
+                          }`}
+                        >
+                          <ResilientImage
+                            src={url}
+                            alt={`Attached image ${idx + 1}`}
+                            className="h-full w-full object-cover"
+                            fallback={<MediaFallbackBox type="image" label={`Photo ${idx + 1}`} />}
+                          />
+                          <button
+                            type="button"
+                            aria-label={`Remove photo ${idx + 1}`}
+                            onClick={() => removeMediaAt(idx, "edit")}
+                            className="absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-[#16132B]/80 text-white hover:bg-[#16132B]"
+                          >
+                            <X size={12} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                    {editCompressionTotals && (
+                      <p className="text-[11px] text-[#524E6E] tabular-nums">
+                        Compressed {editCompressionTotals.originalLabel} →{" "}
+                        {editCompressionTotals.compressedLabel} (quality preserved)
+                      </p>
+                    )}
                   </div>
                 )}
 
-                {editMediaUrl && editMediaType === "video" && (
+                {editMediaUrls.length > 0 && editMediaType === "video" && (
                   <div className="mt-1.5 flex items-center gap-2 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 py-2 text-xs text-[#16132B]">
                     <Film size={15} className="text-[#4C26DC]" aria-hidden="true" />
-                    <span className="truncate font-medium">Video attachment attached</span>
+                    <span className="truncate font-medium">
+                      Video attachment ready
+                      {editCompressionTotals
+                        ? ` (${editCompressionTotals.originalLabel} → ${editCompressionTotals.compressedLabel})`
+                        : ""}
+                    </span>
                   </div>
                 )}
               </div>

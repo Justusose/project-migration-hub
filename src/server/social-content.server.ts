@@ -45,6 +45,7 @@ const CreateSocialContentSchema = z.object({
   caption: z.string().trim().max(2200).default(""),
   mediaType: SocialContentMediaTypeSchema.default("text"),
   mediaUrl: z.string().trim().max(1500).optional(),
+  mediaUrls: z.array(z.string().trim().max(1500)).max(10).optional(),
   targets: z.array(SocialPublishPlatformSchema).min(1).max(3),
   linkedProductId: z.string().trim().max(120).optional(),
   note: z.string().trim().max(600).optional(),
@@ -55,6 +56,7 @@ const UpdateSocialContentSchema = z.object({
   caption: z.string().trim().max(2200).optional(),
   mediaType: SocialContentMediaTypeSchema.optional(),
   mediaUrl: z.string().trim().max(1500).optional(),
+  mediaUrls: z.array(z.string().trim().max(1500)).max(10).optional(),
   targets: z.array(SocialPublishPlatformSchema).min(1).max(3).optional(),
   linkedProductId: z.string().trim().max(120).nullable().optional(),
   note: z.string().trim().max(600).nullable().optional(),
@@ -171,6 +173,31 @@ export function resolveSafeExternalMediaUrl(
   } catch {
     return { ok: false, error: "Provide a valid public HTTPS media URL." };
   }
+}
+
+export function resolveSafeExternalMediaUrls(params: {
+  mediaUrl?: string | undefined;
+  mediaUrls?: string[] | undefined;
+  requestUrl: string;
+  allowLocalRelative?: boolean | undefined;
+}): { ok: true; urls: string[] } | { ok: false; error: string } {
+  const candidates =
+    params.mediaUrls !== undefined ? params.mediaUrls : params.mediaUrl ? [params.mediaUrl] : [];
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of candidates) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const checked = resolveSafeExternalMediaUrl(trimmed, params.requestUrl, {
+      ...(params.allowLocalRelative ? { allowLocalRelative: true } : {}),
+    });
+    if (!checked.ok) return checked;
+    if (checked.url && !seen.has(checked.url)) {
+      seen.add(checked.url);
+      urls.push(checked.url);
+    }
+  }
+  return { ok: true, urls: urls.slice(0, 10) };
 }
 
 export function buildConnectedSocialAccounts(
@@ -306,6 +333,7 @@ async function publishToFacebookPage(params: {
   caption: string;
   mediaType: "text" | "image" | "video";
   resolvedMediaUrl?: string;
+  resolvedMediaUrls?: string[];
   linkUrl?: string;
 }): Promise<SocialChannelTargetResult> {
   const fb = params.channels?.facebook;
@@ -320,6 +348,12 @@ async function publishToFacebookPage(params: {
 
   const pageId = fb.pageId.trim();
   const token = fb.accessToken.trim();
+  const mediaList =
+    params.resolvedMediaUrls && params.resolvedMediaUrls.length > 0
+      ? params.resolvedMediaUrls
+      : params.resolvedMediaUrl
+        ? [params.resolvedMediaUrl]
+        : [];
 
   try {
     let endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/feed`;
@@ -329,30 +363,66 @@ async function publishToFacebookPage(params: {
     };
 
     if (params.mediaType === "image") {
-      if (!params.resolvedMediaUrl) {
+      if (mediaList.length === 0) {
         return {
           platform: "facebook",
           status: "failed",
-          error: "Provide an image URL to publish a Facebook photo post.",
+          error: "Upload an image to publish a Facebook photo post.",
         };
       }
-      endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/photos`;
-      payload = {
-        url: params.resolvedMediaUrl,
-        caption: params.caption,
-        published: true,
-      };
+      if (mediaList.length === 1) {
+        endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/photos`;
+        payload = {
+          url: mediaList[0],
+          caption: params.caption,
+          published: true,
+        };
+      } else {
+        const attachedMedia: Array<{ media_fbid: string }> = [];
+        for (const photoUrl of mediaList) {
+          const uploadRes = await fetch(
+            `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/photos`,
+            {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${token}`,
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({ url: photoUrl, published: false }),
+            },
+          );
+          const uploadJson = (await uploadRes.json()) as {
+            id?: string;
+            error?: { message?: string };
+          };
+          if (!uploadRes.ok || !uploadJson.id) {
+            return {
+              platform: "facebook",
+              status: "failed",
+              error:
+                uploadJson.error?.message ||
+                "Facebook Graph API rejected one of the uploaded photos.",
+            };
+          }
+          attachedMedia.push({ media_fbid: uploadJson.id });
+        }
+        endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/feed`;
+        payload = {
+          message: params.caption,
+          attached_media: attachedMedia,
+        };
+      }
     } else if (params.mediaType === "video") {
-      if (!params.resolvedMediaUrl) {
+      if (!mediaList[0]) {
         return {
           platform: "facebook",
           status: "failed",
-          error: "Provide a public MP4 video URL to publish a Facebook video.",
+          error: "Upload an MP4 video to publish a Facebook video.",
         };
       }
       endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/videos`;
       payload = {
-        file_url: params.resolvedMediaUrl,
+        file_url: mediaList[0],
         description: params.caption,
       };
     }
@@ -402,6 +472,7 @@ async function publishToInstagramBusiness(params: {
   caption: string;
   mediaType: "text" | "image" | "video";
   resolvedMediaUrl?: string;
+  resolvedMediaUrls?: string[];
 }): Promise<SocialChannelTargetResult> {
   const ig = params.channels?.instagram;
   const nowIso = new Date().toISOString();
@@ -413,12 +484,18 @@ async function publishToInstagramBusiness(params: {
     };
   }
 
-  if (params.mediaType === "text" || !params.resolvedMediaUrl) {
+  const mediaList =
+    params.resolvedMediaUrls && params.resolvedMediaUrls.length > 0
+      ? params.resolvedMediaUrls
+      : params.resolvedMediaUrl
+        ? [params.resolvedMediaUrl]
+        : [];
+
+  if (params.mediaType === "text" || mediaList.length === 0) {
     return {
       platform: "instagram",
       status: "failed",
-      error:
-        "Instagram requires an image or video URL to publish (text-only posts are not supported).",
+      error: "Instagram requires an image or video to publish (text-only posts are not supported).",
     };
   }
 
@@ -426,41 +503,107 @@ async function publishToInstagramBusiness(params: {
   const token = ig.accessToken.trim();
 
   try {
-    const createBody =
-      params.mediaType === "video"
-        ? {
-            media_type: "REELS",
-            video_url: params.resolvedMediaUrl,
-            caption: params.caption,
-          }
-        : {
-            image_url: params.resolvedMediaUrl,
-            caption: params.caption,
-          };
+    let creationId: string | undefined;
 
-    const createRes = await fetch(
-      `https://graph.facebook.com/v21.0/${encodeURIComponent(accountId)}/media`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "content-type": "application/json",
+    if (params.mediaType === "image" && mediaList.length > 1) {
+      const childIds: string[] = [];
+      for (const imgUrl of mediaList.slice(0, 10)) {
+        const childRes = await fetch(
+          `https://graph.facebook.com/v21.0/${encodeURIComponent(accountId)}/media`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              image_url: imgUrl,
+              is_carousel_item: true,
+            }),
+          },
+        );
+        const childJson = (await childRes.json()) as {
+          id?: string;
+          error?: { message?: string };
+        };
+        if (!childRes.ok || !childJson.id) {
+          return {
+            platform: "instagram",
+            status: "failed",
+            error:
+              childJson.error?.message || "Instagram could not prepare one of the carousel images.",
+          };
+        }
+        childIds.push(childJson.id);
+      }
+
+      const carouselRes = await fetch(
+        `https://graph.facebook.com/v21.0/${encodeURIComponent(accountId)}/media`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            media_type: "CAROUSEL",
+            children: childIds,
+            caption: params.caption,
+          }),
         },
-        body: JSON.stringify(createBody),
-      },
-    );
-    const createJson = (await createRes.json()) as {
-      id?: string;
-      error?: { message?: string };
-    };
-    if (!createRes.ok || !createJson.id) {
-      return {
-        platform: "instagram",
-        status: "failed",
-        error:
-          createJson.error?.message ||
-          "Instagram could not prepare the media container. Confirm instagram_content_publish permission.",
+      );
+      const carouselJson = (await carouselRes.json()) as {
+        id?: string;
+        error?: { message?: string };
       };
+      if (!carouselRes.ok || !carouselJson.id) {
+        return {
+          platform: "instagram",
+          status: "failed",
+          error:
+            carouselJson.error?.message ||
+            "Instagram could not create the multi-photo carousel container.",
+        };
+      }
+      creationId = carouselJson.id;
+    } else {
+      const createBody =
+        params.mediaType === "video"
+          ? {
+              media_type: "REELS",
+              video_url: mediaList[0],
+              caption: params.caption,
+            }
+          : {
+              image_url: mediaList[0],
+              caption: params.caption,
+            };
+
+      const createRes = await fetch(
+        `https://graph.facebook.com/v21.0/${encodeURIComponent(accountId)}/media`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(createBody),
+        },
+      );
+      const createJson = (await createRes.json()) as {
+        id?: string;
+        error?: { message?: string };
+      };
+      if (!createRes.ok || !createJson.id) {
+        return {
+          platform: "instagram",
+          status: "failed",
+          error:
+            createJson.error?.message ||
+            "Instagram could not prepare the media container. Confirm instagram_content_publish permission.",
+        };
+      }
+      creationId = createJson.id;
     }
 
     const publishRes = await fetch(
@@ -471,7 +614,7 @@ async function publishToInstagramBusiness(params: {
           Authorization: `Bearer ${token}`,
           "content-type": "application/json",
         },
-        body: JSON.stringify({ creation_id: createJson.id }),
+        body: JSON.stringify({ creation_id: creationId }),
       },
     );
     const publishJson = (await publishRes.json()) as {
@@ -508,6 +651,7 @@ async function publishToTikTokBusiness(params: {
   caption: string;
   mediaType: "text" | "image" | "video";
   resolvedMediaUrl?: string;
+  resolvedMediaUrls?: string[];
   tiktokOptions?: {
     disableComment?: boolean;
     disableDuet?: boolean;
@@ -524,11 +668,18 @@ async function publishToTikTokBusiness(params: {
     };
   }
 
-  if (params.mediaType === "text" || !params.resolvedMediaUrl) {
+  const mediaList =
+    params.resolvedMediaUrls && params.resolvedMediaUrls.length > 0
+      ? params.resolvedMediaUrls
+      : params.resolvedMediaUrl
+        ? [params.resolvedMediaUrl]
+        : [];
+
+  if (params.mediaType === "text" || mediaList.length === 0) {
     return {
       platform: "tiktok",
       status: "failed",
-      error: "TikTok Business requires a public video or image URL to publish.",
+      error: "TikTok Business requires a video or image to publish.",
     };
   }
 
@@ -536,7 +687,7 @@ async function publishToTikTokBusiness(params: {
     params.mediaType === "video"
       ? await publishTikTokBusinessVideo({
           channel: tt,
-          videoUrl: params.resolvedMediaUrl,
+          videoUrl: mediaList[0]!,
           caption: params.caption,
           disableComment: params.tiktokOptions?.disableComment,
           disableDuet: params.tiktokOptions?.disableDuet,
@@ -544,7 +695,7 @@ async function publishToTikTokBusiness(params: {
         })
       : await publishTikTokBusinessPhoto({
           channel: tt,
-          photoUrls: [params.resolvedMediaUrl],
+          photoUrls: mediaList,
           caption: params.caption,
           disableComment: params.tiktokOptions?.disableComment,
         });
@@ -806,6 +957,7 @@ async function publishAcrossTargets(params: {
   caption: string;
   mediaType: "text" | "image" | "video";
   resolvedMediaUrl?: string;
+  resolvedMediaUrls?: string[];
   linkUrl?: string;
   tiktokOptions?: {
     disableComment?: boolean;
@@ -821,6 +973,7 @@ async function publishAcrossTargets(params: {
         caption: params.caption,
         mediaType: params.mediaType,
         ...(params.resolvedMediaUrl ? { resolvedMediaUrl: params.resolvedMediaUrl } : {}),
+        ...(params.resolvedMediaUrls ? { resolvedMediaUrls: params.resolvedMediaUrls } : {}),
         ...(params.linkUrl ? { linkUrl: params.linkUrl } : {}),
       });
     } else if (target === "instagram") {
@@ -829,6 +982,7 @@ async function publishAcrossTargets(params: {
         caption: params.caption,
         mediaType: params.mediaType,
         ...(params.resolvedMediaUrl ? { resolvedMediaUrl: params.resolvedMediaUrl } : {}),
+        ...(params.resolvedMediaUrls ? { resolvedMediaUrls: params.resolvedMediaUrls } : {}),
       });
     } else if (target === "tiktok") {
       results["tiktok"] = await publishToTikTokBusiness({
@@ -837,6 +991,7 @@ async function publishAcrossTargets(params: {
         caption: params.caption,
         mediaType: params.mediaType,
         ...(params.resolvedMediaUrl ? { resolvedMediaUrl: params.resolvedMediaUrl } : {}),
+        ...(params.resolvedMediaUrls ? { resolvedMediaUrls: params.resolvedMediaUrls } : {}),
         ...(params.tiktokOptions ? { tiktokOptions: params.tiktokOptions } : {}),
       });
     }
@@ -1021,16 +1176,22 @@ export async function handleSocialContentRoute(
       );
     }
 
-    const mediaCheck = resolveSafeExternalMediaUrl(d.mediaUrl, request.url, {
+    const mediaCheck = resolveSafeExternalMediaUrls({
+      mediaUrl: d.mediaUrl,
+      mediaUrls: d.mediaUrls,
+      requestUrl: request.url,
       allowLocalRelative: d.action === "save_draft",
     });
     if (!mediaCheck.ok) {
       return deps.jsonResponse({ error: mediaCheck.error }, 400);
     }
 
-    if (d.mediaType !== "text" && !mediaCheck.url) {
+    const resolvedUrls = mediaCheck.urls;
+    const primaryMediaUrl = resolvedUrls[0];
+
+    if (d.mediaType !== "text" && !primaryMediaUrl) {
       return deps.jsonResponse(
-        { error: `Provide a public ${d.mediaType} URL or switch media type to Text only.` },
+        { error: `Upload an ${d.mediaType} or switch media type to Text only.` },
         400,
       );
     }
@@ -1050,7 +1211,8 @@ export async function handleSocialContentRoute(
         source: "selliboo",
         caption: resolvedCaption,
         mediaType: d.mediaType,
-        ...(mediaCheck.url ? { mediaUrl: mediaCheck.url } : {}),
+        ...(primaryMediaUrl ? { mediaUrl: primaryMediaUrl } : {}),
+        ...(resolvedUrls.length > 0 ? { mediaUrls: resolvedUrls } : {}),
         targets: uniqueTargets,
         status: "draft",
         ...(linkedProduct
@@ -1085,7 +1247,8 @@ export async function handleSocialContentRoute(
       targets: uniqueTargets,
       caption: resolvedCaption,
       mediaType: d.mediaType,
-      ...(mediaCheck.url ? { resolvedMediaUrl: mediaCheck.url } : {}),
+      ...(primaryMediaUrl ? { resolvedMediaUrl: primaryMediaUrl } : {}),
+      ...(resolvedUrls.length > 0 ? { resolvedMediaUrls: resolvedUrls } : {}),
       ...(productLink ? { linkUrl: productLink } : {}),
       ...(d.tiktokOptions ? { tiktokOptions: d.tiktokOptions } : {}),
     });
@@ -1098,7 +1261,8 @@ export async function handleSocialContentRoute(
       source: "selliboo",
       caption: resolvedCaption,
       mediaType: d.mediaType,
-      ...(mediaCheck.url ? { mediaUrl: mediaCheck.url } : {}),
+      ...(primaryMediaUrl ? { mediaUrl: primaryMediaUrl } : {}),
+      ...(resolvedUrls.length > 0 ? { mediaUrls: resolvedUrls } : {}),
       targets: uniqueTargets,
       status,
       ...(linkedProduct
@@ -1164,16 +1328,31 @@ export async function handleSocialContentRoute(
       const d = parsed.data;
       const nextCaption = d.caption !== undefined ? d.caption : existingItem.caption;
       const nextMediaType = d.mediaType !== undefined ? d.mediaType : existingItem.mediaType;
-      const rawNextMediaUrl = d.mediaUrl !== undefined ? d.mediaUrl : existingItem.mediaUrl;
-      const mediaCheck = resolveSafeExternalMediaUrl(rawNextMediaUrl, request.url, {
+      const rawNextMediaUrls =
+        d.mediaUrls !== undefined
+          ? d.mediaUrls
+          : d.mediaUrl !== undefined
+            ? d.mediaUrl
+              ? [d.mediaUrl]
+              : []
+            : existingItem.mediaUrls && existingItem.mediaUrls.length > 0
+              ? existingItem.mediaUrls
+              : existingItem.mediaUrl
+                ? [existingItem.mediaUrl]
+                : [];
+      const mediaCheck = resolveSafeExternalMediaUrls({
+        mediaUrls: rawNextMediaUrls,
+        requestUrl: request.url,
         allowLocalRelative: !parsed.data.publishNow,
       });
       if (!mediaCheck.ok) {
         return deps.jsonResponse({ error: mediaCheck.error }, 400);
       }
-      if (nextMediaType !== "text" && !mediaCheck.url) {
+      const nextUrls = mediaCheck.urls;
+      const nextPrimaryMediaUrl = nextUrls[0];
+      if (nextMediaType !== "text" && !nextPrimaryMediaUrl) {
         return deps.jsonResponse(
-          { error: `Provide a public ${nextMediaType} URL or set media type to Text only.` },
+          { error: `Upload an ${nextMediaType} or set media type to Text only.` },
           400,
         );
       }
@@ -1209,7 +1388,8 @@ export async function handleSocialContentRoute(
             targets: nextTargets,
             caption: nextCaption,
             mediaType: nextMediaType,
-            ...(mediaCheck.url ? { resolvedMediaUrl: mediaCheck.url } : {}),
+            ...(nextPrimaryMediaUrl ? { resolvedMediaUrl: nextPrimaryMediaUrl } : {}),
+            ...(nextUrls.length > 0 ? { resolvedMediaUrls: nextUrls } : {}),
             ...(productLink ? { linkUrl: productLink } : {}),
             ...(d.tiktokOptions
               ? { tiktokOptions: d.tiktokOptions }
@@ -1234,7 +1414,9 @@ export async function handleSocialContentRoute(
           ...existingItem,
           caption: nextCaption,
           mediaType: nextMediaType,
-          ...(mediaCheck.url ? { mediaUrl: mediaCheck.url } : { mediaUrl: undefined }),
+          ...(nextPrimaryMediaUrl
+            ? { mediaUrl: nextPrimaryMediaUrl, mediaUrls: nextUrls }
+            : { mediaUrl: undefined, mediaUrls: undefined }),
           targets: nextTargets,
           status: nextStatus,
           channelResults: nextResults,

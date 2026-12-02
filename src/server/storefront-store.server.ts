@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
@@ -2271,6 +2271,7 @@ export async function getTenantFullExportData(userId: string): Promise<{
   followUpsWorkspace: TenantFollowUpsWorkspace;
   catalogWorkspace: TenantCatalogWorkspace;
   insightsWorkspace: TenantInsightsWorkspace;
+  socialContentWorkspace: TenantSocialContentWorkspace;
   analyticsWorkspace: TenantStorefrontAnalytics;
   abandonedBags: AbandonedBagRecord[];
   pendingOrders: PendingStorefrontOrder[];
@@ -2279,6 +2280,7 @@ export async function getTenantFullExportData(userId: string): Promise<{
   const data = await readStoreFile();
   const storefront = Object.values(data.storefronts).find((s) => s.userId === userId) ?? null;
   const ch = data.channels[userId];
+  const bizTikTok = getTenantBusinessTikTok(ch);
   const safeChannels = {
     whatsapp: ch?.whatsapp
       ? {
@@ -2305,6 +2307,17 @@ export async function getTenantFullExportData(userId: string): Promise<{
           pageName: ch.facebook.pageName,
           pageId: ch.facebook.pageId,
           updatedAt: ch.facebook.updatedAt,
+        }
+      : null,
+    tiktok: bizTikTok
+      ? {
+          connected: bizTikTok.connected,
+          connectionMode: bizTikTok.connectionMode,
+          accountType: bizTikTok.accountType,
+          openId: bizTikTok.openId,
+          username: bizTikTok.username,
+          displayName: bizTikTok.displayName,
+          updatedAt: bizTikTok.updatedAt,
         }
       : null,
   };
@@ -2338,6 +2351,7 @@ export async function getTenantFullExportData(userId: string): Promise<{
     insightsWorkspace: data.insightsWorkspaces[userId] ?? {
       updatedAt: new Date().toISOString(),
     },
+    socialContentWorkspace: normalizeSocialContentWorkspace(data.socialContentWorkspaces[userId]),
     analyticsWorkspace: createNormalizedAnalytics(data.analyticsWorkspaces[userId]),
     abandonedBags: Array.isArray(data.abandonedBags[userId]) ? data.abandonedBags[userId] : [],
     pendingOrders: data.orders.filter((o) => o.userId === userId),
@@ -2346,39 +2360,92 @@ export async function getTenantFullExportData(userId: string): Promise<{
 }
 
 export function deleteAllTenantData(userId: string): Promise<void> {
+  const cleanUserId = userId.trim();
+  if (
+    !cleanUserId ||
+    cleanUserId === "." ||
+    cleanUserId === ".." ||
+    cleanUserId.includes("/") ||
+    cleanUserId.includes("\\")
+  ) {
+    return Promise.reject(new Error("Invalid user identifier"));
+  }
+
   return serialized(async () => {
     const data = await readStoreFile(true);
     for (const [slug, sf] of Object.entries(data.storefronts)) {
-      if (sf.userId === userId) {
+      if (sf.userId === cleanUserId) {
         delete data.storefronts[slug];
       }
     }
-    data.orders = data.orders.filter((o) => o.userId !== userId);
-    data.inquiries = data.inquiries.filter((i) => i.userId !== userId);
-    delete data.channels[userId];
-    delete data.inboxWorkspaces[userId];
-    delete data.settingsWorkspaces[userId];
-    delete data.ordersWorkspaces[userId];
-    delete data.paymentWorkspaces[userId];
-    delete data.customerWorkspaces[userId];
-    delete data.followUpsWorkspaces[userId];
-    delete data.catalogWorkspaces[userId];
-    delete data.insightsWorkspaces[userId];
-    delete data.socialLeadsWorkspaces[userId];
-    delete data.socialContentWorkspaces[userId];
-    delete data.analyticsWorkspaces[userId];
-    delete data.abandonedBags[userId];
+    data.orders = data.orders.filter((o) => o.userId !== cleanUserId);
+    data.inquiries = data.inquiries.filter((i) => i.userId !== cleanUserId);
+    delete data.channels[cleanUserId];
+    delete data.inboxWorkspaces[cleanUserId];
+    delete data.settingsWorkspaces[cleanUserId];
+    delete data.ordersWorkspaces[cleanUserId];
+    delete data.paymentWorkspaces[cleanUserId];
+    delete data.customerWorkspaces[cleanUserId];
+    delete data.followUpsWorkspaces[cleanUserId];
+    delete data.catalogWorkspaces[cleanUserId];
+    delete data.insightsWorkspaces[cleanUserId];
+    delete data.socialLeadsWorkspaces[cleanUserId];
+    delete data.socialContentWorkspaces[cleanUserId];
+    delete data.analyticsWorkspaces[cleanUserId];
+    delete data.abandonedBags[cleanUserId];
+
+    const mediaStorageKeys = new Set<string>();
     for (const [mediaId, meta] of Object.entries(data.mediaIndex)) {
-      if (meta.userId === userId) {
+      if (meta.userId === cleanUserId) {
+        if (meta.storageKey) mediaStorageKeys.add(meta.storageKey);
         delete data.mediaIndex[mediaId];
       }
     }
     for (const [mediaId, meta] of Object.entries(data.catalogMediaIndex)) {
-      if (meta.userId === userId) {
+      if (meta.userId === cleanUserId) {
+        if (meta.storageKey) mediaStorageKeys.add(meta.storageKey);
         delete data.catalogMediaIndex[mediaId];
       }
     }
     await writeStoreFile(data);
+
+    // Purge stored binary media blobs (Supabase Storage + local fallback directories)
+    const admin = getSupabaseAdminClient();
+    if (admin) {
+      try {
+        for (const folder of ["media", "catalog-media"] as const) {
+          const prefix = `${folder}/${cleanUserId}`;
+          const { data: listed } = await admin.storage.from(STORAGE_BUCKET).list(prefix, {
+            limit: 1000,
+          });
+          for (const entry of listed ?? []) {
+            if (entry.name) mediaStorageKeys.add(`${prefix}/${entry.name}`);
+          }
+        }
+        const allKeys = [...mediaStorageKeys];
+        for (let i = 0; i < allKeys.length; i += 100) {
+          const batch = allKeys.slice(i, i + 100);
+          if (batch.length > 0) {
+            await admin.storage.from(STORAGE_BUCKET).remove(batch);
+          }
+        }
+      } catch {
+        // Best-effort storage cleanup; never block account deletion
+      }
+    }
+
+    for (const folder of ["media", "catalog-media"] as const) {
+      try {
+        const parentDir = path.resolve(DATA_DIR, folder);
+        const tenantMediaDir = path.resolve(parentDir, cleanUserId);
+        assertConfinedDataPath(tenantMediaDir);
+        if (path.dirname(tenantMediaDir) === parentDir) {
+          await rm(tenantMediaDir, { recursive: true, force: true });
+        }
+      } catch {
+        // Ignore missing local folders
+      }
+    }
   });
 }
 

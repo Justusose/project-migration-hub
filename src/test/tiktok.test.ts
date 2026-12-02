@@ -921,4 +921,237 @@ describe("Manage Accounts / Socials CRUD API (/api/social-content)", () => {
     );
     expect(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/fb_vid_post_1"))).toBe(true);
   });
+
+  it("saves multi-image drafts, blocks unsafe entries in mediaUrls, and publishes multi-photo carousels to Facebook, Instagram, and TikTok Business", async () => {
+    const runTag = crypto.randomUUID().slice(0, 8);
+    const userId = `social_multi_img_${runTag}`;
+
+    await upsertTenantChannels(userId, (cur) => ({
+      ...cur,
+      facebook: {
+        connected: true,
+        connectionMode: "oauth",
+        pageId: "fb_multi_101",
+        pageName: "Adanna Fashion",
+        accessToken: "fb_multi_tok",
+        updatedAt: new Date().toISOString(),
+      },
+      instagram: {
+        connected: true,
+        connectionMode: "oauth",
+        accountId: "ig_multi_202",
+        handle: "adanna.lagos",
+        accessToken: "ig_multi_tok",
+        updatedAt: new Date().toISOString(),
+      },
+      tiktokBusiness: {
+        connected: true,
+        connectionMode: "oauth",
+        accountType: "business",
+        apiMode: "business_v1_3",
+        openId: `tt_multi_${runTag}`,
+        displayName: "Adanna TikTok",
+        username: "adanna.tiktok",
+        accessToken: "tt_multi_tok",
+        tokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+        scopes: ["biz.creator.info", "video.list", "video.publish"],
+        updatedAt: new Date().toISOString(),
+      },
+      tiktok: {
+        connected: true,
+        connectionMode: "oauth",
+        accountType: "business",
+        apiMode: "business_v1_3",
+        openId: `tt_multi_${runTag}`,
+        displayName: "Adanna TikTok",
+        username: "adanna.tiktok",
+        accessToken: "tt_multi_tok",
+        tokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+        scopes: ["biz.creator.info", "video.list", "video.publish"],
+        updatedAt: new Date().toISOString(),
+      },
+    }));
+
+    const calls: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
+    let fbPhotoIdx = 0;
+    let igChildIdx = 0;
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      let parsedBody: Record<string, unknown> | undefined;
+      if (init?.body) {
+        try {
+          parsedBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+        } catch {
+          parsedBody = undefined;
+        }
+      }
+      calls.push({ method, url, ...(parsedBody ? { body: parsedBody } : {}) });
+
+      if (url.includes("/auth/v1/user")) {
+        return new Response(JSON.stringify({ id: userId, email: "multi@selliboo.test" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/rest/v1/")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url === "https://graph.facebook.com/v21.0/fb_multi_101/photos" && method === "POST") {
+        fbPhotoIdx += 1;
+        return new Response(JSON.stringify({ id: `fb_ph_${fbPhotoIdx}` }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url === "https://graph.facebook.com/v21.0/fb_multi_101/feed" && method === "POST") {
+        return new Response(JSON.stringify({ id: "fb_multi_feed_1" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url === "https://graph.facebook.com/v21.0/ig_multi_202/media" && method === "POST") {
+        if (parsedBody?.["media_type"] === "CAROUSEL") {
+          return new Response(JSON.stringify({ id: "ig_carousel_parent_1" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        igChildIdx += 1;
+        return new Response(JSON.stringify({ id: `ig_child_${igChildIdx}` }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (
+        url === "https://graph.facebook.com/v21.0/ig_multi_202/media_publish" &&
+        method === "POST"
+      ) {
+        return new Response(JSON.stringify({ id: "ig_carousel_live_9" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (
+        url === "https://business-api.tiktok.com/open_api/v1.3/business/photo/publish/" &&
+        method === "POST"
+      ) {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            message: "OK",
+            data: { item_id: "tt_photo_carousel_55" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      throw new Error(`Unexpected fetch in multi-image test: ${method} ${url}`);
+    }) as typeof globalThis.fetch;
+
+    // 1. Rejects SSRF inside mediaUrls array
+    const badMultiRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/social-content", {
+        method: "POST",
+        headers: { Authorization: "Bearer tok_multi", "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "save_draft",
+          caption: "Mixed URLs",
+          mediaType: "image",
+          mediaUrls: ["https://cdn.example.com/1.jpg", "http://127.0.0.1:8080/secret.jpg"],
+          targets: ["facebook"],
+        }),
+      }),
+    );
+    expect(badMultiRes?.status).toBe(400);
+
+    // 2. Save multi-image draft using local uploaded media paths
+    const localDraftRes = await handleApiRequest(
+      new Request("http://localhost:3000/api/social-content", {
+        method: "POST",
+        headers: { Authorization: "Bearer tok_multi", "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "save_draft",
+          caption: "Weekend Adire collection (3 photos)",
+          mediaType: "image",
+          mediaUrl: "/api/catalog/media/scm_photo1",
+          mediaUrls: [
+            "/api/catalog/media/scm_photo1",
+            "/api/catalog/media/scm_photo2",
+            "/api/catalog/media/scm_photo3",
+          ],
+          targets: ["facebook", "instagram", "tiktok"],
+        }),
+      }),
+    );
+    expect(localDraftRes?.status).toBe(201);
+    const localDraftJson = (await localDraftRes!.json()) as {
+      item: { id: string; mediaUrl?: string; mediaUrls?: string[] };
+    };
+    expect(localDraftJson.item.mediaUrl).toBe("/api/catalog/media/scm_photo1");
+    expect(localDraftJson.item.mediaUrls).toEqual([
+      "/api/catalog/media/scm_photo1",
+      "/api/catalog/media/scm_photo2",
+      "/api/catalog/media/scm_photo3",
+    ]);
+
+    // 3. Publish multi-image post live across Facebook, Instagram, and TikTok Business
+    const photos = [
+      "https://cdn.example.com/adire-1.jpg",
+      "https://cdn.example.com/adire-2.jpg",
+      "https://cdn.example.com/adire-3.jpg",
+    ];
+    const multiPubRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/social-content", {
+        method: "POST",
+        headers: { Authorization: "Bearer tok_multi", "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "publish",
+          caption: "New 3-piece Adire set in stock!",
+          mediaType: "image",
+          mediaUrl: photos[0],
+          mediaUrls: photos,
+          targets: ["facebook", "instagram", "tiktok"],
+        }),
+      }),
+    );
+    expect(multiPubRes?.status).toBe(201);
+    const multiPubJson = (await multiPubRes!.json()) as {
+      item: {
+        status: string;
+        mediaUrls?: string[];
+        channelResults: Record<string, { remotePostId?: string }>;
+      };
+    };
+    expect(multiPubJson.item.status).toBe("published");
+    expect(multiPubJson.item.mediaUrls).toEqual(photos);
+    expect(multiPubJson.item.channelResults["facebook"]?.remotePostId).toBe("fb_multi_feed_1");
+    expect(multiPubJson.item.channelResults["instagram"]?.remotePostId).toBe("ig_carousel_live_9");
+    expect(multiPubJson.item.channelResults["tiktok"]?.remotePostId).toBe("tt_photo_carousel_55");
+
+    // Verify Facebook uploaded 3 unpublished photos + attached_media on /feed
+    const fbPhotosCalls = calls.filter((c) => c.url.endsWith("/fb_multi_101/photos"));
+    expect(fbPhotosCalls).toHaveLength(3);
+    expect(fbPhotosCalls.every((c) => c.body?.["published"] === false)).toBe(true);
+    const fbFeedCall = calls.find((c) => c.url.endsWith("/fb_multi_101/feed"));
+    expect(fbFeedCall?.body?.["attached_media"]).toEqual([
+      { media_fbid: "fb_ph_1" },
+      { media_fbid: "fb_ph_2" },
+      { media_fbid: "fb_ph_3" },
+    ]);
+
+    // Verify Instagram created 3 carousel children + 1 CAROUSEL container + media_publish
+    const igCarouselCall = calls.find(
+      (c) => c.url.endsWith("/ig_multi_202/media") && c.body?.["media_type"] === "CAROUSEL",
+    );
+    expect(igCarouselCall?.body?.["children"]).toEqual(["ig_child_1", "ig_child_2", "ig_child_3"]);
+
+    // Verify TikTok Business received all 3 photo_images
+    const ttPhotoCall = calls.find((c) => c.url.endsWith("/business/photo/publish/"));
+    expect(ttPhotoCall?.body?.["photo_images"]).toEqual(photos);
+  });
 });

@@ -5490,15 +5490,30 @@ async function handleExportAccountData(request: Request): Promise<Response> {
       const admin = createClient<Database>(cfg.url, cfg.serviceKey, {
         auth: { persistSession: false, autoRefreshToken: false },
       });
-      const [profileRes, productsRes, customersRes, ordersRes, convosRes, msgsRes] =
-        await Promise.all([
-          admin.from("profiles").select("*").eq("id", user.id).maybeSingle(),
-          admin.from("products").select("*").eq("user_id", user.id),
-          admin.from("customers").select("*").eq("user_id", user.id),
-          admin.from("orders").select("*").eq("user_id", user.id),
-          admin.from("conversations").select("*").eq("user_id", user.id),
-          admin.from("messages").select("*").eq("user_id", user.id),
-        ]);
+      const [
+        profileRes,
+        productsRes,
+        customersRes,
+        ordersRes,
+        convosRes,
+        msgsRes,
+        followUpsRes,
+        socialConnsRes,
+      ] = await Promise.all([
+        admin.from("profiles").select("*").eq("id", user.id).maybeSingle(),
+        admin.from("products").select("*").eq("user_id", user.id),
+        admin.from("customers").select("*").eq("user_id", user.id),
+        admin.from("orders").select("*").eq("user_id", user.id),
+        admin.from("conversations").select("*").eq("user_id", user.id),
+        admin.from("messages").select("*").eq("user_id", user.id),
+        admin.from("follow_ups").select("*").eq("user_id", user.id),
+        admin
+          .from("social_connections")
+          .select(
+            "id,platform,account_id,account_name,status,token_expires_at,created_at,updated_at",
+          )
+          .eq("user_id", user.id),
+      ]);
       supabaseTables = {
         profile: profileRes.data ?? null,
         products: productsRes.data ?? [],
@@ -5506,6 +5521,8 @@ async function handleExportAccountData(request: Request): Promise<Response> {
         orders: ordersRes.data ?? [],
         conversations: convosRes.data ?? [],
         messages: msgsRes.data ?? [],
+        follow_ups: followUpsRes.data ?? [],
+        social_connections: socialConnsRes.data ?? [],
       };
     } catch {
       supabaseTables = {};
@@ -5523,11 +5540,64 @@ async function handleExportAccountData(request: Request): Promise<Response> {
     status: 200,
     headers: {
       "content-type": "application/json; charset=utf-8",
-      "content-disposition": `attachment; filename="oja-business-export-${new Date().toISOString().slice(0, 10)}.json"`,
+      "content-disposition": `attachment; filename="selliboo-business-export-${new Date().toISOString().slice(0, 10)}.json"`,
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
     },
   });
+}
+
+async function revokeExternalChannelTokensBestEffort(userId: string): Promise<void> {
+  const channels = await getTenantChannels(userId).catch(() => null);
+  if (!channels) return;
+
+  const metaTokens = new Set<string>();
+  if (
+    channels.facebook?.connected &&
+    channels.facebook.connectionMode === "oauth" &&
+    channels.facebook.accessToken
+  ) {
+    metaTokens.add(channels.facebook.accessToken);
+  }
+  if (
+    channels.instagram?.connected &&
+    channels.instagram.connectionMode === "oauth" &&
+    channels.instagram.accessToken
+  ) {
+    metaTokens.add(channels.instagram.accessToken);
+  }
+  for (const token of metaTokens) {
+    try {
+      await fetch("https://graph.facebook.com/v22.0/me/permissions", {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(2000),
+      });
+    } catch {
+      // Best-effort revocation; local tokens are still wiped permanently
+    }
+  }
+
+  const bizTikTok = getTenantBusinessTikTok(channels);
+  if (bizTikTok?.connected && bizTikTok.connectionMode === "oauth" && bizTikTok.accessToken) {
+    const ttCfg = getTikTokRuntimeConfig();
+    if (ttCfg.businessAppId && ttCfg.businessAppSecret) {
+      try {
+        await fetch("https://open.tiktokapis.com/v2/oauth/revoke/", {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            client_key: ttCfg.businessAppId,
+            client_secret: ttCfg.businessAppSecret,
+            token: bizTikTok.accessToken,
+          }),
+          signal: AbortSignal.timeout(2000),
+        });
+      } catch {
+        // Best-effort revocation; local tokens are still wiped permanently
+      }
+    }
+  }
 }
 
 async function handleDeleteAccount(request: Request): Promise<Response> {
@@ -5557,6 +5627,7 @@ async function handleDeleteAccount(request: Request): Promise<Response> {
     );
   }
 
+  await revokeExternalChannelTokensBestEffort(user.id);
   await deleteAllTenantData(user.id);
 
   const cfg = getSupabaseAdminConfig();
@@ -5565,20 +5636,58 @@ async function handleDeleteAccount(request: Request): Promise<Response> {
       const admin = createClient<Database>(cfg.url, cfg.serviceKey, {
         auth: { persistSession: false, autoRefreshToken: false },
       });
-      await admin.from("messages").delete().eq("user_id", user.id);
-      await admin.from("conversations").delete().eq("user_id", user.id);
-      await admin.from("orders").delete().eq("user_id", user.id);
-      await admin.from("customers").delete().eq("user_id", user.id);
-      await admin.from("products").delete().eq("user_id", user.id);
-      await admin.from("follow_ups").delete().eq("user_id", user.id);
+      await Promise.all([
+        admin.from("messages").delete().eq("user_id", user.id),
+        admin.from("conversations").delete().eq("user_id", user.id),
+        admin.from("orders").delete().eq("user_id", user.id),
+        admin.from("customers").delete().eq("user_id", user.id),
+        admin.from("products").delete().eq("user_id", user.id),
+        admin.from("follow_ups").delete().eq("user_id", user.id),
+        admin.from("social_connections").delete().eq("user_id", user.id),
+      ]);
       await admin.from("profiles").delete().eq("id", user.id);
-      await admin.auth.admin.deleteUser(user.id);
+      const { error: authDeleteErr } = await admin.auth.admin.deleteUser(user.id);
+      if (
+        authDeleteErr &&
+        !/not\s*found|does\s*not\s*exist|404/i.test(authDeleteErr.message || "")
+      ) {
+        return jsonResponse(
+          {
+            error:
+              "Could not finish removing your login credentials. Please try again or email info@selliboo.com.ng.",
+          },
+          502,
+        );
+      }
     } catch {
-      // Non-fatal if auth user already invalidated
+      return jsonResponse(
+        {
+          error:
+            "Could not finish removing your account records. Please try again or email info@selliboo.com.ng.",
+        },
+        502,
+      );
+    }
+  } else {
+    const userClient = getUserScopedSupabaseClient(request);
+    if (userClient) {
+      await Promise.allSettled([
+        userClient.from("messages").delete().eq("user_id", user.id),
+        userClient.from("conversations").delete().eq("user_id", user.id),
+        userClient.from("orders").delete().eq("user_id", user.id),
+        userClient.from("customers").delete().eq("user_id", user.id),
+        userClient.from("products").delete().eq("user_id", user.id),
+        userClient.from("follow_ups").delete().eq("user_id", user.id),
+        userClient.from("profiles").delete().eq("id", user.id),
+      ]);
     }
   }
 
-  return jsonResponse({ deleted: true });
+  return jsonResponse({
+    deleted: true,
+    deletedAt: new Date().toISOString(),
+    deletionRef: `DEL-${crypto.randomBytes(4).toString("hex").toUpperCase()}`,
+  });
 }
 
 const CreateOrderPipelineSchema = z.object({

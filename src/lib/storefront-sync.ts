@@ -625,9 +625,12 @@ export async function downloadBusinessExport(): Promise<{
   return { ok: true };
 }
 
-export async function deleteMyAccount(
-  confirmation: string,
-): Promise<{ deleted?: boolean | undefined; error?: string | undefined }> {
+export async function deleteMyAccount(confirmation: string): Promise<{
+  deleted?: boolean | undefined;
+  deletedAt?: string | undefined;
+  deletionRef?: string | undefined;
+  error?: string | undefined;
+}> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to delete account." };
   const res = await fetch("/api/settings/account/delete", {
@@ -638,7 +641,12 @@ export async function deleteMyAccount(
     },
     body: JSON.stringify({ confirmation }),
   });
-  const json = (await res.json()) as { deleted?: boolean; error?: string };
+  const json = (await res.json()) as {
+    deleted?: boolean;
+    deletedAt?: string;
+    deletionRef?: string;
+    error?: string;
+  };
   if (!res.ok) return { error: json.error || "Could not delete account." };
   return json;
 }
@@ -2334,6 +2342,7 @@ export async function createOrPublishSocialContent(payload: {
   caption: string;
   mediaType: SocialContentMediaType;
   mediaUrl?: string | undefined;
+  mediaUrls?: string[] | undefined;
   targets: SocialPublishPlatform[];
   linkedProductId?: string | undefined;
   note?: string | undefined;
@@ -2368,6 +2377,7 @@ export async function updateSocialContentItem(
     caption?: string | undefined;
     mediaType?: SocialContentMediaType | undefined;
     mediaUrl?: string | undefined;
+    mediaUrls?: string[] | undefined;
     targets?: SocialPublishPlatform[] | undefined;
     linkedProductId?: string | null | undefined;
     note?: string | null | undefined;
