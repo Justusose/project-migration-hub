@@ -19,6 +19,7 @@ import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as SigninRouteImport } from './routes/signin'
 import { Route as SignupRouteImport } from './routes/signup'
 import { Route as TermsRouteImport } from './routes/terms'
+import { Route as AuthenticatedAdminRouteImport } from './routes/_authenticated/admin'
 import { Route as AuthenticatedCatalogRouteImport } from './routes/_authenticated/catalog'
 import { Route as AuthenticatedCustomersRouteImport } from './routes/_authenticated/customers'
 import { Route as AuthenticatedDashboardRouteImport } from './routes/_authenticated/dashboard'
@@ -33,6 +34,8 @@ import { Route as AuthenticatedSocialLeadsRouteImport } from './routes/_authenti
 import { Route as AuthenticatedWebsiteRouteImport } from './routes/_authenticated/website'
 import { Route as DocTokenRouteImport } from './routes/doc/$token'
 import { Route as ShopSlugRouteImport } from './routes/shop.$slug'
+import { Route as AuthenticatedAdminIndexRouteImport } from './routes/_authenticated/admin.index'
+import { Route as AuthenticatedAdminMerchantsRouteImport } from './routes/_authenticated/admin.merchants'
 import { Route as ShopSlugProductsRouteImport } from './routes/shop.$slug_.products'
 import { Route as ShopSlugTrackRouteImport } from './routes/shop.$slug_.track'
 import { Route as ShopSlugProductsProductIdRouteImport } from './routes/shop.$slug_.products_.$productId'
@@ -85,6 +88,11 @@ const TermsRoute = TermsRouteImport.update({
   id: '/terms',
   path: '/terms',
   getParentRoute: () => rootRouteImport,
+} as any)
+const AuthenticatedAdminRoute = AuthenticatedAdminRouteImport.update({
+  id: '/admin',
+  path: '/admin',
+  getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedCatalogRoute = AuthenticatedCatalogRouteImport.update({
   id: '/catalog',
@@ -158,6 +166,17 @@ const ShopSlugRoute = ShopSlugRouteImport.update({
   path: '/shop/$slug',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AuthenticatedAdminIndexRoute = AuthenticatedAdminIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AuthenticatedAdminRoute,
+} as any)
+const AuthenticatedAdminMerchantsRoute =
+  AuthenticatedAdminMerchantsRouteImport.update({
+    id: '/merchants',
+    path: '/merchants',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
 const ShopSlugProductsRoute = ShopSlugProductsRouteImport.update({
   id: '/shop/$slug_/products',
   path: '/shop/$slug/products',
@@ -185,6 +204,7 @@ export interface FileRoutesByFullPath {
   '/signin': typeof SigninRoute
   '/signup': typeof SignupRoute
   '/terms': typeof TermsRoute
+  '/admin': typeof AuthenticatedAdminRouteWithChildren
   '/catalog': typeof AuthenticatedCatalogRoute
   '/customers': typeof AuthenticatedCustomersRoute
   '/dashboard': typeof AuthenticatedDashboardRoute
@@ -199,8 +219,10 @@ export interface FileRoutesByFullPath {
   '/website': typeof AuthenticatedWebsiteRoute
   '/doc/$token': typeof DocTokenRoute
   '/shop/$slug': typeof ShopSlugRoute
+  '/admin/merchants': typeof AuthenticatedAdminMerchantsRoute
   '/shop/$slug/products': typeof ShopSlugProductsRoute
   '/shop/$slug/track': typeof ShopSlugTrackRoute
+  '/admin/': typeof AuthenticatedAdminIndexRoute
   '/shop/$slug/products/$productId': typeof ShopSlugProductsProductIdRoute
 }
 export interface FileRoutesByTo {
@@ -227,8 +249,10 @@ export interface FileRoutesByTo {
   '/website': typeof AuthenticatedWebsiteRoute
   '/doc/$token': typeof DocTokenRoute
   '/shop/$slug': typeof ShopSlugRoute
+  '/admin/merchants': typeof AuthenticatedAdminMerchantsRoute
   '/shop/$slug/products': typeof ShopSlugProductsRoute
   '/shop/$slug/track': typeof ShopSlugTrackRoute
+  '/admin': typeof AuthenticatedAdminIndexRoute
   '/shop/$slug/products/$productId': typeof ShopSlugProductsProductIdRoute
 }
 export interface FileRoutesById {
@@ -243,6 +267,7 @@ export interface FileRoutesById {
   '/signin': typeof SigninRoute
   '/signup': typeof SignupRoute
   '/terms': typeof TermsRoute
+  '/_authenticated/admin': typeof AuthenticatedAdminRouteWithChildren
   '/_authenticated/catalog': typeof AuthenticatedCatalogRoute
   '/_authenticated/customers': typeof AuthenticatedCustomersRoute
   '/_authenticated/dashboard': typeof AuthenticatedDashboardRoute
@@ -257,8 +282,10 @@ export interface FileRoutesById {
   '/_authenticated/website': typeof AuthenticatedWebsiteRoute
   '/doc/$token': typeof DocTokenRoute
   '/shop/$slug': typeof ShopSlugRoute
+  '/_authenticated/admin/merchants': typeof AuthenticatedAdminMerchantsRoute
   '/shop/$slug_/products': typeof ShopSlugProductsRoute
   '/shop/$slug_/track': typeof ShopSlugTrackRoute
+  '/_authenticated/admin/': typeof AuthenticatedAdminIndexRoute
   '/shop/$slug_/products_/$productId': typeof ShopSlugProductsProductIdRoute
 }
 export interface FileRouteTypes {
@@ -273,6 +300,7 @@ export interface FileRouteTypes {
     | '/signin'
     | '/signup'
     | '/terms'
+    | '/admin'
     | '/catalog'
     | '/customers'
     | '/dashboard'
@@ -287,8 +315,10 @@ export interface FileRouteTypes {
     | '/website'
     | '/doc/$token'
     | '/shop/$slug'
+    | '/admin/merchants'
     | '/shop/$slug/products'
     | '/shop/$slug/track'
+    | '/admin/'
     | '/shop/$slug/products/$productId'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -315,8 +345,10 @@ export interface FileRouteTypes {
     | '/website'
     | '/doc/$token'
     | '/shop/$slug'
+    | '/admin/merchants'
     | '/shop/$slug/products'
     | '/shop/$slug/track'
+    | '/admin'
     | '/shop/$slug/products/$productId'
   id:
     | '__root__'
@@ -330,6 +362,7 @@ export interface FileRouteTypes {
     | '/signin'
     | '/signup'
     | '/terms'
+    | '/_authenticated/admin'
     | '/_authenticated/catalog'
     | '/_authenticated/customers'
     | '/_authenticated/dashboard'
@@ -344,8 +377,10 @@ export interface FileRouteTypes {
     | '/_authenticated/website'
     | '/doc/$token'
     | '/shop/$slug'
+    | '/_authenticated/admin/merchants'
     | '/shop/$slug_/products'
     | '/shop/$slug_/track'
+    | '/_authenticated/admin/'
     | '/shop/$slug_/products_/$productId'
   fileRoutesById: FileRoutesById
 }
@@ -438,6 +473,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/terms'
       preLoaderRoute: typeof TermsRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/_authenticated/admin': {
+      id: '/_authenticated/admin'
+      path: '/admin'
+      fullPath: '/admin'
+      preLoaderRoute: typeof AuthenticatedAdminRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/catalog': {
       id: '/_authenticated/catalog'
@@ -537,6 +579,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ShopSlugRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/_authenticated/admin/': {
+      id: '/_authenticated/admin/'
+      path: '/'
+      fullPath: '/admin/'
+      preLoaderRoute: typeof AuthenticatedAdminIndexRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
+    '/_authenticated/admin/merchants': {
+      id: '/_authenticated/admin/merchants'
+      path: '/merchants'
+      fullPath: '/admin/merchants'
+      preLoaderRoute: typeof AuthenticatedAdminMerchantsRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
     '/shop/$slug_/products': {
       id: '/shop/$slug_/products'
       path: '/shop/$slug/products'
@@ -561,7 +617,21 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface AuthenticatedAdminRouteChildren {
+  AuthenticatedAdminMerchantsRoute: typeof AuthenticatedAdminMerchantsRoute
+  AuthenticatedAdminIndexRoute: typeof AuthenticatedAdminIndexRoute
+}
+
+const AuthenticatedAdminRouteChildren: AuthenticatedAdminRouteChildren = {
+  AuthenticatedAdminMerchantsRoute: AuthenticatedAdminMerchantsRoute,
+  AuthenticatedAdminIndexRoute: AuthenticatedAdminIndexRoute,
+}
+
+const AuthenticatedAdminRouteWithChildren =
+  AuthenticatedAdminRoute._addFileChildren(AuthenticatedAdminRouteChildren)
+
 interface AuthenticatedRouteRouteChildren {
+  AuthenticatedAdminRoute: typeof AuthenticatedAdminRouteWithChildren
   AuthenticatedCatalogRoute: typeof AuthenticatedCatalogRoute
   AuthenticatedCustomersRoute: typeof AuthenticatedCustomersRoute
   AuthenticatedDashboardRoute: typeof AuthenticatedDashboardRoute
@@ -577,6 +647,7 @@ interface AuthenticatedRouteRouteChildren {
 }
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
+  AuthenticatedAdminRoute: AuthenticatedAdminRouteWithChildren,
   AuthenticatedCatalogRoute: AuthenticatedCatalogRoute,
   AuthenticatedCustomersRoute: AuthenticatedCustomersRoute,
   AuthenticatedDashboardRoute: AuthenticatedDashboardRoute,
