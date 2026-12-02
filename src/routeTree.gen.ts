@@ -14,22 +14,27 @@ import { Route as AuthenticatedRouteRouteImport } from './routes/_authenticated/
 import { Route as FeaturesRouteImport } from './routes/features'
 import { Route as HowItWorksRouteImport } from './routes/how-it-works'
 import { Route as PricingRouteImport } from './routes/pricing'
+import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as SigninRouteImport } from './routes/signin'
 import { Route as SignupRouteImport } from './routes/signup'
+import { Route as TermsRouteImport } from './routes/terms'
 import { Route as AuthenticatedCatalogRouteImport } from './routes/_authenticated/catalog'
 import { Route as AuthenticatedCustomersRouteImport } from './routes/_authenticated/customers'
 import { Route as AuthenticatedDashboardRouteImport } from './routes/_authenticated/dashboard'
 import { Route as AuthenticatedFollowUpsRouteImport } from './routes/_authenticated/follow-ups'
 import { Route as AuthenticatedInboxRouteImport } from './routes/_authenticated/inbox'
 import { Route as AuthenticatedInsightsRouteImport } from './routes/_authenticated/insights'
+import { Route as AuthenticatedManageAccountsRouteImport } from './routes/_authenticated/manage-accounts'
 import { Route as AuthenticatedOrdersRouteImport } from './routes/_authenticated/orders'
 import { Route as AuthenticatedPaymentsRouteImport } from './routes/_authenticated/payments'
 import { Route as AuthenticatedSettingsRouteImport } from './routes/_authenticated/settings'
+import { Route as AuthenticatedSocialLeadsRouteImport } from './routes/_authenticated/social-leads'
 import { Route as AuthenticatedWebsiteRouteImport } from './routes/_authenticated/website'
 import { Route as DocTokenRouteImport } from './routes/doc/$token'
 import { Route as ShopSlugRouteImport } from './routes/shop.$slug'
 import { Route as ShopSlugProductsRouteImport } from './routes/shop.$slug_.products'
+import { Route as ShopSlugTrackRouteImport } from './routes/shop.$slug_.track'
 import { Route as ShopSlugProductsProductIdRouteImport } from './routes/shop.$slug_.products_.$productId'
 
 const IndexRoute = IndexRouteImport.update({
@@ -56,6 +61,11 @@ const PricingRoute = PricingRouteImport.update({
   path: '/pricing',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PrivacyRoute = PrivacyRouteImport.update({
+  id: '/privacy',
+  path: '/privacy',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ResetPasswordRoute = ResetPasswordRouteImport.update({
   id: '/reset-password',
   path: '/reset-password',
@@ -69,6 +79,11 @@ const SigninRoute = SigninRouteImport.update({
 const SignupRoute = SignupRouteImport.update({
   id: '/signup',
   path: '/signup',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TermsRoute = TermsRouteImport.update({
+  id: '/terms',
+  path: '/terms',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AuthenticatedCatalogRoute = AuthenticatedCatalogRouteImport.update({
@@ -101,6 +116,12 @@ const AuthenticatedInsightsRoute = AuthenticatedInsightsRouteImport.update({
   path: '/insights',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedManageAccountsRoute =
+  AuthenticatedManageAccountsRouteImport.update({
+    id: '/manage-accounts',
+    path: '/manage-accounts',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedOrdersRoute = AuthenticatedOrdersRouteImport.update({
   id: '/orders',
   path: '/orders',
@@ -116,6 +137,12 @@ const AuthenticatedSettingsRoute = AuthenticatedSettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedSocialLeadsRoute =
+  AuthenticatedSocialLeadsRouteImport.update({
+    id: '/social-leads',
+    path: '/social-leads',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedWebsiteRoute = AuthenticatedWebsiteRouteImport.update({
   id: '/website',
   path: '/website',
@@ -136,6 +163,11 @@ const ShopSlugProductsRoute = ShopSlugProductsRouteImport.update({
   path: '/shop/$slug/products',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ShopSlugTrackRoute = ShopSlugTrackRouteImport.update({
+  id: '/shop/$slug_/track',
+  path: '/shop/$slug/track',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ShopSlugProductsProductIdRoute =
   ShopSlugProductsProductIdRouteImport.update({
     id: '/shop/$slug_/products_/$productId',
@@ -148,22 +180,27 @@ export interface FileRoutesByFullPath {
   '/features': typeof FeaturesRoute
   '/how-it-works': typeof HowItWorksRoute
   '/pricing': typeof PricingRoute
+  '/privacy': typeof PrivacyRoute
   '/reset-password': typeof ResetPasswordRoute
   '/signin': typeof SigninRoute
   '/signup': typeof SignupRoute
+  '/terms': typeof TermsRoute
   '/catalog': typeof AuthenticatedCatalogRoute
   '/customers': typeof AuthenticatedCustomersRoute
   '/dashboard': typeof AuthenticatedDashboardRoute
   '/follow-ups': typeof AuthenticatedFollowUpsRoute
   '/inbox': typeof AuthenticatedInboxRoute
   '/insights': typeof AuthenticatedInsightsRoute
+  '/manage-accounts': typeof AuthenticatedManageAccountsRoute
   '/orders': typeof AuthenticatedOrdersRoute
   '/payments': typeof AuthenticatedPaymentsRoute
   '/settings': typeof AuthenticatedSettingsRoute
+  '/social-leads': typeof AuthenticatedSocialLeadsRoute
   '/website': typeof AuthenticatedWebsiteRoute
   '/doc/$token': typeof DocTokenRoute
   '/shop/$slug': typeof ShopSlugRoute
   '/shop/$slug/products': typeof ShopSlugProductsRoute
+  '/shop/$slug/track': typeof ShopSlugTrackRoute
   '/shop/$slug/products/$productId': typeof ShopSlugProductsProductIdRoute
 }
 export interface FileRoutesByTo {
@@ -171,22 +208,27 @@ export interface FileRoutesByTo {
   '/features': typeof FeaturesRoute
   '/how-it-works': typeof HowItWorksRoute
   '/pricing': typeof PricingRoute
+  '/privacy': typeof PrivacyRoute
   '/reset-password': typeof ResetPasswordRoute
   '/signin': typeof SigninRoute
   '/signup': typeof SignupRoute
+  '/terms': typeof TermsRoute
   '/catalog': typeof AuthenticatedCatalogRoute
   '/customers': typeof AuthenticatedCustomersRoute
   '/dashboard': typeof AuthenticatedDashboardRoute
   '/follow-ups': typeof AuthenticatedFollowUpsRoute
   '/inbox': typeof AuthenticatedInboxRoute
   '/insights': typeof AuthenticatedInsightsRoute
+  '/manage-accounts': typeof AuthenticatedManageAccountsRoute
   '/orders': typeof AuthenticatedOrdersRoute
   '/payments': typeof AuthenticatedPaymentsRoute
   '/settings': typeof AuthenticatedSettingsRoute
+  '/social-leads': typeof AuthenticatedSocialLeadsRoute
   '/website': typeof AuthenticatedWebsiteRoute
   '/doc/$token': typeof DocTokenRoute
   '/shop/$slug': typeof ShopSlugRoute
   '/shop/$slug/products': typeof ShopSlugProductsRoute
+  '/shop/$slug/track': typeof ShopSlugTrackRoute
   '/shop/$slug/products/$productId': typeof ShopSlugProductsProductIdRoute
 }
 export interface FileRoutesById {
@@ -196,22 +238,27 @@ export interface FileRoutesById {
   '/features': typeof FeaturesRoute
   '/how-it-works': typeof HowItWorksRoute
   '/pricing': typeof PricingRoute
+  '/privacy': typeof PrivacyRoute
   '/reset-password': typeof ResetPasswordRoute
   '/signin': typeof SigninRoute
   '/signup': typeof SignupRoute
+  '/terms': typeof TermsRoute
   '/_authenticated/catalog': typeof AuthenticatedCatalogRoute
   '/_authenticated/customers': typeof AuthenticatedCustomersRoute
   '/_authenticated/dashboard': typeof AuthenticatedDashboardRoute
   '/_authenticated/follow-ups': typeof AuthenticatedFollowUpsRoute
   '/_authenticated/inbox': typeof AuthenticatedInboxRoute
   '/_authenticated/insights': typeof AuthenticatedInsightsRoute
+  '/_authenticated/manage-accounts': typeof AuthenticatedManageAccountsRoute
   '/_authenticated/orders': typeof AuthenticatedOrdersRoute
   '/_authenticated/payments': typeof AuthenticatedPaymentsRoute
   '/_authenticated/settings': typeof AuthenticatedSettingsRoute
+  '/_authenticated/social-leads': typeof AuthenticatedSocialLeadsRoute
   '/_authenticated/website': typeof AuthenticatedWebsiteRoute
   '/doc/$token': typeof DocTokenRoute
   '/shop/$slug': typeof ShopSlugRoute
   '/shop/$slug_/products': typeof ShopSlugProductsRoute
+  '/shop/$slug_/track': typeof ShopSlugTrackRoute
   '/shop/$slug_/products_/$productId': typeof ShopSlugProductsProductIdRoute
 }
 export interface FileRouteTypes {
@@ -221,22 +268,27 @@ export interface FileRouteTypes {
     | '/features'
     | '/how-it-works'
     | '/pricing'
+    | '/privacy'
     | '/reset-password'
     | '/signin'
     | '/signup'
+    | '/terms'
     | '/catalog'
     | '/customers'
     | '/dashboard'
     | '/follow-ups'
     | '/inbox'
     | '/insights'
+    | '/manage-accounts'
     | '/orders'
     | '/payments'
     | '/settings'
+    | '/social-leads'
     | '/website'
     | '/doc/$token'
     | '/shop/$slug'
     | '/shop/$slug/products'
+    | '/shop/$slug/track'
     | '/shop/$slug/products/$productId'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -244,22 +296,27 @@ export interface FileRouteTypes {
     | '/features'
     | '/how-it-works'
     | '/pricing'
+    | '/privacy'
     | '/reset-password'
     | '/signin'
     | '/signup'
+    | '/terms'
     | '/catalog'
     | '/customers'
     | '/dashboard'
     | '/follow-ups'
     | '/inbox'
     | '/insights'
+    | '/manage-accounts'
     | '/orders'
     | '/payments'
     | '/settings'
+    | '/social-leads'
     | '/website'
     | '/doc/$token'
     | '/shop/$slug'
     | '/shop/$slug/products'
+    | '/shop/$slug/track'
     | '/shop/$slug/products/$productId'
   id:
     | '__root__'
@@ -268,22 +325,27 @@ export interface FileRouteTypes {
     | '/features'
     | '/how-it-works'
     | '/pricing'
+    | '/privacy'
     | '/reset-password'
     | '/signin'
     | '/signup'
+    | '/terms'
     | '/_authenticated/catalog'
     | '/_authenticated/customers'
     | '/_authenticated/dashboard'
     | '/_authenticated/follow-ups'
     | '/_authenticated/inbox'
     | '/_authenticated/insights'
+    | '/_authenticated/manage-accounts'
     | '/_authenticated/orders'
     | '/_authenticated/payments'
     | '/_authenticated/settings'
+    | '/_authenticated/social-leads'
     | '/_authenticated/website'
     | '/doc/$token'
     | '/shop/$slug'
     | '/shop/$slug_/products'
+    | '/shop/$slug_/track'
     | '/shop/$slug_/products_/$productId'
   fileRoutesById: FileRoutesById
 }
@@ -293,12 +355,15 @@ export interface RootRouteChildren {
   FeaturesRoute: typeof FeaturesRoute
   HowItWorksRoute: typeof HowItWorksRoute
   PricingRoute: typeof PricingRoute
+  PrivacyRoute: typeof PrivacyRoute
   ResetPasswordRoute: typeof ResetPasswordRoute
   SigninRoute: typeof SigninRoute
   SignupRoute: typeof SignupRoute
+  TermsRoute: typeof TermsRoute
   DocTokenRoute: typeof DocTokenRoute
   ShopSlugRoute: typeof ShopSlugRoute
   ShopSlugProductsRoute: typeof ShopSlugProductsRoute
+  ShopSlugTrackRoute: typeof ShopSlugTrackRoute
   ShopSlugProductsProductIdRoute: typeof ShopSlugProductsProductIdRoute
 }
 
@@ -339,6 +404,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PricingRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/privacy': {
+      id: '/privacy'
+      path: '/privacy'
+      fullPath: '/privacy'
+      preLoaderRoute: typeof PrivacyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/reset-password': {
       id: '/reset-password'
       path: '/reset-password'
@@ -358,6 +430,13 @@ declare module '@tanstack/react-router' {
       path: '/signup'
       fullPath: '/signup'
       preLoaderRoute: typeof SignupRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/terms': {
+      id: '/terms'
+      path: '/terms'
+      fullPath: '/terms'
+      preLoaderRoute: typeof TermsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_authenticated/catalog': {
@@ -402,6 +481,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedInsightsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/manage-accounts': {
+      id: '/_authenticated/manage-accounts'
+      path: '/manage-accounts'
+      fullPath: '/manage-accounts'
+      preLoaderRoute: typeof AuthenticatedManageAccountsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/orders': {
       id: '/_authenticated/orders'
       path: '/orders'
@@ -421,6 +507,13 @@ declare module '@tanstack/react-router' {
       path: '/settings'
       fullPath: '/settings'
       preLoaderRoute: typeof AuthenticatedSettingsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/social-leads': {
+      id: '/_authenticated/social-leads'
+      path: '/social-leads'
+      fullPath: '/social-leads'
+      preLoaderRoute: typeof AuthenticatedSocialLeadsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/website': {
@@ -451,6 +544,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ShopSlugProductsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/shop/$slug_/track': {
+      id: '/shop/$slug_/track'
+      path: '/shop/$slug/track'
+      fullPath: '/shop/$slug/track'
+      preLoaderRoute: typeof ShopSlugTrackRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/shop/$slug_/products_/$productId': {
       id: '/shop/$slug_/products_/$productId'
       path: '/shop/$slug/products/$productId'
@@ -468,9 +568,11 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedFollowUpsRoute: typeof AuthenticatedFollowUpsRoute
   AuthenticatedInboxRoute: typeof AuthenticatedInboxRoute
   AuthenticatedInsightsRoute: typeof AuthenticatedInsightsRoute
+  AuthenticatedManageAccountsRoute: typeof AuthenticatedManageAccountsRoute
   AuthenticatedOrdersRoute: typeof AuthenticatedOrdersRoute
   AuthenticatedPaymentsRoute: typeof AuthenticatedPaymentsRoute
   AuthenticatedSettingsRoute: typeof AuthenticatedSettingsRoute
+  AuthenticatedSocialLeadsRoute: typeof AuthenticatedSocialLeadsRoute
   AuthenticatedWebsiteRoute: typeof AuthenticatedWebsiteRoute
 }
 
@@ -481,9 +583,11 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedFollowUpsRoute: AuthenticatedFollowUpsRoute,
   AuthenticatedInboxRoute: AuthenticatedInboxRoute,
   AuthenticatedInsightsRoute: AuthenticatedInsightsRoute,
+  AuthenticatedManageAccountsRoute: AuthenticatedManageAccountsRoute,
   AuthenticatedOrdersRoute: AuthenticatedOrdersRoute,
   AuthenticatedPaymentsRoute: AuthenticatedPaymentsRoute,
   AuthenticatedSettingsRoute: AuthenticatedSettingsRoute,
+  AuthenticatedSocialLeadsRoute: AuthenticatedSocialLeadsRoute,
   AuthenticatedWebsiteRoute: AuthenticatedWebsiteRoute,
 }
 
@@ -496,12 +600,15 @@ const rootRouteChildren: RootRouteChildren = {
   FeaturesRoute: FeaturesRoute,
   HowItWorksRoute: HowItWorksRoute,
   PricingRoute: PricingRoute,
+  PrivacyRoute: PrivacyRoute,
   ResetPasswordRoute: ResetPasswordRoute,
   SigninRoute: SigninRoute,
   SignupRoute: SignupRoute,
+  TermsRoute: TermsRoute,
   DocTokenRoute: DocTokenRoute,
   ShopSlugRoute: ShopSlugRoute,
   ShopSlugProductsRoute: ShopSlugProductsRoute,
+  ShopSlugTrackRoute: ShopSlugTrackRoute,
   ShopSlugProductsProductIdRoute: ShopSlugProductsProductIdRoute,
 }
 export const routeTree = rootRouteImport
