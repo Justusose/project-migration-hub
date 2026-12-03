@@ -11,6 +11,9 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AuthenticatedRouteRouteImport } from './routes/_authenticated/route'
+import { Route as AccountSuspendedRouteImport } from './routes/account-suspended'
+import { Route as DataDeletionRouteImport } from './routes/data-deletion'
+import { Route as DeleteAccountRouteImport } from './routes/delete-account'
 import { Route as FeaturesRouteImport } from './routes/features'
 import { Route as HowItWorksRouteImport } from './routes/how-it-works'
 import { Route as PricingRouteImport } from './routes/pricing'
@@ -35,7 +38,13 @@ import { Route as AuthenticatedWebsiteRouteImport } from './routes/_authenticate
 import { Route as DocTokenRouteImport } from './routes/doc/$token'
 import { Route as ShopSlugRouteImport } from './routes/shop.$slug'
 import { Route as AuthenticatedAdminIndexRouteImport } from './routes/_authenticated/admin.index'
+import { Route as AuthenticatedAdminAuditRouteImport } from './routes/_authenticated/admin.audit'
+import { Route as AuthenticatedAdminChannelsRouteImport } from './routes/_authenticated/admin.channels'
 import { Route as AuthenticatedAdminMerchantsRouteImport } from './routes/_authenticated/admin.merchants'
+import { Route as AuthenticatedAdminOrdersRouteImport } from './routes/_authenticated/admin.orders'
+import { Route as AuthenticatedAdminPlansRouteImport } from './routes/_authenticated/admin.plans'
+import { Route as AuthenticatedAdminProductsRouteImport } from './routes/_authenticated/admin.products'
+import { Route as AuthenticatedAdminTeamRouteImport } from './routes/_authenticated/admin.team'
 import { Route as ShopSlugProductsRouteImport } from './routes/shop.$slug_.products'
 import { Route as ShopSlugTrackRouteImport } from './routes/shop.$slug_.track'
 import { Route as ShopSlugProductsProductIdRouteImport } from './routes/shop.$slug_.products_.$productId'
@@ -47,6 +56,21 @@ const IndexRoute = IndexRouteImport.update({
 } as any)
 const AuthenticatedRouteRoute = AuthenticatedRouteRouteImport.update({
   id: '/_authenticated',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AccountSuspendedRoute = AccountSuspendedRouteImport.update({
+  id: '/account-suspended',
+  path: '/account-suspended',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DataDeletionRoute = DataDeletionRouteImport.update({
+  id: '/data-deletion',
+  path: '/data-deletion',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DeleteAccountRoute = DeleteAccountRouteImport.update({
+  id: '/delete-account',
+  path: '/delete-account',
   getParentRoute: () => rootRouteImport,
 } as any)
 const FeaturesRoute = FeaturesRouteImport.update({
@@ -171,12 +195,45 @@ const AuthenticatedAdminIndexRoute = AuthenticatedAdminIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AuthenticatedAdminRoute,
 } as any)
+const AuthenticatedAdminAuditRoute = AuthenticatedAdminAuditRouteImport.update({
+  id: '/audit',
+  path: '/audit',
+  getParentRoute: () => AuthenticatedAdminRoute,
+} as any)
+const AuthenticatedAdminChannelsRoute =
+  AuthenticatedAdminChannelsRouteImport.update({
+    id: '/channels',
+    path: '/channels',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
 const AuthenticatedAdminMerchantsRoute =
   AuthenticatedAdminMerchantsRouteImport.update({
     id: '/merchants',
     path: '/merchants',
     getParentRoute: () => AuthenticatedAdminRoute,
   } as any)
+const AuthenticatedAdminOrdersRoute =
+  AuthenticatedAdminOrdersRouteImport.update({
+    id: '/orders',
+    path: '/orders',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
+const AuthenticatedAdminPlansRoute = AuthenticatedAdminPlansRouteImport.update({
+  id: '/plans',
+  path: '/plans',
+  getParentRoute: () => AuthenticatedAdminRoute,
+} as any)
+const AuthenticatedAdminProductsRoute =
+  AuthenticatedAdminProductsRouteImport.update({
+    id: '/products',
+    path: '/products',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
+const AuthenticatedAdminTeamRoute = AuthenticatedAdminTeamRouteImport.update({
+  id: '/team',
+  path: '/team',
+  getParentRoute: () => AuthenticatedAdminRoute,
+} as any)
 const ShopSlugProductsRoute = ShopSlugProductsRouteImport.update({
   id: '/shop/$slug_/products',
   path: '/shop/$slug/products',
@@ -196,6 +253,9 @@ const ShopSlugProductsProductIdRoute =
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/account-suspended': typeof AccountSuspendedRoute
+  '/data-deletion': typeof DataDeletionRoute
+  '/delete-account': typeof DeleteAccountRoute
   '/features': typeof FeaturesRoute
   '/how-it-works': typeof HowItWorksRoute
   '/pricing': typeof PricingRoute
@@ -219,7 +279,13 @@ export interface FileRoutesByFullPath {
   '/website': typeof AuthenticatedWebsiteRoute
   '/doc/$token': typeof DocTokenRoute
   '/shop/$slug': typeof ShopSlugRoute
+  '/admin/audit': typeof AuthenticatedAdminAuditRoute
+  '/admin/channels': typeof AuthenticatedAdminChannelsRoute
   '/admin/merchants': typeof AuthenticatedAdminMerchantsRoute
+  '/admin/orders': typeof AuthenticatedAdminOrdersRoute
+  '/admin/plans': typeof AuthenticatedAdminPlansRoute
+  '/admin/products': typeof AuthenticatedAdminProductsRoute
+  '/admin/team': typeof AuthenticatedAdminTeamRoute
   '/shop/$slug/products': typeof ShopSlugProductsRoute
   '/shop/$slug/track': typeof ShopSlugTrackRoute
   '/admin/': typeof AuthenticatedAdminIndexRoute
@@ -227,6 +293,9 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/account-suspended': typeof AccountSuspendedRoute
+  '/data-deletion': typeof DataDeletionRoute
+  '/delete-account': typeof DeleteAccountRoute
   '/features': typeof FeaturesRoute
   '/how-it-works': typeof HowItWorksRoute
   '/pricing': typeof PricingRoute
@@ -249,7 +318,13 @@ export interface FileRoutesByTo {
   '/website': typeof AuthenticatedWebsiteRoute
   '/doc/$token': typeof DocTokenRoute
   '/shop/$slug': typeof ShopSlugRoute
+  '/admin/audit': typeof AuthenticatedAdminAuditRoute
+  '/admin/channels': typeof AuthenticatedAdminChannelsRoute
   '/admin/merchants': typeof AuthenticatedAdminMerchantsRoute
+  '/admin/orders': typeof AuthenticatedAdminOrdersRoute
+  '/admin/plans': typeof AuthenticatedAdminPlansRoute
+  '/admin/products': typeof AuthenticatedAdminProductsRoute
+  '/admin/team': typeof AuthenticatedAdminTeamRoute
   '/shop/$slug/products': typeof ShopSlugProductsRoute
   '/shop/$slug/track': typeof ShopSlugTrackRoute
   '/admin': typeof AuthenticatedAdminIndexRoute
@@ -259,6 +334,9 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/_authenticated': typeof AuthenticatedRouteRouteWithChildren
+  '/account-suspended': typeof AccountSuspendedRoute
+  '/data-deletion': typeof DataDeletionRoute
+  '/delete-account': typeof DeleteAccountRoute
   '/features': typeof FeaturesRoute
   '/how-it-works': typeof HowItWorksRoute
   '/pricing': typeof PricingRoute
@@ -282,7 +360,13 @@ export interface FileRoutesById {
   '/_authenticated/website': typeof AuthenticatedWebsiteRoute
   '/doc/$token': typeof DocTokenRoute
   '/shop/$slug': typeof ShopSlugRoute
+  '/_authenticated/admin/audit': typeof AuthenticatedAdminAuditRoute
+  '/_authenticated/admin/channels': typeof AuthenticatedAdminChannelsRoute
   '/_authenticated/admin/merchants': typeof AuthenticatedAdminMerchantsRoute
+  '/_authenticated/admin/orders': typeof AuthenticatedAdminOrdersRoute
+  '/_authenticated/admin/plans': typeof AuthenticatedAdminPlansRoute
+  '/_authenticated/admin/products': typeof AuthenticatedAdminProductsRoute
+  '/_authenticated/admin/team': typeof AuthenticatedAdminTeamRoute
   '/shop/$slug_/products': typeof ShopSlugProductsRoute
   '/shop/$slug_/track': typeof ShopSlugTrackRoute
   '/_authenticated/admin/': typeof AuthenticatedAdminIndexRoute
@@ -292,6 +376,9 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/account-suspended'
+    | '/data-deletion'
+    | '/delete-account'
     | '/features'
     | '/how-it-works'
     | '/pricing'
@@ -315,7 +402,13 @@ export interface FileRouteTypes {
     | '/website'
     | '/doc/$token'
     | '/shop/$slug'
+    | '/admin/audit'
+    | '/admin/channels'
     | '/admin/merchants'
+    | '/admin/orders'
+    | '/admin/plans'
+    | '/admin/products'
+    | '/admin/team'
     | '/shop/$slug/products'
     | '/shop/$slug/track'
     | '/admin/'
@@ -323,6 +416,9 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/account-suspended'
+    | '/data-deletion'
+    | '/delete-account'
     | '/features'
     | '/how-it-works'
     | '/pricing'
@@ -345,7 +441,13 @@ export interface FileRouteTypes {
     | '/website'
     | '/doc/$token'
     | '/shop/$slug'
+    | '/admin/audit'
+    | '/admin/channels'
     | '/admin/merchants'
+    | '/admin/orders'
+    | '/admin/plans'
+    | '/admin/products'
+    | '/admin/team'
     | '/shop/$slug/products'
     | '/shop/$slug/track'
     | '/admin'
@@ -354,6 +456,9 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/_authenticated'
+    | '/account-suspended'
+    | '/data-deletion'
+    | '/delete-account'
     | '/features'
     | '/how-it-works'
     | '/pricing'
@@ -377,7 +482,13 @@ export interface FileRouteTypes {
     | '/_authenticated/website'
     | '/doc/$token'
     | '/shop/$slug'
+    | '/_authenticated/admin/audit'
+    | '/_authenticated/admin/channels'
     | '/_authenticated/admin/merchants'
+    | '/_authenticated/admin/orders'
+    | '/_authenticated/admin/plans'
+    | '/_authenticated/admin/products'
+    | '/_authenticated/admin/team'
     | '/shop/$slug_/products'
     | '/shop/$slug_/track'
     | '/_authenticated/admin/'
@@ -387,6 +498,9 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AuthenticatedRouteRoute: typeof AuthenticatedRouteRouteWithChildren
+  AccountSuspendedRoute: typeof AccountSuspendedRoute
+  DataDeletionRoute: typeof DataDeletionRoute
+  DeleteAccountRoute: typeof DeleteAccountRoute
   FeaturesRoute: typeof FeaturesRoute
   HowItWorksRoute: typeof HowItWorksRoute
   PricingRoute: typeof PricingRoute
@@ -416,6 +530,27 @@ declare module '@tanstack/react-router' {
       path: ''
       fullPath: '/'
       preLoaderRoute: typeof AuthenticatedRouteRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/account-suspended': {
+      id: '/account-suspended'
+      path: '/account-suspended'
+      fullPath: '/account-suspended'
+      preLoaderRoute: typeof AccountSuspendedRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/data-deletion': {
+      id: '/data-deletion'
+      path: '/data-deletion'
+      fullPath: '/data-deletion'
+      preLoaderRoute: typeof DataDeletionRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/delete-account': {
+      id: '/delete-account'
+      path: '/delete-account'
+      fullPath: '/delete-account'
+      preLoaderRoute: typeof DeleteAccountRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/features': {
@@ -586,11 +721,53 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdminIndexRouteImport
       parentRoute: typeof AuthenticatedAdminRoute
     }
+    '/_authenticated/admin/audit': {
+      id: '/_authenticated/admin/audit'
+      path: '/audit'
+      fullPath: '/admin/audit'
+      preLoaderRoute: typeof AuthenticatedAdminAuditRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
+    '/_authenticated/admin/channels': {
+      id: '/_authenticated/admin/channels'
+      path: '/channels'
+      fullPath: '/admin/channels'
+      preLoaderRoute: typeof AuthenticatedAdminChannelsRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
     '/_authenticated/admin/merchants': {
       id: '/_authenticated/admin/merchants'
       path: '/merchants'
       fullPath: '/admin/merchants'
       preLoaderRoute: typeof AuthenticatedAdminMerchantsRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
+    '/_authenticated/admin/orders': {
+      id: '/_authenticated/admin/orders'
+      path: '/orders'
+      fullPath: '/admin/orders'
+      preLoaderRoute: typeof AuthenticatedAdminOrdersRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
+    '/_authenticated/admin/plans': {
+      id: '/_authenticated/admin/plans'
+      path: '/plans'
+      fullPath: '/admin/plans'
+      preLoaderRoute: typeof AuthenticatedAdminPlansRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
+    '/_authenticated/admin/products': {
+      id: '/_authenticated/admin/products'
+      path: '/products'
+      fullPath: '/admin/products'
+      preLoaderRoute: typeof AuthenticatedAdminProductsRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
+    '/_authenticated/admin/team': {
+      id: '/_authenticated/admin/team'
+      path: '/team'
+      fullPath: '/admin/team'
+      preLoaderRoute: typeof AuthenticatedAdminTeamRouteImport
       parentRoute: typeof AuthenticatedAdminRoute
     }
     '/shop/$slug_/products': {
@@ -618,12 +795,24 @@ declare module '@tanstack/react-router' {
 }
 
 interface AuthenticatedAdminRouteChildren {
+  AuthenticatedAdminAuditRoute: typeof AuthenticatedAdminAuditRoute
+  AuthenticatedAdminChannelsRoute: typeof AuthenticatedAdminChannelsRoute
   AuthenticatedAdminMerchantsRoute: typeof AuthenticatedAdminMerchantsRoute
+  AuthenticatedAdminOrdersRoute: typeof AuthenticatedAdminOrdersRoute
+  AuthenticatedAdminPlansRoute: typeof AuthenticatedAdminPlansRoute
+  AuthenticatedAdminProductsRoute: typeof AuthenticatedAdminProductsRoute
+  AuthenticatedAdminTeamRoute: typeof AuthenticatedAdminTeamRoute
   AuthenticatedAdminIndexRoute: typeof AuthenticatedAdminIndexRoute
 }
 
 const AuthenticatedAdminRouteChildren: AuthenticatedAdminRouteChildren = {
+  AuthenticatedAdminAuditRoute: AuthenticatedAdminAuditRoute,
+  AuthenticatedAdminChannelsRoute: AuthenticatedAdminChannelsRoute,
   AuthenticatedAdminMerchantsRoute: AuthenticatedAdminMerchantsRoute,
+  AuthenticatedAdminOrdersRoute: AuthenticatedAdminOrdersRoute,
+  AuthenticatedAdminPlansRoute: AuthenticatedAdminPlansRoute,
+  AuthenticatedAdminProductsRoute: AuthenticatedAdminProductsRoute,
+  AuthenticatedAdminTeamRoute: AuthenticatedAdminTeamRoute,
   AuthenticatedAdminIndexRoute: AuthenticatedAdminIndexRoute,
 }
 
@@ -668,6 +857,9 @@ const AuthenticatedRouteRouteWithChildren =
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AuthenticatedRouteRoute: AuthenticatedRouteRouteWithChildren,
+  AccountSuspendedRoute: AccountSuspendedRoute,
+  DataDeletionRoute: DataDeletionRoute,
+  DeleteAccountRoute: DeleteAccountRoute,
   FeaturesRoute: FeaturesRoute,
   HowItWorksRoute: HowItWorksRoute,
   PricingRoute: PricingRoute,

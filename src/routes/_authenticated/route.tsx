@@ -17,6 +17,14 @@ export const Route = createFileRoute("/_authenticated")({
         ...(safeRedirect ? { search: { redirect: safeRedirect } } : {}),
       });
     }
+    if (!location.pathname.startsWith("/admin")) {
+      const { data: control } = await supabase
+        .from("workspace_controls")
+        .select("status")
+        .eq("user_id", data.user.id)
+        .maybeSingle();
+      if (control?.status === "suspended") throw redirect({ to: "/account-suspended" });
+    }
   },
   component: () => (
     <>
