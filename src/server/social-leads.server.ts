@@ -411,8 +411,9 @@ async function sendMetaPrivateDm(params: {
   apiBaseUrl?: string | undefined;
 }): Promise<{ delivered: boolean; provider: string; reason?: string }> {
   const baseUrl = params.apiBaseUrl || "https://graph.facebook.com/v21.0";
+  const isDirectIgLogin = baseUrl.includes("graph.instagram.com");
   const endpoint =
-    params.accountId && params.platform === "facebook"
+    params.accountId && !isDirectIgLogin
       ? `${baseUrl}/${encodeURIComponent(params.accountId)}/messages`
       : `${baseUrl}/me/messages`;
 

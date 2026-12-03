@@ -3307,26 +3307,133 @@ async function handleMetaWebhookGet(request: Request, tenantSlug?: string): Prom
   const token = (url.searchParams.get("hub.verify_token") ?? "").trim();
   const challenge = url.searchParams.get("hub.challenge") ?? "";
 
-  let expectedToken = process.env["WHATSAPP_VERIFY_TOKEN"]?.trim() ?? "";
+  const candidateTokens = new Set<string>();
+  const metaVerify = process.env["META_VERIFY_TOKEN"]?.trim();
+  const waVerify = process.env["WHATSAPP_VERIFY_TOKEN"]?.trim();
+  if (metaVerify) candidateTokens.add(metaVerify);
+  if (waVerify) candidateTokens.add(waVerify);
+
   if (tenantSlug) {
     const tenant = await resolveTenantBySlug(tenantSlug.toLowerCase().trim());
     if (!tenant) return new Response("Unknown business webhook endpoint", { status: 404 });
-    expectedToken =
+    const tenantToken =
       tenant.channels?.instagram?.verifyToken?.trim() ||
-      tenant.channels?.facebook?.verifyToken?.trim() ||
-      expectedToken;
+      tenant.channels?.facebook?.verifyToken?.trim();
+    if (tenantToken) {
+      candidateTokens.clear();
+      candidateTokens.add(tenantToken);
+    }
   }
 
-  if (!expectedToken) {
+  if (candidateTokens.size === 0) {
     return new Response("Verify token not configured", { status: 503 });
   }
-  if (mode === "subscribe" && safeTimingEqual(token, expectedToken)) {
+  const tokenMatched = Array.from(candidateTokens).some((expected) =>
+    safeTimingEqual(token, expected),
+  );
+  if (mode === "subscribe" && tokenMatched) {
     return new Response(challenge, {
       status: 200,
       headers: { "content-type": "text/plain; charset=utf-8" },
     });
   }
   return new Response("Verification failed", { status: 403 });
+}
+
+interface MetaMessagingEventLike {
+  sender?: { id?: string; username?: string; name?: string };
+  recipient?: { id?: string };
+  message?: {
+    text?: string;
+    is_echo?: boolean;
+    attachments?: Array<{ type?: string; payload?: { url?: string } }>;
+  };
+}
+
+async function ingestMetaDirectMessageEvent(params: {
+  ev: MetaMessagingEventLike;
+  targetId: string;
+  channelKind: "Instagram" | "Facebook";
+  storeChannelKey: "instagram" | "facebook";
+  scopedTenant: {
+    userId: string;
+    slug: string;
+    channels: TenantSocialChannels | null;
+  } | null;
+}): Promise<boolean> {
+  const { ev, targetId, channelKind, storeChannelKey, scopedTenant } = params;
+  if (ev.message?.is_echo) return false;
+  const senderId = ev.sender?.id?.trim() ?? "";
+  if (!senderId || (targetId && senderId === targetId)) return false;
+
+  const recipientId = ev.recipient?.id?.trim() ?? "";
+  const matched =
+    scopedTenant ??
+    (targetId ? await findTenantByMetaChannelId(storeChannelKey, targetId) : null) ??
+    (recipientId ? await findTenantByMetaChannelId(storeChannelKey, recipientId) : null);
+  if (!matched) return false;
+
+  const ownId =
+    storeChannelKey === "instagram"
+      ? matched.channels?.instagram?.accountId?.trim()
+      : matched.channels?.facebook?.pageId?.trim();
+  if (ownId && senderId === ownId) return false;
+
+  const mediaTokens: string[] = [];
+  for (const att of ev.message?.attachments ?? []) {
+    const attUrl = att.payload?.url?.trim() ?? "";
+    if (attUrl && isSafeHttpOrLocalUrl(attUrl)) {
+      if (att.type === "image") {
+        mediaTokens.push(
+          serializeMediaToken({
+            kind: "image",
+            url: attUrl,
+            mimeType: "image/jpeg",
+            label: `${channelKind} image`,
+          }),
+        );
+      } else if (att.type === "audio") {
+        mediaTokens.push(
+          serializeMediaToken({
+            kind: "audio",
+            url: attUrl,
+            mimeType: "audio/mp4",
+            label: `${channelKind} voice note`,
+          }),
+        );
+      }
+    }
+  }
+
+  const rawText = ev.message?.text?.trim() || "";
+  const fallbackAtt =
+    !rawText && mediaTokens.length === 0 && ev.message?.attachments?.length
+      ? `[${ev.message.attachments[0]?.type || "media"} sent on ${channelKind}]`
+      : "";
+  const textBody = [...mediaTokens, rawText || fallbackAtt].filter(Boolean).join("\n");
+  if (!textBody) return false;
+
+  const customerName =
+    ev.sender?.name?.trim() ||
+    (ev.sender?.username ? `@${ev.sender.username.replace(/^@/, "")}` : "") ||
+    `${channelKind} ${senderId.slice(-6)}`;
+
+  await saveTenantExternalContact(matched.userId, channelKind, customerName, senderId);
+
+  const inquiry: PendingStorefrontInquiry = {
+    id: `meta_${crypto.randomUUID()}`,
+    slug: matched.slug,
+    userId: matched.userId,
+    customerName,
+    channel: channelKind,
+    sectionTitle: `${channelKind} message`,
+    body: textBody,
+    createdAt: new Date().toISOString(),
+    syncedToSupabase: false,
+  };
+  inquiry.syncedToSupabase = await tryMirrorInquiryToSupabaseAdmin(inquiry);
+  await addPendingInquiry(inquiry);
+  return true;
 }
 
 async function handleMetaWebhookPost(request: Request, tenantSlug?: string): Promise<Response> {
@@ -3344,15 +3451,27 @@ async function handleMetaWebhookPost(request: Request, tenantSlug?: string): Pro
     }
   }
 
-  const appSecret =
-    scopedTenant?.channels?.instagram?.appSecret?.trim() ||
-    scopedTenant?.channels?.facebook?.appSecret?.trim() ||
-    process.env["WHATSAPP_APP_SECRET"]?.trim();
+  const secretCandidates = Array.from(
+    new Set(
+      [
+        scopedTenant?.channels?.instagram?.appSecret?.trim(),
+        scopedTenant?.channels?.facebook?.appSecret?.trim(),
+        process.env["META_APP_SECRET"]?.trim(),
+        process.env["INSTAGRAM_APP_SECRET"]?.trim(),
+        process.env["WHATSAPP_APP_SECRET"]?.trim(),
+      ].filter((s): s is string => Boolean(s)),
+    ),
+  );
 
-  if (appSecret) {
+  if (secretCandidates.length > 0) {
     const signature = request.headers.get("x-hub-signature-256") ?? "";
-    const expected = `sha256=${crypto.createHmac("sha256", appSecret).update(rawBody).digest("hex")}`;
-    if (!signature || !safeTimingEqual(signature, expected)) {
+    const sigOk =
+      Boolean(signature) &&
+      secretCandidates.some((secret) => {
+        const expected = `sha256=${crypto.createHmac("sha256", secret).update(rawBody).digest("hex")}`;
+        return safeTimingEqual(signature, expected);
+      });
+    if (!sigOk) {
       return jsonResponse({ error: "Invalid Meta webhook signature." }, 401);
     }
   }
@@ -3363,15 +3482,7 @@ async function handleMetaWebhookPost(request: Request, tenantSlug?: string): Pro
       entry?: Array<{
         id?: string;
         time?: number;
-        messaging?: Array<{
-          sender?: { id?: string; username?: string; name?: string };
-          recipient?: { id?: string };
-          message?: {
-            text?: string;
-            is_echo?: boolean;
-            attachments?: Array<{ type?: string; payload?: { url?: string } }>;
-          };
-        }>;
+        messaging?: MetaMessagingEventLike[];
         changes?: Array<{
           field?: string;
           value?: {
@@ -3382,10 +3493,18 @@ async function handleMetaWebhookPost(request: Request, tenantSlug?: string): Pro
             item?: string;
             verb?: string;
             text?: string;
-            message?: string;
+            message?:
+              | string
+              | {
+                  text?: string;
+                  is_echo?: boolean;
+                  attachments?: Array<{ type?: string; payload?: { url?: string } }>;
+                };
+            sender?: { id?: string; username?: string; name?: string };
+            recipient?: { id?: string };
             created_time?: number;
             photo_url?: string;
-            from?: { id?: string; username?: string; name?: string };
+            from?: { id?: string; self_ig_scoped_id?: string; username?: string; name?: string };
             media?: {
               id?: string;
               media_product_type?: string;
@@ -3405,76 +3524,50 @@ async function handleMetaWebhookPost(request: Request, tenantSlug?: string): Pro
     let ingested = 0;
 
     for (const entry of payload.entry ?? []) {
-      const targetId = entry.id ?? "";
-      const matched = scopedTenant ?? (await findTenantByMetaChannelId(storeChannelKey, targetId));
-      if (!matched) continue;
+      const targetId = (entry.id ?? "").trim();
+      const matched =
+        scopedTenant ??
+        (targetId ? await findTenantByMetaChannelId(storeChannelKey, targetId) : null);
 
       for (const ev of entry.messaging ?? []) {
-        if (ev.message?.is_echo) continue;
-        const senderId = ev.sender?.id ?? "";
-        if (!senderId || senderId === targetId) continue;
-
-        const mediaTokens: string[] = [];
-        for (const att of ev.message?.attachments ?? []) {
-          const attUrl = att.payload?.url?.trim() ?? "";
-          if (attUrl && isSafeHttpOrLocalUrl(attUrl)) {
-            if (att.type === "image") {
-              mediaTokens.push(
-                serializeMediaToken({
-                  kind: "image",
-                  url: attUrl,
-                  mimeType: "image/jpeg",
-                  label: `${channelKind} image`,
-                }),
-              );
-            } else if (att.type === "audio") {
-              mediaTokens.push(
-                serializeMediaToken({
-                  kind: "audio",
-                  url: attUrl,
-                  mimeType: "audio/mp4",
-                  label: `${channelKind} voice note`,
-                }),
-              );
-            }
-          }
+        if (
+          await ingestMetaDirectMessageEvent({
+            ev,
+            targetId,
+            channelKind,
+            storeChannelKey,
+            scopedTenant: matched,
+          })
+        ) {
+          ingested++;
         }
-
-        const rawText = ev.message?.text?.trim() || "";
-        const fallbackAtt =
-          !rawText && mediaTokens.length === 0 && ev.message?.attachments?.length
-            ? `[${ev.message.attachments[0]?.type || "media"} sent on ${channelKind}]`
-            : "";
-        const textBody = [...mediaTokens, rawText || fallbackAtt].filter(Boolean).join("\n");
-        if (!textBody) continue;
-
-        const customerName =
-          ev.sender?.name?.trim() ||
-          (ev.sender?.username ? `@${ev.sender.username.replace(/^@/, "")}` : "") ||
-          `${channelKind} ${senderId.slice(-6)}`;
-
-        await saveTenantExternalContact(matched.userId, channelKind, customerName, senderId);
-
-        const inquiry: PendingStorefrontInquiry = {
-          id: `meta_${crypto.randomUUID()}`,
-          slug: matched.slug,
-          userId: matched.userId,
-          customerName,
-          channel: channelKind,
-          sectionTitle: `${channelKind} message`,
-          body: textBody,
-          createdAt: new Date().toISOString(),
-          syncedToSupabase: false,
-        };
-        inquiry.syncedToSupabase = await tryMirrorInquiryToSupabaseAdmin(inquiry);
-        await addPendingInquiry(inquiry);
-        ingested++;
       }
 
       for (const change of entry.changes ?? []) {
         const field = (change.field ?? "").toLowerCase();
         const val = change.value;
         if (!val) continue;
+
+        if (field === "messages" && typeof val.message === "object" && val.message !== null) {
+          if (
+            await ingestMetaDirectMessageEvent({
+              ev: {
+                ...(val.sender ? { sender: val.sender } : {}),
+                ...(val.recipient ? { recipient: val.recipient } : {}),
+                message: val.message,
+              },
+              targetId,
+              channelKind,
+              storeChannelKey,
+              scopedTenant: matched,
+            })
+          ) {
+            ingested++;
+          }
+          continue;
+        }
+
+        if (!matched) continue;
 
         const isIgComment = storeChannelKey === "instagram" && field === "comments";
         const isFbComment =
@@ -3485,10 +3578,12 @@ async function handleMetaWebhookPost(request: Request, tenantSlug?: string): Pro
 
         if (!isIgComment && !isFbComment) continue;
 
-        const commentText = (val.text ?? val.message ?? "").trim();
+        const commentText = (
+          val.text ?? (typeof val.message === "string" ? val.message : "")
+        ).trim();
         if (!commentText) continue;
 
-        const senderId = (val.from?.id ?? "").trim();
+        const senderId = (val.from?.id ?? val.from?.self_ig_scoped_id ?? "").trim();
         const ownAccountId =
           storeChannelKey === "instagram"
             ? matched.channels?.instagram?.accountId
@@ -3987,7 +4082,13 @@ async function handleChannelReply(request: Request): Promise<Response> {
       channel === "Instagram"
         ? getInstagramGraphApiBase(tenantCh?.instagram)
         : "https://graph.facebook.com/v21.0";
-    const res = await fetch(`${apiBase}/me/messages`, {
+    const metaTargetNode =
+      channel === "Instagram"
+        ? tenantCh?.instagram?.authProvider === "instagram_login"
+          ? "me"
+          : tenantCh?.instagram?.accountId?.trim() || "me"
+        : tenantCh?.facebook?.pageId?.trim() || "me";
+    const res = await fetch(`${apiBase}/${encodeURIComponent(metaTargetNode)}/messages`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${token}`,
@@ -4818,6 +4919,50 @@ function oauthPopupHtml(opts: {
   });
 }
 
+async function subscribeMetaPageWebhooks(pageId: string, pageToken: string): Promise<boolean> {
+  if (!pageId || !pageToken) return false;
+  try {
+    const res = await fetch(
+      `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/subscribed_apps`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${pageToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          subscribed_fields: ["messages", "messaging_postbacks", "feed"],
+        }),
+      },
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function subscribeInstagramAccountWebhooks(params: {
+  apiBase: string;
+  accountId: string;
+  accessToken: string;
+  useMeEndpoint?: boolean;
+}): Promise<boolean> {
+  if (!params.accessToken || (!params.accountId && !params.useMeEndpoint)) return false;
+  const node = params.useMeEndpoint ? "me" : encodeURIComponent(params.accountId);
+  try {
+    const url = `${params.apiBase}/${node}/subscribed_apps?subscribed_fields=comments,messages`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+      },
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 async function handleMetaOAuthCallback(request: Request): Promise<Response> {
   const reqUrl = new URL(request.url);
   const code = reqUrl.searchParams.get("code") || "";
@@ -5056,6 +5201,14 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
             }
           : {}),
       }));
+      await subscribeMetaPageWebhooks(selectedPage.id, pageToken);
+      if (igNode?.id) {
+        await subscribeInstagramAccountWebhooks({
+          apiBase: "https://graph.facebook.com/v21.0",
+          accountId: igNode.id,
+          accessToken: pageToken,
+        });
+      }
       discoveredCount++;
     }
 
@@ -5158,6 +5311,11 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
             updatedAt: now,
           },
         }));
+        await subscribeInstagramAccountWebhooks({
+          apiBase: "https://graph.facebook.com/v21.0",
+          accountId: unifiedIg.id,
+          accessToken,
+        });
         discoveredCount++;
       }
     }
@@ -5578,6 +5736,13 @@ async function handleInstagramOAuthCallback(request: Request): Promise<Response>
       },
     }));
 
+    await subscribeInstagramAccountWebhooks({
+      apiBase: "https://graph.instagram.com/v21.0",
+      accountId: igUserId,
+      accessToken,
+      useMeEndpoint: true,
+    });
+
     return oauthPopupHtml({
       ok: true,
       channel: "instagram",
@@ -5791,9 +5956,15 @@ async function handleCheckChannelsHealth(request: Request): Promise<Response> {
         });
         const j = (await r.json()) as { username?: string; error?: { message?: string } };
         if (r.ok) {
+          const igSubscribed = await subscribeInstagramAccountWebhooks({
+            apiBase: igBase,
+            accountId: accId,
+            accessToken: token,
+            useMeEndpoint: cur.instagram.authProvider === "instagram_login",
+          });
           igHealth = {
             status: "healthy",
-            detail: `Instagram DM API verified (@${j.username || cur.instagram.handle || accId})`,
+            detail: `Instagram DM API verified (@${j.username || cur.instagram.handle || accId})${igSubscribed ? " · Live webhooks active" : ""}`,
             checkedAt: now,
           };
         } else {
@@ -5827,9 +5998,10 @@ async function handleCheckChannelsHealth(request: Request): Promise<Response> {
         );
         const j = (await r.json()) as { name?: string; error?: { message?: string } };
         if (r.ok) {
+          const pageSubscribed = await subscribeMetaPageWebhooks(pageId, token);
           fbHealth = {
             status: "healthy",
-            detail: `Messenger API verified (${j.name || cur.facebook.pageName || pageId})`,
+            detail: `Messenger API verified (${j.name || cur.facebook.pageName || pageId})${pageSubscribed ? " · Page webhooks active" : ""}`,
             checkedAt: now,
           };
         } else {

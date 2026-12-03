@@ -1817,4 +1817,197 @@ describe("Meta OAuth deauthorize & data deletion callbacks", () => {
     expect(igMismatchJson.configured).toBe(false);
     expect(igMismatchJson.error).toContain("Invalid platform app");
   });
+
+  it("verifies Meta webhooks with META_VERIFY_TOKEN & META_APP_SECRET, ingests IG/FB DMs & comments, and replies via /{igId}/messages", async () => {
+    process.env["META_APP_ID"] = "2673130536451402";
+    process.env["META_APP_SECRET"] = "meta_webhook_hmac_secret";
+    process.env["META_VERIFY_TOKEN"] = "selliboo_meta_verify_123";
+    delete process.env["WHATSAPP_APP_SECRET"];
+
+    const uid = `usr_meta_wh_${crypto.randomUUID().slice(0, 6)}`;
+    const igId = `178414${Date.now().toString().slice(-8)}`;
+    const fbPageId = `102030${Date.now().toString().slice(-6)}`;
+
+    await upsertTenantChannels(uid, (cur) => ({
+      ...cur,
+      instagram: {
+        connected: true,
+        connectionMode: "oauth",
+        authProvider: "meta",
+        accountId: igId,
+        handle: "selliboo.style",
+        accessToken: "suat_wh_token",
+        updatedAt: new Date().toISOString(),
+      },
+      facebook: {
+        connected: true,
+        connectionMode: "oauth",
+        pageId: fbPageId,
+        pageName: "Selliboo Style Page",
+        accessToken: "fb_page_tok_123",
+        updatedAt: new Date().toISOString(),
+      },
+    }));
+
+    // 1) GET webhook challenge verification
+    const verifyRes = await handleApiRequest(
+      new Request(
+        "https://selliboo.com.ng/api/webhooks/meta?hub.mode=subscribe&hub.verify_token=selliboo_meta_verify_123&hub.challenge=chal_ok_99",
+      ),
+    );
+    expect(verifyRes?.status).toBe(200);
+    expect(await verifyRes!.text()).toBe("chal_ok_99");
+
+    const badVerifyRes = await handleApiRequest(
+      new Request(
+        "https://selliboo.com.ng/api/webhooks/meta?hub.mode=subscribe&hub.verify_token=wrong_tok&hub.challenge=chal_ok_99",
+      ),
+    );
+    expect(badVerifyRes?.status).toBe(403);
+
+    const postedUrls: string[] = [];
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      postedUrls.push(url);
+      if (url.includes("/auth/v1/user")) {
+        return new Response(JSON.stringify({ id: uid, email: `${uid}@selliboo.test` }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/rest/v1/")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/subscribed_apps")) {
+        return new Response(JSON.stringify({ success: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes(`/${igId}?fields=id,username`)) {
+        return new Response(JSON.stringify({ id: igId, username: "selliboo.style" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes(`/${fbPageId}?fields=name`)) {
+        return new Response(JSON.stringify({ id: fbPageId, name: "Selliboo Style Page" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.endsWith("/messages")) {
+        return new Response(JSON.stringify({ message_id: "mid.out.1" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof globalThis.fetch;
+
+    const igPayload = JSON.stringify({
+      object: "instagram",
+      entry: [
+        {
+          id: igId,
+          time: Math.floor(Date.now() / 1000),
+          messaging: [
+            {
+              sender: { id: "igsid_buyer_1", username: "ada_shopper" },
+              recipient: { id: igId },
+              message: { text: "Hello, how much is the silk dress?" },
+            },
+          ],
+          changes: [
+            {
+              field: "comments",
+              value: {
+                id: "ig_comment_501",
+                text: "Price please? How much for size 10?",
+                from: { id: "ig_user_77", username: "chidi_style" },
+                media: { id: "ig_media_9", caption: "Silk Midi Dress" },
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    // 2) Rejects invalid HMAC signature
+    const badSigRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/webhooks/meta", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-hub-signature-256": "sha256=deadbeef",
+        },
+        body: igPayload,
+      }),
+    );
+    expect(badSigRes?.status).toBe(401);
+
+    // 3) Accepts valid META_APP_SECRET HMAC signature and ingests both IG DM + buying-intent comment
+    const validSig = `sha256=${crypto.createHmac("sha256", "meta_webhook_hmac_secret").update(igPayload).digest("hex")}`;
+    const igWhRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/webhooks/meta", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-hub-signature-256": validSig,
+        },
+        body: igPayload,
+      }),
+    );
+    expect(igWhRes?.status).toBe(200);
+    const igWhJson = (await igWhRes!.json()) as { ok: boolean; ingested: number };
+    expect(igWhJson.ok).toBe(true);
+    expect(igWhJson.ingested).toBe(2);
+
+    // 4) Outbound Inbox DM reply to IG Unified Login sends to /{igId}/messages
+    const sendRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/channels/reply", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer tok_meta_wh",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          channel: "Instagram",
+          customerName: "@ada_shopper",
+          message: "Hi Ada! It is 25,000 NGN and ready for delivery today.",
+        }),
+      }),
+    );
+    expect(sendRes?.status).toBe(200);
+    const sendJson = (await sendRes!.json()) as { delivered: boolean };
+    expect(sendJson.delivered).toBe(true);
+    expect(postedUrls.some((u) => u === `https://graph.facebook.com/v21.0/${igId}/messages`)).toBe(
+      true,
+    );
+
+    // 5) Channel health check auto-subscribes webhooks and confirms live webhook readiness
+    const healthRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/channels/health", {
+        method: "POST",
+        headers: { Authorization: "Bearer tok_meta_wh" },
+      }),
+    );
+    expect(healthRes?.status).toBe(200);
+    const healthJson = (await healthRes!.json()) as {
+      channels: {
+        instagram: { health: { status: string; detail: string } };
+        facebook: { health: { status: string; detail: string } };
+      };
+    };
+    expect(healthJson.channels.instagram.health.detail).toContain("Live webhooks active");
+    expect(healthJson.channels.facebook.health.detail).toContain("Page webhooks active");
+    expect(postedUrls.some((u) => u.includes(`/${fbPageId}/subscribed_apps`))).toBe(true);
+    expect(postedUrls.some((u) => u.includes(`/${igId}/subscribed_apps`))).toBe(true);
+  });
 });
