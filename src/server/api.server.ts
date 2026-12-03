@@ -83,6 +83,7 @@ import {
   addPendingInquiry,
   addPendingOrder,
   deleteAllTenantData,
+  disconnectMetaOAuthByMetaUserId,
   findTenantByMetaChannelId,
   findTenantByTikTokOpenId,
   findTenantByWhatsAppMetadata,
@@ -4779,6 +4780,27 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
     const now = new Date().toISOString();
     let discoveredCount = 0;
 
+    // Resolve Meta user ID so Deauthorize / Data Deletion signed_request callbacks can match this workspace
+    let metaUserId = "";
+    try {
+      const meRes = await fetch("https://graph.facebook.com/v21.0/me?fields=id", {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (meRes.ok) {
+        const meJson = (await meRes.json()) as { id?: string };
+        metaUserId = (meJson.id || "").trim();
+      }
+    } catch {
+      // Non-fatal
+    }
+
+    if (metaUserId) {
+      await upsertTenantChannels(verifiedState.userId, (cur) => ({
+        ...cur,
+        metaUserId,
+      }));
+    }
+
     // Discover Facebook Pages + linked Instagram Business Accounts
     const pagesRes = await fetch(
       "https://graph.facebook.com/v21.0/me/accounts?fields=id,name,access_token,instagram_business_account{id,username}",
@@ -4798,6 +4820,7 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
         const pageToken = firstPage.access_token || accessToken;
         await upsertTenantChannels(verifiedState.userId, (cur) => ({
           ...cur,
+          ...(metaUserId ? { metaUserId } : {}),
           facebook: {
             connected: true,
             connectionMode: "oauth",
@@ -4860,6 +4883,7 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
         const displayPhone = firstPhone.display_phone_number || "";
         await upsertTenantChannels(verifiedState.userId, (cur) => ({
           ...cur,
+          ...(metaUserId ? { metaUserId } : {}),
           whatsapp: {
             connected: true,
             connectionMode: "oauth",
@@ -4898,6 +4922,131 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       targetOrigin: verifiedState.returnOrigin,
     });
   }
+}
+
+function decodeBase64UrlToBuffer(input: string): Buffer {
+  const normalized = input.replace(/-/g, "+").replace(/_/g, "/");
+  const padLen = (4 - (normalized.length % 4)) % 4;
+  return Buffer.from(`${normalized}${"=".repeat(padLen)}`, "base64");
+}
+
+function parseAndVerifyMetaSignedRequest(
+  signedRequest: string,
+  appSecret: string,
+): { user_id?: string; issued_at?: number; algorithm?: string } | null {
+  const parts = signedRequest.trim().split(".");
+  if (parts.length !== 2) return null;
+  const [encodedSig, encodedPayload] = parts;
+  if (!encodedSig || !encodedPayload) return null;
+
+  let sigBytes: Buffer;
+  let payloadObj: { user_id?: unknown; issued_at?: unknown; algorithm?: unknown };
+  try {
+    sigBytes = decodeBase64UrlToBuffer(encodedSig);
+    payloadObj = JSON.parse(decodeBase64UrlToBuffer(encodedPayload).toString("utf8")) as {
+      user_id?: unknown;
+      issued_at?: unknown;
+      algorithm?: unknown;
+    };
+  } catch {
+    return null;
+  }
+
+  if (
+    typeof payloadObj.algorithm !== "string" ||
+    payloadObj.algorithm.toUpperCase() !== "HMAC-SHA256"
+  ) {
+    return null;
+  }
+
+  const expectedSig = crypto.createHmac("sha256", appSecret).update(encodedPayload).digest();
+  if (sigBytes.length !== expectedSig.length || !crypto.timingSafeEqual(sigBytes, expectedSig)) {
+    return null;
+  }
+
+  return {
+    ...(typeof payloadObj.user_id === "string" ? { user_id: payloadObj.user_id } : {}),
+    ...(typeof payloadObj.issued_at === "number" ? { issued_at: payloadObj.issued_at } : {}),
+    algorithm: payloadObj.algorithm,
+  };
+}
+
+async function extractMetaSignedRequest(request: Request): Promise<string> {
+  const contentType = (request.headers.get("content-type") || "").toLowerCase();
+  const rawBody = await request.text();
+  if (contentType.includes("application/json")) {
+    try {
+      const json = JSON.parse(rawBody) as { signed_request?: unknown };
+      if (typeof json.signed_request === "string") return json.signed_request.trim();
+    } catch {
+      return "";
+    }
+  }
+  const params = new URLSearchParams(rawBody);
+  const fromForm = params.get("signed_request");
+  if (fromForm) return fromForm.trim();
+  const url = new URL(request.url);
+  return (url.searchParams.get("signed_request") || "").trim();
+}
+
+async function handleMetaDeauthorizeCallback(request: Request): Promise<Response> {
+  const method = request.method.toUpperCase();
+  if (method === "GET" || method === "HEAD") {
+    return method === "HEAD"
+      ? new Response(null, { status: 200 })
+      : jsonResponse({ ok: true, endpoint: "meta-deauthorize" });
+  }
+
+  const metaAppSecret = process.env["META_APP_SECRET"]?.trim() || "";
+  if (!metaAppSecret) {
+    return jsonResponse({ error: "META_APP_SECRET is not configured." }, 503);
+  }
+
+  const signedRequest = await extractMetaSignedRequest(request);
+  const payload = parseAndVerifyMetaSignedRequest(signedRequest, metaAppSecret);
+  if (!payload) {
+    return jsonResponse({ error: "Invalid Meta signed_request." }, 400);
+  }
+
+  if (payload.user_id) {
+    await disconnectMetaOAuthByMetaUserId(payload.user_id);
+  }
+
+  return jsonResponse({ ok: true });
+}
+
+async function handleMetaDataDeletionCallback(request: Request): Promise<Response> {
+  const method = request.method.toUpperCase();
+  const reqOrigin = new URL(request.url).origin;
+  const origin = resolveOAuthBaseOrigin(request, reqOrigin);
+  const statusUrl = `${origin}/privacy#data-deletion-disconnection`;
+
+  if (method === "GET" || method === "HEAD") {
+    return method === "HEAD"
+      ? new Response(null, { status: 200 })
+      : jsonResponse({ ok: true, url: statusUrl });
+  }
+
+  const metaAppSecret = process.env["META_APP_SECRET"]?.trim() || "";
+  if (!metaAppSecret) {
+    return jsonResponse({ error: "META_APP_SECRET is not configured." }, 503);
+  }
+
+  const signedRequest = await extractMetaSignedRequest(request);
+  const payload = parseAndVerifyMetaSignedRequest(signedRequest, metaAppSecret);
+  if (!payload) {
+    return jsonResponse({ error: "Invalid Meta signed_request." }, 400);
+  }
+
+  if (payload.user_id) {
+    await disconnectMetaOAuthByMetaUserId(payload.user_id);
+  }
+
+  const confirmationCode = `sb_del_${crypto.randomBytes(6).toString("hex")}`;
+  return jsonResponse({
+    url: statusUrl,
+    confirmation_code: confirmationCode,
+  });
 }
 
 async function handleCheckChannelsHealth(request: Request): Promise<Response> {
@@ -8920,6 +9069,21 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
     method === "GET"
   ) {
     return handleMetaOAuthCallback(request);
+  }
+
+  if (
+    (pathname === "/api/oauth/meta/deauthorize" || pathname === "/api/oauth/meta/deauthorize/") &&
+    (method === "POST" || method === "GET" || method === "HEAD")
+  ) {
+    return handleMetaDeauthorizeCallback(request);
+  }
+
+  if (
+    (pathname === "/api/oauth/meta/data-deletion" ||
+      pathname === "/api/oauth/meta/data-deletion/") &&
+    (method === "POST" || method === "GET" || method === "HEAD")
+  ) {
+    return handleMetaDataDeletionCallback(request);
   }
 
   if (pathname === "/api/oauth/tiktok/start" && method === "GET") {

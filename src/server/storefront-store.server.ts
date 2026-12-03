@@ -112,6 +112,7 @@ export interface TenantTikTokChannel {
 
 export interface TenantSocialChannels {
   userId: string;
+  metaUserId?: string | undefined;
   tiktok?: TenantTikTokChannel | undefined;
   tiktokBusiness?: TenantTikTokChannel | undefined;
   whatsapp?: TenantWhatsAppChannel | undefined;
@@ -461,6 +462,79 @@ export function upsertTenantChannels(
     await writeStoreFile(data);
     await mirrorSocialConnections(userId, next);
     return next;
+  });
+}
+
+export function disconnectMetaOAuthByMetaUserId(metaUserId: string): Promise<string[]> {
+  const cleanMetaId = metaUserId.trim();
+  if (!cleanMetaId) return Promise.resolve([]);
+  return serialized(async () => {
+    const data = await readStoreFile(true);
+    const now = new Date().toISOString();
+    const affectedUserIds: string[] = [];
+
+    for (const [uid, cur] of Object.entries(data.channels)) {
+      if ((cur.metaUserId || "").trim() !== cleanMetaId) continue;
+
+      const next: TenantSocialChannels = {
+        ...cur,
+        metaUserId: undefined,
+      };
+      if (cur.facebook?.connectionMode === "oauth") {
+        next.facebook = {
+          ...cur.facebook,
+          connected: false,
+          accessToken: "",
+          lastHealthCheck: {
+            status: "disconnected",
+            detail: "Disconnected via Meta app deauthorization",
+            checkedAt: now,
+          },
+          updatedAt: now,
+        };
+      }
+      if (cur.instagram?.connectionMode === "oauth") {
+        next.instagram = {
+          ...cur.instagram,
+          connected: false,
+          accessToken: "",
+          lastHealthCheck: {
+            status: "disconnected",
+            detail: "Disconnected via Meta app deauthorization",
+            checkedAt: now,
+          },
+          updatedAt: now,
+        };
+      }
+      if (cur.whatsapp?.connectionMode === "oauth") {
+        next.whatsapp = {
+          ...cur.whatsapp,
+          connected: false,
+          accessToken: "",
+          lastHealthCheck: {
+            status: "disconnected",
+            detail: "Disconnected via Meta app deauthorization",
+            checkedAt: now,
+          },
+          updatedAt: now,
+        };
+      }
+
+      data.channels[uid] = next;
+      affectedUserIds.push(uid);
+    }
+
+    if (affectedUserIds.length > 0) {
+      await writeStoreFile(data);
+      for (const uid of affectedUserIds) {
+        const updatedCh = data.channels[uid];
+        if (updatedCh) {
+          await mirrorSocialConnections(uid, updatedCh);
+        }
+      }
+    }
+
+    return affectedUserIds;
   });
 }
 

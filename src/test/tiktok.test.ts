@@ -1155,3 +1155,99 @@ describe("Manage Accounts / Socials CRUD API (/api/social-content)", () => {
     expect(ttPhotoCall?.body?.["photo_images"]).toEqual(photos);
   });
 });
+
+describe("Meta OAuth deauthorize & data deletion callbacks", () => {
+  it("verifies signed_request and disconnects matching Meta OAuth channels on deauthorize and data deletion", async () => {
+    const prevSecret = process.env["META_APP_SECRET"];
+    process.env["META_APP_SECRET"] = "meta_secret_test_123";
+    const tenantUid = "usr_meta_deauth_1";
+    const metaUid = "fb_user_987654";
+
+    try {
+      await upsertTenantChannels(tenantUid, (cur) => ({
+        ...cur,
+        metaUserId: metaUid,
+        facebook: {
+          connected: true,
+          connectionMode: "oauth",
+          pageId: "pg_101",
+          pageName: "Zuri Page",
+          accessToken: "meta_page_tok_1",
+          updatedAt: new Date().toISOString(),
+        },
+        instagram: {
+          connected: true,
+          connectionMode: "oauth",
+          accountId: "ig_202",
+          handle: "zuri.shop",
+          accessToken: "meta_page_tok_1",
+          updatedAt: new Date().toISOString(),
+        },
+      }));
+
+      // GET check returns 200 for Meta dashboard verification
+      const getCheck = await handleApiRequest(
+        new Request("https://selliboo.com.ng/api/oauth/meta/deauthorize"),
+      );
+      expect(getCheck?.status).toBe(200);
+
+      // Invalid signed_request is rejected with 400
+      const badPost = await handleApiRequest(
+        new Request("https://selliboo.com.ng/api/oauth/meta/deauthorize", {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ signed_request: "bad.signature" }).toString(),
+        }),
+      );
+      expect(badPost?.status).toBe(400);
+
+      // Valid HMAC-SHA256 signed_request disconnects OAuth Meta channels
+      const payload = Buffer.from(
+        JSON.stringify({
+          algorithm: "HMAC-SHA256",
+          issued_at: Math.floor(Date.now() / 1000),
+          user_id: metaUid,
+        }),
+        "utf8",
+      ).toString("base64url");
+      const sig = crypto
+        .createHmac("sha256", "meta_secret_test_123")
+        .update(payload)
+        .digest("base64url");
+      const validSignedRequest = `${sig}.${payload}`;
+
+      const deauthRes = await handleApiRequest(
+        new Request("https://selliboo.com.ng/api/oauth/meta/deauthorize", {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ signed_request: validSignedRequest }).toString(),
+        }),
+      );
+      expect(deauthRes?.status).toBe(200);
+      expect(await deauthRes?.json()).toEqual({ ok: true });
+
+      const { getTenantChannels } = await import("../server/storefront-store.server");
+      const updated = await getTenantChannels(tenantUid);
+      expect(updated?.facebook?.connected).toBe(false);
+      expect(updated?.facebook?.accessToken).toBe("");
+      expect(updated?.instagram?.connected).toBe(false);
+      expect(updated?.instagram?.accessToken).toBe("");
+
+      // Data deletion returns confirmation_code and privacy policy status URL
+      const delRes = await handleApiRequest(
+        new Request("https://selliboo.com.ng/api/oauth/meta/data-deletion", {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ signed_request: validSignedRequest }).toString(),
+        }),
+      );
+      expect(delRes?.status).toBe(200);
+      const delJson = (await delRes?.json()) as { url: string; confirmation_code: string };
+      expect(delJson.url).toBe("https://selliboo.com.ng/privacy#data-deletion-disconnection");
+      expect(delJson.confirmation_code).toMatch(/^sb_del_/);
+    } finally {
+      if (prevSecret === undefined) delete process.env["META_APP_SECRET"];
+      else process.env["META_APP_SECRET"] = prevSecret;
+    }
+  });
+});
