@@ -493,6 +493,29 @@ export async function startMetaOAuth(
   };
 }
 
+export async function startInstagramOAuth(): Promise<{
+  configured: boolean;
+  provider?: "instagram_login" | undefined;
+  url?: string | undefined;
+  callbackUrl?: string | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { configured: false, error: "Sign in to connect channels." };
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  const params = new URLSearchParams({ origin });
+  const res = await fetch(`/api/oauth/instagram/start?${params.toString()}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return (await res.json()) as {
+    configured: boolean;
+    provider?: "instagram_login";
+    url?: string;
+    callbackUrl?: string;
+    error?: string;
+  };
+}
+
 export async function startTikTokOAuth(
   accountType: "business" = "business",
   options?: { forcePrompt?: boolean },

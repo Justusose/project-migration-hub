@@ -88,6 +88,7 @@ import {
   findTenantByTikTokOpenId,
   findTenantByWhatsAppMetadata,
   getAbandonedBagsForUser,
+  getInstagramGraphApiBase,
   getNextOrderNumberForUser,
   getOrdersForGuestTracking,
   getPaymentDocumentKeyByReference,
@@ -3537,6 +3538,12 @@ function isMetaOAuthConfigured(): boolean {
   return Boolean(process.env["META_APP_ID"]?.trim() && process.env["META_APP_SECRET"]?.trim());
 }
 
+function isInstagramOAuthConfigured(): boolean {
+  return Boolean(
+    process.env["INSTAGRAM_APP_ID"]?.trim() && process.env["INSTAGRAM_APP_SECRET"]?.trim(),
+  );
+}
+
 function defaultHealthForChannel(
   ch: "whatsapp" | "instagram" | "facebook",
   tenantCh: TenantSocialChannels | null,
@@ -3636,6 +3643,8 @@ async function buildPublicChannelsStatus(userId: string): Promise<TenantChannels
     slug,
     metaOAuthAvailable: isMetaOAuthConfigured(),
     metaRedirectUri: resolveMetaRedirectUri(),
+    instagramOAuthAvailable: isInstagramOAuthConfigured(),
+    instagramRedirectUri: resolveInstagramRedirectUri(),
     whatsapp: {
       connected: Boolean(tenantCh?.whatsapp?.connected),
       connectionMode:
@@ -3954,7 +3963,11 @@ async function handleChannelReply(request: Request): Promise<Response> {
   }
 
   try {
-    const res = await fetch("https://graph.facebook.com/v21.0/me/messages", {
+    const apiBase =
+      channel === "Instagram"
+        ? getInstagramGraphApiBase(tenantCh?.instagram)
+        : "https://graph.facebook.com/v21.0";
+    const res = await fetch(`${apiBase}/me/messages`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${token}`,
@@ -4856,6 +4869,9 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
 
     const now = new Date().toISOString();
     let discoveredCount = 0;
+    let connectedFbName = "";
+    let connectedIgHandle = "";
+    let connectedWaPhone = "";
 
     // Resolve Meta user ID so Deauthorize / Data Deletion signed_request callbacks can match this workspace
     let metaUserId = "";
@@ -4878,59 +4894,128 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       }));
     }
 
-    // Discover Facebook Pages + linked Instagram Business Accounts
+    // Discover ALL Facebook Pages + linked Instagram Business Accounts (with fallbacks)
+    type MetaIgNode = { id?: string; username?: string };
+    type MetaPageNode = {
+      id?: string;
+      name?: string;
+      access_token?: string;
+      instagram_business_account?: MetaIgNode;
+      connected_instagram_account?: MetaIgNode;
+    };
+
+    let pages: MetaPageNode[] = [];
     const pagesRes = await fetch(
-      "https://graph.facebook.com/v21.0/me/accounts?fields=id,name,access_token,instagram_business_account{id,username}",
+      "https://graph.facebook.com/v21.0/me/accounts?fields=id,name,access_token,instagram_business_account{id,username},connected_instagram_account{id,username}&limit=50",
       { headers: { Authorization: `Bearer ${accessToken}` } },
     );
     if (pagesRes.ok) {
-      const pagesJson = (await pagesRes.json()) as {
-        data?: Array<{
-          id?: string;
-          name?: string;
-          access_token?: string;
-          instagram_business_account?: { id?: string; username?: string };
-        }>;
-      };
-      const firstPage = pagesJson.data?.[0];
-      if (firstPage?.id) {
-        const pageToken = firstPage.access_token || accessToken;
-        await upsertTenantChannels(verifiedState.userId, (cur) => ({
-          ...cur,
-          ...(metaUserId ? { metaUserId } : {}),
-          facebook: {
-            connected: true,
-            connectionMode: "oauth",
-            pageId: firstPage.id!,
-            pageName: firstPage.name || "Facebook Page",
-            accessToken: pageToken,
-            lastHealthCheck: {
-              status: "healthy",
-              detail: `Connected via Meta (${firstPage.name || firstPage.id})`,
-              checkedAt: now,
-            },
-            updatedAt: now,
-          },
-          ...(firstPage.instagram_business_account?.id
-            ? {
-                instagram: {
-                  connected: true,
-                  connectionMode: "oauth",
-                  accountId: firstPage.instagram_business_account.id,
-                  handle: (firstPage.instagram_business_account.username || "").replace(/^@/, ""),
-                  accessToken: pageToken,
-                  lastHealthCheck: {
-                    status: "healthy",
-                    detail: `Connected via Meta (@${firstPage.instagram_business_account.username || firstPage.instagram_business_account.id})`,
-                    checkedAt: now,
-                  },
-                  updatedAt: now,
-                },
-              }
-            : {}),
-        }));
-        discoveredCount++;
+      const pagesJson = (await pagesRes.json()) as { data?: MetaPageNode[] };
+      pages = Array.isArray(pagesJson.data) ? pagesJson.data : [];
+    } else {
+      const basicPagesRes = await fetch(
+        "https://graph.facebook.com/v21.0/me/accounts?fields=id,name,access_token&limit=50",
+        { headers: { Authorization: `Bearer ${accessToken}` } },
+      );
+      if (basicPagesRes.ok) {
+        const basicPagesJson = (await basicPagesRes.json()) as { data?: MetaPageNode[] };
+        pages = Array.isArray(basicPagesJson.data) ? basicPagesJson.data : [];
       }
+    }
+
+    // Enrich any Page missing inline Instagram linkage via a direct Page lookup
+    for (const page of pages) {
+      if (!page.id) continue;
+      if (page.instagram_business_account?.id || page.connected_instagram_account?.id) continue;
+      const pToken = page.access_token || accessToken;
+      try {
+        let igLookupRes = await fetch(
+          `https://graph.facebook.com/v21.0/${encodeURIComponent(page.id)}?fields=instagram_business_account{id,username},connected_instagram_account{id,username}`,
+          { headers: { Authorization: `Bearer ${pToken}` } },
+        );
+        if (!igLookupRes.ok) {
+          igLookupRes = await fetch(
+            `https://graph.facebook.com/v21.0/${encodeURIComponent(page.id)}?fields=instagram_business_account,connected_instagram_account`,
+            { headers: { Authorization: `Bearer ${pToken}` } },
+          );
+        }
+        if (igLookupRes.ok) {
+          const igLookup = (await igLookupRes.json()) as {
+            instagram_business_account?: MetaIgNode;
+            connected_instagram_account?: MetaIgNode;
+          };
+          const foundIg =
+            igLookup.instagram_business_account ?? igLookup.connected_instagram_account;
+          if (foundIg?.id) {
+            if (!foundIg.username) {
+              try {
+                const igProfileRes = await fetch(
+                  `https://graph.facebook.com/v21.0/${encodeURIComponent(foundIg.id)}?fields=id,username`,
+                  { headers: { Authorization: `Bearer ${pToken}` } },
+                );
+                if (igProfileRes.ok) {
+                  const igProfile = (await igProfileRes.json()) as MetaIgNode;
+                  if (igProfile.username) foundIg.username = igProfile.username;
+                }
+              } catch {
+                // Non-fatal: keep IG account ID
+              }
+            }
+            page.instagram_business_account = foundIg;
+          }
+        }
+      } catch {
+        // Ignore single-page IG lookup error
+      }
+    }
+
+    const pageWithIg = pages.find((p) =>
+      Boolean(p.instagram_business_account?.id || p.connected_instagram_account?.id),
+    );
+    const selectedPage = pageWithIg ?? pages[0];
+    if (selectedPage?.id) {
+      const pageToken = selectedPage.access_token || accessToken;
+      const igNode =
+        selectedPage.instagram_business_account ?? selectedPage.connected_instagram_account;
+      connectedFbName = selectedPage.name || selectedPage.id;
+      connectedIgHandle = igNode?.id ? (igNode.username || igNode.id).replace(/^@/, "") : "";
+
+      await upsertTenantChannels(verifiedState.userId, (cur) => ({
+        ...cur,
+        ...(metaUserId ? { metaUserId } : {}),
+        facebook: {
+          connected: true,
+          connectionMode: "oauth",
+          pageId: selectedPage.id!,
+          pageName: selectedPage.name || "Facebook Page",
+          accessToken: pageToken,
+          lastHealthCheck: {
+            status: "healthy",
+            detail: `Connected via Meta (${selectedPage.name || selectedPage.id})`,
+            checkedAt: now,
+          },
+          updatedAt: now,
+        },
+        ...(igNode?.id
+          ? {
+              instagram: {
+                connected: true,
+                connectionMode: "oauth",
+                authProvider: "meta",
+                accountId: igNode.id,
+                handle: (igNode.username || "").replace(/^@/, ""),
+                accessToken: pageToken,
+                lastHealthCheck: {
+                  status: "healthy",
+                  detail: `Connected via Meta (@${igNode.username || igNode.id})`,
+                  checkedAt: now,
+                },
+                updatedAt: now,
+              },
+            }
+          : {}),
+      }));
+      discoveredCount++;
     }
 
     // Discover WhatsApp Business Accounts & Phone Numbers
@@ -4958,6 +5043,7 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
         bizJson.data?.[0]?.owned_whatsapp_business_accounts?.data?.[0]?.phone_numbers?.data?.[0];
       if (firstPhone?.id) {
         const displayPhone = firstPhone.display_phone_number || "";
+        connectedWaPhone = firstPhone.verified_name || displayPhone || firstPhone.id;
         await upsertTenantChannels(verifiedState.userId, (cur) => ({
           ...cur,
           ...(metaUserId ? { metaUserId } : {}),
@@ -4982,13 +5068,24 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       }
     }
 
+    const connectedSummary: string[] = [];
+    if (connectedFbName) connectedSummary.push(`Facebook (${connectedFbName})`);
+    if (connectedIgHandle) connectedSummary.push(`Instagram (@${connectedIgHandle})`);
+    if (connectedWaPhone) connectedSummary.push(`WhatsApp (${connectedWaPhone})`);
+
+    let finalMessage =
+      discoveredCount > 0
+        ? `Connected ${connectedSummary.join(", ")} to Selliboo.`
+        : "Meta login succeeded, though no active WhatsApp, Facebook Page, or Instagram business assets were found on that Meta profile.";
+    if (connectedFbName && !connectedIgHandle) {
+      finalMessage +=
+        " No linked Instagram Business account was returned yet—ensure your Instagram Professional account is linked to your Facebook Page or use Direct Instagram Login.";
+    }
+
     return oauthPopupHtml({
       ok: true,
       channel: verifiedState.channel,
-      message:
-        discoveredCount > 0
-          ? "Your Meta business account has been connected to Selliboo."
-          : "Meta login succeeded, though no active WhatsApp or Instagram business assets were found on that Meta profile.",
+      message: finalMessage,
       targetOrigin: verifiedState.returnOrigin,
     });
   } catch {
@@ -4996,6 +5093,266 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       ok: false,
       channel: verifiedState.channel,
       message: "Could not complete Meta connection. Please try again.",
+      targetOrigin: verifiedState.returnOrigin,
+    });
+  }
+}
+
+export const INSTAGRAM_REDIRECT_URI = "https://selliboo.com.ng/api/oauth/instagram/callback";
+const DEFAULT_INSTAGRAM_LOGIN_SCOPES =
+  "instagram_business_basic,instagram_business_manage_messages,instagram_business_manage_comments,instagram_business_content_publish";
+
+export function resolveInstagramRedirectUri(returnOrigin: string = ""): string {
+  const configured = process.env["INSTAGRAM_REDIRECT_URI"]?.trim() || "";
+  if (configured) {
+    try {
+      const parsed = new URL(configured);
+      const cleanPath = parsed.pathname.replace(/\/+$/, "");
+      if (isAllowedOAuthOrigin(parsed.origin) && cleanPath === "/api/oauth/instagram/callback") {
+        return `${parsed.origin}/api/oauth/instagram/callback`;
+      }
+    } catch {
+      // Fall back to canonical callback URI
+    }
+  }
+  if (returnOrigin && isLocalLoopbackOrigin(returnOrigin)) {
+    return `${returnOrigin.replace(/\/+$/, "")}/api/oauth/instagram/callback`;
+  }
+  return INSTAGRAM_REDIRECT_URI;
+}
+
+function isAllowedInstagramCallbackUri(rawUri: string): boolean {
+  try {
+    const parsed = new URL(rawUri);
+    const cleanPath = parsed.pathname.replace(/\/+$/, "");
+    return isAllowedOAuthOrigin(parsed.origin) && cleanPath === "/api/oauth/instagram/callback";
+  } catch {
+    return false;
+  }
+}
+
+export function resolveInstagramOAuthScopes(): string {
+  const configured = process.env["INSTAGRAM_SCOPES"]?.trim() || "";
+  if (configured) {
+    const clean = Array.from(
+      new Set(
+        configured
+          .split(/[\s,]+/)
+          .map((s) => s.trim().toLowerCase())
+          .filter((s) => /^[a-z][a-z0-9_]{1,64}$/.test(s)),
+      ),
+    );
+    if (clean.length > 0) return clean.join(",");
+  }
+  return DEFAULT_INSTAGRAM_LOGIN_SCOPES;
+}
+
+async function handleInstagramOAuthStart(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const reqUrl = new URL(request.url);
+  const clientOrigin = reqUrl.searchParams.get("origin") || "";
+  const returnOrigin = resolveOAuthBaseOrigin(request, clientOrigin);
+  const redirectUri = resolveInstagramRedirectUri(returnOrigin);
+
+  const igAppId = process.env["INSTAGRAM_APP_ID"]?.trim() || "";
+  const igAppSecret = process.env["INSTAGRAM_APP_SECRET"]?.trim() || "";
+  if (!igAppId || !igAppSecret) {
+    return jsonResponse({
+      configured: false,
+      provider: "instagram_login",
+      callbackUrl: redirectUri,
+      error:
+        "Direct Instagram login needs INSTAGRAM_APP_ID and INSTAGRAM_APP_SECRET on server Secrets.",
+    });
+  }
+
+  const state = signOAuthState({
+    userId: user.id,
+    channel: "instagram",
+    returnOrigin,
+    redirectUri,
+    exp: Date.now() + 15 * 60_000,
+  });
+
+  const params = new URLSearchParams({
+    client_id: igAppId,
+    redirect_uri: redirectUri,
+    response_type: "code",
+    scope: resolveInstagramOAuthScopes(),
+    state,
+  });
+
+  return jsonResponse({
+    configured: true,
+    provider: "instagram_login",
+    callbackUrl: redirectUri,
+    url: `https://www.instagram.com/oauth/authorize?${params.toString()}`,
+  });
+}
+
+async function handleInstagramOAuthCallback(request: Request): Promise<Response> {
+  const reqUrl = new URL(request.url);
+  const rawCode = reqUrl.searchParams.get("code") || "";
+  const code = rawCode.replace(/#_$/, "");
+  const stateParam = reqUrl.searchParams.get("state") || "";
+  const oauthErr =
+    reqUrl.searchParams.get("error_description") ||
+    reqUrl.searchParams.get("error_reason") ||
+    reqUrl.searchParams.get("error") ||
+    "";
+
+  const verifiedState = verifyOAuthState(stateParam);
+  if (!verifiedState || verifiedState.channel !== "instagram") {
+    return oauthPopupHtml({
+      ok: false,
+      channel: "instagram",
+      message:
+        "Instagram authorization session expired or invalid. Please return to Selliboo Settings and try again.",
+      targetOrigin: "",
+    });
+  }
+
+  if (!isAllowedInstagramCallbackUri(verifiedState.redirectUri)) {
+    return oauthPopupHtml({
+      ok: false,
+      channel: "instagram",
+      message: `Instagram redirect_uri validation failed. Expected ${resolveInstagramRedirectUri(verifiedState.returnOrigin)}.`,
+      targetOrigin: verifiedState.returnOrigin,
+    });
+  }
+
+  if (oauthErr || !code) {
+    return oauthPopupHtml({
+      ok: false,
+      channel: "instagram",
+      message: oauthErr || "Instagram authorization was cancelled.",
+      targetOrigin: verifiedState.returnOrigin,
+    });
+  }
+
+  const igAppId = process.env["INSTAGRAM_APP_ID"]?.trim() || "";
+  const igAppSecret = process.env["INSTAGRAM_APP_SECRET"]?.trim() || "";
+  if (!igAppId || !igAppSecret) {
+    return oauthPopupHtml({
+      ok: false,
+      channel: "instagram",
+      message: "Instagram OAuth credentials are not configured on this server.",
+      targetOrigin: verifiedState.returnOrigin,
+    });
+  }
+
+  try {
+    const tokenRes = await fetch("https://api.instagram.com/oauth/access_token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: igAppId,
+        client_secret: igAppSecret,
+        grant_type: "authorization_code",
+        redirect_uri: verifiedState.redirectUri,
+        code,
+      }).toString(),
+    });
+    const tokenJson = (await tokenRes.json()) as {
+      access_token?: string;
+      user_id?: string | number;
+      data?: Array<{ access_token?: string; user_id?: string | number }>;
+      error_message?: string;
+    };
+    const shortToken = tokenJson.access_token || tokenJson.data?.[0]?.access_token || "";
+    const rawIgUserId = tokenJson.user_id ?? tokenJson.data?.[0]?.user_id;
+    let accessToken = shortToken;
+    let igUserId = rawIgUserId !== undefined ? String(rawIgUserId) : "";
+
+    if (!tokenRes.ok || !accessToken) {
+      return oauthPopupHtml({
+        ok: false,
+        channel: "instagram",
+        message: tokenJson.error_message || "Could not complete Instagram sign-in.",
+        targetOrigin: verifiedState.returnOrigin,
+      });
+    }
+
+    // Upgrade short-lived Instagram token to 60-day long-lived token when supported
+    try {
+      const longParams = new URLSearchParams({
+        grant_type: "ig_exchange_token",
+        client_secret: igAppSecret,
+        access_token: accessToken,
+      });
+      const longRes = await fetch(
+        `https://graph.instagram.com/access_token?${longParams.toString()}`,
+      );
+      if (longRes.ok) {
+        const longJson = (await longRes.json()) as { access_token?: string };
+        if (longJson.access_token) accessToken = longJson.access_token;
+      }
+    } catch {
+      // Keep short-lived token if exchange fails
+    }
+
+    let handle = "";
+    try {
+      const meParams = new URLSearchParams({
+        fields: "user_id,username,name",
+        access_token: accessToken,
+      });
+      const meRes = await fetch(`https://graph.instagram.com/v21.0/me?${meParams.toString()}`);
+      if (meRes.ok) {
+        const meJson = (await meRes.json()) as {
+          id?: string;
+          user_id?: string;
+          username?: string;
+        };
+        const resolvedId = (meJson.user_id || meJson.id || "").trim();
+        if (resolvedId) igUserId = resolvedId;
+        if (meJson.username) handle = meJson.username.replace(/^@/, "").trim();
+      }
+    } catch {
+      // Keep user_id from token exchange
+    }
+
+    if (!igUserId) {
+      return oauthPopupHtml({
+        ok: false,
+        channel: "instagram",
+        message: "Instagram did not return an account ID. Please try again.",
+        targetOrigin: verifiedState.returnOrigin,
+      });
+    }
+
+    const now = new Date().toISOString();
+    await upsertTenantChannels(verifiedState.userId, (cur) => ({
+      ...cur,
+      instagram: {
+        connected: true,
+        connectionMode: "oauth",
+        authProvider: "instagram_login",
+        accountId: igUserId,
+        handle,
+        accessToken,
+        lastHealthCheck: {
+          status: "healthy",
+          detail: `Connected via Instagram Login (@${handle || igUserId})`,
+          checkedAt: now,
+        },
+        updatedAt: now,
+      },
+    }));
+
+    return oauthPopupHtml({
+      ok: true,
+      channel: "instagram",
+      message: `Connected Instagram (@${handle || igUserId}) to Selliboo.`,
+      targetOrigin: verifiedState.returnOrigin,
+    });
+  } catch {
+    return oauthPopupHtml({
+      ok: false,
+      channel: "instagram",
+      message: "Could not complete Instagram connection. Please try again.",
       targetOrigin: verifiedState.returnOrigin,
     });
   }
@@ -5188,10 +5545,14 @@ async function handleCheckChannelsHealth(request: Request): Promise<Response> {
     const accId = cur.instagram.accountId?.trim();
     if (accId && token) {
       try {
-        const r = await fetch(
-          `https://graph.facebook.com/v21.0/${encodeURIComponent(accId)}?fields=username,name`,
-          { headers: { Authorization: `Bearer ${token}` } },
-        );
+        const igBase = getInstagramGraphApiBase(cur.instagram);
+        const targetUrl =
+          cur.instagram.authProvider === "instagram_login"
+            ? `${igBase}/me?fields=user_id,username,name`
+            : `${igBase}/${encodeURIComponent(accId)}?fields=username,name`;
+        const r = await fetch(targetUrl, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
         const j = (await r.json()) as { username?: string; error?: { message?: string } };
         if (r.ok) {
           igHealth = {
@@ -5788,6 +6149,7 @@ async function revokeExternalChannelTokensBestEffort(userId: string): Promise<vo
   if (
     channels.instagram?.connected &&
     channels.instagram.connectionMode === "oauth" &&
+    channels.instagram.authProvider !== "instagram_login" &&
     channels.instagram.accessToken
   ) {
     metaTokens.add(channels.instagram.accessToken);
@@ -9161,6 +9523,18 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
     (method === "POST" || method === "GET" || method === "HEAD")
   ) {
     return handleMetaDataDeletionCallback(request);
+  }
+
+  if (pathname === "/api/oauth/instagram/start" && method === "GET") {
+    return handleInstagramOAuthStart(request);
+  }
+
+  if (
+    (pathname === "/api/oauth/instagram/callback" ||
+      pathname === "/api/oauth/instagram/callback/") &&
+    method === "GET"
+  ) {
+    return handleInstagramOAuthCallback(request);
   }
 
   if (pathname === "/api/oauth/tiktok/start" && method === "GET") {

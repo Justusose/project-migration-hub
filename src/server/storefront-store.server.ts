@@ -59,6 +59,7 @@ export interface TenantWhatsAppChannel {
 export interface TenantInstagramChannel {
   connected: boolean;
   connectionMode?: "oauth" | "easy" | "manual" | undefined;
+  authProvider?: "meta" | "instagram_login" | undefined;
   accountId: string;
   handle: string;
   accessToken?: string | undefined;
@@ -66,6 +67,14 @@ export interface TenantInstagramChannel {
   appSecret?: string | undefined;
   lastHealthCheck?: ChannelHealthStatus | undefined;
   updatedAt: string;
+}
+
+export function getInstagramGraphApiBase(
+  ig?: Pick<TenantInstagramChannel, "authProvider"> | null,
+): string {
+  return ig?.authProvider === "instagram_login"
+    ? "https://graph.instagram.com/v21.0"
+    : "https://graph.facebook.com/v21.0";
 }
 
 export interface TenantFacebookChannel {

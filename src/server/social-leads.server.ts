@@ -19,6 +19,7 @@ import {
 } from "../lib/social-leads";
 import {
   appendTenantSocialLead,
+  getInstagramGraphApiBase,
   getStorefrontByUserId,
   getTenantBusinessTikTok,
   getTenantCatalogWorkspace,
@@ -407,11 +408,13 @@ async function sendMetaPrivateDm(params: {
   commentId: string;
   commenterId?: string | undefined;
   message: string;
+  apiBaseUrl?: string | undefined;
 }): Promise<{ delivered: boolean; provider: string; reason?: string }> {
+  const baseUrl = params.apiBaseUrl || "https://graph.facebook.com/v21.0";
   const endpoint =
     params.accountId && params.platform === "facebook"
-      ? `https://graph.facebook.com/v21.0/${encodeURIComponent(params.accountId)}/messages`
-      : "https://graph.facebook.com/v21.0/me/messages";
+      ? `${baseUrl}/${encodeURIComponent(params.accountId)}/messages`
+      : `${baseUrl}/me/messages`;
 
   const isRealCommentId =
     params.commentId &&
@@ -469,6 +472,7 @@ async function sendMetaPublicReply(params: {
   accessToken: string;
   commentId: string;
   message: string;
+  apiBaseUrl?: string | undefined;
 }): Promise<{ delivered: boolean; provider: string; reason?: string }> {
   const isRealCommentId =
     params.commentId &&
@@ -483,17 +487,15 @@ async function sendMetaPublicReply(params: {
   }
 
   try {
-    const res = await fetch(
-      `https://graph.facebook.com/v21.0/${encodeURIComponent(params.commentId)}/replies`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${params.accessToken}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ message: params.message }),
+    const baseUrl = params.apiBaseUrl || "https://graph.facebook.com/v21.0";
+    const res = await fetch(`${baseUrl}/${encodeURIComponent(params.commentId)}/replies`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+        "content-type": "application/json",
       },
-    );
+      body: JSON.stringify({ message: params.message }),
+    });
     const json = (await res.json()) as { error?: { message?: string } };
     if (res.ok) {
       return { delivered: true, provider: `${params.platform}_graph_api` };
@@ -818,6 +820,9 @@ export async function handleSocialLeadsRoute(
           commentId: target.commentId,
           commenterId: target.commenterId,
           message: input.message,
+          ...(target.platform === "instagram"
+            ? { apiBaseUrl: getInstagramGraphApiBase(channels?.instagram) }
+            : {}),
         });
       }
     } else if (target.platform === "tiktok") {
@@ -924,6 +929,9 @@ export async function handleSocialLeadsRoute(
           accessToken: ch.accessToken,
           commentId: target.commentId,
           message: input.message,
+          ...(target.platform === "instagram"
+            ? { apiBaseUrl: getInstagramGraphApiBase(channels?.instagram) }
+            : {}),
         });
       }
     } else if (target.platform === "tiktok") {

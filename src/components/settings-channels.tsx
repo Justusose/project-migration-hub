@@ -27,6 +27,7 @@ import {
   connectTenantChannel,
   disconnectTenantChannel,
   runChannelsHealthCheck,
+  startInstagramOAuth,
   startMetaOAuth,
   startTikTokOAuth,
 } from "@/lib/storefront-sync";
@@ -37,6 +38,7 @@ type SocialKey = "whatsapp" | "instagram" | "facebook";
 type DisconnectKey = SocialKey | "tiktok_business";
 
 const META_PRODUCTION_REDIRECT_URI = "https://selliboo.com.ng/api/oauth/meta/callback";
+const INSTAGRAM_PRODUCTION_REDIRECT_URI = "https://selliboo.com.ng/api/oauth/instagram/callback";
 const META_DEAUTHORIZE_URI = "https://selliboo.com.ng/api/oauth/meta/deauthorize";
 const META_DATA_DELETION_URI = "https://selliboo.com.ng/api/oauth/meta/data-deletion";
 const META_DATA_DELETION_INFO_URI = "https://selliboo.com.ng/data-deletion";
@@ -236,6 +238,42 @@ export function ChannelsSubPage({
     } catch {
       setOauthBusy(null);
       onToast("Could not start Meta sign-in. Try Quick Connect below.");
+    }
+  }
+
+  async function handleDirectInstagramOAuth() {
+    setOauthBusy("instagram");
+    try {
+      const res = await startInstagramOAuth();
+      if (!res.configured || !res.url) {
+        setOauthBusy(null);
+        setShowMetaUrls(true);
+        onToast(
+          res.error ||
+            "Direct Instagram login needs INSTAGRAM_APP_ID & INSTAGRAM_APP_SECRET on server Secrets, or link your Instagram Professional account to your Facebook Page.",
+        );
+        return;
+      }
+
+      const popup = window.open(res.url, "selliboo_instagram_oauth", "width=620,height=740");
+      if (!popup) {
+        if (window.self === window.top) {
+          window.location.assign(res.url);
+          return;
+        }
+        setOauthBusy(null);
+        onToast("Please allow popups for this site so you can sign in with Instagram.");
+        return;
+      }
+      const watch = window.setInterval(() => {
+        if (popup.closed) {
+          window.clearInterval(watch);
+          setOauthBusy(null);
+        }
+      }, 600);
+    } catch {
+      setOauthBusy(null);
+      onToast("Could not start Instagram sign-in. Try Quick Connect below.");
     }
   }
 
@@ -485,9 +523,14 @@ export function ChannelsSubPage({
             <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
               {[
                 {
-                  label: "Valid OAuth Redirect URI",
+                  label: "Valid OAuth Redirect URI (Facebook / Meta)",
                   value: channelsStatus?.metaRedirectUri || META_PRODUCTION_REDIRECT_URI,
                   toast: "Meta OAuth Redirect URI copied",
+                },
+                {
+                  label: "Direct Instagram Login Redirect URI",
+                  value: channelsStatus?.instagramRedirectUri || INSTAGRAM_PRODUCTION_REDIRECT_URI,
+                  toast: "Instagram OAuth Redirect URI copied",
                 },
                 {
                   label: "Deauthorize Callback URL",
@@ -630,6 +673,13 @@ export function ChannelsSubPage({
               {channelsStatus?.instagram.health?.detail && channelsStatus.instagram.connected && (
                 <p className="mt-1 text-xs text-[#524E6E]">
                   {channelsStatus.instagram.health.detail}
+                </p>
+              )}
+              {!channelsStatus?.instagram.connected && channelsStatus?.facebook.connected && (
+                <p className="mt-1 text-xs text-[#524E6E]">
+                  Facebook is connected. To auto-connect Instagram too, link an Instagram
+                  Professional account to your Facebook Page (with Instagram permissions enabled) or
+                  use Direct Instagram Login.
                 </p>
               )}
             </div>
@@ -869,31 +919,58 @@ export function ChannelsSubPage({
               </button>
             </div>
 
-            {/* Step 1: Enterprise 1-Click Meta OAuth */}
+            {/* Step 1: Enterprise 1-Click Meta / Instagram OAuth */}
             <div className="mt-5 rounded-xl border border-[#C6C0DE] bg-[#F7F6FC] p-4">
               <div className="flex items-start gap-3">
                 <ShieldCheck size={18} className="mt-0.5 shrink-0 text-[#6039F5]" />
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-semibold text-[#16132B]">
-                    Recommended: Continue with Meta (Automatic)
+                    Recommended:{" "}
+                    {modalChannel === "instagram"
+                      ? "Continue with Instagram or Meta (Automatic)"
+                      : "Continue with Meta (Automatic)"}
                   </p>
                   <p className="mt-1 text-xs leading-relaxed text-[#28234A]">
-                    Sign in with your Facebook/Meta business account to automatically link your
-                    number, Instagram handle, and two-way Inbox message sync.
+                    {modalChannel === "instagram"
+                      ? "Connect your Instagram Professional account directly via Instagram Login (no Facebook Page required), or sign in with Meta if your Instagram Business account is linked to your Facebook Page."
+                      : "Sign in with your Facebook/Meta business account to automatically link your number, Instagram handle, and two-way Inbox message sync."}
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => void handleOneClickMeta(modalChannel)}
-                    disabled={oauthBusy !== null}
-                    className="mt-3 inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
-                  >
-                    <Sparkles size={15} aria-hidden="true" />
-                    <span>
-                      {oauthBusy === modalChannel
-                        ? "Connecting with Meta…"
-                        : `Continue with Meta for ${channelLabel(modalChannel)}`}
-                    </span>
-                  </button>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {modalChannel === "instagram" && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDirectInstagramOAuth()}
+                        disabled={oauthBusy !== null}
+                        className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+                      >
+                        <Instagram size={15} aria-hidden="true" />
+                        <span>
+                          {oauthBusy === "instagram"
+                            ? "Connecting Instagram…"
+                            : "Continue with Instagram"}
+                        </span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleOneClickMeta(modalChannel)}
+                      disabled={oauthBusy !== null}
+                      className={`inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold disabled:opacity-60 ${
+                        modalChannel === "instagram"
+                          ? "border border-[#C6C0DE] bg-white text-[#16132B] hover:bg-[#ECE8FA]"
+                          : "bg-[#6039F5] text-white hover:bg-[#4C26DC]"
+                      }`}
+                    >
+                      <Sparkles size={15} aria-hidden="true" />
+                      <span>
+                        {oauthBusy === modalChannel && modalChannel !== "instagram"
+                          ? "Connecting with Meta…"
+                          : modalChannel === "instagram"
+                            ? "Connect via Facebook Page"
+                            : `Continue with Meta for ${channelLabel(modalChannel)}`}
+                      </span>
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>

@@ -31,6 +31,7 @@ import {
   type WhatsAppTemplateItem,
 } from "../lib/storefront-types";
 import {
+  getInstagramGraphApiBase,
   getPendingItemsForUser,
   getStorefrontByUserId,
   getTenantChannels,
@@ -775,7 +776,11 @@ async function dispatchDraftThroughProvider(params: {
     }
 
     try {
-      const res = await fetch("https://graph.facebook.com/v21.0/me/messages", {
+      const apiBase =
+        draft.channel === "Instagram"
+          ? getInstagramGraphApiBase(tenantCh?.instagram)
+          : "https://graph.facebook.com/v21.0";
+      const res = await fetch(`${apiBase}/me/messages`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${token}`,

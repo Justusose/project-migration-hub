@@ -16,6 +16,7 @@ import {
 } from "../lib/social-content";
 import { buildStorefrontLiveUrl } from "../lib/storefront-types";
 import {
+  getInstagramGraphApiBase,
   getStorefrontByUserId,
   getTenantBusinessTikTok,
   getTenantCatalogWorkspace,
@@ -501,6 +502,7 @@ async function publishToInstagramBusiness(params: {
 
   const accountId = ig.accountId.trim();
   const token = ig.accessToken.trim();
+  const igApiBase = getInstagramGraphApiBase(ig);
 
   try {
     let creationId: string | undefined;
@@ -508,20 +510,17 @@ async function publishToInstagramBusiness(params: {
     if (params.mediaType === "image" && mediaList.length > 1) {
       const childIds: string[] = [];
       for (const imgUrl of mediaList.slice(0, 10)) {
-        const childRes = await fetch(
-          `https://graph.facebook.com/v21.0/${encodeURIComponent(accountId)}/media`,
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${token}`,
-              "content-type": "application/json",
-            },
-            body: JSON.stringify({
-              image_url: imgUrl,
-              is_carousel_item: true,
-            }),
+        const childRes = await fetch(`${igApiBase}/${encodeURIComponent(accountId)}/media`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "content-type": "application/json",
           },
-        );
+          body: JSON.stringify({
+            image_url: imgUrl,
+            is_carousel_item: true,
+          }),
+        });
         const childJson = (await childRes.json()) as {
           id?: string;
           error?: { message?: string };
@@ -537,21 +536,18 @@ async function publishToInstagramBusiness(params: {
         childIds.push(childJson.id);
       }
 
-      const carouselRes = await fetch(
-        `https://graph.facebook.com/v21.0/${encodeURIComponent(accountId)}/media`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({
-            media_type: "CAROUSEL",
-            children: childIds,
-            caption: params.caption,
-          }),
+      const carouselRes = await fetch(`${igApiBase}/${encodeURIComponent(accountId)}/media`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "content-type": "application/json",
         },
-      );
+        body: JSON.stringify({
+          media_type: "CAROUSEL",
+          children: childIds,
+          caption: params.caption,
+        }),
+      });
       const carouselJson = (await carouselRes.json()) as {
         id?: string;
         error?: { message?: string };
@@ -579,17 +575,14 @@ async function publishToInstagramBusiness(params: {
               caption: params.caption,
             };
 
-      const createRes = await fetch(
-        `https://graph.facebook.com/v21.0/${encodeURIComponent(accountId)}/media`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify(createBody),
+      const createRes = await fetch(`${igApiBase}/${encodeURIComponent(accountId)}/media`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "content-type": "application/json",
         },
-      );
+        body: JSON.stringify(createBody),
+      });
       const createJson = (await createRes.json()) as {
         id?: string;
         error?: { message?: string };
@@ -606,17 +599,14 @@ async function publishToInstagramBusiness(params: {
       creationId = createJson.id;
     }
 
-    const publishRes = await fetch(
-      `https://graph.facebook.com/v21.0/${encodeURIComponent(accountId)}/media_publish`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ creation_id: creationId }),
+    const publishRes = await fetch(`${igApiBase}/${encodeURIComponent(accountId)}/media_publish`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "content-type": "application/json",
       },
-    );
+      body: JSON.stringify({ creation_id: creationId }),
+    });
     const publishJson = (await publishRes.json()) as {
       id?: string;
       error?: { message?: string };
@@ -808,7 +798,7 @@ async function syncLiveSocialPosts(
   if (ig?.connected && ig.accountId?.trim() && ig.accessToken?.trim()) {
     try {
       const igUrl = new URL(
-        `https://graph.facebook.com/v21.0/${encodeURIComponent(ig.accountId.trim())}/media`,
+        `${getInstagramGraphApiBase(ig)}/${encodeURIComponent(ig.accountId.trim())}/media`,
       );
       igUrl.searchParams.set(
         "fields",

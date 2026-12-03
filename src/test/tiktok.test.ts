@@ -2,7 +2,10 @@ import crypto from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   handleApiRequest,
+  INSTAGRAM_REDIRECT_URI,
   META_REDIRECT_URI,
+  resolveInstagramOAuthScopes,
+  resolveInstagramRedirectUri,
   resolveMetaOAuthScopes,
   resolveMetaRedirectUri,
 } from "../server/api.server";
@@ -20,7 +23,11 @@ import {
   TIKTOK_REDIRECT_URI,
   verifyTikTokWebhookSignature,
 } from "../server/tiktok.server";
-import { upsertTenantChannels } from "../server/storefront-store.server";
+import {
+  getInstagramGraphApiBase,
+  getTenantChannels,
+  upsertTenantChannels,
+} from "../server/storefront-store.server";
 
 const ENV_KEYS = [
   "TIKTOK_BUSINESS_APP_ID",
@@ -35,6 +42,10 @@ const ENV_KEYS = [
   "META_APP_SECRET",
   "META_REDIRECT_URI",
   "META_SCOPES",
+  "INSTAGRAM_APP_ID",
+  "INSTAGRAM_APP_SECRET",
+  "INSTAGRAM_REDIRECT_URI",
+  "INSTAGRAM_SCOPES",
   "SESSION_SECRET",
 ] as const;
 
@@ -1382,5 +1393,184 @@ describe("Meta OAuth deauthorize & data deletion callbacks", () => {
 
     const exchangeUrl = new URL(tokenCalls[0]!);
     expect(exchangeUrl.searchParams.get("redirect_uri")).toBe(META_REDIRECT_URI);
+  });
+
+  it("discovers linked Instagram Business accounts on secondary Facebook Pages and supports Direct Instagram Login OAuth", async () => {
+    process.env["META_APP_ID"] = "2673130536451402";
+    process.env["META_APP_SECRET"] = "meta_secret_ig_test";
+    process.env["INSTAGRAM_APP_ID"] = "ig_app_998877";
+    process.env["INSTAGRAM_APP_SECRET"] = "ig_secret_998877";
+    process.env["SESSION_SECRET"] = "meta_state_ig_test";
+
+    expect(INSTAGRAM_REDIRECT_URI).toBe("https://selliboo.com.ng/api/oauth/instagram/callback");
+    expect(resolveInstagramRedirectUri("https://www.selliboo.com.ng")).toBe(INSTAGRAM_REDIRECT_URI);
+    expect(resolveInstagramRedirectUri("http://localhost:3000")).toBe(
+      "http://localhost:3000/api/oauth/instagram/callback",
+    );
+    expect(resolveInstagramOAuthScopes()).toContain("instagram_business_basic");
+
+    const metaUid = `usr_meta_multipage_${crypto.randomUUID().slice(0, 6)}`;
+    const igLoginUid = `usr_ig_direct_${crypto.randomUUID().slice(0, 6)}`;
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (url.includes("/auth/v1/user")) {
+        const auth =
+          init?.headers instanceof Headers
+            ? init.headers.get("Authorization")
+            : (init?.headers as Record<string, string> | undefined)?.["Authorization"];
+        const uid = auth?.includes("tok_ig_direct") ? igLoginUid : metaUid;
+        return new Response(JSON.stringify({ id: uid, email: `${uid}@selliboo.test` }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/rest/v1/")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.startsWith("https://graph.facebook.com/v21.0/oauth/access_token")) {
+        return new Response(JSON.stringify({ access_token: "fb_tok_multi" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.startsWith("https://graph.facebook.com/v21.0/me?fields=id")) {
+        return new Response(JSON.stringify({ id: "fb_uid_multi" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.startsWith("https://graph.facebook.com/v21.0/me/accounts")) {
+        // First page has NO IG account; second page gets enriched via per-page lookup fallback
+        return new Response(
+          JSON.stringify({
+            data: [
+              { id: "pg_no_ig", name: "Empty Archive Page", access_token: "pg_tok_1" },
+              { id: "pg_with_ig", name: "Adanna Fashion Flagship", access_token: "pg_tok_2" },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.startsWith("https://graph.facebook.com/v21.0/pg_no_ig?")) {
+        return new Response(JSON.stringify({ id: "pg_no_ig" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.startsWith("https://graph.facebook.com/v21.0/pg_with_ig?")) {
+        return new Response(
+          JSON.stringify({
+            id: "pg_with_ig",
+            connected_instagram_account: { id: "17841400999888", username: "adanna.boutique" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.startsWith("https://graph.facebook.com/v21.0/me/businesses")) {
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url === "https://api.instagram.com/oauth/access_token" && method === "POST") {
+        return new Response(
+          JSON.stringify({ access_token: "ig_short_tok_1", user_id: "1784999111222" }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.startsWith("https://graph.instagram.com/access_token?grant_type=ig_exchange_token")) {
+        return new Response(JSON.stringify({ access_token: "ig_long_tok_60d" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.startsWith("https://graph.instagram.com/v21.0/me?")) {
+        return new Response(
+          JSON.stringify({ user_id: "1784999111222", username: "direct.ig.shop" }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected fetch in IG test: ${method} ${url}`);
+    }) as typeof globalThis.fetch;
+
+    // 1. Meta OAuth picks secondary Page with connected_instagram_account fallback
+    const metaStart = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/oauth/meta/start?channel=all", {
+        headers: { Authorization: "Bearer tok_fb_multi" },
+      }),
+    );
+    const metaStartJson = (await metaStart!.json()) as { url: string };
+    const metaState = new URL(metaStartJson.url).searchParams.get("state") || "";
+    const metaCb = await handleApiRequest(
+      new Request(`${META_REDIRECT_URI}?code=fb_code_2&state=${encodeURIComponent(metaState)}`),
+    );
+    expect(metaCb?.status).toBe(200);
+    const metaHtml = await metaCb!.text();
+    expect(metaHtml).toContain("@adanna.boutique");
+
+    const multiChannels = await getTenantChannels(metaUid);
+    expect(multiChannels?.facebook?.pageId).toBe("pg_with_ig");
+    expect(multiChannels?.instagram?.connected).toBe(true);
+    expect(multiChannels?.instagram?.handle).toBe("adanna.boutique");
+    expect(getInstagramGraphApiBase(multiChannels?.instagram)).toBe(
+      "https://graph.facebook.com/v21.0",
+    );
+
+    // 2. Direct Instagram Login OAuth connects standalone IG Business/Creator account & routes to graph.instagram.com
+    const igStart = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/oauth/instagram/start", {
+        headers: { Authorization: "Bearer tok_ig_direct" },
+      }),
+    );
+    expect(igStart?.status).toBe(200);
+    const igStartJson = (await igStart!.json()) as {
+      configured: boolean;
+      callbackUrl: string;
+      url: string;
+    };
+    expect(igStartJson.configured).toBe(true);
+    expect(igStartJson.callbackUrl).toBe(INSTAGRAM_REDIRECT_URI);
+    const igAuthUrl = new URL(igStartJson.url);
+    expect(igAuthUrl.origin).toBe("https://www.instagram.com");
+    const igState = igAuthUrl.searchParams.get("state") || "";
+
+    const igCb = await handleApiRequest(
+      new Request(
+        `${INSTAGRAM_REDIRECT_URI}?code=${encodeURIComponent("ig_code_456#_")}&state=${encodeURIComponent(igState)}`,
+      ),
+    );
+    expect(igCb?.status).toBe(200);
+    const igHtml = await igCb!.text();
+    expect(igHtml).toContain("OJA_META_OAUTH_SUCCESS");
+    expect(igHtml).toContain("@direct.ig.shop");
+
+    const igChannels = await getTenantChannels(igLoginUid);
+    expect(igChannels?.instagram?.connected).toBe(true);
+    expect(igChannels?.instagram?.authProvider).toBe("instagram_login");
+    expect(igChannels?.instagram?.handle).toBe("direct.ig.shop");
+    expect(igChannels?.instagram?.accessToken).toBe("ig_long_tok_60d");
+    expect(getInstagramGraphApiBase(igChannels?.instagram)).toBe(
+      "https://graph.instagram.com/v21.0",
+    );
+
+    // Health check uses graph.instagram.com/v21.0/me cleanly
+    const healthRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/channels/health", {
+        method: "POST",
+        headers: { Authorization: "Bearer tok_ig_direct" },
+      }),
+    );
+    expect(healthRes?.status).toBe(200);
+    const healthJson = (await healthRes!.json()) as {
+      channels: { instagram: { health: { status: string; detail: string } } };
+    };
+    expect(healthJson.channels.instagram.health.status).toBe("healthy");
+    expect(healthJson.channels.instagram.health.detail).toContain("@direct.ig.shop");
   });
 });
