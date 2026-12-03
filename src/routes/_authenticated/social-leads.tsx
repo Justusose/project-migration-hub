@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -192,6 +192,7 @@ function SocialLeadsPage() {
   };
 
   const [syncingComments, setSyncingComments] = useState(false);
+  const autoSyncedLeadsRef = useRef(false);
 
   const {
     data: workspace,
@@ -241,6 +242,35 @@ function SocialLeadsPage() {
     ]);
   };
 
+  useEffect(() => {
+    if (!workspace || autoSyncedLeadsRef.current) return;
+    const anyLive =
+      workspace.connectedChannels.instagram ||
+      workspace.connectedChannels.facebook ||
+      workspace.connectedChannels.tiktok;
+    if (!anyLive || workspace.leads.length > 0) return;
+
+    autoSyncedLeadsRef.current = true;
+    let active = true;
+    setSyncingComments(true);
+    void fetchSocialLeadsWorkspace(true)
+      .then((fresh) => {
+        if (active) {
+          qc.setQueryData(["socialLeadsWorkspace"], fresh);
+          void qc.invalidateQueries({ queryKey: ["socialLeadsUnreadCount"] });
+        }
+      })
+      .catch(() => {
+        // Non-fatal background sync error
+      })
+      .finally(() => {
+        setSyncingComments(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [workspace, qc]);
+
   async function handleManualSync() {
     setSyncingComments(true);
     try {
@@ -248,20 +278,30 @@ function SocialLeadsPage() {
       qc.setQueryData(["socialLeadsWorkspace"], fresh);
       await qc.invalidateQueries({ queryKey: ["socialLeadsUnreadCount"] });
       const tt = fresh.tiktokSyncStatus;
-      if (tt?.connected) {
-        if (!tt.canAutoSync || !tt.synced) {
-          showToast(tt.note || "Could not auto-sync TikTok comments.");
-        } else if (tt.importedCount > 0) {
-          showToast(
-            `Synced TikTok comments — ${tt.importedCount} new ${tt.importedCount === 1 ? "lead" : "leads"} captured.`,
-          );
-        } else if (tt.note) {
-          showToast(tt.note);
-        } else {
-          showToast(
-            `Checked ${tt.videoCount ?? 0} TikTok ${tt.videoCount === 1 ? "video" : "videos"} — no new buying comments found.`,
+      const meta = fresh.metaSyncStatus;
+      const metaActive = Boolean(meta?.facebookConnected || meta?.instagramConnected);
+      const totalImported = (meta?.importedCount ?? 0) + (tt?.importedCount ?? 0);
+      const notes = [meta?.note, tt?.note].filter((n): n is string => Boolean(n && n.trim()));
+
+      if (totalImported > 0) {
+        showToast(
+          `Synced comments — ${totalImported} new ${totalImported === 1 ? "lead" : "leads"} captured.`,
+        );
+      } else if (notes.length > 0) {
+        showToast(notes.join(" · "));
+      } else if (metaActive || tt?.connected) {
+        const parts: string[] = [];
+        if (metaActive) {
+          parts.push(
+            `${meta?.postsScanned ?? 0} ${meta?.postsScanned === 1 ? "FB/IG post" : "FB/IG posts"}`,
           );
         }
+        if (tt?.connected) {
+          parts.push(
+            `${tt.videoCount ?? 0} ${tt.videoCount === 1 ? "TikTok video" : "TikTok videos"}`,
+          );
+        }
+        showToast(`Checked ${parts.join(" & ")} — no new buying comments found.`);
       } else {
         showToast("Social Leads refreshed.");
       }
@@ -852,6 +892,11 @@ function SocialLeadsPage() {
               Questions asking for price, sizes, delivery, or account details on your posts appear
               here automatically while emoji tags and praise are filtered out.
             </p>
+            {workspace?.metaSyncStatus?.note && (
+              <p className="mt-2.5 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 py-2 text-xs text-[#524E6E]">
+                {workspace.metaSyncStatus.note}
+              </p>
+            )}
             {workspace?.tiktokSyncStatus?.connected && workspace.tiktokSyncStatus.note && (
               <p className="mt-2.5 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 py-2 text-xs text-[#524E6E]">
                 {workspace.tiktokSyncStatus.note}

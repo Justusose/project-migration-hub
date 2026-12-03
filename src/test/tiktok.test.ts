@@ -2010,4 +2010,218 @@ describe("Meta OAuth deauthorize & data deletion callbacks", () => {
     expect(postedUrls.some((u) => u.includes(`/${fbPageId}/subscribed_apps`))).toBe(true);
     expect(postedUrls.some((u) => u.includes(`/${igId}/subscribed_apps`))).toBe(true);
   });
+
+  it("falls back to minimal fields and /published_posts when syncing recent Facebook Page posts", async () => {
+    const runTag = crypto.randomUUID().slice(0, 8);
+    const userId = `fb_sync_fallback_${runTag}`;
+    const fbPageId = `fb_pg_${runTag}`;
+
+    await upsertTenantChannels(userId, (cur) => ({
+      ...cur,
+      facebook: {
+        connected: true,
+        connectionMode: "oauth",
+        pageId: fbPageId,
+        pageName: "Adaeze Luxury",
+        accessToken: "fb_tok_fallback",
+        updatedAt: new Date().toISOString(),
+      },
+    }));
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/auth/v1/user")) {
+        return new Response(JSON.stringify({ id: userId, email: "fb@selliboo.test" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/rest/v1/")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes(`/${fbPageId}/posts`) && url.includes("full_picture")) {
+        return new Response(
+          JSON.stringify({ error: { message: "(#100) Tried accessing nonexisting field" } }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes(`/${fbPageId}/posts`)) {
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes(`/${fbPageId}/published_posts`)) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: `${fbPageId}_recent_77`,
+                message: "Just restocked Ankara Tote Bags — comment Price!",
+                created_time: "2026-12-03T08:30:00Z",
+                permalink_url: `https://facebook.com/${fbPageId}/posts/77`,
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected fetch in FB fallback test: ${url}`);
+    }) as typeof globalThis.fetch;
+
+    const res = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/social-content?sync=1", {
+        headers: { Authorization: "Bearer tok_fb_fallback" },
+      }),
+    );
+    expect(res?.status).toBe(200);
+    const json = (await res!.json()) as {
+      items: Array<{ id: string; caption: string; targets: string[] }>;
+    };
+    expect(
+      json.items.some(
+        (i) =>
+          i.targets.includes("facebook") && i.caption.includes("Just restocked Ankara Tote Bags"),
+      ),
+    ).toBe(true);
+  });
+
+  it("syncs Facebook Page and Instagram media trigger comments on /api/social-leads?sync=1", async () => {
+    const runTag = crypto.randomUUID().slice(0, 8);
+    const userId = `meta_leads_sync_${runTag}`;
+    const fbPageId = `fb_lead_pg_${runTag}`;
+    const igAccId = `ig_lead_acc_${runTag}`;
+
+    await upsertTenantChannels(userId, (cur) => ({
+      ...cur,
+      facebook: {
+        connected: true,
+        connectionMode: "oauth",
+        pageId: fbPageId,
+        pageName: "Selliboo Shop",
+        accessToken: "fb_leads_tok",
+        updatedAt: new Date().toISOString(),
+      },
+      instagram: {
+        connected: true,
+        connectionMode: "oauth",
+        accountId: igAccId,
+        handle: "selliboo_ig",
+        accessToken: "ig_leads_tok",
+        updatedAt: new Date().toISOString(),
+      },
+    }));
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/auth/v1/user")) {
+        return new Response(JSON.stringify({ id: userId, email: "leads@selliboo.test" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/rest/v1/")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes(`/${fbPageId}/posts`)) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: `${fbPageId}_p1`,
+                message: "Weekend Handbag Drop",
+                created_time: "2026-12-03T09:00:00Z",
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes(`/${fbPageId}_p1/comments`)) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "fb_c_lead_1",
+                message: "How much is this bag?",
+                from: { id: "fb_buyer_1", name: "Ngozi" },
+              },
+              {
+                id: "fb_c_own_test_2",
+                message: "Price please",
+                from: { id: fbPageId, name: "Selliboo Shop" },
+              },
+              {
+                id: "fb_c_own_reply_3",
+                message: "Sent you a DM!",
+                from: { id: fbPageId, name: "Selliboo Shop" },
+                parent: { id: "fb_c_lead_1" },
+              },
+              {
+                id: "fb_c_noise_4",
+                message: "Nice one!",
+                from: { id: "fb_fan_4", name: "Tunde" },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes(`/${igAccId}/media`)) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "ig_m_1",
+                caption: "Silk Gown Promo",
+                timestamp: "2026-12-03T09:10:00Z",
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/ig_m_1/comments")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "ig_c_lead_1",
+                text: "I want it, send details",
+                username: "amaka_chic",
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected fetch in Meta social-leads sync test: ${url}`);
+    }) as typeof globalThis.fetch;
+
+    const syncRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/social-leads?sync=1", {
+        headers: { Authorization: "Bearer tok_meta_leads" },
+      }),
+    );
+    expect(syncRes?.status).toBe(200);
+    const syncJson = (await syncRes!.json()) as {
+      leads: Array<{ commentId: string; platform: string }>;
+      suppressedNoiseCount: number;
+      metaSyncStatus?: { synced: boolean; importedCount: number; postsScanned: number };
+    };
+    expect(syncJson.metaSyncStatus?.synced).toBe(true);
+    expect(syncJson.metaSyncStatus?.postsScanned).toBe(2);
+    expect(syncJson.metaSyncStatus?.importedCount).toBe(3);
+    expect(syncJson.leads.map((l) => l.commentId)).toEqual(
+      expect.arrayContaining(["fb_c_lead_1", "fb_c_own_test_2", "ig_c_lead_1"]),
+    );
+    expect(syncJson.leads.map((l) => l.commentId)).not.toContain("fb_c_own_reply_3");
+    expect(syncJson.suppressedNoiseCount).toBe(1);
+  });
 });

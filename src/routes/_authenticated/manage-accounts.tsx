@@ -250,6 +250,7 @@ function SocialStudioPage() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const editFileInputRef = useRef<HTMLInputElement | null>(null);
+  const autoSyncAttemptedRef = useRef(false);
 
   const {
     data: workspace,
@@ -347,6 +348,34 @@ function SocialStudioPage() {
     }
     setTargetsInitialized(true);
   }, [workspace, targetsInitialized]);
+
+  useEffect(() => {
+    if (!workspace || isCreatePage || autoSyncAttemptedRef.current) return;
+    const hasSyncable = workspace.accounts.some((a) => a.canSyncPosts);
+    if (!hasSyncable) return;
+    const lastSyncMs = workspace.lastSyncedAt ? new Date(workspace.lastSyncedAt).getTime() : 0;
+    const isStale = !lastSyncMs || Number.isNaN(lastSyncMs) || Date.now() - lastSyncMs > 2 * 60_000;
+    if (!isStale) return;
+
+    autoSyncAttemptedRef.current = true;
+    let active = true;
+    setSyncingLive(true);
+    void fetchSocialContentWorkspace(true)
+      .then((synced) => {
+        if (active && synced) {
+          qc.setQueryData(["socialContentWorkspace"], synced);
+        }
+      })
+      .catch(() => {
+        // Non-fatal background sync error
+      })
+      .finally(() => {
+        setSyncingLive(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [workspace, isCreatePage, qc]);
 
   useEffect(() => {
     if (!editingItem && !deletingItem) return;
@@ -622,7 +651,7 @@ function SocialStudioPage() {
         kind: "info",
         text:
           noticeCount > 0
-            ? "Synced available live posts. Check channel notices for accounts needing OAuth."
+            ? "Synced available live posts. Check channel notices below for details."
             : "Live posts and engagement figures refreshed across connected channels.",
       });
     } finally {

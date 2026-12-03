@@ -144,7 +144,11 @@ import { handleCatalogRoute } from "./catalog.server";
 import { handleCustomersAndFollowUpsRoute } from "./customers-followups.server";
 import { handleInsightsRoute } from "./insights.server";
 import { handleSocialContentRoute } from "./social-content.server";
-import { handleSocialLeadsRoute, ingestSocialCommentWebhook } from "./social-leads.server";
+import {
+  handleSocialLeadsRoute,
+  ingestSocialCommentWebhook,
+  isOwnSellerReplyComment,
+} from "./social-leads.server";
 import {
   assertRegisteredTikTokRedirectUri,
   checkTikTokChannelHealth,
@@ -3588,7 +3592,21 @@ async function handleMetaWebhookPost(request: Request, tenantSlug?: string): Pro
           storeChannelKey === "instagram"
             ? matched.channels?.instagram?.accountId
             : matched.channels?.facebook?.pageId;
-        if (senderId && (senderId === targetId || (ownAccountId && senderId === ownAccountId))) {
+        const ownHandle =
+          storeChannelKey === "instagram"
+            ? matched.channels?.instagram?.handle
+            : matched.channels?.facebook?.pageName;
+        if (
+          isOwnSellerReplyComment({
+            senderId,
+            senderHandle: val.from?.username ?? val.from?.name,
+            ownAccountId,
+            ownHandle,
+            targetId,
+            isReply: Boolean(val.parent_id),
+            text: commentText,
+          })
+        ) {
           continue;
         }
 

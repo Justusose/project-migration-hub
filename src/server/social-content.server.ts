@@ -752,6 +752,79 @@ async function publishToTikTokBusiness(params: {
   };
 }
 
+type FacebookGraphPost = {
+  id?: string;
+  message?: string;
+  story?: string;
+  created_time?: string;
+  permalink_url?: string;
+  full_picture?: string;
+  from?: { id?: string };
+  attachments?: {
+    data?: Array<{
+      media_type?: string;
+      url?: string;
+      media?: { image?: { src?: string } };
+    }>;
+  };
+};
+
+async function fetchFacebookPageRecentPosts(
+  pageId: string,
+  accessToken: string,
+): Promise<{ posts: FacebookGraphPost[]; error?: string }> {
+  const cleanPageId = encodeURIComponent(pageId.trim());
+  const headers = { Authorization: `Bearer ${accessToken.trim()}` };
+  const richFields =
+    "id,message,created_time,permalink_url,full_picture,attachments{media_type,url,media{image{src}}}";
+  const minimalFields = "id,message,created_time,permalink_url";
+
+  const tryEdge = async (
+    edge: "posts" | "published_posts" | "feed",
+    fields: string,
+  ): Promise<{ ok: boolean; posts: FacebookGraphPost[]; error?: string }> => {
+    const url = new URL(`https://graph.facebook.com/v21.0/${cleanPageId}/${edge}`);
+    url.searchParams.set("fields", fields);
+    url.searchParams.set("limit", "20");
+    const res = await fetch(url.toString(), { headers });
+    const json = (await res.json()) as {
+      data?: FacebookGraphPost[];
+      error?: { message?: string };
+    };
+    if (res.ok && Array.isArray(json.data)) {
+      const items =
+        edge === "feed"
+          ? json.data.filter((p) => !p.from?.id || p.from.id === pageId.trim())
+          : json.data;
+      return { ok: true, posts: items };
+    }
+    return {
+      ok: false,
+      posts: [],
+      ...(json.error?.message ? { error: json.error.message } : {}),
+    };
+  };
+
+  let lastError: string | undefined;
+  for (const edge of ["posts", "published_posts", "feed"] as const) {
+    const rich = await tryEdge(edge, richFields);
+    if (rich.ok && rich.posts.length > 0) {
+      return { posts: rich.posts };
+    }
+    if (rich.error) lastError = rich.error;
+
+    if (!rich.ok) {
+      const minimal = await tryEdge(edge, minimalFields);
+      if (minimal.ok && minimal.posts.length > 0) {
+        return { posts: minimal.posts };
+      }
+      if (minimal.error) lastError = minimal.error;
+    }
+  }
+
+  return lastError ? { posts: [], error: lastError } : { posts: [] };
+}
+
 async function syncLiveSocialPosts(
   userId: string,
   channels: TenantSocialChannels | null | undefined,
@@ -763,50 +836,32 @@ async function syncLiveSocialPosts(
   const notices: Partial<Record<SocialPublishPlatform, string>> = {};
   const nowIso = new Date().toISOString();
 
-  // 1. Facebook Page posts
+  // 1. Facebook Page posts (with progressive field & edge fallbacks)
   const fb = channels?.facebook;
   if (fb?.connected && fb.pageId?.trim() && fb.accessToken?.trim()) {
     try {
-      const fbUrl = new URL(
-        `https://graph.facebook.com/v21.0/${encodeURIComponent(fb.pageId.trim())}/posts`,
-      );
-      fbUrl.searchParams.set(
-        "fields",
-        "id,message,created_time,permalink_url,full_picture,attachments{media_type,url}",
-      );
-      fbUrl.searchParams.set("limit", "12");
-      const fbRes = await fetch(fbUrl.toString(), {
-        headers: { Authorization: `Bearer ${fb.accessToken.trim()}` },
-      });
-      const fbJson = (await fbRes.json()) as {
-        data?: Array<{
-          id?: string;
-          message?: string;
-          created_time?: string;
-          permalink_url?: string;
-          full_picture?: string;
-          attachments?: { data?: Array<{ media_type?: string; url?: string }> };
-        }>;
-        error?: { message?: string };
-      };
-      if (fbRes.ok && Array.isArray(fbJson.data)) {
-        for (const p of fbJson.data) {
+      const fbResult = await fetchFacebookPageRecentPosts(fb.pageId, fb.accessToken);
+      if (fbResult.posts.length > 0) {
+        for (const p of fbResult.posts) {
           if (!p.id) continue;
-          const attachType = p.attachments?.data?.[0]?.media_type?.toLowerCase() ?? "";
+          const firstAttachment = p.attachments?.data?.[0];
+          const attachType = firstAttachment?.media_type?.toLowerCase() ?? "";
+          const previewImage = p.full_picture || firstAttachment?.media?.image?.src || "";
           const mediaType: "text" | "image" | "video" =
-            attachType === "video"
+            attachType === "video" || attachType === "video_inline"
               ? "video"
-              : p.full_picture || attachType === "photo"
+              : previewImage || attachType === "photo"
                 ? "image"
                 : "text";
           const created = p.created_time ? new Date(p.created_time).toISOString() : nowIso;
+          const captionText = (p.message ?? p.story ?? "").trim() || "(Facebook Page post)";
           syncedPosts.push({
             id: `fb:${p.id}`,
             userId,
             source: "synced",
-            caption: (p.message ?? "").trim() || "(Facebook Page post)",
+            caption: captionText,
             mediaType,
-            ...(p.full_picture ? { mediaUrl: p.full_picture } : {}),
+            ...(previewImage ? { mediaUrl: previewImage } : {}),
             targets: ["facebook"],
             status: "published",
             channelResults: {
@@ -823,8 +878,8 @@ async function syncLiveSocialPosts(
             publishedAt: created,
           });
         }
-      } else if (fbJson.error?.message) {
-        notices.facebook = fbJson.error.message;
+      } else if (fbResult.error) {
+        notices.facebook = fbResult.error;
       }
     } catch {
       notices.facebook = "Could not reach Facebook Graph API to sync Page posts.";
@@ -953,6 +1008,9 @@ async function syncLiveSocialPosts(
     }
   }
 
+  syncedPosts.sort((a, b) =>
+    (b.publishedAt || b.createdAt).localeCompare(a.publishedAt || a.createdAt),
+  );
   return { syncedPosts, notices };
 }
 

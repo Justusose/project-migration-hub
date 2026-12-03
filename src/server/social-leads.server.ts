@@ -9,6 +9,7 @@ import {
   SocialLeadIntentCategorySchema,
   SocialLeadPlatformSchema,
   SocialLeadStatusSchema,
+  type MetaLeadSyncStatus,
   type SocialLeadCatalogOption,
   type SocialLeadIntentCategory,
   type SocialLeadMetrics,
@@ -517,9 +518,529 @@ async function sendMetaPublicReply(params: {
   }
 }
 
+const SELLER_REPLY_TEXT_PATTERN =
+  /^(?:sent\s+you\s+a\s+(?:dm|message)|check\s+(?:your\s+)?(?:dm|dms|inbox|message)|just\s+sent\s+you\s+a\s+dm|dm\s+sent|inbox\s+sent|replied\s+via\s+dm|thank\s+you\s+for\s+ordering|yes\s+we\s+deliver!\s+sent\s+you|still\s+available!\s+just\s+sent)/i;
+
+export function isOwnSellerReplyComment(params: {
+  senderId?: string | undefined;
+  senderHandle?: string | undefined;
+  ownAccountId?: string | undefined;
+  ownHandle?: string | undefined;
+  targetId?: string | undefined;
+  isReply?: boolean | undefined;
+  text: string;
+}): boolean {
+  const senderId = (params.senderId || "").trim();
+  const senderHandle = (params.senderHandle || "").trim().replace(/^@/, "").toLowerCase();
+  const ownId = (params.ownAccountId || "").trim();
+  const ownHandle = (params.ownHandle || "").trim().replace(/^@/, "").toLowerCase();
+  const targetId = (params.targetId || "").trim();
+
+  const matchesOwnAccount =
+    (senderId !== "" &&
+      ((ownId !== "" && senderId === ownId) || (targetId !== "" && senderId === targetId))) ||
+    (senderHandle !== "" && ownHandle !== "" && senderHandle === ownHandle);
+
+  if (!matchesOwnAccount) return false;
+  if (params.isReply) return true;
+  if (SELLER_REPLY_TEXT_PATTERN.test(params.text.trim())) return true;
+  // Allow top-level comments from the business's own account when testing buyer trigger words.
+  return false;
+}
+
 const tiktokSyncTimestampByUser = new Map<string, number>();
 const tiktokSeenCommentIdsByUser = new Map<string, Set<string>>();
 const TIKTOK_AUTO_SYNC_INTERVAL_MS = 25_000;
+
+const metaSyncTimestampByUser = new Map<string, number>();
+const metaSeenCommentIdsByUser = new Map<string, Set<string>>();
+const META_AUTO_SYNC_INTERVAL_MS = 25_000;
+
+type MetaPostCandidate = {
+  id: string;
+  caption: string;
+  mediaUrl?: string;
+  timestamp?: string;
+};
+
+async function fetchFacebookPagePostsForLeads(
+  pageId: string,
+  accessToken: string,
+): Promise<{ posts: MetaPostCandidate[]; error?: string }> {
+  const headers = { Authorization: `Bearer ${accessToken.trim()}` };
+  const cleanId = encodeURIComponent(pageId.trim());
+  const tryFetch = async (edge: "posts" | "published_posts", fields: string) => {
+    const url = new URL(`https://graph.facebook.com/v21.0/${cleanId}/${edge}`);
+    url.searchParams.set("fields", fields);
+    url.searchParams.set("limit", "10");
+    const res = await fetch(url.toString(), { headers });
+    const json = (await res.json()) as {
+      data?: Array<{
+        id?: string;
+        message?: string;
+        created_time?: string;
+        full_picture?: string;
+      }>;
+      error?: { message?: string };
+    };
+    if (res.ok && Array.isArray(json.data)) {
+      return {
+        ok: true,
+        posts: json.data
+          .filter(
+            (
+              p,
+            ): p is {
+              id: string;
+              message?: string;
+              created_time?: string;
+              full_picture?: string;
+            } => Boolean(p.id),
+          )
+          .map((p) => ({
+            id: p.id,
+            caption: (p.message ?? "").trim(),
+            ...(p.full_picture ? { mediaUrl: p.full_picture } : {}),
+            ...(p.created_time ? { timestamp: p.created_time } : {}),
+          })),
+      };
+    }
+    return {
+      ok: false,
+      posts: [] as MetaPostCandidate[],
+      ...(json.error?.message ? { error: json.error.message } : {}),
+    };
+  };
+
+  let lastError: string | undefined;
+  for (const edge of ["posts", "published_posts"] as const) {
+    const rich = await tryFetch(edge, "id,message,created_time,full_picture");
+    if (rich.ok && rich.posts.length > 0) return { posts: rich.posts };
+    if (rich.error) lastError = rich.error;
+    if (!rich.ok) {
+      const minimal = await tryFetch(edge, "id,message,created_time");
+      if (minimal.ok && minimal.posts.length > 0) return { posts: minimal.posts };
+      if (minimal.error) lastError = minimal.error;
+    }
+  }
+  return lastError ? { posts: [], error: lastError } : { posts: [] };
+}
+
+async function fetchFacebookPostCommentsForLeads(
+  postId: string,
+  accessToken: string,
+): Promise<{
+  comments: Array<{
+    id: string;
+    text: string;
+    createdTime?: string;
+    senderId?: string;
+    senderName?: string;
+    isReply: boolean;
+  }>;
+  error?: string;
+}> {
+  const headers = { Authorization: `Bearer ${accessToken.trim()}` };
+  const cleanPostId = encodeURIComponent(postId);
+  const tryComments = async (
+    fields: string,
+  ): Promise<{
+    ok: boolean;
+    comments: Array<{
+      id: string;
+      text: string;
+      createdTime?: string;
+      senderId?: string;
+      senderName?: string;
+      isReply: boolean;
+    }>;
+    error?: string;
+  }> => {
+    const url = new URL(`https://graph.facebook.com/v21.0/${cleanPostId}/comments`);
+    url.searchParams.set("fields", fields);
+    url.searchParams.set("order", "reverse_chronological");
+    url.searchParams.set("limit", "25");
+    const res = await fetch(url.toString(), { headers });
+    const json = (await res.json()) as {
+      data?: Array<{
+        id?: string;
+        message?: string;
+        created_time?: string;
+        from?: { id?: string; name?: string };
+        parent?: { id?: string };
+      }>;
+      error?: { message?: string };
+    };
+    if (res.ok && Array.isArray(json.data)) {
+      return {
+        ok: true,
+        comments: json.data
+          .filter((c) => Boolean(c.id && (c.message ?? "").trim()))
+          .map((c) => ({
+            id: c.id!,
+            text: (c.message ?? "").trim(),
+            ...(c.created_time ? { createdTime: c.created_time } : {}),
+            ...(c.from?.id ? { senderId: c.from.id } : {}),
+            ...(c.from?.name ? { senderName: c.from.name } : {}),
+            isReply: Boolean(c.parent?.id),
+          })),
+      };
+    }
+    return {
+      ok: false,
+      comments: [],
+      ...(json.error?.message ? { error: json.error.message } : {}),
+    };
+  };
+
+  const withFrom = await tryComments("id,message,created_time,from{id,name},parent{id}");
+  if (withFrom.ok) return { comments: withFrom.comments };
+
+  const withoutFrom = await tryComments("id,message,created_time,parent{id}");
+  if (withoutFrom.ok) return { comments: withoutFrom.comments };
+
+  return {
+    comments: [],
+    ...(withoutFrom.error || withFrom.error ? { error: withoutFrom.error || withFrom.error } : {}),
+  };
+}
+
+async function fetchInstagramMediaForLeads(
+  ig: NonNullable<Awaited<ReturnType<typeof getTenantChannels>>>["instagram"],
+): Promise<{ posts: MetaPostCandidate[]; error?: string }> {
+  if (!ig?.accountId?.trim() || !ig.accessToken?.trim()) return { posts: [] };
+  const baseUrl = getInstagramGraphApiBase(ig);
+  const headers = { Authorization: `Bearer ${ig.accessToken.trim()}` };
+  const cleanId = encodeURIComponent(ig.accountId.trim());
+
+  const tryFetch = async (fields: string) => {
+    const url = new URL(`${baseUrl}/${cleanId}/media`);
+    url.searchParams.set("fields", fields);
+    url.searchParams.set("limit", "10");
+    const res = await fetch(url.toString(), { headers });
+    const json = (await res.json()) as {
+      data?: Array<{
+        id?: string;
+        caption?: string;
+        media_url?: string;
+        thumbnail_url?: string;
+        timestamp?: string;
+      }>;
+      error?: { message?: string };
+    };
+    if (res.ok && Array.isArray(json.data)) {
+      return {
+        ok: true,
+        posts: json.data
+          .filter(
+            (
+              m,
+            ): m is {
+              id: string;
+              caption?: string;
+              media_url?: string;
+              thumbnail_url?: string;
+              timestamp?: string;
+            } => Boolean(m.id),
+          )
+          .map((m) => ({
+            id: m.id,
+            caption: (m.caption ?? "").trim(),
+            ...(m.thumbnail_url || m.media_url ? { mediaUrl: m.thumbnail_url || m.media_url } : {}),
+            ...(m.timestamp ? { timestamp: m.timestamp } : {}),
+          })),
+      };
+    }
+    return {
+      ok: false,
+      posts: [] as MetaPostCandidate[],
+      ...(json.error?.message ? { error: json.error.message } : {}),
+    };
+  };
+
+  const rich = await tryFetch("id,caption,media_url,thumbnail_url,timestamp");
+  if (rich.ok) return { posts: rich.posts };
+  const minimal = await tryFetch("id,caption,timestamp");
+  if (minimal.ok) return { posts: minimal.posts };
+  return {
+    posts: [],
+    ...(minimal.error || rich.error ? { error: minimal.error || rich.error } : {}),
+  };
+}
+
+async function fetchInstagramMediaCommentsForLeads(
+  ig: NonNullable<Awaited<ReturnType<typeof getTenantChannels>>>["instagram"],
+  mediaId: string,
+): Promise<{
+  comments: Array<{
+    id: string;
+    text: string;
+    timestamp?: string;
+    senderId?: string;
+    username?: string;
+    isReply: boolean;
+  }>;
+  error?: string;
+}> {
+  if (!ig?.accessToken?.trim()) return { comments: [] };
+  const baseUrl = getInstagramGraphApiBase(ig);
+  const headers = { Authorization: `Bearer ${ig.accessToken.trim()}` };
+  const cleanMediaId = encodeURIComponent(mediaId);
+
+  const tryComments = async (
+    fields: string,
+  ): Promise<{
+    ok: boolean;
+    comments: Array<{
+      id: string;
+      text: string;
+      timestamp?: string;
+      senderId?: string;
+      username?: string;
+      isReply: boolean;
+    }>;
+    error?: string;
+  }> => {
+    const url = new URL(`${baseUrl}/${cleanMediaId}/comments`);
+    url.searchParams.set("fields", fields);
+    url.searchParams.set("limit", "25");
+    const res = await fetch(url.toString(), { headers });
+    const json = (await res.json()) as {
+      data?: Array<{
+        id?: string;
+        text?: string;
+        timestamp?: string;
+        username?: string;
+        parent_id?: string;
+        from?: { id?: string; username?: string };
+      }>;
+      error?: { message?: string };
+    };
+    if (res.ok && Array.isArray(json.data)) {
+      return {
+        ok: true,
+        comments: json.data
+          .filter((c) => Boolean(c.id && (c.text ?? "").trim()))
+          .map((c) => ({
+            id: c.id!,
+            text: (c.text ?? "").trim(),
+            ...(c.timestamp ? { timestamp: c.timestamp } : {}),
+            ...(c.from?.id ? { senderId: c.from.id } : {}),
+            ...(c.from?.username || c.username
+              ? { username: (c.from?.username || c.username)! }
+              : {}),
+            isReply: Boolean(c.parent_id),
+          })),
+      };
+    }
+    return {
+      ok: false,
+      comments: [],
+      ...(json.error?.message ? { error: json.error.message } : {}),
+    };
+  };
+
+  const withFrom = await tryComments("id,text,timestamp,username,from{id,username},parent_id");
+  if (withFrom.ok) return { comments: withFrom.comments };
+
+  const minimal = await tryComments("id,text,timestamp,username,parent_id");
+  if (minimal.ok) return { comments: minimal.comments };
+
+  return {
+    comments: [],
+    ...(minimal.error || withFrom.error ? { error: minimal.error || withFrom.error } : {}),
+  };
+}
+
+async function syncMetaCommentsForUser(
+  userId: string,
+  channels: Awaited<ReturnType<typeof getTenantChannels>>,
+  existingLeads: SocialLeadRecord[],
+  forceSync: boolean,
+): Promise<{ status: MetaLeadSyncStatus; workspaceChanged: boolean }> {
+  const fb = channels?.facebook;
+  const ig = channels?.instagram;
+  const fbReady = Boolean(fb?.connected && fb.pageId?.trim() && fb.accessToken?.trim());
+  const igReady = Boolean(ig?.connected && ig.accountId?.trim() && ig.accessToken?.trim());
+
+  if (!fbReady && !igReady) {
+    return {
+      status: {
+        facebookConnected: Boolean(fb?.connected),
+        instagramConnected: Boolean(ig?.connected),
+        synced: false,
+        importedCount: 0,
+        postsScanned: 0,
+      },
+      workspaceChanged: false,
+    };
+  }
+
+  const now = Date.now();
+  const lastSyncMs = metaSyncTimestampByUser.get(userId) ?? 0;
+  if (!forceSync && now - lastSyncMs < META_AUTO_SYNC_INTERVAL_MS) {
+    return {
+      status: {
+        facebookConnected: fbReady,
+        instagramConnected: igReady,
+        synced: true,
+        importedCount: 0,
+        postsScanned: 0,
+        lastSyncedAt: new Date(lastSyncMs).toISOString(),
+      },
+      workspaceChanged: false,
+    };
+  }
+
+  metaSyncTimestampByUser.set(userId, now);
+
+  let seenSet = metaSeenCommentIdsByUser.get(userId);
+  if (!seenSet) {
+    seenSet = new Set<string>();
+    metaSeenCommentIdsByUser.set(userId, seenSet);
+  }
+  const existingKeys = new Set(existingLeads.map((l) => `${l.platform}:${l.commentId}`));
+
+  let importedCount = 0;
+  let suppressedAdded = 0;
+  let postsScanned = 0;
+  let anySucceeded = false;
+  const notes: string[] = [];
+
+  if (fbReady && fb?.pageId && fb.accessToken) {
+    try {
+      const fbPostsRes = await fetchFacebookPagePostsForLeads(fb.pageId, fb.accessToken);
+      if (fbPostsRes.posts.length > 0) {
+        anySucceeded = true;
+        postsScanned += fbPostsRes.posts.length;
+        for (const post of fbPostsRes.posts) {
+          const commentsRes = await fetchFacebookPostCommentsForLeads(post.id, fb.accessToken);
+          if (commentsRes.error && !notes.some((n) => n.includes(commentsRes.error!))) {
+            notes.push(`Facebook comments: ${commentsRes.error}`);
+          }
+          for (const c of commentsRes.comments) {
+            const key = `facebook:${c.id}`;
+            if (existingKeys.has(key) || seenSet.has(key)) continue;
+            if (
+              isOwnSellerReplyComment({
+                senderId: c.senderId,
+                senderHandle: c.senderName,
+                ownAccountId: fb.pageId,
+                ownHandle: fb.pageName,
+                isReply: c.isReply,
+                text: c.text,
+              })
+            ) {
+              continue;
+            }
+            if (seenSet.size >= 2000) seenSet.clear();
+            seenSet.add(key);
+
+            const handle =
+              c.senderName?.trim() ||
+              (c.senderId ? `fb_${c.senderId.slice(-6)}` : "facebook_buyer");
+            const outcome = await ingestSocialCommentWebhook({
+              userId,
+              platform: "facebook",
+              postId: post.id,
+              postCaption: post.caption,
+              postMediaUrl: post.mediaUrl,
+              postTimestamp: post.timestamp,
+              commentId: c.id,
+              commenterHandle: handle,
+              commenterName: c.senderName?.trim() || handle,
+              commenterId: c.senderId,
+              commentText: c.text,
+            });
+            if (outcome.stored && outcome.inserted) importedCount++;
+            else if (!outcome.stored) suppressedAdded++;
+          }
+        }
+      } else if (fbPostsRes.error) {
+        notes.push(`Facebook: ${fbPostsRes.error}`);
+      } else {
+        anySucceeded = true;
+      }
+    } catch {
+      notes.push("Could not reach Facebook Graph API to check Page comments.");
+    }
+  }
+
+  if (igReady && ig?.accountId && ig.accessToken) {
+    try {
+      const igMediaRes = await fetchInstagramMediaForLeads(ig);
+      if (igMediaRes.posts.length > 0) {
+        anySucceeded = true;
+        postsScanned += igMediaRes.posts.length;
+        for (const media of igMediaRes.posts) {
+          const commentsRes = await fetchInstagramMediaCommentsForLeads(ig, media.id);
+          if (commentsRes.error && !notes.some((n) => n.includes(commentsRes.error!))) {
+            notes.push(`Instagram comments: ${commentsRes.error}`);
+          }
+          for (const c of commentsRes.comments) {
+            const key = `instagram:${c.id}`;
+            if (existingKeys.has(key) || seenSet.has(key)) continue;
+            if (
+              isOwnSellerReplyComment({
+                senderId: c.senderId,
+                senderHandle: c.username,
+                ownAccountId: ig.accountId,
+                ownHandle: ig.handle,
+                isReply: c.isReply,
+                text: c.text,
+              })
+            ) {
+              continue;
+            }
+            if (seenSet.size >= 2000) seenSet.clear();
+            seenSet.add(key);
+
+            const handle =
+              c.username?.trim() || (c.senderId ? `ig_${c.senderId.slice(-6)}` : "instagram_buyer");
+            const outcome = await ingestSocialCommentWebhook({
+              userId,
+              platform: "instagram",
+              postId: media.id,
+              postCaption: media.caption,
+              postMediaUrl: media.mediaUrl,
+              postTimestamp: media.timestamp,
+              commentId: c.id,
+              commenterHandle: handle,
+              commenterName: handle,
+              commenterId: c.senderId,
+              commentText: c.text,
+            });
+            if (outcome.stored && outcome.inserted) importedCount++;
+            else if (!outcome.stored) suppressedAdded++;
+          }
+        }
+      } else if (igMediaRes.error) {
+        notes.push(`Instagram: ${igMediaRes.error}`);
+      } else {
+        anySucceeded = true;
+      }
+    } catch {
+      notes.push("Could not reach Instagram Graph API to check media comments.");
+    }
+  }
+
+  if (notes.length === 0 && importedCount === 0 && suppressedAdded > 0) {
+    notes.push(`Filtered ${suppressedAdded} non-buying comments during sync.`);
+  }
+
+  return {
+    status: {
+      facebookConnected: fbReady,
+      instagramConnected: igReady,
+      synced: anySucceeded,
+      importedCount,
+      postsScanned,
+      lastSyncedAt: new Date(now).toISOString(),
+      ...(notes.length > 0 ? { note: notes.join(" · ") } : {}),
+    },
+    workspaceChanged: importedCount > 0 || suppressedAdded > 0,
+  };
+}
 
 async function syncTikTokCommentsForUser(
   userId: string,
@@ -684,7 +1205,19 @@ export async function handleSocialLeadsRoute(
     const channels = await getTenantChannels(user.id);
 
     let tiktokSyncStatus: TikTokLeadSyncStatus | undefined;
+    let metaSyncStatus: MetaLeadSyncStatus | undefined;
     if (!countOnly || forceSync) {
+      const metaSyncResult = await syncMetaCommentsForUser(
+        user.id,
+        channels,
+        workspace.leads,
+        forceSync,
+      );
+      metaSyncStatus = metaSyncResult.status;
+      if (metaSyncResult.workspaceChanged) {
+        workspace = await getTenantSocialLeadsWorkspace(user.id);
+      }
+
       const syncResult = await syncTikTokCommentsForUser(
         user.id,
         channels,
@@ -723,6 +1256,7 @@ export async function handleSocialLeadsRoute(
       },
       suppressedNoiseCount: workspace.suppressedNoiseCount,
       ...(tiktokSyncStatus ? { tiktokSyncStatus } : {}),
+      ...(metaSyncStatus ? { metaSyncStatus } : {}),
     });
   }
 

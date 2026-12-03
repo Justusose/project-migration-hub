@@ -111,6 +111,16 @@ export interface TikTokLeadSyncStatus {
   note?: string | undefined;
 }
 
+export interface MetaLeadSyncStatus {
+  facebookConnected: boolean;
+  instagramConnected: boolean;
+  synced: boolean;
+  importedCount: number;
+  postsScanned: number;
+  lastSyncedAt?: string | undefined;
+  note?: string | undefined;
+}
+
 export interface SocialLeadsWorkspaceResponse {
   leads: SocialLeadRecord[];
   posts: SocialLeadPostSummary[];
@@ -125,6 +135,7 @@ export interface SocialLeadsWorkspaceResponse {
   };
   suppressedNoiseCount: number;
   tiktokSyncStatus?: TikTokLeadSyncStatus | undefined;
+  metaSyncStatus?: MetaLeadSyncStatus | undefined;
 }
 
 export const INTENT_CATEGORY_META: Record<
@@ -202,8 +213,8 @@ const INTENT_RULES: IntentRule[] = [
     category: "purchase",
     weight: 3,
     patterns: [
-      /\b(?:i\s+want\s+to\s+buy|i\s+will\s+buy|i['’]?d\s+like\s+to\s+(?:buy|order|get)|i\s+would\s+like\s+to\s+(?:buy|order|get)|want\s+to\s+(?:buy|order|get|pay)|looking\s+to\s+(?:buy|order)|i['’]?ll\s+take\s+(?:it|one|this|two|\d+)|i\s+want\s+to\s+order|how\s+(?:do|can)\s+i\s+(?:order|buy|get|pay)|where\s+(?:can|do)\s+i\s+(?:buy|order|get|pay)|how\s+to\s+(?:order|buy|pay)|can\s+i\s+(?:order|buy|get\s+(?:this|one|it|\d+))|ready\s+to\s+buy|i['’]?m\s+buying|sold\s+to\s+me|i\s+want\s+to\s+pay\s+now|i['’]?m\s+interested|interested\s+in\s+this|interested|still\s+selling|order\s+link|buy\s+link|store\s+link|shop\s+link|website\s+link|checkout\s+link|pay\s+on\s+delivery|cash\s+on\s+delivery)\b/i,
-      /\b(?:i\s+want\s+this|i\s+need\s+this|i\s+want\s+(?:\d+|one|two|three)|i\s+need\s+(?:\d+|one|two|three)|get\s+me\s+(?:\d+|one|two)|pack\s+(?:\d+|one|two)\s+for\s+me|keep\s+(?:\d+|one|two)\s+for\s+me|save\s+(?:\d+|one|two)\s+for\s+me|reserve\s+(?:\d+|one|two)\s+for\s+me|send\s+me\s+(?:this|one|\d+)|i\s+want|i\s+need)\b/i,
+      /\b(?:i\s+want\s+to\s+buy|i\s+will\s+buy|i['’]?d\s+like\s+to\s+(?:buy|order|get)|i\s+would\s+like\s+to\s+(?:buy|order|get)|want\s+to\s+(?:buy|order|get|pay)|looking\s+to\s+(?:buy|order)|i['’]?ll\s+take\s+(?:it|one|this|two|\d+)|i\s+want\s+to\s+order|how\s+(?:do|can)\s+i\s+(?:order|buy|get|pay)|where\s+(?:can|do)\s+i\s+(?:buy|order|get|pay)|how\s+to\s+(?:order|buy|pay)|can\s+i\s+(?:order|buy|get\s+(?:this|one|it|\d+))|place\s+(?:an\s+)?order|order\s+(?:now|this)|ready\s+to\s+buy|i['’]?m\s+buying|sold\s+to\s+me|i\s+want\s+to\s+pay\s+now|i['’]?m\s+interested|interested\s+in\s+this|interested|still\s+selling|order\s+link|buy\s+link|store\s+link|shop\s+link|website\s+link|checkout\s+link|send\s+(?:the\s+)?link|drop\s+(?:the\s+)?link|link\s+pls|send\s+details|more\s+details|pay\s+on\s+delivery|cash\s+on\s+delivery)\b/i,
+      /\b(?:i\s+want\s+this|i\s+need\s+this|want\s+(?:it|one)|need\s+(?:it|one)|i\s+want\s+(?:\d+|one|two|three)|i\s+need\s+(?:\d+|one|two|three)|get\s+me\s+(?:\d+|one|two)|pack\s+(?:\d+|one|two)\s+for\s+me|keep\s+(?:\d+|one|two)\s+for\s+me|save\s+(?:\d+|one|two)\s+for\s+me|reserve\s+(?:\d+|one|two)\s+for\s+me|send\s+me\s+(?:this|one|\d+)|i\s+want|i\s+need)\b/i,
       /\b(?:send\s+account\s+details|send\s+acct|account\s+details(?:\s+pls)?|acct\s+details|drop\s+acct|acct\s+no|account\s+(?:no|number)|send\s+account\s+number|send\s+link\s+to\s+pay|link\s+to\s+(?:buy|order|pay)|payment\s+link|where\s+do\s+i\s+pay|can\s+i\s+transfer|bank\s+(?:details|transfer|account)|send\s+acc|send\s+bank\s+details)\b/i,
       /\b(?:abeg\s+keep\s+this\s+for\s+me|abeg\s+i\s+want|abeg\s+send\s+am|i\s+dey\s+buy|abeg\s+how\s+i\s+fit\s+order|i\s+wan\s+buy|i\s+wan\s+get\s+this|how\s+i\s+fit\s+get\s+am|oya\s+send\s+am|pack\s+am\s+for\s+me)\b/i,
     ],
