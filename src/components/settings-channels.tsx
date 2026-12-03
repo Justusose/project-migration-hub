@@ -470,7 +470,17 @@ export function ChannelsSubPage({
               <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] text-[#16132B]">
                 selliboo.com.ng
               </code>{" "}
-              to <strong>App Domains</strong>, and paste these exact URLs:
+              to <strong>App Domains</strong>, and paste these exact URLs. Core 1-Click Connect
+              requests{" "}
+              <code className="rounded bg-white px-1 py-0.5 font-mono text-[10px] text-[#16132B]">
+                pages_show_list, pages_read_engagement, pages_messaging,
+                whatsapp_business_management, whatsapp_business_messaging, business_management
+              </code>
+              ; once extra Page/Instagram publishing permissions are enabled on your Meta app, set{" "}
+              <code className="rounded bg-white px-1 py-0.5 font-mono text-[10px] text-[#16132B]">
+                META_SCOPES
+              </code>{" "}
+              to include them.
             </p>
             <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
               {[

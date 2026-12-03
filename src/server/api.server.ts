@@ -4622,6 +4622,30 @@ function isAllowedMetaCallbackUri(rawUri: string): boolean {
   }
 }
 
+const DEFAULT_META_ALL_SCOPES =
+  "pages_show_list,pages_read_engagement,pages_messaging,whatsapp_business_management,whatsapp_business_messaging,business_management";
+const DEFAULT_META_PAGE_SCOPES = "pages_show_list,pages_read_engagement,pages_messaging";
+const DEFAULT_META_WHATSAPP_SCOPES =
+  "whatsapp_business_management,whatsapp_business_messaging,business_management";
+
+export function resolveMetaOAuthScopes(channel: string = "all"): string {
+  const configured = process.env["META_SCOPES"]?.trim() || "";
+  if (configured) {
+    const clean = Array.from(
+      new Set(
+        configured
+          .split(/[\s,]+/)
+          .map((s) => s.trim().toLowerCase())
+          .filter((s) => /^[a-z][a-z0-9_]{1,64}$/.test(s)),
+      ),
+    );
+    if (clean.length > 0) return clean.join(",");
+  }
+  if (channel === "whatsapp") return DEFAULT_META_WHATSAPP_SCOPES;
+  if (channel === "facebook" || channel === "instagram") return DEFAULT_META_PAGE_SCOPES;
+  return DEFAULT_META_ALL_SCOPES;
+}
+
 async function handleMetaOAuthStart(request: Request): Promise<Response> {
   const user = await verifySupabaseUser(request);
   if (!user) return jsonResponse({ error: "Authentication required." }, 401);
@@ -4650,10 +4674,7 @@ async function handleMetaOAuthStart(request: Request): Promise<Response> {
     exp: Date.now() + 15 * 60_000,
   });
 
-  const scopes =
-    channel === "whatsapp"
-      ? "whatsapp_business_management,whatsapp_business_messaging,business_management"
-      : "pages_show_list,pages_read_engagement,pages_manage_posts,pages_messaging,instagram_basic,instagram_manage_messages,instagram_content_publish,whatsapp_business_management,whatsapp_business_messaging";
+  const scopes = resolveMetaOAuthScopes(channel);
 
   const params = new URLSearchParams({
     client_id: metaAppId,

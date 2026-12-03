@@ -1,6 +1,11 @@
 import crypto from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { handleApiRequest, META_REDIRECT_URI, resolveMetaRedirectUri } from "../server/api.server";
+import {
+  handleApiRequest,
+  META_REDIRECT_URI,
+  resolveMetaOAuthScopes,
+  resolveMetaRedirectUri,
+} from "../server/api.server";
 import {
   assertRegisteredTikTokRedirectUri,
   checkTikTokChannelHealth,
@@ -29,6 +34,7 @@ const ENV_KEYS = [
   "META_APP_ID",
   "META_APP_SECRET",
   "META_REDIRECT_URI",
+  "META_SCOPES",
   "SESSION_SECRET",
 ] as const;
 
@@ -1337,6 +1343,31 @@ describe("Meta OAuth deauthorize & data deletion callbacks", () => {
     const dialogUrl = new URL(startJson.url);
     expect(dialogUrl.searchParams.get("client_id")).toBe("2673130536451402");
     expect(dialogUrl.searchParams.get("redirect_uri")).toBe(META_REDIRECT_URI);
+    const requestedScopes = (dialogUrl.searchParams.get("scope") || "").split(",");
+    expect(requestedScopes).toEqual([
+      "pages_show_list",
+      "pages_read_engagement",
+      "pages_messaging",
+      "whatsapp_business_management",
+      "whatsapp_business_messaging",
+      "business_management",
+    ]);
+    expect(requestedScopes).not.toContain("instagram_basic");
+    expect(requestedScopes).not.toContain("pages_manage_posts");
+    expect(resolveMetaOAuthScopes("whatsapp")).toBe(
+      "whatsapp_business_management,whatsapp_business_messaging,business_management",
+    );
+    expect(resolveMetaOAuthScopes("instagram")).toBe(
+      "pages_show_list,pages_read_engagement,pages_messaging",
+    );
+
+    process.env["META_SCOPES"] =
+      "pages_show_list, pages_manage_posts, invalid scope!, instagram_content_publish";
+    expect(resolveMetaOAuthScopes("all")).toBe(
+      "pages_show_list,pages_manage_posts,invalid,instagram_content_publish",
+    );
+    delete process.env["META_SCOPES"];
+
     const state = dialogUrl.searchParams.get("state") || "";
     expect(state.length).toBeGreaterThan(10);
 
