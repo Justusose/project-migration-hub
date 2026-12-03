@@ -3538,10 +3538,29 @@ function isMetaOAuthConfigured(): boolean {
   return Boolean(process.env["META_APP_ID"]?.trim() && process.env["META_APP_SECRET"]?.trim());
 }
 
+export function resolveMetaLoginConfigId(channel: string = "all"): string {
+  const igConfigRaw = process.env["META_INSTAGRAM_CONFIG_ID"]?.trim() || "";
+  const generalConfigRaw = process.env["META_CONFIG_ID"]?.trim() || "";
+  const igConfigId = /^\d{4,40}$/.test(igConfigRaw) ? igConfigRaw : "";
+  const generalConfigId = /^\d{4,40}$/.test(generalConfigRaw) ? generalConfigRaw : "";
+  if (channel === "instagram") {
+    return igConfigId || generalConfigId;
+  }
+  return generalConfigId;
+}
+
+function isMetaUnifiedInstagramConfigured(): boolean {
+  return isMetaOAuthConfigured() && Boolean(resolveMetaLoginConfigId("instagram"));
+}
+
 function isInstagramOAuthConfigured(): boolean {
-  return Boolean(
-    process.env["INSTAGRAM_APP_ID"]?.trim() && process.env["INSTAGRAM_APP_SECRET"]?.trim(),
-  );
+  const igAppId = process.env["INSTAGRAM_APP_ID"]?.trim() || "";
+  const igAppSecret = process.env["INSTAGRAM_APP_SECRET"]?.trim() || "";
+  const metaAppId = process.env["META_APP_ID"]?.trim() || "";
+  if (!igAppId || !igAppSecret) return false;
+  // instagram.com/oauth/authorize rejects the parent Facebook/Meta App ID ("Invalid platform app")
+  if (metaAppId && igAppId === metaAppId) return false;
+  return true;
 }
 
 function defaultHealthForChannel(
@@ -3643,6 +3662,7 @@ async function buildPublicChannelsStatus(userId: string): Promise<TenantChannels
     slug,
     metaOAuthAvailable: isMetaOAuthConfigured(),
     metaRedirectUri: resolveMetaRedirectUri(),
+    metaUnifiedInstagramAvailable: isMetaUnifiedInstagramConfigured(),
     instagramOAuthAvailable: isInstagramOAuthConfigured(),
     instagramRedirectUri: resolveInstagramRedirectUri(),
     whatsapp: {
@@ -4687,6 +4707,27 @@ async function handleMetaOAuthStart(request: Request): Promise<Response> {
     exp: Date.now() + 15 * 60_000,
   });
 
+  const configId = resolveMetaLoginConfigId(channel);
+  if (configId) {
+    const params = new URLSearchParams({
+      client_id: metaAppId,
+      config_id: configId,
+      display: "popup",
+      override_default_response_type: "true",
+      redirect_uri: redirectUri,
+      response_type: "code",
+      state,
+      ...(channel === "instagram" ? { prompt: "login" } : {}),
+    });
+
+    return jsonResponse({
+      configured: true,
+      mode: "unified_login",
+      callbackUrl: redirectUri,
+      url: `https://www.facebook.com/dialog/oauth?${params.toString()}`,
+    });
+  }
+
   const scopes = resolveMetaOAuthScopes(channel);
 
   const params = new URLSearchParams({
@@ -5018,7 +5059,110 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       discoveredCount++;
     }
 
-    // Discover WhatsApp Business Accounts & Phone Numbers
+    // Discover Instagram Business Accounts granted via Meta Unified Login (SUAT) when no Page-linked IG was found
+    if (!connectedIgHandle) {
+      let unifiedIg: MetaIgNode | undefined;
+
+      try {
+        let assignedRes = await fetch(
+          "https://graph.facebook.com/v21.0/me/assigned_instagram_accounts?fields=id,username",
+          { headers: { Authorization: `Bearer ${accessToken}` } },
+        );
+        if (!assignedRes.ok) {
+          assignedRes = await fetch(
+            "https://graph.facebook.com/v21.0/me/assigned_instagram_accounts?fields=id",
+            { headers: { Authorization: `Bearer ${accessToken}` } },
+          );
+        }
+        if (assignedRes.ok) {
+          const assignedJson = (await assignedRes.json()) as { data?: MetaIgNode[] };
+          unifiedIg = assignedJson.data?.find((item) => Boolean(item?.id));
+        }
+      } catch {
+        // Continue to business portfolio fallbacks
+      }
+
+      if (!unifiedIg?.id) {
+        let clientBusinessId = "";
+        try {
+          const cbRes = await fetch(
+            "https://graph.facebook.com/v21.0/me?fields=client_business_id",
+            {
+              headers: { Authorization: `Bearer ${accessToken}` },
+            },
+          );
+          if (cbRes.ok) {
+            const cbJson = (await cbRes.json()) as { client_business_id?: string };
+            clientBusinessId = (cbJson.client_business_id || "").trim();
+          }
+        } catch {
+          // Not a business-scoped system user token
+        }
+
+        if (clientBusinessId) {
+          for (const edge of [
+            "instagram_accounts",
+            "owned_instagram_accounts",
+            "client_instagram_accounts",
+          ]) {
+            if (unifiedIg?.id) break;
+            try {
+              const edgeRes = await fetch(
+                `https://graph.facebook.com/v21.0/${encodeURIComponent(clientBusinessId)}/${edge}?fields=id,username`,
+                { headers: { Authorization: `Bearer ${accessToken}` } },
+              );
+              if (edgeRes.ok) {
+                const edgeJson = (await edgeRes.json()) as { data?: MetaIgNode[] };
+                unifiedIg = edgeJson.data?.find((item) => Boolean(item?.id));
+              }
+            } catch {
+              // Try next edge
+            }
+          }
+        }
+      }
+
+      if (unifiedIg?.id) {
+        if (!unifiedIg.username) {
+          try {
+            const igProfileRes = await fetch(
+              `https://graph.facebook.com/v21.0/${encodeURIComponent(unifiedIg.id)}?fields=id,username`,
+              { headers: { Authorization: `Bearer ${accessToken}` } },
+            );
+            if (igProfileRes.ok) {
+              const igProfile = (await igProfileRes.json()) as MetaIgNode;
+              if (igProfile.username) unifiedIg.username = igProfile.username;
+            }
+          } catch {
+            // Keep IG account ID
+          }
+        }
+
+        const igHandle = (unifiedIg.username || "").replace(/^@/, "");
+        connectedIgHandle = igHandle || unifiedIg.id;
+        await upsertTenantChannels(verifiedState.userId, (cur) => ({
+          ...cur,
+          ...(metaUserId ? { metaUserId } : {}),
+          instagram: {
+            connected: true,
+            connectionMode: "oauth",
+            authProvider: "meta",
+            accountId: unifiedIg!.id!,
+            handle: igHandle,
+            accessToken,
+            lastHealthCheck: {
+              status: "healthy",
+              detail: `Connected via Meta Unified Login (@${igHandle || unifiedIg!.id})`,
+              checkedAt: now,
+            },
+            updatedAt: now,
+          },
+        }));
+        discoveredCount++;
+      }
+    }
+
+    // Discover WhatsApp Business Accounts & Phone Numbers (and business IG accounts if still unmatched)
     const bizRes = await fetch(
       "https://graph.facebook.com/v21.0/me/businesses?fields=id,name,owned_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name}}",
       { headers: { Authorization: `Bearer ${accessToken}` } },
@@ -5026,6 +5170,7 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
     if (bizRes.ok) {
       const bizJson = (await bizRes.json()) as {
         data?: Array<{
+          id?: string;
           owned_whatsapp_business_accounts?: {
             data?: Array<{
               phone_numbers?: {
@@ -5065,6 +5210,50 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
           await updateStorefrontPhoneForUser(verifiedState.userId, displayPhone);
         }
         discoveredCount++;
+      }
+
+      if (!connectedIgHandle && Array.isArray(bizJson.data)) {
+        for (const biz of bizJson.data) {
+          if (connectedIgHandle || !biz?.id) break;
+          for (const edge of ["owned_instagram_accounts", "client_instagram_accounts"]) {
+            if (connectedIgHandle) break;
+            try {
+              const igBizRes = await fetch(
+                `https://graph.facebook.com/v21.0/${encodeURIComponent(biz.id)}/${edge}?fields=id,username`,
+                { headers: { Authorization: `Bearer ${accessToken}` } },
+              );
+              if (igBizRes.ok) {
+                const igBizJson = (await igBizRes.json()) as { data?: MetaIgNode[] };
+                const foundIg = igBizJson.data?.find((item) => Boolean(item?.id));
+                if (foundIg?.id) {
+                  const igHandle = (foundIg.username || "").replace(/^@/, "");
+                  connectedIgHandle = igHandle || foundIg.id;
+                  await upsertTenantChannels(verifiedState.userId, (cur) => ({
+                    ...cur,
+                    ...(metaUserId ? { metaUserId } : {}),
+                    instagram: {
+                      connected: true,
+                      connectionMode: "oauth",
+                      authProvider: "meta",
+                      accountId: foundIg.id!,
+                      handle: igHandle,
+                      accessToken,
+                      lastHealthCheck: {
+                        status: "healthy",
+                        detail: `Connected via Meta Business (@${igHandle || foundIg.id})`,
+                        checkedAt: now,
+                      },
+                      updatedAt: now,
+                    },
+                  }));
+                  discoveredCount++;
+                }
+              }
+            } catch {
+              // Non-fatal fallback
+            }
+          }
+        }
       }
     }
 
@@ -5158,13 +5347,60 @@ async function handleInstagramOAuthStart(request: Request): Promise<Response> {
 
   const igAppId = process.env["INSTAGRAM_APP_ID"]?.trim() || "";
   const igAppSecret = process.env["INSTAGRAM_APP_SECRET"]?.trim() || "";
+  const metaAppId = process.env["META_APP_ID"]?.trim() || "";
+  const unifiedConfigId = resolveMetaLoginConfigId("instagram");
+
+  // If INSTAGRAM_APP_ID matches META_APP_ID (common misconfiguration) or isn't set,
+  // automatically fall back to Meta Unified Login when configured.
+  if (
+    (!igAppId || !igAppSecret || (metaAppId && igAppId === metaAppId)) &&
+    unifiedConfigId &&
+    isMetaOAuthConfigured()
+  ) {
+    const metaRedirect = resolveMetaRedirectUri(returnOrigin);
+    const metaState = signOAuthState({
+      userId: user.id,
+      channel: "instagram",
+      returnOrigin,
+      redirectUri: metaRedirect,
+      exp: Date.now() + 15 * 60_000,
+    });
+    const metaParams = new URLSearchParams({
+      client_id: metaAppId,
+      config_id: unifiedConfigId,
+      display: "popup",
+      override_default_response_type: "true",
+      redirect_uri: metaRedirect,
+      response_type: "code",
+      state: metaState,
+      prompt: "login",
+    });
+    return jsonResponse({
+      configured: true,
+      mode: "unified_login",
+      provider: "meta_unified_login",
+      callbackUrl: metaRedirect,
+      url: `https://www.facebook.com/dialog/oauth?${metaParams.toString()}`,
+    });
+  }
+
+  if (metaAppId && igAppId && igAppId === metaAppId) {
+    return jsonResponse({
+      configured: false,
+      provider: "instagram_login",
+      callbackUrl: redirectUri,
+      error:
+        "INSTAGRAM_APP_ID matches your Facebook/Meta App ID, which Instagram rejects with 'Invalid platform app'. Clear INSTAGRAM_APP_ID and set META_INSTAGRAM_CONFIG_ID (Unified Login), or enter the separate Instagram App ID from Meta → API setup with Instagram login.",
+    });
+  }
+
   if (!igAppId || !igAppSecret) {
     return jsonResponse({
       configured: false,
       provider: "instagram_login",
       callbackUrl: redirectUri,
       error:
-        "Direct Instagram login needs INSTAGRAM_APP_ID and INSTAGRAM_APP_SECRET on server Secrets.",
+        "Instagram OAuth needs META_INSTAGRAM_CONFIG_ID (Unified Login) or the dedicated INSTAGRAM_APP_ID & INSTAGRAM_APP_SECRET from Meta → API setup with Instagram login.",
     });
   }
 
@@ -5549,7 +5785,7 @@ async function handleCheckChannelsHealth(request: Request): Promise<Response> {
         const targetUrl =
           cur.instagram.authProvider === "instagram_login"
             ? `${igBase}/me?fields=user_id,username,name`
-            : `${igBase}/${encodeURIComponent(accId)}?fields=username,name`;
+            : `${igBase}/${encodeURIComponent(accId)}?fields=id,username`;
         const r = await fetch(targetUrl, {
           headers: { Authorization: `Bearer ${token}` },
         });

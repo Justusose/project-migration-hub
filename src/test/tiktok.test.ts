@@ -6,6 +6,7 @@ import {
   META_REDIRECT_URI,
   resolveInstagramOAuthScopes,
   resolveInstagramRedirectUri,
+  resolveMetaLoginConfigId,
   resolveMetaOAuthScopes,
   resolveMetaRedirectUri,
 } from "../server/api.server";
@@ -40,6 +41,8 @@ const ENV_KEYS = [
   "TIKTOK_BUSINESS_AUTH_URL",
   "META_APP_ID",
   "META_APP_SECRET",
+  "META_CONFIG_ID",
+  "META_INSTAGRAM_CONFIG_ID",
   "META_REDIRECT_URI",
   "META_SCOPES",
   "INSTAGRAM_APP_ID",
@@ -942,6 +945,68 @@ describe("Manage Accounts / Socials CRUD API (/api/social-content)", () => {
     expect(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/fb_vid_post_1"))).toBe(true);
   });
 
+  it("returns actionable per-channel error messages on failed live publish (POST & PUT /api/social-content)", async () => {
+    const runTag = crypto.randomUUID().slice(0, 8);
+    const userId = `social_fail_msg_${runTag}`;
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/auth/v1/user")) {
+        return new Response(JSON.stringify({ id: userId, email: "fail@selliboo.test" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/rest/v1/")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected fetch in failed publish test: ${url}`);
+    }) as typeof globalThis.fetch;
+
+    const failPostRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/social-content", {
+        method: "POST",
+        headers: { Authorization: "Bearer tok_fail_1", "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "publish",
+          caption: "Weekend drop",
+          mediaType: "image",
+          mediaUrl: "https://cdn.example.com/bag.jpg",
+          targets: ["facebook", "instagram"],
+        }),
+      }),
+    );
+    expect(failPostRes?.status).toBe(400);
+    const failPostJson = (await failPostRes!.json()) as {
+      ok: boolean;
+      error?: string;
+      item?: { id: string; status: string };
+    };
+    expect(failPostJson.ok).toBe(false);
+    expect(failPostJson.item?.status).toBe("failed");
+    expect(failPostJson.error).toContain("Facebook:");
+    expect(failPostJson.error).toContain("Instagram:");
+
+    const failPutRes = await handleApiRequest(
+      new Request(`https://selliboo.com.ng/api/social-content/${failPostJson.item!.id}`, {
+        method: "PUT",
+        headers: { Authorization: "Bearer tok_fail_1", "content-type": "application/json" },
+        body: JSON.stringify({ publishNow: true }),
+      }),
+    );
+    expect(failPutRes?.status).toBe(200);
+    const failPutJson = (await failPutRes!.json()) as {
+      item: { status: string };
+      notices?: string[];
+    };
+    expect(failPutJson.item.status).toBe("failed");
+    expect(failPutJson.notices?.some((n) => n.includes("Facebook:"))).toBe(true);
+    expect(failPutJson.notices?.some((n) => n.includes("Instagram:"))).toBe(true);
+  });
+
   it("saves multi-image drafts, blocks unsafe entries in mediaUrls, and publishes multi-photo carousels to Facebook, Instagram, and TikTok Business", async () => {
     const runTag = crypto.randomUUID().slice(0, 8);
     const userId = `social_multi_img_${runTag}`;
@@ -1571,6 +1636,185 @@ describe("Meta OAuth deauthorize & data deletion callbacks", () => {
       channels: { instagram: { health: { status: string; detail: string } } };
     };
     expect(healthJson.channels.instagram.health.status).toBe("healthy");
+    expect(healthJson.channels.instagram.health.status).toBe("healthy");
     expect(healthJson.channels.instagram.health.detail).toContain("@direct.ig.shop");
+  });
+
+  it("supports Meta Unified Login (config_id) and discovers SUAT assigned_instagram_accounts without a Facebook Page", async () => {
+    process.env["META_APP_ID"] = "2673130536451402";
+    process.env["META_APP_SECRET"] = "meta_secret_unified_test";
+    process.env["META_INSTAGRAM_CONFIG_ID"] = "977269761933823";
+    process.env["SESSION_SECRET"] = "meta_unified_state_secret";
+
+    expect(resolveMetaLoginConfigId("instagram")).toBe("977269761933823");
+    expect(resolveMetaLoginConfigId("all")).toBe("");
+
+    const unifiedUid = `usr_ig_unified_${crypto.randomUUID().slice(0, 6)}`;
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/auth/v1/user")) {
+        return new Response(
+          JSON.stringify({ id: unifiedUid, email: `${unifiedUid}@selliboo.test` }),
+          {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          },
+        );
+      }
+      if (url.includes("/rest/v1/")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.startsWith("https://graph.facebook.com/v21.0/oauth/access_token")) {
+        if (url.includes("grant_type=fb_exchange_token")) {
+          // SUAT does not need exchange
+          return new Response(JSON.stringify({ error: { message: "Already long-lived" } }), {
+            status: 400,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ access_token: "suat_tok_unified_123" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.startsWith("https://graph.facebook.com/v21.0/me?fields=id")) {
+        return new Response(JSON.stringify({ id: "suat_sys_user_1" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.startsWith("https://graph.facebook.com/v21.0/me/accounts")) {
+        // Unified Login SUAT without a Facebook Page attached
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.startsWith("https://graph.facebook.com/v21.0/me/assigned_instagram_accounts")) {
+        return new Response(
+          JSON.stringify({
+            data: [{ id: "17841455566677", username: "unified.boutique" }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.startsWith("https://graph.facebook.com/v21.0/me/businesses")) {
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.startsWith("https://graph.facebook.com/v21.0/17841455566677?fields=id,username")) {
+        return new Response(
+          JSON.stringify({ id: "17841455566677", username: "unified.boutique" }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected fetch in Unified Login test: ${url}`);
+    }) as typeof globalThis.fetch;
+
+    const statusRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/channels", {
+        headers: { Authorization: "Bearer tok_unified_1" },
+      }),
+    );
+    expect(statusRes?.status).toBe(200);
+    const statusJson = (await statusRes!.json()) as {
+      channels: { metaUnifiedInstagramAvailable: boolean };
+    };
+    expect(statusJson.channels.metaUnifiedInstagramAvailable).toBe(true);
+
+    const startRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/oauth/meta/start?channel=instagram", {
+        headers: { Authorization: "Bearer tok_unified_1" },
+      }),
+    );
+    expect(startRes?.status).toBe(200);
+    const startJson = (await startRes!.json()) as {
+      configured: boolean;
+      mode?: string;
+      url: string;
+    };
+    expect(startJson.configured).toBe(true);
+    expect(startJson.mode).toBe("unified_login");
+
+    const authUrl = new URL(startJson.url);
+    expect(authUrl.origin).toBe("https://www.facebook.com");
+    expect(authUrl.pathname).toBe("/dialog/oauth");
+    expect(authUrl.searchParams.get("client_id")).toBe("2673130536451402");
+    expect(authUrl.searchParams.get("config_id")).toBe("977269761933823");
+    expect(authUrl.searchParams.get("override_default_response_type")).toBe("true");
+    expect(authUrl.searchParams.get("redirect_uri")).toBe(META_REDIRECT_URI);
+    expect(authUrl.searchParams.get("prompt")).toBe("login");
+    expect(authUrl.searchParams.get("scope")).toBeNull();
+    const state = authUrl.searchParams.get("state") || "";
+    expect(state.length).toBeGreaterThan(10);
+
+    const cbRes = await handleApiRequest(
+      new Request(`${META_REDIRECT_URI}?code=unified_code_789&state=${encodeURIComponent(state)}`),
+    );
+    expect(cbRes?.status).toBe(200);
+    const cbHtml = await cbRes!.text();
+    expect(cbHtml).toContain("OJA_META_OAUTH_SUCCESS");
+    expect(cbHtml).toContain("@unified.boutique");
+
+    const ch = await getTenantChannels(unifiedUid);
+    expect(ch?.instagram?.connected).toBe(true);
+    expect(ch?.instagram?.authProvider).toBe("meta");
+    expect(ch?.instagram?.accountId).toBe("17841455566677");
+    expect(ch?.instagram?.handle).toBe("unified.boutique");
+    expect(ch?.instagram?.accessToken).toBe("suat_tok_unified_123");
+    expect(getInstagramGraphApiBase(ch?.instagram)).toBe("https://graph.facebook.com/v21.0");
+
+    const healthRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/channels/health", {
+        method: "POST",
+        headers: { Authorization: "Bearer tok_unified_1" },
+      }),
+    );
+    expect(healthRes?.status).toBe(200);
+    const healthJson = (await healthRes!.json()) as {
+      channels: { instagram: { health: { status: string; detail: string } } };
+    };
+    expect(healthJson.channels.instagram.health.status).toBe("healthy");
+    expect(healthJson.channels.instagram.health.detail).toContain("@unified.boutique");
+
+    // Guard against copying META_APP_ID into INSTAGRAM_APP_ID ("Invalid platform app"):
+    // 1) With Unified Login configured, /api/oauth/instagram/start falls back to Unified Login
+    process.env["INSTAGRAM_APP_ID"] = "2673130536451402";
+    process.env["INSTAGRAM_APP_SECRET"] = "meta_secret_unified_test";
+    const igFallbackRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/oauth/instagram/start", {
+        headers: { Authorization: "Bearer tok_unified_1" },
+      }),
+    );
+    expect(igFallbackRes?.status).toBe(200);
+    const igFallbackJson = (await igFallbackRes!.json()) as {
+      configured: boolean;
+      mode?: string;
+      url?: string;
+    };
+    expect(igFallbackJson.configured).toBe(true);
+    expect(igFallbackJson.mode).toBe("unified_login");
+    expect(igFallbackJson.url).toContain("https://www.facebook.com/dialog/oauth");
+
+    // 2) Without Unified Login, it blocks sending META_APP_ID to instagram.com/oauth/authorize
+    delete process.env["META_INSTAGRAM_CONFIG_ID"];
+    const igMismatchRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/oauth/instagram/start", {
+        headers: { Authorization: "Bearer tok_unified_1" },
+      }),
+    );
+    expect(igMismatchRes?.status).toBe(200);
+    const igMismatchJson = (await igMismatchRes!.json()) as {
+      configured: boolean;
+      error?: string;
+    };
+    expect(igMismatchJson.configured).toBe(false);
+    expect(igMismatchJson.error).toContain("Invalid platform app");
   });
 });

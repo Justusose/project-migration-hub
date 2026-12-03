@@ -537,6 +537,7 @@ export interface TenantChannelsPublicStatus {
   slug: string;
   metaOAuthAvailable?: boolean | undefined;
   metaRedirectUri?: string | undefined;
+  metaUnifiedInstagramAvailable?: boolean | undefined;
   instagramOAuthAvailable?: boolean | undefined;
   instagramRedirectUri?: string | undefined;
   whatsapp: {

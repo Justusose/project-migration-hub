@@ -661,6 +661,9 @@ function SocialStudioPage() {
       });
 
       if (res.error || !res.item) {
+        if (res.item) {
+          applyWorkspaceUpdate(res.workspace);
+        }
         setToast({ kind: "error", text: res.error || "Could not save or publish content." });
         return;
       }
@@ -696,6 +699,11 @@ function SocialStudioPage() {
           text: "Saved to library, but live publishing failed. Check the error note on the post.",
         });
       }
+    } catch (err) {
+      setToast({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Could not reach server to save or publish.",
+      });
     } finally {
       setComposerBusy(null);
     }
@@ -751,14 +759,29 @@ function SocialStudioPage() {
       }
       applyWorkspaceUpdate(res.workspace);
       setEditingItem(null);
+      if (res.item?.status === "failed") {
+        setToast({
+          kind: "error",
+          text:
+            res.notices && res.notices.length > 0
+              ? res.notices.join(" · ")
+              : "Live publishing failed. Check the error note on the post.",
+        });
+      } else {
+        setToast({
+          kind: "info",
+          text:
+            res.notices && res.notices.length > 0
+              ? res.notices.join(" ")
+              : publishNow
+                ? "Post updated and published."
+                : "Post updated.",
+        });
+      }
+    } catch (err) {
       setToast({
-        kind: "info",
-        text:
-          res.notices && res.notices.length > 0
-            ? res.notices.join(" ")
-            : publishNow
-              ? "Post updated and published."
-              : "Post updated.",
+        kind: "error",
+        text: err instanceof Error ? err.message : "Could not update post.",
       });
     } finally {
       setSavingEdit(null);

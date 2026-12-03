@@ -2349,13 +2349,20 @@ export async function uploadSocialMedia(payload: {
     },
     body: JSON.stringify(payload),
   });
-  const json = (await res.json()) as {
+  let json: {
     url?: string;
     mimeType?: string;
     error?: string;
-  };
+  } = {};
+  try {
+    json = (await res.json()) as typeof json;
+  } catch {
+    json = {};
+  }
   if (!res.ok || !json.url) {
-    return { error: json.error || "Could not upload media." };
+    return {
+      error: json.error || `Could not upload media (HTTP ${res.status}).`,
+    };
   }
   return { url: json.url, mimeType: json.mimeType };
 }
@@ -2385,12 +2392,32 @@ export async function createOrPublishSocialContent(payload: {
     },
     body: JSON.stringify(payload),
   });
-  const json = (await res.json()) as {
+  let json: {
     item?: SocialContentItem;
     workspace?: SocialContentWorkspaceResponse;
+    results?: Record<string, { error?: string }>;
     error?: string;
-  };
-  if (!res.ok) return { error: json.error || "Could not save or publish post." };
+  } = {};
+  try {
+    json = (await res.json()) as typeof json;
+  } catch {
+    json = {};
+  }
+  if (!res.ok) {
+    const channelErrs = json.results
+      ? Object.entries(json.results)
+          .map(([k, v]) => (v?.error ? `${k}: ${v.error}` : ""))
+          .filter(Boolean)
+      : [];
+    return {
+      item: json.item,
+      error:
+        json.error ||
+        (channelErrs.length > 0
+          ? channelErrs.join(" · ")
+          : `Could not save or publish post (HTTP ${res.status}).`),
+    };
+  }
   return { item: json.item, workspace: json.workspace };
 }
 
@@ -2423,13 +2450,18 @@ export async function updateSocialContentItem(
     },
     body: JSON.stringify(payload),
   });
-  const json = (await res.json()) as {
+  let json: {
     item?: SocialContentItem;
     workspace?: SocialContentWorkspaceResponse;
     notices?: string[];
     error?: string;
-  };
-  if (!res.ok) return { error: json.error || "Could not update post." };
+  } = {};
+  try {
+    json = (await res.json()) as typeof json;
+  } catch {
+    json = {};
+  }
+  if (!res.ok) return { error: json.error || `Could not update post (HTTP ${res.status}).` };
   return { item: json.item, workspace: json.workspace, notices: json.notices };
 }
 
@@ -2451,12 +2483,17 @@ export async function deleteSocialContentItem(
       headers: { Authorization: `Bearer ${token}` },
     },
   );
-  const json = (await res.json()) as {
+  let json: {
     deleted?: boolean;
     notices?: string[];
     workspace?: SocialContentWorkspaceResponse;
     error?: string;
-  };
-  if (!res.ok) return { error: json.error || "Could not delete post." };
+  } = {};
+  try {
+    json = (await res.json()) as typeof json;
+  } catch {
+    json = {};
+  }
+  if (!res.ok) return { error: json.error || `Could not delete post (HTTP ${res.status}).` };
   return { deleted: json.deleted, notices: json.notices, workspace: json.workspace };
 }

@@ -132,11 +132,25 @@ export function resolveSafeExternalMediaUrl(
       return { ok: true, url: trimmed };
     }
     const configuredAppUrl = process.env["APP_URL"]?.trim();
+    let reqOrigin = "";
+    let envOrigin = "";
+    try {
+      reqOrigin = new URL(requestUrl).origin;
+    } catch {
+      reqOrigin = "";
+    }
+    try {
+      envOrigin = configuredAppUrl ? new URL(configuredAppUrl).origin : "";
+    } catch {
+      envOrigin = "";
+    }
     let baseOrigin = "";
     try {
-      baseOrigin = configuredAppUrl ? new URL(configuredAppUrl).origin : new URL(requestUrl).origin;
+      const reqLocal = !reqOrigin || isPrivateOrLocalHostname(new URL(reqOrigin).hostname);
+      const envLocal = !envOrigin || isPrivateOrLocalHostname(new URL(envOrigin).hostname);
+      baseOrigin = !reqLocal ? reqOrigin : !envLocal ? envOrigin : envOrigin || reqOrigin;
     } catch {
-      baseOrigin = "";
+      baseOrigin = envOrigin || reqOrigin;
     }
     try {
       const resolved = new URL(trimmed, baseOrigin || "https://selliboo.com.ng");
@@ -599,7 +613,7 @@ async function publishToInstagramBusiness(params: {
       creationId = createJson.id;
     }
 
-    const publishRes = await fetch(`${igApiBase}/${encodeURIComponent(accountId)}/media_publish`, {
+    let publishRes = await fetch(`${igApiBase}/${encodeURIComponent(accountId)}/media_publish`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${token}`,
@@ -607,10 +621,34 @@ async function publishToInstagramBusiness(params: {
       },
       body: JSON.stringify({ creation_id: creationId }),
     });
-    const publishJson = (await publishRes.json()) as {
+    let publishJson = (await publishRes.json()) as {
       id?: string;
-      error?: { message?: string };
+      error?: { message?: string; code?: number; error_subcode?: number };
     };
+    const transientIgMsg = (publishJson.error?.message || "").toLowerCase();
+    const isIgProcessing =
+      !publishRes.ok &&
+      params.mediaType === "video" &&
+      (transientIgMsg.includes("not ready") ||
+        transientIgMsg.includes("processing") ||
+        transientIgMsg.includes("in_progress") ||
+        publishJson.error?.code === 9007 ||
+        publishJson.error?.error_subcode === 2207027);
+    if (isIgProcessing) {
+      await new Promise((r) => setTimeout(r, 1500));
+      publishRes = await fetch(`${igApiBase}/${encodeURIComponent(accountId)}/media_publish`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ creation_id: creationId }),
+      });
+      publishJson = (await publishRes.json()) as {
+        id?: string;
+        error?: { message?: string; code?: number; error_subcode?: number };
+      };
+    }
     if (!publishRes.ok || !publishJson.id) {
       return {
         platform: "instagram",
@@ -1276,7 +1314,31 @@ export async function handleSocialContentRoute(
       updatedAt: nowIso,
     }));
 
-    return deps.jsonResponse({ item, ok: hasSuccess, results }, hasSuccess ? 201 : 400);
+    const failureMessages = uniqueTargets
+      .map((t) => {
+        const err = results[t]?.error;
+        if (!err) return "";
+        const label = t === "tiktok" ? "TikTok" : t.charAt(0).toUpperCase() + t.slice(1);
+        return `${label}: ${err}`;
+      })
+      .filter(Boolean);
+
+    return deps.jsonResponse(
+      {
+        item,
+        ok: hasSuccess,
+        results,
+        ...(!hasSuccess
+          ? {
+              error:
+                failureMessages.length > 0
+                  ? failureMessages.join(" · ")
+                  : "Live publishing failed on the selected channels. Connect your channel OAuth in Settings → Channels and try again.",
+            }
+          : {}),
+      },
+      hasSuccess ? 201 : 400,
+    );
   }
 
   // PUT & DELETE /api/social-content/:id
@@ -1390,6 +1452,16 @@ export async function handleSocialContentRoute(
           nextStatus = deriveAggregateStatus(nextTargets, nextResults);
           if (nextStatus === "published" || nextStatus === "partial") {
             nextPublishedAt = nowIso;
+          }
+          if (nextStatus === "failed" || nextStatus === "partial") {
+            for (const target of nextTargets) {
+              const targetErr = nextResults[target]?.error;
+              if (targetErr) {
+                const label =
+                  target === "tiktok" ? "TikTok" : target.charAt(0).toUpperCase() + target.slice(1);
+                remoteNotices.push(`${label}: ${targetErr}`);
+              }
+            }
           }
         } else {
           const rebuilt: Record<string, SocialChannelTargetResult> = {};

@@ -242,6 +242,10 @@ export function ChannelsSubPage({
   }
 
   async function handleDirectInstagramOAuth() {
+    if (channelsStatus?.metaUnifiedInstagramAvailable) {
+      await handleOneClickMeta("instagram");
+      return;
+    }
     setOauthBusy("instagram");
     try {
       const res = await startInstagramOAuth();
@@ -250,7 +254,7 @@ export function ChannelsSubPage({
         setShowMetaUrls(true);
         onToast(
           res.error ||
-            "Direct Instagram login needs INSTAGRAM_APP_ID & INSTAGRAM_APP_SECRET on server Secrets, or link your Instagram Professional account to your Facebook Page.",
+            "To connect Instagram, add META_INSTAGRAM_CONFIG_ID (from Meta Unified Login) or INSTAGRAM_APP_ID & INSTAGRAM_APP_SECRET to server Secrets.",
         );
         return;
       }
@@ -508,17 +512,26 @@ export function ChannelsSubPage({
               <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] text-[#16132B]">
                 selliboo.com.ng
               </code>{" "}
-              to <strong>App Domains</strong>, and paste these exact URLs. Core 1-Click Connect
-              requests{" "}
+              to <strong>App Domains</strong>, and paste these exact URLs. Using Meta{" "}
+              <strong>Instagram API (Unified Login)</strong>? Paste the{" "}
+              <strong>Valid OAuth Redirect URI (Facebook / Meta)</strong> below into Meta, copy only
+              your numeric <strong>Configuration ID</strong> (the{" "}
               <code className="rounded bg-white px-1 py-0.5 font-mono text-[10px] text-[#16132B]">
-                pages_show_list, pages_read_engagement, pages_messaging,
-                whatsapp_business_management, whatsapp_business_messaging, business_management
-              </code>
-              ; once extra Page/Instagram publishing permissions are enabled on your Meta app, set{" "}
-              <code className="rounded bg-white px-1 py-0.5 font-mono text-[10px] text-[#16132B]">
-                META_SCOPES
+                config_id
               </code>{" "}
-              to include them.
+              from Meta&apos;s generated Login URL) into server Secret{" "}
+              <code className="rounded bg-white px-1 py-0.5 font-mono text-[10px] text-[#16132B]">
+                META_INSTAGRAM_CONFIG_ID
+              </code>{" "}
+              — do not open Meta&apos;s raw{" "}
+              <code className="rounded bg-white px-1 py-0.5 font-mono text-[10px] text-[#16132B]">
+                state=&lt;STATE&gt;
+              </code>{" "}
+              link directly, because Selliboo signs{" "}
+              <code className="rounded bg-white px-1 py-0.5 font-mono text-[10px] text-[#16132B]">
+                state
+              </code>{" "}
+              automatically when you click <strong>Continue with Instagram</strong>.
             </p>
             <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
               {[
@@ -932,7 +945,9 @@ export function ChannelsSubPage({
                   </p>
                   <p className="mt-1 text-xs leading-relaxed text-[#28234A]">
                     {modalChannel === "instagram"
-                      ? "Connect your Instagram Professional account directly via Instagram Login (no Facebook Page required), or sign in with Meta if your Instagram Business account is linked to your Facebook Page."
+                      ? channelsStatus?.metaUnifiedInstagramAvailable
+                        ? "Connect your Instagram Professional account using Meta Unified Login (automatically generates your signed OAuth state and attaches your Instagram Business permissions)."
+                        : "Connect your Instagram Professional account via Meta Unified Login or Direct Instagram Login (no Facebook Page required), or sign in via your Facebook Page."
                       : "Sign in with your Facebook/Meta business account to automatically link your number, Instagram handle, and two-way Inbox message sync."}
                   </p>
                   <div className="mt-3 flex flex-wrap gap-2">
