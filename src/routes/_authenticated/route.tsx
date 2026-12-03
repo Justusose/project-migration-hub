@@ -1,15 +1,19 @@
 import { createFileRoute, Outlet, redirect } from "@tanstack/react-router";
 import { SystemRecommendationsDrawer } from "@/components/system-recommendations-drawer";
+import { resolveAuthenticatedSession } from "@/lib/auth-session";
 import { supabase } from "@/integrations/supabase/client";
 
 export const Route = createFileRoute("/_authenticated")({
   ssr: false,
   beforeLoad: async ({ location }) => {
-    const { data, error } = await supabase.auth.getUser();
-    if (error || !data.user) {
-      const target = location.pathname;
+    const auth = await resolveAuthenticatedSession();
+    if (!auth.user) {
+      const target = `${location.pathname}${location.searchStr || ""}`;
       const safeRedirect =
-        target.startsWith("/") && !target.startsWith("//") && target !== "/signin"
+        target.startsWith("/") &&
+        !target.startsWith("//") &&
+        !target.includes("\\") &&
+        location.pathname !== "/signin"
           ? target
           : undefined;
       throw redirect({
@@ -18,12 +22,18 @@ export const Route = createFileRoute("/_authenticated")({
       });
     }
     if (!location.pathname.startsWith("/admin")) {
-      const { data: control } = await supabase
-        .from("workspace_controls")
-        .select("status")
-        .eq("user_id", data.user.id)
-        .maybeSingle();
-      if (control?.status === "suspended") throw redirect({ to: "/account-suspended" });
+      try {
+        const { data: control, error: controlError } = await supabase
+          .from("workspace_controls")
+          .select("status")
+          .eq("user_id", auth.user.id)
+          .maybeSingle();
+        if (!controlError && control?.status === "suspended") {
+          throw redirect({ to: "/account-suspended" });
+        }
+      } catch (err) {
+        if (err && typeof err === "object" && "to" in err) throw err;
+      }
     }
   },
   component: () => (

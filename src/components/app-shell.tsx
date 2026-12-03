@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { SellibooLogo } from "@/components/selliboo-brand";
 import { supabase } from "@/integrations/supabase/client";
+import { clearRememberedAuthSession, resolveAuthenticatedSession } from "@/lib/auth-session";
 import { fetchSocialLeadsUnreadCount, useStorefrontSyncOnMount } from "@/lib/storefront-sync";
 import { useIsAdmin } from "@/lib/admin";
 
@@ -35,12 +36,12 @@ export function useProfile() {
   return useQuery({
     queryKey: ["profile"],
     queryFn: async () => {
-      const { data: u } = await supabase.auth.getUser();
-      if (!u.user) return null;
+      const auth = await resolveAuthenticatedSession();
+      if (!auth.user) return null;
       const { data, error } = await supabase
         .from("profiles")
         .select("*")
-        .eq("id", u.user.id)
+        .eq("id", auth.user.id)
         .maybeSingle();
       if (error) throw error;
       return data;
@@ -241,6 +242,7 @@ export function AppShell({
   }, [drawerOpen]);
 
   async function signOut() {
+    clearRememberedAuthSession();
     await qc.cancelQueries();
     qc.clear();
     await supabase.auth.signOut();

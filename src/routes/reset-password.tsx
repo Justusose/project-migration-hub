@@ -1,7 +1,12 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { AlertCircle, ArrowRight, CheckCircle2, Eye, EyeOff, Lock } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import {
+  parseAuthUrlFeedback,
+  rememberAuthenticatedSession,
+  resolveAuthenticatedSession,
+} from "@/lib/auth-session";
 import { AuthLayout } from "@/components/auth-panel";
 
 export const Route = createFileRoute("/reset-password")({
@@ -24,6 +29,20 @@ function ResetPassword() {
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const urlFeedback = parseAuthUrlFeedback(window.location.href);
+    if (urlFeedback) {
+      setMsg(urlFeedback.error);
+      return;
+    }
+    resolveAuthenticatedSession()
+      .then((auth) => {
+        if (auth.session) rememberAuthenticatedSession(auth.session);
+      })
+      .catch(() => undefined);
+  }, []);
+
   async function submit(e: FormEvent) {
     e.preventDefault();
     setMsg("");
@@ -42,6 +61,8 @@ function ResetPassword() {
         setMsg(error.message);
         return;
       }
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (sessionData.session) rememberAuthenticatedSession(sessionData.session);
       void navigate({ to: "/dashboard", replace: true });
     } catch {
       setMsg("Could not update password right now. Please try again.");

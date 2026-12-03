@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { getActiveAccessToken } from "@/lib/auth-session";
 import type {
   AbandonedBagRecord,
   BillingWorkspaceState,
@@ -100,8 +101,7 @@ export interface SendWhatsAppResponse {
 }
 
 async function getAccessToken(): Promise<string | null> {
-  const { data } = await supabase.auth.getSession();
-  return data.session?.access_token ?? null;
+  return getActiveAccessToken();
 }
 
 export async function fetchMyStorefrontState(): Promise<MineStorefrontResponse | null> {

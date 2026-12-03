@@ -24,6 +24,7 @@ import {
 import { AuthenticatedImage } from "@/components/inbox-media";
 import { ResilientImage } from "@/components/resilient-image";
 import { supabase } from "@/integrations/supabase/client";
+import { clearRememberedAuthSession } from "@/lib/auth-session";
 import { compressProductPhoto } from "@/lib/media-compression";
 import {
   deleteMyAccount,
@@ -1945,6 +1946,7 @@ export function PrivacySubPage({
       }
       await qc.cancelQueries();
       qc.clear();
+      clearRememberedAuthSession();
       await supabase.auth.signOut();
       void navigate({ to: "/signin", replace: true });
     } finally {

@@ -17,6 +17,12 @@ import {
 } from "lucide-react";
 import { PublicLayout } from "@/components/public-site";
 import { supabase } from "@/integrations/supabase/client";
+import {
+  clearRememberedAuthSession,
+  formatSignInError,
+  rememberAuthenticatedSession,
+  resolveAuthenticatedSession,
+} from "@/lib/auth-session";
 import { deleteMyAccount, downloadBusinessExport } from "@/lib/storefront-sync";
 
 const PAGE_TITLE = "Delete Account · selliboo";
@@ -67,11 +73,10 @@ function DeleteAccountPage() {
   useEffect(() => {
     let active = true;
 
-    supabase.auth
-      .getUser()
-      .then(({ data }) => {
+    resolveAuthenticatedSession()
+      .then((auth) => {
         if (!active) return;
-        setSignedInEmail(data.user?.email ?? null);
+        setSignedInEmail(auth.user?.email ?? null);
         setCheckingSession(false);
       })
       .catch(() => {
@@ -107,11 +112,10 @@ function DeleteAccountPage() {
         password,
       });
       if (error || !data.session?.user) {
-        setSignInError(
-          error?.message || "We could not verify that email and password. Check and try again.",
-        );
+        setSignInError(formatSignInError(error).message);
         return;
       }
+      rememberAuthenticatedSession(data.session);
       setSignedInEmail(data.session.user.email ?? cleanEmail);
       setPassword("");
     } catch {
@@ -142,6 +146,7 @@ function DeleteAccountPage() {
     setExportMessage("");
     setConfirmText("");
     setAcknowledged(false);
+    clearRememberedAuthSession();
     await supabase.auth.signOut();
     setSignedInEmail(null);
   }
@@ -169,6 +174,7 @@ function DeleteAccountPage() {
 
       await qc.cancelQueries();
       qc.clear();
+      clearRememberedAuthSession();
       await supabase.auth.signOut().catch(() => undefined);
       setSignedInEmail(null);
       setDeletedReceipt({

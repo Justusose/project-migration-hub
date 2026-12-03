@@ -20,6 +20,7 @@ import {
 import { appCss } from "@/components/app-shell";
 import { SellibooLogo } from "@/components/selliboo-brand";
 import { supabase } from "@/integrations/supabase/client";
+import { clearRememberedAuthSession } from "@/lib/auth-session";
 
 type AdminPath =
   | "/admin"
@@ -83,6 +84,7 @@ export function AdminShell({
   const qc = useQueryClient();
 
   async function signOut() {
+    clearRememberedAuthSession();
     await qc.cancelQueries();
     qc.clear();
     await supabase.auth.signOut();
@@ -163,7 +165,15 @@ export function AdminShell({
   );
 }
 
-export function StatCard({ label, value, hint }: { label: string; value: ReactNode; hint?: string }) {
+export function StatCard({
+  label,
+  value,
+  hint,
+}: {
+  label: string;
+  value: ReactNode;
+  hint?: string;
+}) {
   return (
     <div className="card stat">
       <span className="muted text-[13px] font-semibold">{label}</span>

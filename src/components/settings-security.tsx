@@ -13,6 +13,7 @@ import {
   Smartphone,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { clearRememberedAuthSession } from "@/lib/auth-session";
 
 interface SecuritySubPageProps {
   sessionContext?:
@@ -169,6 +170,7 @@ export function SecuritySubPage({ sessionContext, onToast }: SecuritySubPageProp
     try {
       await qc.cancelQueries();
       qc.clear();
+      clearRememberedAuthSession();
       await supabase.auth.signOut({ scope: "global" });
       void navigate({ to: "/signin", replace: true });
     } finally {

@@ -14,6 +14,7 @@ import {
   User,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { formatSignInError, rememberAuthenticatedSession } from "@/lib/auth-session";
 import { AuthLayout } from "@/components/auth-panel";
 import chatToOrderImg from "@/assets/images/05_Chat_to_Order.webp";
 
@@ -72,6 +73,8 @@ function SignUp() {
   const [tried, setTried] = useState(false);
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [resendBusy, setResendBusy] = useState(false);
+  const [resendNotice, setResendNotice] = useState("");
   const [err, setErr] = useState("");
   const [done, setDone] = useState<null | { confirm: boolean }>(null);
 
@@ -84,6 +87,7 @@ function SignUp() {
     e.preventDefault();
     setTried(true);
     setErr("");
+    setResendNotice("");
     if (Object.keys(errs).length) return;
     setBusy(true);
     try {
@@ -101,14 +105,47 @@ function SignUp() {
         },
       });
       if (error) {
-        setErr(error.message);
+        setErr(formatSignInError(error).message);
         return;
       }
+      if (
+        !data.session &&
+        data.user &&
+        Array.isArray(data.user.identities) &&
+        data.user.identities.length === 0
+      ) {
+        setErr(
+          "An account with this email already exists. Sign in or reset your password instead.",
+        );
+        return;
+      }
+      if (data.session) rememberAuthenticatedSession(data.session);
       setDone({ confirm: !data.session });
     } catch {
       setErr("Unable to create your account right now. Please try again.");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function resendConfirmation() {
+    setResendNotice("");
+    setResendBusy(true);
+    try {
+      const { error } = await supabase.auth.resend({
+        type: "signup",
+        email: v.email.trim(),
+        options: { emailRedirectTo: window.location.origin + "/dashboard" },
+      });
+      setResendNotice(
+        error
+          ? formatSignInError(error).message
+          : `Sent a fresh confirmation link to ${v.email.trim()}.`,
+      );
+    } catch {
+      setResendNotice("Could not resend the confirmation email right now.");
+    } finally {
+      setResendBusy(false);
     }
   }
 
@@ -199,11 +236,26 @@ function SignUp() {
             Welcome, {first}!
           </h2>
           {done.confirm ? (
-            <p className="mt-2.5 text-sm leading-relaxed text-[#524E6E] sm:text-base">
-              We sent a confirmation link to{" "}
-              <strong className="font-semibold text-[#16132B]">{v.email.trim()}</strong>. Open it to
-              activate your workspace, then sign in.
-            </p>
+            <>
+              <p className="mt-2.5 text-sm leading-relaxed text-[#524E6E] sm:text-base">
+                We sent a confirmation link to{" "}
+                <strong className="font-semibold text-[#16132B]">{v.email.trim()}</strong>. Open it
+                to activate your workspace, then sign in.
+              </p>
+              <button
+                type="button"
+                disabled={resendBusy}
+                onClick={() => void resendConfirmation()}
+                className="mt-4 inline-flex min-h-[40px] items-center rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60"
+              >
+                {resendBusy ? "Sending confirmation link…" : "Resend confirmation email"}
+              </button>
+              {resendNotice && (
+                <p className="mt-2 text-xs font-medium text-[#524E6E]" role="status">
+                  {resendNotice}
+                </p>
+              )}
+            </>
           ) : (
             <p className="mt-2.5 text-sm leading-relaxed text-[#524E6E] sm:text-base">
               Your selliboo workspace is ready. Jump straight into your dashboard to add products
