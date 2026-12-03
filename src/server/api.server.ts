@@ -3635,6 +3635,7 @@ async function buildPublicChannelsStatus(userId: string): Promise<TenantChannels
   return {
     slug,
     metaOAuthAvailable: isMetaOAuthConfigured(),
+    metaRedirectUri: resolveMetaRedirectUri(),
     whatsapp: {
       connected: Boolean(tenantCh?.whatsapp?.connected),
       connectionMode:
@@ -4580,6 +4581,47 @@ function verifyOAuthState(token: string): {
   }
 }
 
+export const META_REDIRECT_URI = "https://selliboo.com.ng/api/oauth/meta/callback";
+
+function isLocalLoopbackOrigin(rawOrigin: string): boolean {
+  try {
+    const parsed = new URL(rawOrigin);
+    const host = parsed.hostname.toLowerCase();
+    return parsed.protocol === "http:" && (host === "localhost" || host === "127.0.0.1");
+  } catch {
+    return false;
+  }
+}
+
+export function resolveMetaRedirectUri(returnOrigin: string = ""): string {
+  const configured = process.env["META_REDIRECT_URI"]?.trim() || "";
+  if (configured) {
+    try {
+      const parsed = new URL(configured);
+      const cleanPath = parsed.pathname.replace(/\/+$/, "");
+      if (isAllowedOAuthOrigin(parsed.origin) && cleanPath === "/api/oauth/meta/callback") {
+        return `${parsed.origin}/api/oauth/meta/callback`;
+      }
+    } catch {
+      // Fall back to canonical callback URI when META_REDIRECT_URI is malformed
+    }
+  }
+  if (returnOrigin && isLocalLoopbackOrigin(returnOrigin)) {
+    return `${returnOrigin.replace(/\/+$/, "")}/api/oauth/meta/callback`;
+  }
+  return META_REDIRECT_URI;
+}
+
+function isAllowedMetaCallbackUri(rawUri: string): boolean {
+  try {
+    const parsed = new URL(rawUri);
+    const cleanPath = parsed.pathname.replace(/\/+$/, "");
+    return isAllowedOAuthOrigin(parsed.origin) && cleanPath === "/api/oauth/meta/callback";
+  } catch {
+    return false;
+  }
+}
+
 async function handleMetaOAuthStart(request: Request): Promise<Response> {
   const user = await verifySupabaseUser(request);
   if (!user) return jsonResponse({ error: "Authentication required." }, 401);
@@ -4587,8 +4629,8 @@ async function handleMetaOAuthStart(request: Request): Promise<Response> {
   const reqUrl = new URL(request.url);
   const channel = reqUrl.searchParams.get("channel") || "all";
   const clientOrigin = reqUrl.searchParams.get("origin") || "";
-  const baseOrigin = resolveOAuthBaseOrigin(request, clientOrigin);
-  const redirectUri = `${baseOrigin}/api/oauth/meta/callback`;
+  const returnOrigin = resolveOAuthBaseOrigin(request, clientOrigin);
+  const redirectUri = resolveMetaRedirectUri(returnOrigin);
 
   const metaAppId = process.env["META_APP_ID"]?.trim() || "";
   const metaAppSecret = process.env["META_APP_SECRET"]?.trim() || "";
@@ -4603,7 +4645,7 @@ async function handleMetaOAuthStart(request: Request): Promise<Response> {
   const state = signOAuthState({
     userId: user.id,
     channel,
-    returnOrigin: baseOrigin,
+    returnOrigin,
     redirectUri,
     exp: Date.now() + 15 * 60_000,
   });
@@ -4654,6 +4696,11 @@ function oauthPopupHtml(opts: {
     settingsUrlObj.searchParams.set("tiktok", opts.ok ? "connected" : "error");
     if (opts.message) {
       settingsUrlObj.searchParams.set("tiktok_msg", opts.message);
+    }
+  } else {
+    settingsUrlObj.searchParams.set("meta", opts.ok ? "connected" : "error");
+    if (opts.message) {
+      settingsUrlObj.searchParams.set("meta_msg", opts.message);
     }
   }
   const settingsUrl = settingsUrlObj.toString();
@@ -4711,6 +4758,15 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       message:
         "Authorization session expired or invalid. Please return to Selliboo Settings and try again.",
       targetOrigin: "",
+    });
+  }
+
+  if (!isAllowedMetaCallbackUri(verifiedState.redirectUri)) {
+    return oauthPopupHtml({
+      ok: false,
+      channel: verifiedState.channel,
+      message: `Meta redirect_uri validation failed. Expected ${resolveMetaRedirectUri(verifiedState.returnOrigin)}.`,
+      targetOrigin: verifiedState.returnOrigin,
     });
   }
 

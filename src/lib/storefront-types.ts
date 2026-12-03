@@ -536,6 +536,7 @@ export interface ChannelHealthStatus {
 export interface TenantChannelsPublicStatus {
   slug: string;
   metaOAuthAvailable?: boolean | undefined;
+  metaRedirectUri?: string | undefined;
   whatsapp: {
     connected: boolean;
     connectionMode?: "oauth" | "easy" | "manual" | undefined;

@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { handleApiRequest } from "../server/api.server";
+import { handleApiRequest, META_REDIRECT_URI, resolveMetaRedirectUri } from "../server/api.server";
 import {
   assertRegisteredTikTokRedirectUri,
   checkTikTokChannelHealth,
@@ -26,6 +26,9 @@ const ENV_KEYS = [
   "TIKTOK_BUSINESS_SECRET",
   "TIKTOK_BUSINESS_SCOPES",
   "TIKTOK_BUSINESS_AUTH_URL",
+  "META_APP_ID",
+  "META_APP_SECRET",
+  "META_REDIRECT_URI",
   "SESSION_SECRET",
 ] as const;
 
@@ -1249,5 +1252,104 @@ describe("Meta OAuth deauthorize & data deletion callbacks", () => {
       if (prevSecret === undefined) delete process.env["META_APP_SECRET"];
       else process.env["META_APP_SECRET"] = prevSecret;
     }
+  });
+
+  it("pins Meta OAuth redirect_uri to canonical production callback across preview and www origins", async () => {
+    process.env["META_APP_ID"] = "2673130536451402";
+    process.env["META_APP_SECRET"] = "meta_secret_redirect_test";
+    process.env["SESSION_SECRET"] = "meta_state_key_test";
+    delete process.env["META_REDIRECT_URI"];
+
+    expect(META_REDIRECT_URI).toBe("https://selliboo.com.ng/api/oauth/meta/callback");
+    expect(resolveMetaRedirectUri("https://www.selliboo.com.ng")).toBe(META_REDIRECT_URI);
+    expect(resolveMetaRedirectUri("https://selliboo-preview.vercel.app")).toBe(META_REDIRECT_URI);
+    expect(resolveMetaRedirectUri("https://ais-dev-123.europe-west2.run.app")).toBe(
+      META_REDIRECT_URI,
+    );
+    expect(resolveMetaRedirectUri("http://localhost:3000")).toBe(
+      "http://localhost:3000/api/oauth/meta/callback",
+    );
+
+    const tokenCalls: string[] = [];
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/auth/v1/user")) {
+        return new Response(
+          JSON.stringify({ id: "usr_meta_redirect_1", email: "m@selliboo.test" }),
+          {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          },
+        );
+      }
+      if (url.includes("/rest/v1/")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.startsWith("https://graph.facebook.com/v21.0/oauth/access_token")) {
+        tokenCalls.push(url);
+        return new Response(JSON.stringify({ access_token: "meta_user_tok_999" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.startsWith("https://graph.facebook.com/v21.0/me?fields=id")) {
+        return new Response(JSON.stringify({ id: "meta_uid_999" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.startsWith("https://graph.facebook.com/v21.0/me/accounts")) {
+        return new Response(
+          JSON.stringify({
+            data: [{ id: "pg_meta_999", name: "Zuri Store", access_token: "page_tok_999" }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.startsWith("https://graph.facebook.com/v21.0/me/businesses")) {
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected fetch in Meta redirect test: ${url}`);
+    }) as typeof globalThis.fetch;
+
+    const previewOrigin = "https://ais-dev-abc123.europe-west2.run.app";
+    const startRes = await handleApiRequest(
+      new Request(
+        `https://selliboo.com.ng/api/oauth/meta/start?channel=all&origin=${encodeURIComponent(previewOrigin)}`,
+        { headers: { Authorization: "Bearer tok_meta_1" } },
+      ),
+    );
+    expect(startRes?.status).toBe(200);
+    const startJson = (await startRes!.json()) as {
+      configured: boolean;
+      callbackUrl: string;
+      url: string;
+    };
+    expect(startJson.configured).toBe(true);
+    expect(startJson.callbackUrl).toBe(META_REDIRECT_URI);
+
+    const dialogUrl = new URL(startJson.url);
+    expect(dialogUrl.searchParams.get("client_id")).toBe("2673130536451402");
+    expect(dialogUrl.searchParams.get("redirect_uri")).toBe(META_REDIRECT_URI);
+    const state = dialogUrl.searchParams.get("state") || "";
+    expect(state.length).toBeGreaterThan(10);
+
+    // Callback runs on canonical production callback and returns user cleanly to previewOrigin
+    const cbRes = await handleApiRequest(
+      new Request(`${META_REDIRECT_URI}?code=meta_code_123&state=${encodeURIComponent(state)}`),
+    );
+    expect(cbRes?.status).toBe(200);
+    const html = await cbRes!.text();
+    expect(html).toContain("OJA_META_OAUTH_SUCCESS");
+    expect(html).toContain(previewOrigin);
+
+    const exchangeUrl = new URL(tokenCalls[0]!);
+    expect(exchangeUrl.searchParams.get("redirect_uri")).toBe(META_REDIRECT_URI);
   });
 });

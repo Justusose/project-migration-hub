@@ -49,6 +49,8 @@ interface SettingsSearch {
   reference?: string | undefined;
   tiktok?: "connected" | "error" | undefined;
   tiktok_msg?: string | undefined;
+  meta?: "connected" | "error" | undefined;
+  meta_msg?: string | undefined;
 }
 
 function isSettingsTabId(val: unknown): val is SettingsTabId {
@@ -104,6 +106,12 @@ export const Route = createFileRoute("/_authenticated/settings")({
     if (typeof search["tiktok_msg"] === "string" && search["tiktok_msg"].trim()) {
       out.tiktok_msg = search["tiktok_msg"].trim();
     }
+    if (search["meta"] === "connected" || search["meta"] === "error") {
+      out.meta = search["meta"];
+    }
+    if (typeof search["meta_msg"] === "string" && search["meta_msg"].trim()) {
+      out.meta_msg = search["meta_msg"].trim();
+    }
     return out;
   },
   head: () => ({
@@ -126,7 +134,7 @@ export const Route = createFileRoute("/_authenticated/settings")({
 });
 
 function SettingsPage() {
-  const { tab, reference, tiktok, tiktok_msg } = Route.useSearch();
+  const { tab, reference, tiktok, tiktok_msg, meta, meta_msg } = Route.useSearch();
   const navigate = useNavigate();
   const qc = useQueryClient();
 
@@ -209,6 +217,27 @@ function SettingsPage() {
       replace: true,
     });
   }, [tiktok, tiktok_msg, showToast, handleRefreshWorkspace, navigate]);
+
+  const handledMetaReturnRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!meta) return;
+    const signature = `${meta}:${meta_msg ?? ""}`;
+    if (handledMetaReturnRef.current === signature) return;
+    handledMetaReturnRef.current = signature;
+
+    showToast(
+      meta_msg ||
+        (meta === "connected"
+          ? "Meta business account connected to Selliboo."
+          : "Meta connection did not complete."),
+    );
+    void handleRefreshWorkspace();
+    void navigate({
+      to: "/settings",
+      search: { tab: "channels" },
+      replace: true,
+    });
+  }, [meta, meta_msg, showToast, handleRefreshWorkspace, navigate]);
 
   const activeNavMeta = FLAT_NAV_ITEMS.find((i) => i.id === activeTab) ?? FLAT_NAV_ITEMS[0];
 

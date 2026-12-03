@@ -36,6 +36,10 @@ import { Link } from "@tanstack/react-router";
 type SocialKey = "whatsapp" | "instagram" | "facebook";
 type DisconnectKey = SocialKey | "tiktok_business";
 
+const META_PRODUCTION_REDIRECT_URI = "https://selliboo.com.ng/api/oauth/meta/callback";
+const META_DEAUTHORIZE_URI = "https://selliboo.com.ng/api/oauth/meta/deauthorize";
+const META_DATA_DELETION_URI = "https://selliboo.com.ng/api/oauth/meta/data-deletion";
+const META_DATA_DELETION_INFO_URI = "https://selliboo.com.ng/data-deletion";
 const TIKTOK_PRODUCTION_REDIRECT_URI = "https://selliboo.com.ng/api/oauth/tiktok/callback";
 
 const TIKTOK_CAPABILITY_LABELS: Record<string, string> = {
@@ -107,6 +111,7 @@ export function ChannelsSubPage({
   const [modalChannel, setModalChannel] = useState<SocialKey | null>(null);
   const [disconnectTarget, setDisconnectTarget] = useState<DisconnectKey | null>(null);
   const [tiktokModalOpen, setTiktokModalOpen] = useState(false);
+  const [showMetaUrls, setShowMetaUrls] = useState(false);
   const [showTikTokUrls, setShowTikTokUrls] = useState(false);
   const [tiktokBusy, setTiktokBusy] = useState(false);
   const [tiktokConfigNotice, setTiktokConfigNotice] = useState<string | null>(null);
@@ -214,9 +219,20 @@ export function ChannelsSubPage({
 
       const popup = window.open(res.url, "oja_meta_oauth", "width=620,height=720");
       if (!popup) {
+        if (window.self === window.top) {
+          window.location.assign(res.url);
+          return;
+        }
         setOauthBusy(null);
         onToast("Please allow popups for this site so you can sign in with Meta.");
+        return;
       }
+      const watch = window.setInterval(() => {
+        if (popup.closed) {
+          window.clearInterval(watch);
+          setOauthBusy(null);
+        }
+      }, 600);
     } catch {
       setOauthBusy(null);
       onToast("Could not start Meta sign-in. Try Quick Connect below.");
@@ -420,19 +436,92 @@ export function ChannelsSubPage({
           </div>
         </div>
 
-        <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-[#F2EEFE] pt-3.5 text-xs text-[#524E6E]">
-          <span className="font-semibold text-[#16132B] tabular-nums">
-            {connectedCount} of 5 channels active
-          </span>
-          <span aria-hidden="true">·</span>
-          <span>
-            {channelsStatus?.metaOAuthAvailable
-              ? "Meta 1-click sign-in ready"
-              : "Quick Connect ready (no technical IDs required)"}
-          </span>
-          <span aria-hidden="true">·</span>
-          <span>Strict workspace isolation per business</span>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-[#F2EEFE] pt-3.5 text-xs text-[#524E6E]">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <span className="font-semibold text-[#16132B] tabular-nums">
+              {connectedCount} of 5 channels active
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              {channelsStatus?.metaOAuthAvailable
+                ? "Meta 1-click sign-in ready"
+                : "Quick Connect ready (no technical IDs required)"}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>Strict workspace isolation per business</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowMetaUrls((v) => !v)}
+            className="inline-flex items-center gap-1 font-semibold text-[#6039F5] hover:text-[#4C26DC]"
+          >
+            <span>Meta OAuth &amp; Callback URLs</span>
+            {showMetaUrls ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+          </button>
         </div>
+
+        {showMetaUrls && (
+          <div className="mt-3.5 space-y-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-4">
+            <p className="text-xs leading-relaxed text-[#28234A]">
+              In <strong>Meta App Dashboard → Facebook Login → Settings</strong> (or{" "}
+              <strong>Use cases → Customize → Settings</strong>), keep{" "}
+              <strong>Client OAuth login</strong>, <strong>Web OAuth login</strong>, and{" "}
+              <strong>Enforce HTTPS</strong> turned <strong>Yes</strong>, add{" "}
+              <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] text-[#16132B]">
+                selliboo.com.ng
+              </code>{" "}
+              to <strong>App Domains</strong>, and paste these exact URLs:
+            </p>
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+              {[
+                {
+                  label: "Valid OAuth Redirect URI",
+                  value: channelsStatus?.metaRedirectUri || META_PRODUCTION_REDIRECT_URI,
+                  toast: "Meta OAuth Redirect URI copied",
+                },
+                {
+                  label: "Deauthorize Callback URL",
+                  value: META_DEAUTHORIZE_URI,
+                  toast: "Meta Deauthorize URL copied",
+                },
+                {
+                  label: "Data Deletion Request URL (API)",
+                  value: META_DATA_DELETION_URI,
+                  toast: "Meta Data Deletion API URL copied",
+                },
+                {
+                  label: "Data Deletion Instructions URL",
+                  value: META_DATA_DELETION_INFO_URI,
+                  toast: "Data Deletion Instructions URL copied",
+                },
+              ].map((row) => (
+                <div key={row.label}>
+                  <span className="block text-[11px] font-semibold text-[#28234A]">
+                    {row.label}
+                  </span>
+                  <div className="mt-1 flex items-center gap-2">
+                    <code className="flex-1 truncate rounded border border-[#E5E2F5] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#16132B]">
+                      {row.value}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (navigator.clipboard) {
+                          void navigator.clipboard.writeText(row.value);
+                          onToast(row.toast);
+                        }
+                      }}
+                      className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B]"
+                    >
+                      <Copy size={12} />
+                      <span>Copy</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Channel List */}
@@ -880,6 +969,32 @@ export function ChannelsSubPage({
 
                 {showAdvanced && (
                   <div className="mt-3 space-y-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3.5">
+                    <div>
+                      <span className="block text-xs font-semibold text-[#28234A]">
+                        Fixed Meta OAuth Redirect URI
+                      </span>
+                      <div className="mt-1 flex items-center gap-2">
+                        <code className="flex-1 truncate rounded bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#16132B] border border-[#E5E2F5]">
+                          {channelsStatus?.metaRedirectUri || META_PRODUCTION_REDIRECT_URI}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (navigator.clipboard) {
+                              void navigator.clipboard.writeText(
+                                channelsStatus?.metaRedirectUri || META_PRODUCTION_REDIRECT_URI,
+                              );
+                              onToast("Meta Redirect URI copied");
+                            }
+                          }}
+                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B]"
+                        >
+                          <Copy size={13} />
+                          <span>Copy</span>
+                        </button>
+                      </div>
+                    </div>
+
                     <div>
                       <span className="block text-xs font-semibold text-[#28234A]">
                         Dedicated business webhook URL
