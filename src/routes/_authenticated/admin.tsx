@@ -1,10 +1,10 @@
 import { createFileRoute, Outlet, redirect } from "@tanstack/react-router";
-import { fetchIsAdmin } from "@/lib/admin";
+import { fetchAdminSession } from "@/lib/admin";
 
 export const Route = createFileRoute("/_authenticated/admin")({
   beforeLoad: async () => {
-    const ok = await fetchIsAdmin();
-    if (!ok) throw redirect({ to: "/dashboard" });
+    const session = await fetchAdminSession();
+    if (!session.isAdmin) throw redirect({ to: "/dashboard" });
   },
   head: () => ({
     meta: [

@@ -5,6 +5,7 @@ import { createClient } from "@supabase/supabase-js";
 import {
   extractStoreSlugFromHost,
   normalizeStorefrontThemeConfig,
+  normalizeStorefrontTrustConfig,
   sanitizePublicPixels,
   type AbandonedBagRecord,
   type ChannelHealthStatus,
@@ -43,6 +44,8 @@ import type { TenantCatalogWorkspace } from "../lib/catalog";
 import type { TenantInsightsWorkspace } from "../lib/insights";
 import type { SocialLeadRecord, TenantSocialLeadsWorkspace } from "../lib/social-leads";
 import type { TenantSocialContentWorkspace } from "../lib/social-content";
+import { getUnifiedPlanSpec, normalizePlanId } from "../lib/plans";
+import { getDynamicPlanSpec } from "./enterprise-store.server";
 
 export interface TenantWhatsAppChannel {
   connected: boolean;
@@ -167,6 +170,26 @@ export interface StoredCatalogMediaMeta {
   createdAt: string;
 }
 
+export interface StoredWorkspaceControlSnapshot {
+  userId: string;
+  plan: "free" | "starter" | "growth" | "pro";
+  status: "active" | "suspended";
+  bonus_ad_days: number;
+  admin_notes: string;
+  updatedAt: string;
+}
+
+export interface StoredAdminAuditEntry {
+  id: string;
+  admin_id: string;
+  admin_email?: string | undefined;
+  action: string;
+  target_type: string;
+  target_id: string;
+  details: string;
+  created_at: string;
+}
+
 interface StoreDataFile {
   storefronts: Record<string, StorefrontSnapshot>;
   orders: PendingStorefrontOrder[];
@@ -186,6 +209,8 @@ interface StoreDataFile {
   abandonedBags: Record<string, AbandonedBagRecord[]>;
   mediaIndex: Record<string, StoredInboxMediaMeta>;
   catalogMediaIndex: Record<string, StoredCatalogMediaMeta>;
+  workspaceControlsSnapshots: Record<string, StoredWorkspaceControlSnapshot>;
+  adminAuditFallback: StoredAdminAuditEntry[];
 }
 
 const DEFAULT_SUPABASE_URL = "https://vjmftozvmglitnkeikiz.supabase.co";
@@ -220,7 +245,7 @@ export function getSupabaseAdminConfig(): { url: string; serviceKey: string } | 
   return { url, serviceKey };
 }
 
-function getSupabaseAdminClient() {
+export function getSupabaseAdminClient() {
   const cfg = getSupabaseAdminConfig();
   if (!cfg) return null;
   return createClient(cfg.url, cfg.serviceKey, {
@@ -310,6 +335,11 @@ function normalizeStoreData(parsed: Partial<StoreDataFile>): StoreDataFile {
       parsed.catalogMediaIndex && typeof parsed.catalogMediaIndex === "object"
         ? parsed.catalogMediaIndex
         : {},
+    workspaceControlsSnapshots:
+      parsed.workspaceControlsSnapshots && typeof parsed.workspaceControlsSnapshots === "object"
+        ? parsed.workspaceControlsSnapshots
+        : {},
+    adminAuditFallback: Array.isArray(parsed.adminAuditFallback) ? parsed.adminAuditFallback : [],
   };
 }
 
@@ -1886,7 +1916,7 @@ export function createDefaultSettingsWorkspace(): TenantSettingsWorkspace {
       dailySummaryHour: "18:00",
     },
     billing: {
-      planId: "starter",
+      planId: "free",
       messageCredits: 250,
       monthlyIncludedCredits: 250,
       creditsUsedThisMonth: 0,
@@ -1934,11 +1964,31 @@ function mergeSettingsWorkspace(raw?: Partial<TenantSettingsWorkspace>): TenantS
     payments: { ...def.payments, ...(raw.payments ?? {}) },
     templates: Array.isArray(raw.templates) ? raw.templates : def.templates,
     notifications: { ...def.notifications, ...(raw.notifications ?? {}) },
-    billing: {
-      ...def.billing,
-      ...(raw.billing ?? {}),
-      invoices: Array.isArray(raw.billing?.invoices) ? raw.billing.invoices : def.billing.invoices,
-    },
+    billing: (() => {
+      const merged = {
+        ...def.billing,
+        ...(raw.billing ?? {}),
+      };
+      const normalizedPlan = normalizePlanId(merged.planId as string);
+      const spec = getUnifiedPlanSpec(normalizedPlan);
+      const invoices = Array.isArray(raw.billing?.invoices)
+        ? raw.billing.invoices.map((inv) => ({
+            ...inv,
+            ...(inv.planId ? { planId: normalizePlanId(inv.planId as string) } : {}),
+          }))
+        : def.billing.invoices;
+      return {
+        ...merged,
+        planId: normalizedPlan,
+        monthlyIncludedCredits:
+          typeof raw.billing?.monthlyIncludedCredits === "number" &&
+          raw.billing.monthlyIncludedCredits > 0 &&
+          (raw.billing?.planId as string) === normalizedPlan
+            ? raw.billing.monthlyIncludedCredits
+            : spec.monthlyCredits,
+        invoices,
+      };
+    })(),
     region: { ...def.region, ...(raw.region ?? {}) },
     privacy: {
       ...def.privacy,
@@ -2476,6 +2526,8 @@ export function deleteAllTenantData(userId: string): Promise<void> {
     delete data.socialContentWorkspaces[cleanUserId];
     delete data.analyticsWorkspaces[cleanUserId];
     delete data.abandonedBags[cleanUserId];
+    delete data.workspaceControlsSnapshots[cleanUserId];
+    workspaceStatusCache.delete(cleanUserId);
 
     const mediaStorageKeys = new Set<string>();
     for (const [mediaId, meta] of Object.entries(data.mediaIndex)) {
@@ -2758,4 +2810,778 @@ export async function getOrdersForGuestTracking(userId: string): Promise<{
       ? Object.values(pws.transactions)
       : [];
   return { pendingOrders, pipelineRecords, paymentRecords };
+}
+
+const WORKSPACE_STATUS_CACHE_TTL_MS = 15_000;
+const workspaceStatusCache = new Map<string, { suspended: boolean; expiresAt: number }>();
+
+export function invalidateWorkspaceControlCache(userId?: string): void {
+  if (userId) {
+    workspaceStatusCache.delete(userId);
+  } else {
+    workspaceStatusCache.clear();
+  }
+}
+
+export async function isWorkspaceSuspended(userId: string): Promise<boolean> {
+  const cleanId = (userId || "").trim();
+  if (!cleanId) return false;
+
+  const cached = workspaceStatusCache.get(cleanId);
+  const now = Date.now();
+  if (cached && now < cached.expiresAt) {
+    return cached.suspended;
+  }
+
+  const data = await readStoreFile();
+  const snap = data.workspaceControlsSnapshots[cleanId];
+
+  const admin = getSupabaseAdminClient();
+  if (admin) {
+    try {
+      const { data: ctrl, error } = await admin
+        .from("workspace_controls")
+        .select("status")
+        .eq("user_id", cleanId)
+        .maybeSingle();
+      if (!error && ctrl) {
+        const suspended = ctrl.status === "suspended";
+        workspaceStatusCache.set(cleanId, {
+          suspended,
+          expiresAt: now + WORKSPACE_STATUS_CACHE_TTL_MS,
+        });
+        return suspended;
+      }
+    } catch {
+      // Fall back to stored workspace snapshot
+    }
+  }
+
+  const suspended = snap?.status === "suspended";
+  workspaceStatusCache.set(cleanId, {
+    suspended,
+    expiresAt: now + WORKSPACE_STATUS_CACHE_TTL_MS,
+  });
+  return suspended;
+}
+
+export function setWorkspaceControlLocal(
+  userId: string,
+  patch: Partial<Omit<StoredWorkspaceControlSnapshot, "userId" | "updatedAt">>,
+): Promise<StoredWorkspaceControlSnapshot> {
+  return serialized(async () => {
+    const data = await readStoreFile(true);
+    const cur = data.workspaceControlsSnapshots[userId];
+    const next: StoredWorkspaceControlSnapshot = {
+      userId,
+      plan: normalizePlanId(patch.plan ?? cur?.plan ?? "free"),
+      status:
+        patch.status === "suspended"
+          ? "suspended"
+          : patch.status === "active"
+            ? "active"
+            : (cur?.status ?? "active"),
+      bonus_ad_days:
+        typeof patch.bonus_ad_days === "number"
+          ? Math.max(0, Math.round(patch.bonus_ad_days))
+          : (cur?.bonus_ad_days ?? 0),
+      admin_notes:
+        typeof patch.admin_notes === "string"
+          ? patch.admin_notes.slice(0, 2000)
+          : (cur?.admin_notes ?? ""),
+      updatedAt: new Date().toISOString(),
+    };
+    data.workspaceControlsSnapshots[userId] = next;
+
+    // Sync billing planId & monthly credit quota inside settings workspace when plan changes
+    if (patch.plan !== undefined) {
+      const settings = mergeSettingsWorkspace(data.settingsWorkspaces[userId]);
+      const spec = await getDynamicPlanSpec(next.plan).catch(() => getUnifiedPlanSpec(next.plan));
+      settings.billing = {
+        ...settings.billing,
+        planId: next.plan,
+        monthlyIncludedCredits: spec.monthlyCredits,
+      };
+      settings.updatedAt = next.updatedAt;
+      data.settingsWorkspaces[userId] = settings;
+    }
+
+    await writeStoreFile(data);
+    workspaceStatusCache.set(userId, {
+      suspended: next.status === "suspended",
+      expiresAt: Date.now() + WORKSPACE_STATUS_CACHE_TTL_MS,
+    });
+    return next;
+  });
+}
+
+export async function getAllWorkspaceControlsLocal(): Promise<
+  Record<string, StoredWorkspaceControlSnapshot>
+> {
+  const data = await readStoreFile();
+  return { ...data.workspaceControlsSnapshots };
+}
+
+export function appendAdminAuditFallback(entry: StoredAdminAuditEntry): Promise<void> {
+  return serialized(async () => {
+    const data = await readStoreFile(true);
+    data.adminAuditFallback = [entry, ...data.adminAuditFallback].slice(0, 500);
+    await writeStoreFile(data);
+  });
+}
+
+export async function getAdminAuditFallback(): Promise<StoredAdminAuditEntry[]> {
+  const data = await readStoreFile();
+  return [...data.adminAuditFallback];
+}
+
+export interface RedactedAdminTenantData {
+  storefronts: Array<{
+    slug: string;
+    userId: string;
+    businessName: string;
+    businessType: string;
+    published: boolean;
+    customDomain: string;
+    productCount: number;
+    trustRequested: boolean;
+    trustApproved: boolean;
+    abandonedBagsCount: number;
+    storeViews: number;
+    updatedAt?: string | undefined;
+  }>;
+  settingsWorkspaces: Record<string, TenantSettingsWorkspace>;
+  ordersWorkspaces: Record<string, TenantOrdersWorkspace>;
+  paymentWorkspaces: Record<string, TenantPaymentsWorkspace>;
+  catalogWorkspaces: Record<string, TenantCatalogWorkspace>;
+  pendingOrders: PendingStorefrontOrder[];
+  channels: Array<{
+    userId: string;
+    platform: "whatsapp" | "instagram" | "facebook" | "tiktok";
+    accountId: string;
+    accountName: string;
+    status: "connected" | "disconnected";
+    connectionMode: string;
+    tokenExpiresAt: string | null;
+    lastHealthCheck?: ChannelHealthStatus | undefined;
+    updatedAt: string;
+  }>;
+  workspaceControlsSnapshots: Record<string, StoredWorkspaceControlSnapshot>;
+}
+
+export async function getAllTenantStoreDataSnapshot(): Promise<RedactedAdminTenantData> {
+  const data = await readStoreFile();
+  const storefronts = Object.values(data.storefronts).map((sf) => {
+    const bags = Array.isArray(data.abandonedBags[sf.userId]) ? data.abandonedBags[sf.userId]! : [];
+    const analytics = data.analyticsWorkspaces[sf.userId];
+    return {
+      slug: sf.slug,
+      userId: sf.userId,
+      businessName: sf.businessName,
+      businessType: sf.businessType,
+      published: sf.published,
+      customDomain: sf.customDomain || "",
+      productCount: sf.products.length,
+      trustRequested: Boolean(
+        sf.trust?.identity?.physicalAddress ||
+        sf.trust?.identity?.registrationLabel ||
+        sf.trust?.identity?.supportPhone,
+      ),
+      trustApproved: Boolean(sf.trust?.identity?.approved),
+      abandonedBagsCount: bags.filter((b) => b.status === "open").length,
+      storeViews: analytics?.storeViews ?? 0,
+      updatedAt: sf.updatedAt,
+    };
+  });
+
+  const normalizedSettings: Record<string, TenantSettingsWorkspace> = {};
+  for (const [uid, ws] of Object.entries(data.settingsWorkspaces)) {
+    normalizedSettings[uid] = mergeSettingsWorkspace(ws);
+  }
+
+  const channels: RedactedAdminTenantData["channels"] = [];
+  for (const [uid, ch] of Object.entries(data.channels)) {
+    if (ch.whatsapp?.connected || ch.whatsapp?.phoneNumberId) {
+      channels.push({
+        userId: uid,
+        platform: "whatsapp",
+        accountId: ch.whatsapp.phoneNumberId || ch.whatsapp.displayPhone || "whatsapp",
+        accountName: ch.whatsapp.displayPhone || ch.whatsapp.phoneNumberId || "WhatsApp",
+        status: ch.whatsapp.connected ? "connected" : "disconnected",
+        connectionMode: ch.whatsapp.connectionMode || "easy",
+        tokenExpiresAt: null,
+        lastHealthCheck: ch.whatsapp.lastHealthCheck,
+        updatedAt: ch.whatsapp.updatedAt,
+      });
+    }
+    if (ch.instagram?.connected || ch.instagram?.accountId || ch.instagram?.handle) {
+      channels.push({
+        userId: uid,
+        platform: "instagram",
+        accountId: ch.instagram.accountId || ch.instagram.handle || "instagram",
+        accountName: ch.instagram.handle || ch.instagram.accountId || "Instagram",
+        status: ch.instagram.connected ? "connected" : "disconnected",
+        connectionMode: ch.instagram.connectionMode || "easy",
+        tokenExpiresAt: null,
+        lastHealthCheck: ch.instagram.lastHealthCheck,
+        updatedAt: ch.instagram.updatedAt,
+      });
+    }
+    if (ch.facebook?.connected || ch.facebook?.pageId || ch.facebook?.pageName) {
+      channels.push({
+        userId: uid,
+        platform: "facebook",
+        accountId: ch.facebook.pageId || ch.facebook.pageName || "facebook",
+        accountName: ch.facebook.pageName || ch.facebook.pageId || "Facebook Page",
+        status: ch.facebook.connected ? "connected" : "disconnected",
+        connectionMode: ch.facebook.connectionMode || "easy",
+        tokenExpiresAt: null,
+        lastHealthCheck: ch.facebook.lastHealthCheck,
+        updatedAt: ch.facebook.updatedAt,
+      });
+    }
+    const bizTt = getTenantBusinessTikTok(ch);
+    if (bizTt && (bizTt.connected || bizTt.openId)) {
+      channels.push({
+        userId: uid,
+        platform: "tiktok",
+        accountId: bizTt.openId || "tiktok",
+        accountName: bizTt.username ? `@${bizTt.username}` : bizTt.displayName || "TikTok",
+        status: bizTt.connected ? "connected" : "disconnected",
+        connectionMode: bizTt.connectionMode || "oauth",
+        tokenExpiresAt: bizTt.tokenExpiresAt || null,
+        lastHealthCheck: bizTt.lastHealthCheck,
+        updatedAt: bizTt.updatedAt,
+      });
+    }
+  }
+
+  return {
+    storefronts,
+    settingsWorkspaces: normalizedSettings,
+    ordersWorkspaces: { ...data.ordersWorkspaces },
+    paymentWorkspaces: { ...data.paymentWorkspaces },
+    catalogWorkspaces: { ...data.catalogWorkspaces },
+    pendingOrders: [...data.orders],
+    channels,
+    workspaceControlsSnapshots: { ...data.workspaceControlsSnapshots },
+  };
+}
+
+export function adminUpdateStoreCatalogProduct(params: {
+  userId: string;
+  productId: string;
+  name?: string | undefined;
+  price?: number | undefined;
+  visible?: boolean | undefined;
+}): Promise<boolean> {
+  return serialized(async () => {
+    const data = await readStoreFile(true);
+    let touched = false;
+    const nowIso = new Date().toISOString();
+
+    const catWs = data.catalogWorkspaces[params.userId];
+    if (catWs?.products?.[params.productId]) {
+      const prod = catWs.products[params.productId]!;
+      catWs.products[params.productId] = {
+        ...prod,
+        ...(params.name !== undefined ? { name: params.name } : {}),
+        ...(params.price !== undefined ? { price: Math.max(0, Math.round(params.price)) } : {}),
+        ...(params.visible !== undefined ? { available: params.visible } : {}),
+        updatedAt: nowIso,
+      };
+      catWs.updatedAt = nowIso;
+      touched = true;
+    }
+
+    for (const [slug, sf] of Object.entries(data.storefronts)) {
+      if (sf.userId !== params.userId) continue;
+      let sfChanged = false;
+      const nextProducts = sf.products.map((p) => {
+        if (p.id !== params.productId) return p;
+        sfChanged = true;
+        return {
+          ...p,
+          ...(params.name !== undefined ? { name: params.name } : {}),
+          ...(params.price !== undefined ? { price: Math.max(0, Math.round(params.price)) } : {}),
+          ...(params.visible !== undefined ? { visible: params.visible } : {}),
+        };
+      });
+      if (sfChanged) {
+        data.storefronts[slug] = { ...sf, products: nextProducts, updatedAt: nowIso };
+        touched = true;
+      }
+    }
+
+    if (touched) await writeStoreFile(data);
+    return touched;
+  });
+}
+
+export function adminDeleteStoreCatalogProduct(params: {
+  userId: string;
+  productId: string;
+}): Promise<boolean> {
+  return serialized(async () => {
+    const data = await readStoreFile(true);
+    let touched = false;
+    const nowIso = new Date().toISOString();
+
+    const catWs = data.catalogWorkspaces[params.userId];
+    if (catWs?.products?.[params.productId]) {
+      delete catWs.products[params.productId];
+      catWs.updatedAt = nowIso;
+      touched = true;
+    }
+
+    for (const [slug, sf] of Object.entries(data.storefronts)) {
+      if (sf.userId !== params.userId) continue;
+      const nextProducts = sf.products.filter((p) => p.id !== params.productId);
+      if (nextProducts.length !== sf.products.length) {
+        data.storefronts[slug] = { ...sf, products: nextProducts, updatedAt: nowIso };
+        touched = true;
+      }
+    }
+
+    if (touched) await writeStoreFile(data);
+    return touched;
+  });
+}
+
+export function adminUpdateStoreOrderStatus(params: {
+  orderId: string;
+  userId?: string | undefined;
+  status: string;
+}): Promise<boolean> {
+  return serialized(async () => {
+    const data = await readStoreFile(true);
+    let touched = false;
+    const nowIso = new Date().toISOString();
+
+    for (const order of data.orders) {
+      if (
+        order.id === params.orderId ||
+        (params.userId &&
+          order.userId === params.userId &&
+          `pending_${order.id}` === params.orderId)
+      ) {
+        if (
+          params.status === "paid" ||
+          params.status === "delivery" ||
+          params.status === "delivered"
+        ) {
+          order.status = "paid";
+        } else {
+          order.status = "awaiting";
+        }
+        touched = true;
+      }
+    }
+
+    const stage =
+      params.status === "delivered"
+        ? ("delivered" as const)
+        : params.status === "paid" || params.status === "delivery"
+          ? ("paid" as const)
+          : ("awaiting_payment" as const);
+
+    const candidateUserIds = params.userId ? [params.userId] : Object.keys(data.ordersWorkspaces);
+
+    for (const uid of candidateUserIds) {
+      const ws = data.ordersWorkspaces[uid];
+      if (!ws?.records) continue;
+      for (const [recKey, rec] of Object.entries(ws.records)) {
+        if (
+          recKey === params.orderId ||
+          rec.key === params.orderId ||
+          rec.orderId === params.orderId
+        ) {
+          rec.autoStage = stage;
+          rec.manualStage = stage;
+          rec.useManualOverride = true;
+          rec.updatedAt = nowIso;
+          ws.updatedAt = nowIso;
+          touched = true;
+        }
+      }
+    }
+
+    if (touched) await writeStoreFile(data);
+    return touched;
+  });
+}
+
+export function adminDeleteStoreOrder(params: {
+  orderId: string;
+  userId?: string | undefined;
+}): Promise<boolean> {
+  return serialized(async () => {
+    const data = await readStoreFile(true);
+    let touched = false;
+    const prevLen = data.orders.length;
+    data.orders = data.orders.filter(
+      (o) => o.id !== params.orderId && `pending_${o.id}` !== params.orderId,
+    );
+    if (data.orders.length !== prevLen) touched = true;
+
+    const candidateUserIds = params.userId ? [params.userId] : Object.keys(data.ordersWorkspaces);
+    for (const uid of candidateUserIds) {
+      const ws = data.ordersWorkspaces[uid];
+      if (!ws?.records) continue;
+      for (const [recKey, rec] of Object.entries(ws.records)) {
+        if (
+          recKey === params.orderId ||
+          rec.key === params.orderId ||
+          rec.orderId === params.orderId
+        ) {
+          delete ws.records[recKey];
+          ws.updatedAt = new Date().toISOString();
+          touched = true;
+        }
+      }
+    }
+
+    if (touched) await writeStoreFile(data);
+    return touched;
+  });
+}
+
+export function adminAdjustMerchantCredits(params: {
+  userId: string;
+  mode: "grant" | "deduct" | "reset_usage";
+  amount: number;
+}): Promise<{
+  before: { messageCredits: number; creditsUsedThisMonth: number; monthlyIncludedCredits: number };
+  after: { messageCredits: number; creditsUsedThisMonth: number; monthlyIncludedCredits: number };
+}> {
+  return serialized(async () => {
+    const data = await readStoreFile(true);
+    const settings = mergeSettingsWorkspace(data.settingsWorkspaces[params.userId]);
+    const before = {
+      messageCredits: settings.billing.messageCredits,
+      creditsUsedThisMonth: settings.billing.creditsUsedThisMonth,
+      monthlyIncludedCredits: settings.billing.monthlyIncludedCredits,
+    };
+
+    const amt = Math.max(0, Math.round(params.amount));
+    if (params.mode === "grant") {
+      settings.billing.messageCredits = Math.min(10_000_000, settings.billing.messageCredits + amt);
+    } else if (params.mode === "deduct") {
+      settings.billing.messageCredits = Math.max(0, settings.billing.messageCredits - amt);
+    } else if (params.mode === "reset_usage") {
+      settings.billing.creditsUsedThisMonth = 0;
+      if (amt > 0) {
+        settings.billing.messageCredits = Math.max(settings.billing.messageCredits, amt);
+      } else {
+        settings.billing.messageCredits = Math.max(
+          settings.billing.messageCredits,
+          settings.billing.monthlyIncludedCredits,
+        );
+      }
+    }
+
+    settings.updatedAt = new Date().toISOString();
+    data.settingsWorkspaces[params.userId] = settings;
+    await writeStoreFile(data);
+
+    return {
+      before,
+      after: {
+        messageCredits: settings.billing.messageCredits,
+        creditsUsedThisMonth: settings.billing.creditsUsedThisMonth,
+        monthlyIncludedCredits: settings.billing.monthlyIncludedCredits,
+      },
+    };
+  });
+}
+
+export function adminMarkBillingInvoicePaid(params: {
+  userId: string;
+  referenceOrId: string;
+  verifiedAmountNgn?: number | undefined;
+}): Promise<{
+  found: boolean;
+  alreadyPaid: boolean;
+  invoice?: TenantSettingsWorkspace["billing"]["invoices"][number];
+  beforePlan?: string;
+  afterPlan?: string;
+}> {
+  return serialized(async () => {
+    const data = await readStoreFile(true);
+    const settings = mergeSettingsWorkspace(data.settingsWorkspaces[params.userId]);
+    const idx = settings.billing.invoices.findIndex(
+      (i) => i.id === params.referenceOrId || i.reference === params.referenceOrId,
+    );
+    if (idx === -1) return { found: false, alreadyPaid: false };
+    const inv = settings.billing.invoices[idx]!;
+    if (inv.status === "paid") {
+      return { found: true, alreadyPaid: true, invoice: inv };
+    }
+
+    const beforePlan = settings.billing.planId;
+    const nowIso = new Date().toISOString();
+    const updatedInv = {
+      ...inv,
+      status: "paid" as const,
+      amount:
+        typeof params.verifiedAmountNgn === "number" && params.verifiedAmountNgn > 0
+          ? params.verifiedAmountNgn
+          : inv.amount,
+      date: nowIso,
+    };
+    settings.billing.invoices[idx] = updatedInv;
+
+    if (inv.planId) {
+      const nextPlan = normalizePlanId(inv.planId);
+      const spec = await getDynamicPlanSpec(nextPlan).catch(() => getUnifiedPlanSpec(nextPlan));
+      settings.billing.planId = nextPlan;
+      settings.billing.monthlyIncludedCredits = spec.monthlyCredits;
+      settings.billing.messageCredits = Math.max(
+        settings.billing.messageCredits,
+        spec.monthlyCredits,
+      );
+      const curCtrl = data.workspaceControlsSnapshots[params.userId];
+      data.workspaceControlsSnapshots[params.userId] = {
+        userId: params.userId,
+        plan: nextPlan,
+        status: curCtrl?.status ?? "active",
+        bonus_ad_days: curCtrl?.bonus_ad_days ?? 0,
+        admin_notes: curCtrl?.admin_notes ?? "",
+        updatedAt: nowIso,
+      };
+    }
+
+    if (typeof inv.creditsAdded === "number" && inv.creditsAdded > 0) {
+      settings.billing.messageCredits += inv.creditsAdded;
+    }
+
+    settings.updatedAt = nowIso;
+    data.settingsWorkspaces[params.userId] = settings;
+    await writeStoreFile(data);
+
+    return {
+      found: true,
+      alreadyPaid: false,
+      invoice: updatedInv,
+      beforePlan,
+      afterPlan: settings.billing.planId,
+    };
+  });
+}
+
+export function adminUpdateOrderPaymentStatus(params: {
+  userId: string;
+  keyOrRef: string;
+  action: "mark_paid" | "mark_refunded";
+  amountPaid?: number | undefined;
+  refundAmount?: number | undefined;
+  refundReference?: string | undefined;
+  refundReason?: string | undefined;
+}): Promise<{
+  found: boolean;
+  before?: PaymentRecord;
+  after?: PaymentRecord;
+}> {
+  return serialized(async () => {
+    const data = await readStoreFile(true);
+    const pws = data.paymentWorkspaces[params.userId];
+    if (!pws?.transactions) return { found: false };
+    const entry = Object.entries(pws.transactions).find(
+      ([k, v]) =>
+        k === params.keyOrRef || v.key === params.keyOrRef || v.reference === params.keyOrRef,
+    );
+    if (!entry) return { found: false };
+
+    const [txKey, cur] = entry;
+    const before = { ...cur };
+    const nowIso = new Date().toISOString();
+    let updated: PaymentRecord;
+
+    if (params.action === "mark_paid") {
+      const paidAmt =
+        typeof params.amountPaid === "number" && params.amountPaid > 0
+          ? params.amountPaid
+          : cur.checkoutAmount || cur.orderAmount;
+      const matched = matchPaymentStatus({
+        amountPaid: paidAmt,
+        expectedCheckoutAmount: cur.checkoutAmount || cur.orderAmount,
+        orderAmount: cur.orderAmount,
+        paystackStatus: "success",
+      });
+      updated = {
+        ...cur,
+        amountPaid: paidAmt,
+        status: matched.status,
+        paystackStatus: "success",
+        paidAt: cur.paidAt || nowIso,
+        settlementStatus: computeSettlementStatus({
+          paymentStatus: matched.status,
+          paidAt: cur.paidAt || nowIso,
+          explicitStatus: cur.subaccountCode ? "settled" : "processing",
+        }),
+        updatedAt: nowIso,
+      };
+    } else {
+      updated = {
+        ...cur,
+        refundStatus: "refunded",
+        refundAmount: params.refundAmount ?? (cur.amountPaid || cur.orderAmount),
+        refundReason: params.refundReason || "Admin processed Paystack refund",
+        refundReference: params.refundReference || cur.refundReference,
+        refundedAt: nowIso,
+        settlementStatus: "pending",
+        updatedAt: nowIso,
+      };
+    }
+
+    pws.transactions[txKey] = updated;
+    pws.updatedAt = nowIso;
+    data.paymentWorkspaces[params.userId] = pws;
+
+    // Mirror order status when marked paid
+    if (params.action === "mark_paid") {
+      const ows = data.ordersWorkspaces[params.userId];
+      if (ows?.records?.[txKey]) {
+        ows.records[txKey] = {
+          ...ows.records[txKey]!,
+          autoStage: "paid",
+          manualStage: "paid",
+          useManualOverride: true,
+          updatedAt: nowIso,
+        };
+        ows.updatedAt = nowIso;
+      }
+      for (const ord of data.orders) {
+        if (ord.userId === params.userId && ord.orderNumber === cur.orderNumber) {
+          ord.status = "paid";
+        }
+      }
+    }
+
+    await writeStoreFile(data);
+    return { found: true, before, after: updated };
+  });
+}
+
+export async function adminGetMerchantFullSnapshot(userId: string) {
+  const data = await readStoreFile();
+  const storefront = Object.values(data.storefronts).find((sf) => sf.userId === userId) ?? null;
+  const settings = mergeSettingsWorkspace(data.settingsWorkspaces[userId]);
+  const ordersWorkspace = data.ordersWorkspaces[userId] ?? null;
+  const paymentWorkspace = data.paymentWorkspaces[userId] ?? null;
+  const catalogWorkspace = data.catalogWorkspaces[userId] ?? null;
+  const channels = data.channels[userId] ?? null;
+  const pendingOrders = data.orders.filter((o) => o.userId === userId);
+  const analytics = createNormalizedAnalytics(data.analyticsWorkspaces[userId]);
+  const abandonedBags = Array.isArray(data.abandonedBags[userId])
+    ? data.abandonedBags[userId]!
+    : [];
+  const workspaceControl = data.workspaceControlsSnapshots[userId] ?? null;
+
+  return {
+    storefront,
+    settings,
+    ordersWorkspace,
+    pendingOrders,
+    paymentWorkspace,
+    catalogWorkspace,
+    channels,
+    analytics,
+    abandonedBags,
+    workspaceControl,
+  };
+}
+
+export function adminUpdateStorefrontSettings(params: {
+  slug: string;
+  published?: boolean | undefined;
+  customDomain?: string | undefined;
+  trustApproved?: boolean | undefined;
+  newSlug?: string | undefined;
+}): Promise<{ found: boolean; before?: StorefrontSnapshot; after?: StorefrontSnapshot }> {
+  return serialized(async () => {
+    const data = await readStoreFile(true);
+    const clean = params.slug.trim().toLowerCase();
+    const cur = data.storefronts[clean];
+    if (!cur) return { found: false };
+    const before = { ...cur };
+    const nowIso = new Date().toISOString();
+
+    const nextSlug = params.newSlug?.trim().toLowerCase() || clean;
+    if (nextSlug !== clean && data.storefronts[nextSlug]) {
+      throw new Error(`Slug "${nextSlug}" is already claimed by another merchant.`);
+    }
+
+    const updated: StorefrontSnapshot = {
+      ...cur,
+      slug: nextSlug,
+      ...(params.published !== undefined ? { published: params.published } : {}),
+      ...(params.customDomain !== undefined ? { customDomain: params.customDomain.trim() } : {}),
+      ...(params.trustApproved !== undefined
+        ? {
+            trust: (() => {
+              const base = normalizeStorefrontTrustConfig(cur.trust);
+              return {
+                ...base,
+                identity: {
+                  ...base.identity,
+                  approved: params.trustApproved!,
+                },
+              };
+            })(),
+          }
+        : {}),
+      updatedAt: nowIso,
+    };
+
+    if (nextSlug !== clean) {
+      delete data.storefronts[clean];
+    }
+    data.storefronts[nextSlug] = updated;
+    await writeStoreFile(data);
+    return { found: true, before, after: updated };
+  });
+}
+
+export async function adminGetDailyAnalyticsSummary(days = 90): Promise<
+  Array<{
+    date: string;
+    storeViews: number;
+    checkoutStarts: number;
+    purchases: number;
+    storefrontRevenue: number;
+  }>
+> {
+  const data = await readStoreFile();
+  const cutoff = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+  const byDay = new Map<
+    string,
+    {
+      date: string;
+      storeViews: number;
+      checkoutStarts: number;
+      purchases: number;
+      storefrontRevenue: number;
+    }
+  >();
+
+  for (const ws of Object.values(data.analyticsWorkspaces)) {
+    for (const [dayKey, bucket] of Object.entries(ws.daily ?? {})) {
+      if (dayKey < cutoff) continue;
+      const cur = byDay.get(dayKey) ?? {
+        date: dayKey,
+        storeViews: 0,
+        checkoutStarts: 0,
+        purchases: 0,
+        storefrontRevenue: 0,
+      };
+      cur.storeViews += bucket.storeViews || 0;
+      cur.checkoutStarts += bucket.checkoutStarts || 0;
+      cur.purchases += bucket.purchases || 0;
+      cur.storefrontRevenue += bucket.revenue || 0;
+      byDay.set(dayKey, cur);
+    }
+  }
+
+  return [...byDay.values()].sort((a, b) => a.date.localeCompare(b.date));
 }

@@ -1,87 +1,1353 @@
+import { useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { resolveAuthenticatedSession } from "@/lib/auth-session";
+import {
+  UNIFIED_PLAN_SPECS,
+  UNIFIED_TOPUP_PACKS,
+  type UnifiedPlanId,
+  type UnifiedPlanSpec,
+} from "@/lib/plans";
+
+export type AdminRole = "admin" | "moderator";
+
+export interface AdminSession {
+  isAdmin: boolean;
+  role: AdminRole | null;
+  email: string;
+  userId: string;
+  suspended: boolean;
+}
+
+export interface AdminPagination {
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
+
+export interface AdminMerchantRow {
+  userId: string;
+  email: string;
+  fullName: string;
+  businessName: string;
+  businessType: string;
+  phone: string;
+  plan: UnifiedPlanId;
+  status: "active" | "suspended";
+  bonusAdDays: number;
+  adDaysTotal: number;
+  adminNotes: string;
+  messageCredits: number;
+  monthlyIncludedCredits: number;
+  invoicesCount: number;
+  storefrontSlug: string | null;
+  storefrontPublished: boolean;
+  orderCount: number;
+  paidSales: number;
+  createdAt: string;
+  lastSignInAt: string | null;
+}
+
+export interface AdminStorefrontRow {
+  slug: string;
+  userId: string;
+  businessName: string;
+  merchantEmail: string;
+  plan: UnifiedPlanId;
+  workspaceSuspended: boolean;
+  published: boolean;
+  frozen: boolean;
+  freezeReason: string;
+  customDomain: string;
+  customDomainStatus: "unconfigured" | "pending_dns" | "verified" | "rejected";
+  customDomainNote: string;
+  productCount: number;
+  trustRequested: boolean;
+  trustApproved: boolean;
+  abandonedBagsCount: number;
+  storeViews: number;
+  updatedAt: string;
+}
+
+export interface AdminOrderRow {
+  id: string;
+  userId: string;
+  merchantName: string;
+  orderNumber: number;
+  customerName: string;
+  customerPhone: string;
+  items: string;
+  total: number;
+  channel: string;
+  status: string;
+  stage: string;
+  paymentStatus: string;
+  source: "supabase" | "storefront_pipeline";
+  createdAt: string;
+}
+
+export interface AdminProductRow {
+  id: string;
+  userId: string;
+  merchantName: string;
+  name: string;
+  price: number;
+  category: string;
+  stockCount: number | null;
+  visible: boolean;
+  source: "supabase" | "catalog" | "storefront";
+  createdAt: string;
+}
+
+export interface AdminChannelRow {
+  id: string;
+  userId: string;
+  merchantName: string;
+  platform: "whatsapp" | "instagram" | "facebook" | "tiktok";
+  accountId: string;
+  accountName: string;
+  status: string;
+  connectionMode: string;
+  tokenExpiresAt: string | null;
+  healthStatus: string | null;
+  healthDetail: string | null;
+  updatedAt: string;
+}
+
+export interface AdminLedgerItem {
+  id: string;
+  kind: "subscription_invoice" | "order_payment";
+  userId: string;
+  merchantName: string;
+  merchantEmail: string;
+  reference: string;
+  description: string;
+  planId: UnifiedPlanId | null;
+  creditsAdded: number;
+  orderNumber: number | null;
+  customerName: string | null;
+  amount: number;
+  platformFee: number;
+  merchantNet: number;
+  status: "paid" | "pending" | "failed" | "refunded";
+  settlementStatus: string;
+  subaccountCode: string | null;
+  date: string;
+}
+
+export interface AdminOverviewSeriesPoint {
+  date: string;
+  label: string;
+  gmv: number;
+  subscriptionRevenue: number;
+  ordersCount: number;
+  paidOrdersCount: number;
+  newMerchants: number;
+  storefrontViews: number;
+}
+
+export interface AdminOverviewPulse {
+  openAppealsCount: number;
+  pendingTransactionsCount: number;
+  failedChannelsCount: number;
+  failedWebhooksCount: number;
+  suspendedMerchantsCount: number;
+  frozenStorefrontsCount: number;
+  maintenanceMode: boolean;
+}
+
+export interface AdminOverviewResponse {
+  summary: {
+    totalMerchants: number;
+    activeMerchants: number;
+    suspendedMerchants: number;
+    totalOrders: number;
+    paidOrdersCount: number;
+    gmv: number;
+    mrr: number;
+    planCounts: Record<UnifiedPlanId, number>;
+    connectedChannelsCount: number;
+    subscriptionRevenuePaid: number;
+    storefrontsCount: number;
+    publishedStorefrontsCount: number;
+  };
+  plansCatalog: UnifiedPlanSpec[];
+  dailySeries: AdminOverviewSeriesPoint[];
+  operationalPulse: AdminOverviewPulse;
+  recentOrders: AdminOrderRow[];
+  recentLedger: AdminLedgerItem[];
+}
+
+export interface AdminCreditLedgerEntry {
+  id: string;
+  userId: string;
+  delta: number;
+  balanceAfter: number;
+  kind: "admin_grant" | "admin_deduct" | "admin_reset" | "plan_upgrade" | "topup";
+  reason: string;
+  actorId: string;
+  actorEmail?: string;
+  createdAt: string;
+}
+
+export interface AdminAppealRecord {
+  id: string;
+  userId: string;
+  merchantName: string;
+  merchantEmail: string;
+  suspensionReason: string;
+  appealMessage: string;
+  status: "open" | "approved" | "rejected";
+  resolutionNotes: string;
+  resolvedBy?: string;
+  resolvedByEmail?: string;
+  resolvedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminBroadcastRecord {
+  id: string;
+  title: string;
+  body: string;
+  severity: "info" | "warning" | "critical";
+  targetPlan: "all" | UnifiedPlanId;
+  targetStatus: "all" | "active" | "suspended";
+  targetUserId?: string;
+  dismissible: boolean;
+  active: boolean;
+  expiresAt?: string;
+  createdBy: string;
+  createdByEmail?: string;
+  dismissedBy: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminWebhookEvent {
+  id: string;
+  provider: "paystack" | "whatsapp" | "meta" | "tiktok";
+  eventType: string;
+  tenantUserId?: string;
+  tenantSlug?: string;
+  status: "ok" | "failed" | "skipped";
+  httpStatus: number;
+  payloadSummary: string;
+  rawPayload: string;
+  errorMessage?: string;
+  replayCount: number;
+  lastReplayedAt?: string;
+  createdAt: string;
+}
+
+export interface AdminTopupPackSpec {
+  id: "pack_500" | "pack_2000" | "pack_5000";
+  label: string;
+  priceNgn: number;
+  credits: number;
+}
+
+export interface AdminSubscriptionPromo {
+  id: string;
+  code: string;
+  discountPercent: number;
+  maxUses: number | null;
+  usedCount: number;
+  active: boolean;
+  expiresAt?: string;
+  createdAt: string;
+}
+
+export interface AdminPlansCatalogResponse {
+  plans: UnifiedPlanSpec[];
+  topupPacks: AdminTopupPackSpec[];
+  promos: AdminSubscriptionPromo[];
+  updatedAt: string;
+  defaultPlatformFeePercent: number;
+  minPlatformFeeNgn: number;
+  maxPlatformFeeNgn: number;
+  customFeeOverridesCount: number;
+}
+
+export interface AdminGlobalSystemSettings {
+  maintenanceMode: boolean;
+  maintenanceMessage: string;
+  disableNewSignups: boolean;
+  pauseAiAutoReplies: boolean;
+  pauseSocialPublishing: boolean;
+  pausePaystackCheckouts: boolean;
+  whatsappWebhooksEnabled: boolean;
+  metaWebhooksEnabled: boolean;
+  tiktokWebhooksEnabled: boolean;
+  defaultPlatformFeePercent: number;
+  minPlatformFeeNgn: number;
+  maxPlatformFeeNgn: number;
+  customFeeOverrides: Record<string, number>;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface AdminSystemResponse {
+  settings: AdminGlobalSystemSettings;
+  diagnostics: {
+    supabaseServiceRole: boolean;
+    paystackConfigured: boolean;
+    geminiConfigured: boolean;
+    metaOAuthConfigured: boolean;
+    whatsappVerifyConfigured: boolean;
+    tiktokOAuthConfigured: boolean;
+    persistentStorageConfigured: boolean;
+    sessionSigningConfigured: boolean;
+  };
+  databaseStatus: {
+    postgresConfigured: boolean;
+    tables: Record<string, boolean>;
+    tableErrors?: Record<string, string>;
+  };
+  schemaSql: string;
+}
+
+export interface AdminTeamRoleRow {
+  id: string;
+  user_id: string;
+  role: AdminRole;
+  created_at: string;
+  email: string;
+}
+
+export interface AdminAuditEntry {
+  id: string;
+  admin_id: string;
+  admin_email: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  details: string;
+  before_state?: Record<string, unknown> | null;
+  after_state?: Record<string, unknown> | null;
+  impersonated_user_id?: string | null;
+  severity?: "standard" | "high" | "critical";
+  ip_address?: string;
+  created_at: string;
+}
+
+export interface AdminMerchantDetailResponse {
+  merchant: AdminMerchantRow;
+  snapshot: {
+    storefront: {
+      slug: string;
+      businessName: string;
+      published: boolean;
+      customDomain?: string;
+      products: Array<{ id: string; name: string; price: number }>;
+    } | null;
+    settings: {
+      businessProfile: {
+        tagline?: string;
+        city?: string;
+        hours?: string;
+        deliveryAreas?: Array<{ zone: string; fee: number }>;
+      };
+      payments: {
+        subaccountCode?: string;
+        bankName?: string;
+        accountNumber?: string;
+        accountName?: string;
+        checkoutCurrency?: string;
+      };
+      billing: {
+        planId: UnifiedPlanId;
+        messageCredits: number;
+        monthlyIncludedCredits: number;
+        creditsUsedThisMonth: number;
+        invoices: Array<{
+          id: string;
+          date: string;
+          description: string;
+          amount: number;
+          status: "paid" | "pending";
+          reference?: string;
+        }>;
+      };
+    };
+    abandonedBags: Array<{
+      id: string;
+      customerName: string;
+      customerPhone: string;
+      total: number;
+      status: string;
+      updatedAt: string;
+    }>;
+    analytics: {
+      storeViews: number;
+      productViews: number;
+      addToBags: number;
+      checkoutStarts: number;
+      purchases: number;
+      revenue: number;
+    };
+  };
+  orders: AdminOrderRow[];
+  products: AdminProductRow[];
+  channels: AdminChannelRow[];
+  ledger: AdminLedgerItem[];
+  creditLedger: AdminCreditLedgerEntry[];
+  appeals: AdminAppealRecord[];
+  customFeeOverride: number | null;
+  defaultFeePercent: number;
+  recentAudit: AdminAuditEntry[];
+}
+
+// ── In-Memory Time-Boxed Impersonation Store (NEVER written to web storage) ──
+
+export interface ActiveImpersonationState {
+  token: string;
+  sessionId: string;
+  targetUserId: string;
+  targetBusinessName: string;
+  targetEmail: string;
+  expiresAt: string;
+  reason: string;
+}
+
+let activeImpersonation: ActiveImpersonationState | null = null;
+const impersonationListeners = new Set<() => void>();
+let fetchInterceptorInstalled = false;
+
+function notifyImpersonationListeners() {
+  for (const fn of impersonationListeners) fn();
+}
+
+export function getActiveImpersonation(): ActiveImpersonationState | null {
+  if (activeImpersonation && new Date(activeImpersonation.expiresAt).getTime() <= Date.now()) {
+    activeImpersonation = null;
+  }
+  return activeImpersonation;
+}
+
+export function subscribeImpersonation(listener: () => void): () => void {
+  impersonationListeners.add(listener);
+  return () => impersonationListeners.delete(listener);
+}
+
+export function useActiveImpersonation(): ActiveImpersonationState | null {
+  return useSyncExternalStore(subscribeImpersonation, getActiveImpersonation, () => null);
+}
+
+export function withImpersonationFetch(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<Response> {
+  const imp = getActiveImpersonation();
+  if (!imp) return globalThis.fetch(input, init);
+  try {
+    const origin =
+      typeof window !== "undefined" && window.location?.origin
+        ? window.location.origin
+        : "https://selliboo.com.ng";
+    const rawUrl =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const parsed = new URL(rawUrl, origin);
+    if (
+      parsed.origin === origin &&
+      parsed.pathname.startsWith("/api/") &&
+      !parsed.pathname.startsWith("/api/admin/")
+    ) {
+      const headers = new Headers(
+        init?.headers ?? (input instanceof Request ? input.headers : undefined),
+      );
+      if (!headers.has("x-impersonation-token")) {
+        headers.set("x-impersonation-token", imp.token);
+      }
+      return globalThis.fetch(input, { ...init, headers });
+    }
+  } catch {
+    // Ignore URL parse error and fall through to standard fetch
+  }
+  return globalThis.fetch(input, init);
+}
+
+export function installImpersonationFetchInterceptor(): void {
+  if (typeof window === "undefined" || fetchInterceptorInstalled) return;
+  fetchInterceptorInstalled = true;
+  try {
+    const ownDesc = Object.getOwnPropertyDescriptor(window, "fetch");
+    if (ownDesc && !ownDesc.configurable && !ownDesc.writable) {
+      return;
+    }
+    const nativeFetch = window.fetch.bind(window);
+    const wrappedFetch = (input: RequestInfo | URL, init?: RequestInit) => {
+      const imp = getActiveImpersonation();
+      if (!imp) return nativeFetch(input, init);
+      try {
+        const rawUrl =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const parsed = new URL(rawUrl, window.location.origin);
+        if (
+          parsed.origin === window.location.origin &&
+          parsed.pathname.startsWith("/api/") &&
+          !parsed.pathname.startsWith("/api/admin/")
+        ) {
+          const headers = new Headers(
+            init?.headers ?? (input instanceof Request ? input.headers : undefined),
+          );
+          if (!headers.has("x-impersonation-token")) {
+            headers.set("x-impersonation-token", imp.token);
+          }
+          return nativeFetch(input, { ...init, headers });
+        }
+      } catch {
+        // Ignore URL parse error
+      }
+      return nativeFetch(input, init);
+    };
+    if (ownDesc?.writable) {
+      window.fetch = wrappedFetch;
+    } else {
+      Object.defineProperty(window, "fetch", {
+        value: wrappedFetch,
+        configurable: true,
+        writable: true,
+      });
+    }
+  } catch {
+    // Sandboxed iframe / getter-only window.fetch: explicit withImpersonationFetch handles /api/* calls
+  }
+}
+
+export function setActiveImpersonation(next: ActiveImpersonationState | null): void {
+  activeImpersonation = next;
+  notifyImpersonationListeners();
+}
+
+export async function clearImpersonationSession(): Promise<void> {
+  const cur = getActiveImpersonation();
+  activeImpersonation = null;
+  notifyImpersonationListeners();
+  if (cur?.sessionId) {
+    try {
+      await adminFetch("/api/admin/impersonation/end", {
+        method: "POST",
+        body: JSON.stringify({ sessionId: cur.sessionId }),
+      });
+    } catch {
+      // Token already cleared from memory
+    }
+  }
+}
+
+// ── Auth & Fetch Helpers ─────────────────────────────────────────────────────
+
+async function getAccessToken(): Promise<string | null> {
+  const { data } = await supabase.auth.getSession();
+  return data.session?.access_token ?? null;
+}
+
+async function adminFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = await getAccessToken();
+  if (!token) throw new Error("Authentication required.");
+  const res = await withImpersonationFetch(path, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(init?.body ? { "content-type": "application/json" } : {}),
+      ...(init?.headers ?? {}),
+    },
+  });
+  const text = await res.text();
+  let json: unknown = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = null;
+  }
+  if (!res.ok) {
+    const msg =
+      json && typeof json === "object" && "error" in json && typeof json.error === "string"
+        ? json.error
+        : `Request failed (${res.status})`;
+    throw new Error(msg);
+  }
+  return json as T;
+}
+
+export async function fetchAdminSession(): Promise<AdminSession> {
+  const { data: userRes } = await supabase.auth.getUser();
+  const u = userRes.user;
+  if (!u) {
+    return { isAdmin: false, role: null, email: "", userId: "", suspended: false };
+  }
+
+  try {
+    const token = await getAccessToken();
+    if (token) {
+      const res = await fetch("/api/admin/me", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        return (await res.json()) as AdminSession;
+      }
+    }
+  } catch {
+    // Fall back to direct Supabase RPC check if server route unavailable
+  }
+
+  const [{ data: isAdm }, { data: isMod }, { data: ctrl }] = await Promise.all([
+    supabase.rpc("has_role", { _user_id: u.id, _role: "admin" }),
+    supabase.rpc("has_role", { _user_id: u.id, _role: "moderator" }),
+    supabase.from("workspace_controls").select("status").eq("user_id", u.id).maybeSingle(),
+  ]);
+  const role: AdminRole | null = isAdm === true ? "admin" : isMod === true ? "moderator" : null;
+  return {
+    isAdmin: role !== null,
+    role,
+    email: u.email ?? "",
+    userId: u.id,
+    suspended: role ? false : ctrl?.status === "suspended",
+  };
+}
 
 export async function fetchIsAdmin(): Promise<boolean> {
-  const auth = await resolveAuthenticatedSession();
-  if (!auth.user) return false;
-  const { data, error } = await supabase.rpc("has_role", {
-    _user_id: auth.user.id,
-    _role: "admin",
+  const session = await fetchAdminSession();
+  return session.isAdmin;
+}
+
+export function useAdminSession() {
+  return useQuery({
+    queryKey: ["admin", "session"],
+    queryFn: fetchAdminSession,
+    staleTime: 30_000,
   });
-  if (error) return false;
-  return data === true;
 }
 
 export function useIsAdmin() {
-  return useQuery({ queryKey: ["isAdmin"], queryFn: fetchIsAdmin, staleTime: 60_000 });
+  const session = useAdminSession();
+  return {
+    ...session,
+    data: session.data?.isAdmin ?? false,
+  };
 }
 
-export interface AdminUser {
-  id: string;
-  email: string;
-  created_at: string;
-  last_sign_in_at: string | null;
-}
+// ── Public / Merchant Platform Hooks ─────────────────────────────────────────
 
-export function useAdminUsers() {
+const DEFAULT_TOPUP_LIST: AdminTopupPackSpec[] = [
+  { id: "pack_500", ...UNIFIED_TOPUP_PACKS.pack_500 },
+  { id: "pack_2000", ...UNIFIED_TOPUP_PACKS.pack_2000 },
+  { id: "pack_5000", ...UNIFIED_TOPUP_PACKS.pack_5000 },
+];
+
+export function usePlatformPlans() {
   return useQuery({
-    queryKey: ["admin", "users"],
-    queryFn: async (): Promise<AdminUser[]> => {
-      const { data, error } = await supabase.rpc("admin_list_users");
-      if (error) throw error;
-      return (data ?? []) as AdminUser[];
-    },
-  });
-}
-
-export function useAdminProfiles() {
-  return useQuery({
-    queryKey: ["admin", "profiles"],
+    queryKey: ["platform", "plans"],
+    staleTime: 60_000,
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("profiles")
-        .select("*")
-        .order("created_at", { ascending: false });
-      if (error) throw error;
-      return data ?? [];
+      try {
+        const res = await fetch("/api/platform/plans");
+        if (res.ok) {
+          return (await res.json()) as {
+            plans: UnifiedPlanSpec[];
+            topupPacks: AdminTopupPackSpec[];
+            activePromoCount: number;
+          };
+        }
+      } catch {
+        // Fallback to static plan constants
+      }
+      return {
+        plans: [...UNIFIED_PLAN_SPECS],
+        topupPacks: DEFAULT_TOPUP_LIST,
+        activePromoCount: 0,
+      };
+    },
+    initialData: {
+      plans: [...UNIFIED_PLAN_SPECS],
+      topupPacks: DEFAULT_TOPUP_LIST,
+      activePromoCount: 0,
     },
   });
 }
 
-export function useAdminControls() {
+export function usePlatformStatus() {
   return useQuery({
-    queryKey: ["admin", "controls"],
+    queryKey: ["platform", "status"],
+    staleTime: 30_000,
+    refetchInterval: 60_000,
     queryFn: async () => {
-      const { data, error } = await supabase.from("workspace_controls").select("*");
-      if (error) throw error;
-      return data ?? [];
+      const token = await getAccessToken();
+      const res = await fetch("/api/platform/status", {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) {
+        return {
+          maintenanceMode: false,
+          maintenanceMessage: "",
+          disableNewSignups: false,
+          pauseAiAutoReplies: false,
+          pauseSocialPublishing: false,
+          pausePaystackCheckouts: false,
+          broadcasts: [] as AdminBroadcastRecord[],
+        };
+      }
+      return (await res.json()) as {
+        maintenanceMode: boolean;
+        maintenanceMessage: string;
+        disableNewSignups: boolean;
+        pauseAiAutoReplies: boolean;
+        pauseSocialPublishing: boolean;
+        pausePaystackCheckouts: boolean;
+        broadcasts: AdminBroadcastRecord[];
+      };
     },
   });
 }
 
-export async function logAdminAction(
-  action: string,
-  targetType: string,
-  targetId: string,
-  details = "",
+export async function dismissPlatformBroadcast(id: string): Promise<void> {
+  await adminFetch(`/api/platform/broadcasts/${encodeURIComponent(id)}/dismiss`, {
+    method: "POST",
+  });
+}
+
+export async function fetchMyAppeals() {
+  return adminFetch<{
+    suspended: boolean;
+    suspensionReason: string;
+    appeals: AdminAppealRecord[];
+  }>("/api/appeals/mine");
+}
+
+export async function submitMyAppeal(message: string) {
+  return adminFetch<{ ok: true; appeal: AdminAppealRecord }>("/api/appeals/mine", {
+    method: "POST",
+    body: JSON.stringify({ message }),
+  });
+}
+
+// ── Admin Queries ────────────────────────────────────────────────────────────
+
+function buildQs(params?: Record<string, string | number | boolean | undefined>): string {
+  const sp = new URLSearchParams();
+  if (!params) return "";
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === "" || v === "all") continue;
+    sp.set(k, String(v));
+  }
+  const str = sp.toString();
+  return str ? `?${str}` : "";
+}
+
+export function useAdminOverview(range: "7d" | "30d" | "90d" | "12m" = "30d") {
+  return useQuery({
+    queryKey: ["admin", "overview", range],
+    queryFn: () => adminFetch<AdminOverviewResponse>(`/api/admin/overview?range=${range}`),
+  });
+}
+
+export function useAdminMerchantsPage(filters?: {
+  page?: number;
+  pageSize?: number;
+  q?: string;
+  plan?: string;
+  status?: string;
+}) {
+  const qs = buildQs({
+    page: filters?.page ?? 1,
+    pageSize: filters?.pageSize ?? 25,
+    q: filters?.q,
+    plan: filters?.plan,
+    status: filters?.status,
+  });
+  return useQuery({
+    queryKey: ["admin", "merchants", qs],
+    queryFn: () =>
+      adminFetch<{ merchants: AdminMerchantRow[]; pagination: AdminPagination }>(
+        `/api/admin/merchants${qs}`,
+      ),
+  });
+}
+
+export function useAdminMerchants() {
+  return useQuery({
+    queryKey: ["admin", "merchants", "all"],
+    queryFn: async () => {
+      const res = await adminFetch<{ merchants: AdminMerchantRow[] }>("/api/admin/merchants");
+      return res.merchants;
+    },
+  });
+}
+
+export function useAdminMerchantDetail(userId: string) {
+  return useQuery({
+    queryKey: ["admin", "merchant", userId],
+    queryFn: () =>
+      adminFetch<AdminMerchantDetailResponse>(`/api/admin/merchants/${encodeURIComponent(userId)}`),
+    enabled: Boolean(userId),
+  });
+}
+
+export function useAdminStorefrontsPage(filters?: {
+  page?: number;
+  pageSize?: number;
+  q?: string;
+  filter?: string;
+}) {
+  const qs = buildQs({
+    page: filters?.page ?? 1,
+    pageSize: filters?.pageSize ?? 25,
+    q: filters?.q,
+    filter: filters?.filter,
+  });
+  return useQuery({
+    queryKey: ["admin", "storefronts", qs],
+    queryFn: () =>
+      adminFetch<{ storefronts: AdminStorefrontRow[]; pagination: AdminPagination }>(
+        `/api/admin/storefronts${qs}`,
+      ),
+  });
+}
+
+export function useAdminOrdersPage(filters?: {
+  page?: number;
+  pageSize?: number;
+  q?: string;
+  status?: string;
+}) {
+  const qs = buildQs({
+    page: filters?.page ?? 1,
+    pageSize: filters?.pageSize ?? 25,
+    q: filters?.q,
+    status: filters?.status,
+  });
+  return useQuery({
+    queryKey: ["admin", "orders", qs],
+    queryFn: () =>
+      adminFetch<{ orders: AdminOrderRow[]; pagination: AdminPagination }>(
+        `/api/admin/orders${qs}`,
+      ),
+  });
+}
+
+export function useAdminProductsPage(filters?: {
+  page?: number;
+  pageSize?: number;
+  q?: string;
+  visible?: string;
+}) {
+  const qs = buildQs({
+    page: filters?.page ?? 1,
+    pageSize: filters?.pageSize ?? 25,
+    q: filters?.q,
+    visible: filters?.visible,
+  });
+  return useQuery({
+    queryKey: ["admin", "products", qs],
+    queryFn: () =>
+      adminFetch<{ products: AdminProductRow[]; pagination: AdminPagination }>(
+        `/api/admin/products${qs}`,
+      ),
+  });
+}
+
+export function useAdminChannelsPage(filters?: {
+  page?: number;
+  pageSize?: number;
+  q?: string;
+  platform?: string;
+}) {
+  const qs = buildQs({
+    page: filters?.page ?? 1,
+    pageSize: filters?.pageSize ?? 25,
+    q: filters?.q,
+    platform: filters?.platform,
+  });
+  return useQuery({
+    queryKey: ["admin", "channels", qs],
+    queryFn: () =>
+      adminFetch<{ channels: AdminChannelRow[]; pagination: AdminPagination }>(
+        `/api/admin/channels${qs}`,
+      ),
+  });
+}
+
+export function useAdminLedgerPage(filters?: {
+  page?: number;
+  pageSize?: number;
+  q?: string;
+  kind?: string;
+  status?: string;
+}) {
+  const qs = buildQs({
+    page: filters?.page ?? 1,
+    pageSize: filters?.pageSize ?? 25,
+    q: filters?.q,
+    kind: filters?.kind,
+    status: filters?.status,
+  });
+  return useQuery({
+    queryKey: ["admin", "ledger", qs],
+    queryFn: () =>
+      adminFetch<{
+        ledger: AdminLedgerItem[];
+        pagination: AdminPagination;
+        totals: {
+          totalPaidVolume: number;
+          subscriptionPaidVolume: number;
+          platformFeeVolume: number;
+          pendingCount: number;
+        };
+      }>(`/api/admin/ledger${qs}`),
+  });
+}
+
+export function useAdminPlansConfig() {
+  return useQuery({
+    queryKey: ["admin", "plans"],
+    queryFn: () => adminFetch<AdminPlansCatalogResponse>("/api/admin/plans"),
+  });
+}
+
+export function useAdminSystemInfo() {
+  return useQuery({
+    queryKey: ["admin", "system"],
+    queryFn: () => adminFetch<AdminSystemResponse>("/api/admin/system"),
+  });
+}
+
+export function useAdminWebhooks(filters?: {
+  page?: number;
+  pageSize?: number;
+  provider?: string;
+  status?: string;
+  q?: string;
+}) {
+  const qs = buildQs({
+    page: filters?.page ?? 1,
+    pageSize: filters?.pageSize ?? 25,
+    provider: filters?.provider,
+    status: filters?.status,
+    q: filters?.q,
+  });
+  return useQuery({
+    queryKey: ["admin", "webhooks", qs],
+    queryFn: () =>
+      adminFetch<{ events: AdminWebhookEvent[]; pagination: AdminPagination }>(
+        `/api/admin/webhooks${qs}`,
+      ),
+  });
+}
+
+export function useAdminBroadcasts() {
+  return useQuery({
+    queryKey: ["admin", "broadcasts"],
+    queryFn: async () => {
+      const res = await adminFetch<{ broadcasts: AdminBroadcastRecord[] }>("/api/admin/broadcasts");
+      return res.broadcasts;
+    },
+  });
+}
+
+export function useAdminAppeals(status = "all") {
+  const qs = buildQs({ status, pageSize: 100 });
+  return useQuery({
+    queryKey: ["admin", "appeals", qs],
+    queryFn: async () => {
+      const res = await adminFetch<{ appeals: AdminAppealRecord[] }>(`/api/admin/appeals${qs}`);
+      return res.appeals;
+    },
+  });
+}
+
+export function useAdminTeam() {
+  return useQuery({
+    queryKey: ["admin", "team"],
+    queryFn: async () => {
+      const res = await adminFetch<{ roles: AdminTeamRoleRow[] }>("/api/admin/team");
+      return res.roles;
+    },
+  });
+}
+
+export function useAdminAudit(filters?: {
+  page?: number;
+  pageSize?: number;
+  q?: string;
+  action?: string;
+  adminId?: string;
+  severity?: string;
+  impersonatedOnly?: boolean;
+  dateFrom?: string;
+  dateTo?: string;
+}) {
+  const qs = buildQs({
+    page: filters?.page ?? 1,
+    pageSize: filters?.pageSize ?? 50,
+    q: filters?.q?.trim(),
+    action: filters?.action,
+    adminId: filters?.adminId,
+    severity: filters?.severity,
+    impersonatedOnly: filters?.impersonatedOnly ? "true" : undefined,
+    dateFrom: filters?.dateFrom,
+    dateTo: filters?.dateTo,
+  });
+  return useQuery({
+    queryKey: ["admin", "audit", qs],
+    queryFn: () =>
+      adminFetch<{ entries: AdminAuditEntry[]; pagination: AdminPagination }>(
+        `/api/admin/audit${qs}`,
+      ),
+  });
+}
+
+// ── Admin God-Power Mutations ────────────────────────────────────────────────
+
+export async function adminUpdateMerchant(
+  userId: string,
+  payload: {
+    full_name?: string;
+    business_name?: string;
+    business_type?: string;
+    phone?: string;
+    plan?: UnifiedPlanId;
+    status?: "active" | "suspended";
+    bonus_ad_days?: number;
+    admin_notes?: string;
+    custom_fee_percent?: number | null;
+  },
+) {
+  return adminFetch<{ ok: true }>(`/api/admin/merchants/${encodeURIComponent(userId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adminAdjustMerchantCredits(
+  userId: string,
+  payload: { mode: "grant" | "deduct" | "reset_usage"; amount: number; reason: string },
+) {
+  return adminFetch<{ ok: true }>(`/api/admin/merchants/${encodeURIComponent(userId)}/credits`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adminStartImpersonation(
+  userId: string,
+  payload: { reason: string; durationMinutes?: number },
+): Promise<ActiveImpersonationState> {
+  const res = await adminFetch<{
+    token: string;
+    session: {
+      id: string;
+      targetUserId: string;
+      targetBusinessName: string;
+      targetEmail: string;
+      expiresAt: string;
+      reason: string;
+    };
+  }>(`/api/admin/merchants/${encodeURIComponent(userId)}/impersonate`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  const state: ActiveImpersonationState = {
+    token: res.token,
+    sessionId: res.session.id,
+    targetUserId: res.session.targetUserId,
+    targetBusinessName: res.session.targetBusinessName,
+    targetEmail: res.session.targetEmail,
+    expiresAt: res.session.expiresAt,
+    reason: res.session.reason,
+  };
+  setActiveImpersonation(state);
+  return state;
+}
+
+export async function adminRevokeMerchantSessions(userId: string) {
+  return adminFetch<{ ok: true; globalRevoked: boolean }>(
+    `/api/admin/merchants/${encodeURIComponent(userId)}/revoke-sessions`,
+    { method: "POST" },
+  );
+}
+
+export async function adminDownloadMerchantGdprExport(userId: string): Promise<void> {
+  const token = await getAccessToken();
+  if (!token) throw new Error("Authentication required.");
+  const res = await fetch(`/api/admin/merchants/${encodeURIComponent(userId)}/export`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error(`Export failed (${res.status})`);
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `selliboo-gdpr-${userId.slice(0, 8)}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+export async function adminPurgeMerchantWorkspace(userId: string, confirmText: string) {
+  return adminFetch<{ ok: true }>(`/api/admin/merchants/${encodeURIComponent(userId)}`, {
+    method: "DELETE",
+    body: JSON.stringify({ confirmText }),
+  });
+}
+
+export async function adminBulkMerchants(payload: {
+  userIds: string[];
+  action: "suspend" | "reactivate" | "set_plan";
+  plan?: UnifiedPlanId;
+}) {
+  return adminFetch<{ ok: true; updatedCount: number; skippedSelf: boolean }>(
+    "/api/admin/merchants/bulk",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function adminUpdateStorefront(
+  slug: string,
+  payload: {
+    published?: boolean;
+    frozen?: boolean;
+    freezeReason?: string;
+    trustApproved?: boolean;
+    customDomain?: string;
+    customDomainStatus?: "unconfigured" | "pending_dns" | "verified" | "rejected";
+    customDomainNote?: string;
+    newSlug?: string;
+  },
+) {
+  return adminFetch<{ ok: true }>(`/api/admin/storefronts/${encodeURIComponent(slug)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adminUpdateOrderStatus(orderId: string, status: string, userId?: string) {
+  return adminFetch<{ ok: true }>(`/api/admin/orders/${encodeURIComponent(orderId)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ status, ...(userId ? { userId } : {}) }),
+  });
+}
+
+export async function adminDeleteOrder(orderId: string, userId?: string) {
+  const qs = userId ? `?userId=${encodeURIComponent(userId)}` : "";
+  return adminFetch<{ ok: true }>(`/api/admin/orders/${encodeURIComponent(orderId)}${qs}`, {
+    method: "DELETE",
+  });
+}
+
+export async function adminUpdateProduct(
+  productId: string,
+  payload: { name?: string; price?: number; visible?: boolean; userId?: string },
+) {
+  return adminFetch<{ ok: true }>(`/api/admin/products/${encodeURIComponent(productId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adminDeleteProduct(productId: string, userId?: string) {
+  const qs = userId ? `?userId=${encodeURIComponent(userId)}` : "";
+  return adminFetch<{ ok: true }>(`/api/admin/products/${encodeURIComponent(productId)}${qs}`, {
+    method: "DELETE",
+  });
+}
+
+export async function adminCheckChannelHealth(
+  userId: string,
+  platform: "whatsapp" | "instagram" | "facebook" | "tiktok",
+) {
+  return adminFetch<{
+    ok: true;
+    platform: string;
+    health: { status: string; detail: string; checkedAt: string } | null;
+  }>(`/api/admin/channels/${encodeURIComponent(userId)}/${platform}/health`, {
+    method: "POST",
+  });
+}
+
+export async function adminDisconnectChannel(
+  userId: string,
+  platform: "whatsapp" | "instagram" | "facebook" | "tiktok",
+) {
+  return adminFetch<{ ok: true }>(`/api/admin/channels/${encodeURIComponent(userId)}/${platform}`, {
+    method: "DELETE",
+  });
+}
+
+export async function adminVerifyLedgerPaystack(ledgerIdOrRef: string) {
+  return adminFetch<{ ok: true; verifiedStatus: string; settled: boolean }>(
+    `/api/admin/ledger/${encodeURIComponent(ledgerIdOrRef)}/verify`,
+    { method: "POST" },
+  );
+}
+
+export async function adminRefundLedgerPaystack(
+  ledgerIdOrRef: string,
+  payload: { amountNgn?: number; reason?: string },
+) {
+  return adminFetch<{ ok: true; refundAmount: number }>(
+    `/api/admin/ledger/${encodeURIComponent(ledgerIdOrRef)}/refund`,
+    { method: "POST", body: JSON.stringify(payload) },
+  );
+}
+
+export async function adminSavePlansCatalog(payload: {
+  plans?: UnifiedPlanSpec[];
+  topupPacks?: AdminTopupPackSpec[];
+  defaultPlatformFeePercent?: number;
+  minPlatformFeeNgn?: number;
+  maxPlatformFeeNgn?: number;
+}) {
+  return adminFetch<{ ok: true }>("/api/admin/plans", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adminCreatePromo(payload: {
+  code: string;
+  discountPercent: number;
+  maxUses?: number | null;
+  expiresAt?: string;
+}) {
+  return adminFetch<{ ok: true; promo: AdminSubscriptionPromo }>("/api/admin/plans/promos", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adminTogglePromo(promoId: string) {
+  return adminFetch<{ ok: true }>(`/api/admin/plans/promos/${encodeURIComponent(promoId)}`, {
+    method: "PATCH",
+  });
+}
+
+export async function adminDeletePromo(promoId: string) {
+  return adminFetch<{ ok: true }>(`/api/admin/plans/promos/${encodeURIComponent(promoId)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function adminUpdateSystemSettings(payload: Partial<AdminGlobalSystemSettings>) {
+  return adminFetch<{ ok: true; settings: AdminGlobalSystemSettings }>("/api/admin/system", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adminBackfillPostgres() {
+  return adminFetch<{ available: boolean; syncedRows: number; skippedReason?: string }>(
+    "/api/admin/system/migrate",
+    { method: "POST" },
+  );
+}
+
+export async function adminReplayWebhook(webhookId: string) {
+  return adminFetch<{ ok: boolean; httpStatus: number; detail: string }>(
+    `/api/admin/webhooks/${encodeURIComponent(webhookId)}/replay`,
+    { method: "POST" },
+  );
+}
+
+export async function adminCreateBroadcast(payload: {
+  title: string;
+  body: string;
+  severity: "info" | "warning" | "critical";
+  targetPlan: "all" | UnifiedPlanId;
+  targetStatus: "all" | "active" | "suspended";
+  targetUserId?: string;
+  dismissible: boolean;
+  expiresAt?: string;
+}) {
+  return adminFetch<{ ok: true; broadcast: AdminBroadcastRecord }>("/api/admin/broadcasts", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adminToggleBroadcast(id: string, active: boolean) {
+  return adminFetch<{ ok: true }>(`/api/admin/broadcasts/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ active }),
+  });
+}
+
+export async function adminResolveAppeal(
+  id: string,
+  payload: { status: "approved" | "rejected"; resolutionNotes: string },
+) {
+  return adminFetch<{ ok: true }>(`/api/admin/appeals/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adminGrantTeamRole(email: string, role: AdminRole) {
+  return adminFetch<{ ok: true }>("/api/admin/team", {
+    method: "POST",
+    body: JSON.stringify({ email, role }),
+  });
+}
+
+export async function adminRevokeTeamRole(roleId: string) {
+  return adminFetch<{ ok: true }>(`/api/admin/team/${encodeURIComponent(roleId)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function downloadServerAdminCsv(
+  resource: "merchants" | "storefronts" | "orders" | "products" | "channels" | "ledger" | "audit",
 ): Promise<void> {
-  const auth = await resolveAuthenticatedSession();
-  if (!auth.user) return;
-  await supabase.from("admin_audit_log").insert({
-    admin_id: auth.user.id,
-    action,
-    target_type: targetType,
-    target_id: targetId,
-    details,
+  const token = await getAccessToken();
+  if (!token) throw new Error("Authentication required.");
+  const res = await fetch(`/api/admin/export/${resource}`, {
+    headers: { Authorization: `Bearer ${token}` },
   });
+  if (!res.ok) {
+    let msg = `Export failed (${res.status})`;
+    try {
+      const j = (await res.json()) as { error?: string };
+      if (j.error) msg = j.error;
+    } catch {
+      // Ignore parse error
+    }
+    throw new Error(msg);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `selliboo-${resource}-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
 }
 
 export function formatDate(iso: string | null | undefined): string {
   if (!iso) return "—";
-  return new Date(iso).toLocaleDateString("en-GB", {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleDateString("en-GB", {
     day: "numeric",
     month: "short",
     year: "numeric",
+  });
+}
+
+export function formatDateTime(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
   });
 }

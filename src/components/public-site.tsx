@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { Menu, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { usePlatformPlans } from "@/lib/admin";
 import { PLANS, naira } from "@/lib/plans";
 import { SellibooLogo, Tilt3DStage } from "@/components/selliboo-brand";
 import ctaSuccessImage from "@/assets/images/18_Entrepreneur_Success_CTA_Alternative.webp";
@@ -279,9 +280,12 @@ export const Check = ({ color = "#6039F5" }: { color?: string }) => (
 );
 
 export function PlanCards() {
+  const { data } = usePlatformPlans();
+  const plans = data?.plans?.length ? data.plans : PLANS;
+
   return (
     <div className="grid grid-cols-1 items-stretch gap-5 md:grid-cols-2 lg:grid-cols-4">
-      {PLANS.map((p) => (
+      {plans.map((p) => (
         <div
           key={p.id}
           className={`relative flex flex-col gap-4 rounded-2xl border p-6 transition-transform duration-200 hover:-translate-y-1 ${

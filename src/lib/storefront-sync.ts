@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { withImpersonationFetch } from "@/lib/admin";
 import { supabase } from "@/integrations/supabase/client";
 import { getActiveAccessToken } from "@/lib/auth-session";
 import type {
@@ -107,7 +108,7 @@ async function getAccessToken(): Promise<string | null> {
 export async function fetchMyStorefrontState(): Promise<MineStorefrontResponse | null> {
   const token = await getAccessToken();
   if (!token) return null;
-  const res = await fetch("/api/storefront/mine", {
+  const res = await withImpersonationFetch("/api/storefront/mine", {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) return null;
@@ -120,7 +121,7 @@ export async function syncStorefrontSnapshotToServer(
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to save your storefront." };
 
-  const res = await fetch("/api/storefront/sync", {
+  const res = await withImpersonationFetch("/api/storefront/sync", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -144,7 +145,7 @@ export async function requestAiSection(payload: {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to generate sections." };
 
-  const res = await fetch("/api/ai/generate-section", {
+  const res = await withImpersonationFetch("/api/ai/generate-section", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -172,7 +173,7 @@ export async function sendWhatsAppOrBuildLink(payload: {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to send messages." };
 
-  const res = await fetch("/api/whatsapp/send", {
+  const res = await withImpersonationFetch("/api/whatsapp/send", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -188,7 +189,7 @@ export async function sendWhatsAppOrBuildLink(payload: {
 export async function fetchMyChannels(): Promise<TenantChannelsPublicStatus | null> {
   const token = await getAccessToken();
   if (!token) return null;
-  const res = await fetch("/api/channels", {
+  const res = await withImpersonationFetch("/api/channels", {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) return null;
@@ -202,7 +203,7 @@ export async function connectTenantChannel(
 ): Promise<{ channels?: TenantChannelsPublicStatus | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to connect channels." };
-  const res = await fetch(`/api/channels/${channel}`, {
+  const res = await withImpersonationFetch(`/api/channels/${channel}`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -226,7 +227,7 @@ export async function disconnectTenantChannel(
   if (!token) return { error: "Sign in to disconnect channels." };
   const suffix =
     channel === "tiktok" && accountType ? `?accountType=${encodeURIComponent(accountType)}` : "";
-  const res = await fetch(`/api/channels/${channel}${suffix}`, {
+  const res = await withImpersonationFetch(`/api/channels/${channel}${suffix}`, {
     method: "DELETE",
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -245,7 +246,7 @@ export async function sendChannelReply(payload: {
 }): Promise<{ delivered: boolean; reason?: string | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { delivered: false, error: "Sign in to reply." };
-  const res = await fetch("/api/channels/reply", {
+  const res = await withImpersonationFetch("/api/channels/reply", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -264,7 +265,7 @@ export async function fetchInboxWorkspace(): Promise<{
 } | null> {
   const token = await getAccessToken();
   if (!token) return null;
-  const res = await fetch("/api/inbox/workspace", {
+  const res = await withImpersonationFetch("/api/inbox/workspace", {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) return null;
@@ -282,7 +283,7 @@ export async function saveThreadMeta(payload: {
 }): Promise<{ threadMeta?: InboxThreadMeta | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to update thread." };
-  const res = await fetch("/api/inbox/thread-meta", {
+  const res = await withImpersonationFetch("/api/inbox/thread-meta", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -300,7 +301,7 @@ export async function saveQuickReplies(
 ): Promise<{ quickReplies?: InboxQuickReply[] | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to save quick replies." };
-  const res = await fetch("/api/inbox/quick-replies", {
+  const res = await withImpersonationFetch("/api/inbox/quick-replies", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -318,7 +319,7 @@ export async function saveStaffTeam(
 ): Promise<{ staff?: InboxStaffMember[] | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to update team." };
-  const res = await fetch("/api/inbox/team", {
+  const res = await withImpersonationFetch("/api/inbox/team", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -340,7 +341,7 @@ export async function requestSuggestedReply(payload: {
 }): Promise<{ suggestion?: InboxSuggestedReply | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to draft replies." };
-  const res = await fetch("/api/inbox/suggest-reply", {
+  const res = await withImpersonationFetch("/api/inbox/suggest-reply", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -359,7 +360,7 @@ export async function resolveSuggestedReply(
 ): Promise<boolean> {
   const token = await getAccessToken();
   if (!token) return false;
-  const res = await fetch("/api/inbox/suggest-reply/resolve", {
+  const res = await withImpersonationFetch("/api/inbox/suggest-reply/resolve", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -378,7 +379,7 @@ export async function uploadInboxMedia(payload: {
 }): Promise<{ token?: string | undefined; url?: string | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to upload media." };
-  const res = await fetch("/api/inbox/media", {
+  const res = await withImpersonationFetch("/api/inbox/media", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -395,7 +396,7 @@ export async function fetchAuthenticatedMediaBlobUrl(url: string): Promise<strin
   if (!url.startsWith("/api/inbox/media/")) return url;
   const token = await getAccessToken();
   if (!token) return null;
-  const res = await fetch(url, {
+  const res = await withImpersonationFetch(url, {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) return null;
@@ -423,7 +424,7 @@ export interface SettingsWorkspaceResponse {
 export async function fetchSettingsWorkspace(): Promise<SettingsWorkspaceResponse | null> {
   const token = await getAccessToken();
   if (!token) return null;
-  const res = await fetch("/api/settings/workspace", {
+  const res = await withImpersonationFetch("/api/settings/workspace", {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) return null;
@@ -442,7 +443,7 @@ export async function saveSettingsSection(
 ): Promise<{ settings?: TenantSettingsWorkspace | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to save settings." };
-  const res = await fetch("/api/settings/section", {
+  const res = await withImpersonationFetch("/api/settings/section", {
     method: "PUT",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -461,7 +462,7 @@ export async function runChannelsHealthCheck(): Promise<{
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to check channel health." };
-  const res = await fetch("/api/channels/health", {
+  const res = await withImpersonationFetch("/api/channels/health", {
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -482,7 +483,7 @@ export async function startMetaOAuth(
   if (!token) return { configured: false, error: "Sign in to connect channels." };
   const origin = typeof window !== "undefined" ? window.location.origin : "";
   const params = new URLSearchParams({ channel, origin });
-  const res = await fetch(`/api/oauth/meta/start?${params.toString()}`, {
+  const res = await withImpersonationFetch(`/api/oauth/meta/start?${params.toString()}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   return (await res.json()) as {
@@ -504,7 +505,7 @@ export async function startInstagramOAuth(): Promise<{
   if (!token) return { configured: false, error: "Sign in to connect channels." };
   const origin = typeof window !== "undefined" ? window.location.origin : "";
   const params = new URLSearchParams({ origin });
-  const res = await fetch(`/api/oauth/instagram/start?${params.toString()}`, {
+  const res = await withImpersonationFetch(`/api/oauth/instagram/start?${params.toString()}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   return (await res.json()) as {
@@ -533,7 +534,7 @@ export async function startTikTokOAuth(
   if (options?.forcePrompt) {
     params.set("forcePrompt", "1");
   }
-  const res = await fetch(`/api/oauth/tiktok/start?${params.toString()}`, {
+  const res = await withImpersonationFetch(`/api/oauth/tiktok/start?${params.toString()}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   return (await res.json()) as {
@@ -553,7 +554,7 @@ export async function syncWhatsAppTemplates(): Promise<{
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to sync templates." };
-  const res = await fetch("/api/settings/templates/sync", {
+  const res = await withImpersonationFetch("/api/settings/templates/sync", {
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -569,8 +570,16 @@ export async function syncWhatsAppTemplates(): Promise<{
 
 export async function startBillingCheckout(
   payload:
-    | { kind: "plan"; planId: "starter" | "growth" | "business" }
-    | { kind: "topup"; packId: "pack_500" | "pack_2000" | "pack_5000" },
+    | {
+        kind: "plan";
+        planId: "free" | "starter" | "growth" | "pro";
+        promoCode?: string | undefined;
+      }
+    | {
+        kind: "topup";
+        packId: "pack_500" | "pack_2000" | "pack_5000";
+        promoCode?: string | undefined;
+      },
 ): Promise<{
   requiresPayment?: boolean | undefined;
   paymentUrl?: string | undefined;
@@ -580,7 +589,7 @@ export async function startBillingCheckout(
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to manage billing." };
-  const res = await fetch("/api/settings/billing/checkout", {
+  const res = await withImpersonationFetch("/api/settings/billing/checkout", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -606,7 +615,7 @@ export async function verifyBillingPayment(reference: string): Promise<{
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to verify payment." };
-  const res = await fetch("/api/settings/billing/verify", {
+  const res = await withImpersonationFetch("/api/settings/billing/verify", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -629,7 +638,7 @@ export async function downloadBusinessExport(): Promise<{
 }> {
   const token = await getAccessToken();
   if (!token) return { ok: false, error: "Sign in to export data." };
-  const res = await fetch("/api/settings/export", {
+  const res = await withImpersonationFetch("/api/settings/export", {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) {
@@ -656,7 +665,7 @@ export async function deleteMyAccount(confirmation: string): Promise<{
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to delete account." };
-  const res = await fetch("/api/settings/account/delete", {
+  const res = await withImpersonationFetch("/api/settings/account/delete", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -856,7 +865,7 @@ async function runReconcilePendingStorefrontItems(): Promise<number> {
   }
 
   if (ackedOrderIds.length > 0 || ackedInquiryIds.length > 0) {
-    await fetch("/api/storefront/ack-pending", {
+    await withImpersonationFetch("/api/storefront/ack-pending", {
       method: "POST",
       headers: {
         Authorization: `Bearer ${token}`,
@@ -928,7 +937,7 @@ export interface OrdersWorkspaceResponse {
 export async function fetchOrdersWorkspace(): Promise<OrdersWorkspaceResponse> {
   const token = await getAccessToken();
   if (!token) throw new Error("Please sign in again.");
-  const res = await fetch("/api/orders/workspace", {
+  const res = await withImpersonationFetch("/api/orders/workspace", {
     headers: { Authorization: `Bearer ${token}` },
   });
   const json = (await res.json()) as OrdersWorkspaceResponse & { error?: string };
@@ -952,7 +961,7 @@ export async function createPipelineOrder(payload: {
 }): Promise<{ data: { key: string; record: OrderPipelineRecord } | null; error: string | null }> {
   const token = await getAccessToken();
   if (!token) return { data: null, error: "Please sign in again." };
-  const res = await fetch("/api/orders/create", {
+  const res = await withImpersonationFetch("/api/orders/create", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1008,7 +1017,7 @@ export async function updatePipelineOrder(payload: {
 }): Promise<{ data: OrderPipelineRecord | null; error: string | null }> {
   const token = await getAccessToken();
   if (!token) return { data: null, error: "Please sign in again." };
-  const res = await fetch("/api/orders/pipeline", {
+  const res = await withImpersonationFetch("/api/orders/pipeline", {
     method: "PUT",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1036,7 +1045,7 @@ export interface PaymentsWorkspaceResponse {
 export async function fetchPaymentsWorkspace(): Promise<PaymentsWorkspaceResponse> {
   const token = await getAccessToken();
   if (!token) throw new Error("Please sign in again.");
-  const res = await fetch("/api/payments/workspace", {
+  const res = await withImpersonationFetch("/api/payments/workspace", {
     headers: { Authorization: `Bearer ${token}` },
   });
   const json = (await res.json()) as PaymentsWorkspaceResponse & { error?: string };
@@ -1058,7 +1067,7 @@ export async function generateOrderPaymentLink(payload: {
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to generate payment links." };
-  const res = await fetch("/api/payments/link", {
+  const res = await withImpersonationFetch("/api/payments/link", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1080,7 +1089,7 @@ export async function generateOrderPaymentLink(payload: {
 }
 
 export async function fetchPublicOrderDocument(token: string): Promise<PublicOrderDocument> {
-  const res = await fetch(`/api/documents/${encodeURIComponent(token)}`);
+  const res = await withImpersonationFetch(`/api/documents/${encodeURIComponent(token)}`);
   const json = (await res.json()) as PublicOrderDocument & { error?: string };
   if (!res.ok) {
     throw new Error(json.error || "Invoice or receipt link is invalid or unavailable.");
@@ -1098,7 +1107,7 @@ export async function verifyOrderPayment(payload: {
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to verify payments." };
-  const res = await fetch("/api/payments/verify-order", {
+  const res = await withImpersonationFetch("/api/payments/verify-order", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1130,7 +1139,7 @@ export async function sendPaymentNudgeOrReceipt(payload: {
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to send WhatsApp messages." };
-  const res = await fetch("/api/payments/send-nudge", {
+  const res = await withImpersonationFetch("/api/payments/send-nudge", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1157,7 +1166,7 @@ export async function fetchPaystackBanks(): Promise<{
 }> {
   const token = await getAccessToken();
   if (!token) return { banks: [], source: "none" };
-  const res = await fetch("/api/payments/banks", {
+  const res = await withImpersonationFetch("/api/payments/banks", {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) return { banks: [], source: "error" };
@@ -1180,7 +1189,7 @@ export async function connectPaystackSubaccount(payload: {
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to connect your subaccount." };
-  const res = await fetch("/api/payments/subaccount", {
+  const res = await withImpersonationFetch("/api/payments/subaccount", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1210,7 +1219,7 @@ export async function issuePaymentRefund(payload: {
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to issue refunds." };
-  const res = await fetch("/api/payments/refund", {
+  const res = await withImpersonationFetch("/api/payments/refund", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1241,7 +1250,7 @@ export interface CustomersWorkspaceResponse {
 export async function fetchCustomersWorkspace(): Promise<CustomersWorkspaceResponse> {
   const token = await getAccessToken();
   if (!token) throw new Error("Please sign in again.");
-  const res = await fetch("/api/customers/workspace", {
+  const res = await withImpersonationFetch("/api/customers/workspace", {
     headers: { Authorization: `Bearer ${token}` },
   });
   const json = (await res.json()) as CustomersWorkspaceResponse & { error?: string };
@@ -1260,7 +1269,7 @@ export async function createCustomerProfile(payload: {
 }): Promise<{ ok: boolean; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { ok: false, error: "Please sign in again." };
-  const res = await fetch("/api/customers/create", {
+  const res = await withImpersonationFetch("/api/customers/create", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1287,7 +1296,7 @@ export async function updateCustomerProfile(payload: {
 }): Promise<{ ok: boolean; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { ok: false, error: "Please sign in again." };
-  const res = await fetch("/api/customers/profile", {
+  const res = await withImpersonationFetch("/api/customers/profile", {
     method: "PUT",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1309,7 +1318,7 @@ export async function addCustomerFeedback(payload: {
 }): Promise<{ feedback?: CustomerFeedback | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { error: "Please sign in again." };
-  const res = await fetch("/api/customers/feedback", {
+  const res = await withImpersonationFetch("/api/customers/feedback", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1340,7 +1349,7 @@ export async function importCustomersBatch(payload: {
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Please sign in again." };
-  const res = await fetch("/api/customers/import", {
+  const res = await withImpersonationFetch("/api/customers/import", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1368,7 +1377,7 @@ export async function mergeDuplicateCustomers(payload: {
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Please sign in again." };
-  const res = await fetch("/api/customers/merge", {
+  const res = await withImpersonationFetch("/api/customers/merge", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1429,7 +1438,7 @@ export interface FollowUpsWorkspaceResponse {
 export async function fetchFollowUpsWorkspace(): Promise<FollowUpsWorkspaceResponse> {
   const token = await getAccessToken();
   if (!token) throw new Error("Please sign in again.");
-  const res = await fetch("/api/follow-ups/workspace", {
+  const res = await withImpersonationFetch("/api/follow-ups/workspace", {
     headers: { Authorization: `Bearer ${token}` },
   });
   const json = (await res.json()) as FollowUpsWorkspaceResponse & { error?: string };
@@ -1454,7 +1463,7 @@ export async function saveFollowUpRule(payload: {
 }): Promise<{ rule?: FollowUpRule | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { error: "Please sign in again." };
-  const res = await fetch("/api/follow-ups/rules", {
+  const res = await withImpersonationFetch("/api/follow-ups/rules", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1472,7 +1481,7 @@ export async function deleteFollowUpRule(
 ): Promise<{ ok: boolean; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { ok: false, error: "Please sign in again." };
-  const res = await fetch(`/api/follow-ups/rules/${encodeURIComponent(ruleId)}`, {
+  const res = await withImpersonationFetch(`/api/follow-ups/rules/${encodeURIComponent(ruleId)}`, {
     method: "DELETE",
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -1490,10 +1499,13 @@ export async function runFollowUpRule(ruleId: string): Promise<{
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Please sign in again." };
-  const res = await fetch(`/api/follow-ups/rules/${encodeURIComponent(ruleId)}/run`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}` },
-  });
+  const res = await withImpersonationFetch(
+    `/api/follow-ups/rules/${encodeURIComponent(ruleId)}/run`,
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+    },
+  );
   const json = (await res.json()) as {
     createdCount?: number;
     skippedOptOut?: number;
@@ -1510,7 +1522,7 @@ export async function saveFollowUpPolicy(
 ): Promise<{ policy?: FollowUpSchedulePolicy | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { error: "Please sign in again." };
-  const res = await fetch("/api/follow-ups/policy", {
+  const res = await withImpersonationFetch("/api/follow-ups/policy", {
     method: "PUT",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1539,7 +1551,7 @@ export async function createFollowUpDraft(payload: {
 }): Promise<{ draft?: FollowUpDraftItem | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { error: "Please sign in again." };
-  const res = await fetch("/api/follow-ups/drafts", {
+  const res = await withImpersonationFetch("/api/follow-ups/drafts", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1558,7 +1570,7 @@ export async function loadStarterFollowUpSamples(): Promise<{
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Please sign in again." };
-  const res = await fetch("/api/follow-ups/drafts", {
+  const res = await withImpersonationFetch("/api/follow-ups/drafts", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1586,14 +1598,17 @@ export async function updateFollowUpDraft(
 ): Promise<{ draft?: FollowUpDraftItem | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { error: "Please sign in again." };
-  const res = await fetch(`/api/follow-ups/drafts/${encodeURIComponent(draftId)}`, {
-    method: "PUT",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "content-type": "application/json",
+  const res = await withImpersonationFetch(
+    `/api/follow-ups/drafts/${encodeURIComponent(draftId)}`,
+    {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(payload),
     },
-    body: JSON.stringify(payload),
-  });
+  );
   const json = (await res.json()) as { draft?: FollowUpDraftItem; error?: string };
   if (!res.ok) return { error: json.error || "Could not update draft." };
   return { draft: json.draft };
@@ -1604,10 +1619,13 @@ export async function deleteFollowUpDraft(
 ): Promise<{ ok: boolean; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { ok: false, error: "Please sign in again." };
-  const res = await fetch(`/api/follow-ups/drafts/${encodeURIComponent(draftId)}`, {
-    method: "DELETE",
-    headers: { Authorization: `Bearer ${token}` },
-  });
+  const res = await withImpersonationFetch(
+    `/api/follow-ups/drafts/${encodeURIComponent(draftId)}`,
+    {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+    },
+  );
   const json = (await res.json()) as { error?: string };
   if (!res.ok) return { ok: false, error: json.error || "Could not remove draft." };
   return { ok: true };
@@ -1634,14 +1652,17 @@ export async function sendFollowUpDraft(
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Please sign in again." };
-  const res = await fetch(`/api/follow-ups/drafts/${encodeURIComponent(draftId)}/send`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "content-type": "application/json",
+  const res = await withImpersonationFetch(
+    `/api/follow-ups/drafts/${encodeURIComponent(draftId)}/send`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(payload),
     },
-    body: JSON.stringify(payload),
-  });
+  );
   const json = (await res.json()) as {
     ok?: boolean;
     sent?: boolean;
@@ -1668,7 +1689,7 @@ export async function bulkSendFollowUpDrafts(draftIds: string[]): Promise<{
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Please sign in again." };
-  const res = await fetch("/api/follow-ups/drafts/bulk-send", {
+  const res = await withImpersonationFetch("/api/follow-ups/drafts/bulk-send", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1729,7 +1750,7 @@ export interface CatalogProductPayload {
 export async function fetchCatalogWorkspace(): Promise<CatalogWorkspaceResponse | null> {
   const token = await getAccessToken();
   if (!token) return null;
-  const res = await fetch("/api/catalog/workspace", {
+  const res = await withImpersonationFetch("/api/catalog/workspace", {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) return null;
@@ -1741,7 +1762,7 @@ export async function createCatalogProduct(
 ): Promise<{ product?: CatalogProduct | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { error: "Please sign in again." };
-  const res = await fetch("/api/catalog/products", {
+  const res = await withImpersonationFetch("/api/catalog/products", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1760,14 +1781,17 @@ export async function updateCatalogProduct(
 ): Promise<{ product?: CatalogProduct | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { error: "Please sign in again." };
-  const res = await fetch(`/api/catalog/products/${encodeURIComponent(productId)}`, {
-    method: "PUT",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "content-type": "application/json",
+  const res = await withImpersonationFetch(
+    `/api/catalog/products/${encodeURIComponent(productId)}`,
+    {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(payload),
     },
-    body: JSON.stringify(payload),
-  });
+  );
   const json = (await res.json()) as { product?: CatalogProduct; error?: string };
   if (!res.ok) return { error: json.error || "Could not update product." };
   return { product: json.product };
@@ -1783,14 +1807,17 @@ export async function patchCatalogProductQuick(
 ): Promise<{ product?: CatalogProduct | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { error: "Please sign in again." };
-  const res = await fetch(`/api/catalog/products/${encodeURIComponent(productId)}/quick`, {
-    method: "PATCH",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "content-type": "application/json",
+  const res = await withImpersonationFetch(
+    `/api/catalog/products/${encodeURIComponent(productId)}/quick`,
+    {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(payload),
     },
-    body: JSON.stringify(payload),
-  });
+  );
   const json = (await res.json()) as { product?: CatalogProduct; error?: string };
   if (!res.ok) return { error: json.error || "Could not update product." };
   return { product: json.product };
@@ -1801,10 +1828,13 @@ export async function deleteCatalogProduct(
 ): Promise<{ ok: boolean; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { ok: false, error: "Please sign in again." };
-  const res = await fetch(`/api/catalog/products/${encodeURIComponent(productId)}`, {
-    method: "DELETE",
-    headers: { Authorization: `Bearer ${token}` },
-  });
+  const res = await withImpersonationFetch(
+    `/api/catalog/products/${encodeURIComponent(productId)}`,
+    {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+    },
+  );
   const json = (await res.json()) as { ok?: boolean; error?: string };
   if (!res.ok) return { ok: false, error: json.error || "Could not delete product." };
   return { ok: true };
@@ -1815,7 +1845,7 @@ export async function saveCatalogDeliveryAreas(
 ): Promise<{ deliveryAreas?: DeliveryAreaItem[] | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { error: "Please sign in again." };
-  const res = await fetch("/api/catalog/delivery-areas", {
+  const res = await withImpersonationFetch("/api/catalog/delivery-areas", {
     method: "PUT",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1836,7 +1866,7 @@ export async function uploadCatalogMedia(payload: {
 }): Promise<{ item?: CatalogMediaItem | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { error: "Please sign in again." };
-  const res = await fetch("/api/catalog/media", {
+  const res = await withImpersonationFetch("/api/catalog/media", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1891,7 +1921,7 @@ export async function importSocialCatalog(
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Please sign in again." };
-  const res = await fetch("/api/catalog/import/social", {
+  const res = await withImpersonationFetch("/api/catalog/import/social", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1918,7 +1948,7 @@ export async function fetchInsightsWorkspace(
 ): Promise<InsightsWorkspaceResponse> {
   const token = await getAccessToken();
   if (!token) throw new Error("Please sign in again.");
-  const res = await fetch(`/api/insights/workspace?days=${days}`, {
+  const res = await withImpersonationFetch(`/api/insights/workspace?days=${days}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   const json = (await res.json()) as InsightsWorkspaceResponse & { error?: string };
@@ -1932,7 +1962,7 @@ export async function generateInsightsAiAdvisor(days: InsightsRangeDays): Promis
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Please sign in again." };
-  const res = await fetch("/api/insights/ai-advisor", {
+  const res = await withImpersonationFetch("/api/insights/ai-advisor", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1963,7 +1993,7 @@ export interface StorefrontAnalyticsResponse {
 export async function fetchStorefrontAnalytics(): Promise<StorefrontAnalyticsResponse | null> {
   const token = await getAccessToken();
   if (!token) return null;
-  const res = await fetch("/api/storefront/analytics", {
+  const res = await withImpersonationFetch("/api/storefront/analytics", {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) return null;
@@ -1976,7 +2006,7 @@ export async function updateAbandonedBagStatusClient(
 ): Promise<{ bag?: AbandonedBagRecord | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { error: "Please sign in again." };
-  const res = await fetch("/api/storefront/abandoned-bag/status", {
+  const res = await withImpersonationFetch("/api/storefront/abandoned-bag/status", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -2004,11 +2034,14 @@ export async function validateStorefrontCoupon(
   code: string,
   itemsSubtotal: number,
 ): Promise<CouponValidationResult> {
-  const res = await fetch(`/api/storefront/${encodeURIComponent(slug)}/validate-coupon`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code, itemsSubtotal }),
-  });
+  const res = await withImpersonationFetch(
+    `/api/storefront/${encodeURIComponent(slug)}/validate-coupon`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code, itemsSubtotal }),
+    },
+  );
   const json = (await res.json()) as CouponValidationResult & { error?: string };
   if (!res.ok) {
     return {
@@ -2049,11 +2082,14 @@ export async function trackGuestStorefrontOrder(
   orderQuery: string,
   phone: string,
 ): Promise<{ order?: GuestTrackedOrder | undefined; error?: string | undefined }> {
-  const res = await fetch(`/api/storefront/${encodeURIComponent(slug)}/track-order`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ orderQuery, phone }),
-  });
+  const res = await withImpersonationFetch(
+    `/api/storefront/${encodeURIComponent(slug)}/track-order`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ orderQuery, phone }),
+    },
+  );
   const json = (await res.json()) as { order?: GuestTrackedOrder; error?: string };
   if (!res.ok || !json.order) {
     return { error: json.error || "Could not find a matching order." };
@@ -2072,11 +2108,14 @@ export async function captureAbandonedStorefrontBag(
   },
 ): Promise<{ ok: boolean; bagId?: string | undefined }> {
   try {
-    const res = await fetch(`/api/storefront/${encodeURIComponent(slug)}/abandoned-bag`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+    const res = await withImpersonationFetch(
+      `/api/storefront/${encodeURIComponent(slug)}/abandoned-bag`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+    );
     if (!res.ok) return { ok: false };
     return (await res.json()) as { ok: boolean; bagId?: string };
   } catch {
@@ -2094,7 +2133,7 @@ export async function submitVerifiedStorefrontReview(
     comment: string;
   },
 ): Promise<{ review?: PublicStorefrontReview | undefined; error?: string | undefined }> {
-  const res = await fetch(`/api/storefront/${encodeURIComponent(slug)}/reviews`, {
+  const res = await withImpersonationFetch(`/api/storefront/${encodeURIComponent(slug)}/reviews`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
@@ -2113,7 +2152,7 @@ export function trackStorefrontFunnelEvent(
 ): void {
   if (typeof window === "undefined" || !slug) return;
   try {
-    void fetch(`/api/storefront/${encodeURIComponent(slug)}/track-event`, {
+    void withImpersonationFetch(`/api/storefront/${encodeURIComponent(slug)}/track-event`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ event, productId }),
@@ -2128,7 +2167,7 @@ export async function fetchSocialLeadsUnreadCount(): Promise<number> {
   const token = await getAccessToken();
   if (!token) return 0;
   try {
-    const res = await fetch("/api/social-leads?countOnly=1", {
+    const res = await withImpersonationFetch("/api/social-leads?countOnly=1", {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!res.ok) return 0;
@@ -2147,7 +2186,7 @@ export async function fetchSocialLeadsWorkspace(
     throw new Error("Sign in to view Social Leads.");
   }
   const endpoint = forceSync ? "/api/social-leads?sync=1" : "/api/social-leads";
-  const res = await fetch(endpoint, {
+  const res = await withImpersonationFetch(endpoint, {
     headers: { Authorization: `Bearer ${token}` },
   });
   const json = (await res.json()) as SocialLeadsWorkspaceResponse & { error?: string };
@@ -2175,7 +2214,7 @@ export async function ingestManualSocialComment(payload: {
 }> {
   const token = await getAccessToken();
   if (!token) return { stored: false, error: "Sign in to log comments." };
-  const res = await fetch("/api/social-leads/ingest-comment", {
+  const res = await withImpersonationFetch("/api/social-leads/ingest-comment", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -2211,7 +2250,7 @@ export async function sendSocialLeadDm(payload: {
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to send DM replies." };
-  const res = await fetch("/api/social-leads/reply-dm", {
+  const res = await withImpersonationFetch("/api/social-leads/reply-dm", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -2244,7 +2283,7 @@ export async function sendSocialLeadPublicReply(payload: {
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to post public replies." };
-  const res = await fetch("/api/social-leads/reply-public", {
+  const res = await withImpersonationFetch("/api/social-leads/reply-public", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -2274,7 +2313,7 @@ export async function convertSocialLeadToCustomer(leadId: string): Promise<{
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to save customers." };
-  const res = await fetch("/api/social-leads/convert-customer", {
+  const res = await withImpersonationFetch("/api/social-leads/convert-customer", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -2304,7 +2343,7 @@ export async function updateSocialLeadStatus(payload: {
 }): Promise<{ lead?: SocialLeadRecord | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to update leads." };
-  const res = await fetch("/api/social-leads/status", {
+  const res = await withImpersonationFetch("/api/social-leads/status", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -2322,7 +2361,7 @@ export async function fetchSocialContentWorkspace(
 ): Promise<SocialContentWorkspaceResponse | null> {
   const token = await getAccessToken();
   if (!token) return null;
-  const res = await fetch(`/api/social-content${sync ? "?sync=1" : ""}`, {
+  const res = await withImpersonationFetch(`/api/social-content${sync ? "?sync=1" : ""}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) return null;
@@ -2341,7 +2380,7 @@ export async function uploadSocialMedia(payload: {
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Please sign in again." };
-  const res = await fetch("/api/social-content/media", {
+  const res = await withImpersonationFetch("/api/social-content/media", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -2384,7 +2423,7 @@ export async function createOrPublishSocialContent(payload: {
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to manage social content." };
-  const res = await fetch("/api/social-content", {
+  const res = await withImpersonationFetch("/api/social-content", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -2442,7 +2481,7 @@ export async function updateSocialContentItem(
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to update social content." };
-  const res = await fetch(`/api/social-content/${encodeURIComponent(id)}`, {
+  const res = await withImpersonationFetch(`/api/social-content/${encodeURIComponent(id)}`, {
     method: "PUT",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -2476,7 +2515,7 @@ export async function deleteSocialContentItem(
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to delete social content." };
-  const res = await fetch(
+  const res = await withImpersonationFetch(
     `/api/social-content/${encodeURIComponent(id)}${deleteRemote ? "?deleteRemote=1" : ""}`,
     {
       method: "DELETE",

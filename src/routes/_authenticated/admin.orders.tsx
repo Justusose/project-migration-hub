@@ -1,11 +1,24 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AdminShell, LoadState } from "@/components/admin-shell";
+import {
+  AdminCsvButton,
+  AdminEmptyState,
+  AdminPaginationBar,
+  AdminShell,
+  AdminStatusBadge,
+  ConfirmActionModal,
+  LoadState,
+} from "@/components/admin-shell";
 import { naira } from "@/components/app-shell";
-import { supabase } from "@/integrations/supabase/client";
-import { formatDate, logAdminAction, useAdminProfiles } from "@/lib/admin";
+import {
+  adminDeleteOrder,
+  adminUpdateOrderStatus,
+  formatDate,
+  useAdminOrdersPage,
+  type AdminOrderRow,
+} from "@/lib/admin";
 
 const STATUSES = ["awaiting", "paid", "delivery", "delivered"] as const;
 
@@ -25,85 +38,179 @@ export const Route = createFileRoute("/_authenticated/admin/orders")({
 
 function Orders() {
   const qc = useQueryClient();
-  const profiles = useAdminProfiles();
-  const orders = useQuery({
-    queryKey: ["admin", "orders"],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("orders").select("*").order("created_at", { ascending: false }).limit(1000);
-      if (error) throw error;
-      return data ?? [];
-    },
-  });
+  const [page, setPage] = useState(1);
   const [status, setStatus] = useState("all");
-  const [merchant, setMerchant] = useState("all");
   const [q, setQ] = useState("");
-  const names = new Map((profiles.data ?? []).map((p) => [p.id, p.business_name || p.full_name || "Unnamed"]));
+  const [deleteTarget, setDeleteTarget] = useState<AdminOrderRow | null>(null);
+
+  const ordersQuery = useAdminOrdersPage({ page, pageSize: 25, q, status });
+  const list = ordersQuery.data?.orders ?? [];
+  const pagination = ordersQuery.data?.pagination;
 
   const update = useMutation({
-    mutationFn: async ({ id, next }: { id: string; next: string }) => {
-      const { error } = await supabase.from("orders").update({ status: next }).eq("id", id);
-      if (error) throw error;
-      await logAdminAction("change_order_status", "order", id, `status=${next}`);
+    mutationFn: ({ id, next, userId }: { id: string; next: string; userId: string }) =>
+      adminUpdateOrderStatus(id, next, userId),
+    onSuccess: () => {
+      toast.success("Order updated");
+      void qc.invalidateQueries({ queryKey: ["admin"] });
     },
-    onSuccess: () => { toast.success("Order updated"); void qc.invalidateQueries({ queryKey: ["admin"] }); },
-    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not update"),
-  });
-  const remove = useMutation({
-    mutationFn: async (id: string) => {
-      const { error } = await supabase.from("orders").delete().eq("id", id);
-      if (error) throw error;
-      await logAdminAction("delete_order", "order", id);
-    },
-    onSuccess: () => { toast.success("Order deleted"); void qc.invalidateQueries({ queryKey: ["admin"] }); },
-    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not delete"),
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not update order"),
   });
 
-  const term = q.trim().toLowerCase();
-  const list = (orders.data ?? []).filter(
-    (o) =>
-      (status === "all" || o.status === status) &&
-      (merchant === "all" || o.user_id === merchant) &&
-      (!term || o.customer_name.toLowerCase().includes(term) || o.items.toLowerCase().includes(term) || String(o.order_number).includes(term)),
-  );
+  const remove = useMutation({
+    mutationFn: ({ id, userId }: { id: string; userId: string }) => adminDeleteOrder(id, userId),
+    onSuccess: () => {
+      toast.success("Order deleted");
+      setDeleteTarget(null);
+      void qc.invalidateQueries({ queryKey: ["admin"] });
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not delete order"),
+  });
 
   return (
-    <AdminShell title="Orders" intro="All orders on the platform. Fix statuses or remove bad records.">
+    <AdminShell
+      title="Orders"
+      intro="Unified paginated view of Postgres orders and Storefront pipeline orders across all merchants."
+      action={<AdminCsvButton resource="orders" />}
+    >
       <div className="mb-4 flex flex-wrap gap-3">
-        <input className="field max-w-xs" placeholder="Search customer, item or #" aria-label="Search orders" value={q} onChange={(e) => setQ(e.target.value)} />
-        <select className="field w-44" aria-label="Filter by status" value={status} onChange={(e) => setStatus(e.target.value)}>
+        <input
+          className="field max-w-sm"
+          placeholder="Search customer, merchant, item or #"
+          aria-label="Search orders"
+          value={q}
+          onChange={(e) => {
+            setQ(e.target.value);
+            setPage(1);
+          }}
+        />
+        <select
+          className="field w-44"
+          aria-label="Filter by status"
+          value={status}
+          onChange={(e) => {
+            setStatus(e.target.value);
+            setPage(1);
+          }}
+        >
           <option value="all">All statuses</option>
-          {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
-        </select>
-        <select className="field w-56" aria-label="Filter by merchant" value={merchant} onChange={(e) => setMerchant(e.target.value)}>
-          <option value="all">All merchants</option>
-          {(profiles.data ?? []).map((p) => <option key={p.id} value={p.id}>{p.business_name || p.full_name || "Unnamed"}</option>)}
+          {STATUSES.map((s) => (
+            <option key={s} value={s}>
+              {s}
+            </option>
+          ))}
         </select>
       </div>
-      <LoadState loading={orders.isLoading} error={orders.error} />
-      <div className="card overflow-x-auto">
+
+      <LoadState loading={ordersQuery.isLoading} error={ordersQuery.error} />
+
+      <div className="overflow-x-auto rounded-xl border border-[#E5E2F5] bg-white">
         <table>
-          <thead><tr><th>Order</th><th>Merchant</th><th>Items</th><th>Total</th><th>Channel</th><th>Status</th><th>Date</th><th /></tr></thead>
+          <thead>
+            <tr>
+              <th>Order</th>
+              <th>Merchant</th>
+              <th>Items</th>
+              <th>Total</th>
+              <th>Channel</th>
+              <th>Source</th>
+              <th>Status</th>
+              <th>Date</th>
+              <th />
+            </tr>
+          </thead>
           <tbody>
             {list.map((o) => (
-              <tr key={o.id}>
-                <td><b>#{o.order_number}</b><div className="muted text-xs">{o.customer_name}</div></td>
-                <td className="text-sm">{names.get(o.user_id) ?? "—"}</td>
-                <td className="max-w-[220px] truncate text-sm">{o.items}</td>
-                <td className="tabular-nums">{naira(o.total)}</td>
-                <td className="text-sm">{o.channel}</td>
+              <tr key={`${o.source}_${o.id}`}>
                 <td>
-                  <select className="field" style={{ minHeight: 36, width: 130 }} aria-label={`Status of order ${o.order_number}`} value={o.status} onChange={(e) => update.mutate({ id: o.id, next: e.target.value })}>
-                    {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
+                  <p className="font-mono font-bold text-[#16132B]">#{o.orderNumber}</p>
+                  <p className="text-xs text-[#524E6E]">{o.customerName}</p>
+                </td>
+                <td>
+                  <Link
+                    to="/admin/merchants/$userId"
+                    params={{ userId: o.userId }}
+                    className="text-sm font-medium text-[#16132B] hover:text-[#6039F5]"
+                  >
+                    {o.merchantName}
+                  </Link>
+                </td>
+                <td className="max-w-[220px] truncate text-sm text-[#524E6E]">{o.items}</td>
+                <td className="font-mono font-semibold tabular-nums">{naira(o.total)}</td>
+                <td className="text-sm text-[#524E6E]">{o.channel}</td>
+                <td>
+                  <AdminStatusBadge
+                    status={o.source === "supabase" ? "neutral" : "ok"}
+                    label={o.source === "supabase" ? "Database" : "Pipeline"}
+                  />
+                </td>
+                <td>
+                  <select
+                    className="field"
+                    style={{ minHeight: 36, width: 130 }}
+                    aria-label={`Status of order ${o.orderNumber}`}
+                    value={
+                      STATUSES.includes(o.status as (typeof STATUSES)[number])
+                        ? o.status
+                        : "awaiting"
+                    }
+                    onChange={(e) =>
+                      update.mutate({ id: o.id, next: e.target.value, userId: o.userId })
+                    }
+                  >
+                    {STATUSES.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
                   </select>
                 </td>
-                <td className="muted text-xs">{formatDate(o.created_at)}</td>
-                <td><button type="button" className="btn btn-ghost btn-sm" onClick={() => { if (window.confirm(`Delete order #${o.order_number}?`)) remove.mutate(o.id); }}>Delete</button></td>
+                <td className="text-xs text-[#524E6E] tabular-nums whitespace-nowrap">
+                  {formatDate(o.createdAt)}
+                </td>
+                <td className="text-right">
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm text-[#991B1B]"
+                    onClick={() => setDeleteTarget(o)}
+                  >
+                    Delete
+                  </button>
+                </td>
               </tr>
             ))}
-            {!orders.isLoading && list.length === 0 && <tr><td colSpan={8} className="muted">No orders match.</td></tr>}
+            {!ordersQuery.isLoading && list.length === 0 && (
+              <tr>
+                <td colSpan={9}>
+                  <AdminEmptyState
+                    message="No orders match these filters."
+                    onReset={() => {
+                      setQ("");
+                      setStatus("all");
+                      setPage(1);
+                    }}
+                  />
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
+
+      <AdminPaginationBar pagination={pagination} onPageChange={setPage} />
+
+      <ConfirmActionModal
+        open={deleteTarget !== null}
+        destructive
+        pending={remove.isPending}
+        title={deleteTarget ? `Delete order #${deleteTarget.orderNumber}?` : "Delete order"}
+        description="This permanently removes the order record from the merchant's database and order pipeline, and logs the action to the audit trail."
+        confirmLabel="Delete order"
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => {
+          if (deleteTarget) remove.mutate({ id: deleteTarget.id, userId: deleteTarget.userId });
+        }}
+      />
     </AdminShell>
   );
 }

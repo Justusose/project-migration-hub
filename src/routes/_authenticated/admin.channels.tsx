@@ -1,17 +1,39 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { AdminShell, LoadState, StatCard } from "@/components/admin-shell";
-import { supabase } from "@/integrations/supabase/client";
-import { formatDate, useAdminProfiles } from "@/lib/admin";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Activity, Unplug } from "lucide-react";
+import { toast } from "sonner";
+import {
+  AdminCsvButton,
+  AdminEmptyState,
+  AdminPaginationBar,
+  AdminShell,
+  AdminStatusBadge,
+  ConfirmActionModal,
+  LoadState,
+  StatCard,
+} from "@/components/admin-shell";
+import {
+  adminCheckChannelHealth,
+  adminDisconnectChannel,
+  formatDate,
+  useAdminChannelsPage,
+  type AdminChannelRow,
+} from "@/lib/admin";
 
 export const Route = createFileRoute("/_authenticated/admin/channels")({
   head: () => ({
     meta: [
       { title: "Social channels · selliboo admin" },
-      { name: "description", content: "Health of every merchant's connected social accounts." },
+      {
+        name: "description",
+        content: "Health checks and disconnect controls for merchant channels.",
+      },
       { property: "og:title", content: "Social channels · selliboo admin" },
-      { property: "og:description", content: "Health of every merchant's connected social accounts." },
+      {
+        property: "og:description",
+        content: "Health checks and disconnect controls for merchant channels.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
     ],
@@ -22,56 +44,235 @@ export const Route = createFileRoute("/_authenticated/admin/channels")({
 const PLATFORMS = ["whatsapp", "instagram", "facebook", "tiktok"] as const;
 
 function Channels() {
-  const profiles = useAdminProfiles();
-  const channels = useQuery({
-    queryKey: ["admin", "channels"],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("social_connections")
-        .select("id, user_id, platform, account_id, account_name, status, token_expires_at, created_at, updated_at")
-        .order("updated_at", { ascending: false });
-      if (error) throw error;
-      return data ?? [];
-    },
-  });
+  const qc = useQueryClient();
+  const [page, setPage] = useState(1);
   const [platform, setPlatform] = useState("all");
-  const names = new Map((profiles.data ?? []).map((p) => [p.id, p.business_name || p.full_name || "Unnamed"]));
-  const all = channels.data ?? [];
+  const [q, setQ] = useState("");
+  const [checkingKey, setCheckingKey] = useState<string | null>(null);
+  const [disconnectTarget, setDisconnectTarget] = useState<AdminChannelRow | null>(null);
+
+  const channelsQuery = useAdminChannelsPage({ page, pageSize: 25, q, platform });
+  const list = channelsQuery.data?.channels ?? [];
+  const pagination = channelsQuery.data?.pagination;
+
+  const checkHealth = useMutation({
+    mutationFn: async (row: AdminChannelRow) => {
+      setCheckingKey(`${row.userId}:${row.platform}`);
+      return adminCheckChannelHealth(row.userId, row.platform);
+    },
+    onSuccess: (res, row) => {
+      const detail = res.health?.detail || "Health check completed";
+      if (res.health?.status === "error") {
+        toast.error(`${row.platform}: ${detail}`);
+      } else {
+        toast.success(`${row.platform}: ${detail}`);
+      }
+      void qc.invalidateQueries({ queryKey: ["admin", "channels"] });
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not check channel health"),
+    onSettled: () => setCheckingKey(null),
+  });
+
+  const disconnect = useMutation({
+    mutationFn: (row: AdminChannelRow) => adminDisconnectChannel(row.userId, row.platform),
+    onSuccess: (_, row) => {
+      toast.success(`Disconnected ${row.platform} for ${row.merchantName}`);
+      setDisconnectTarget(null);
+      void qc.invalidateQueries({ queryKey: ["admin", "channels"] });
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not disconnect channel"),
+  });
+
   const soon = Date.now() + 7 * 864e5;
   const expiring = (iso: string | null) => !!iso && new Date(iso).getTime() < soon;
-  const list = all.filter((c) => platform === "all" || c.platform === platform);
 
   return (
-    <AdminShell title="Social channels" intro="WhatsApp, Instagram, Facebook and TikTok connections across all merchants. Access keys are never shown here.">
-      <div className="row mb-6">
+    <AdminShell
+      title="Social channels"
+      intro="WhatsApp, Instagram, Facebook and TikTok connections across all merchants. Access tokens are never exposed."
+      action={<AdminCsvButton resource="channels" />}
+    >
+      <div className="mb-6 flex flex-wrap gap-3">
         {PLATFORMS.map((p) => (
-          <StatCard key={p} label={p[0]!.toUpperCase() + p.slice(1)} value={all.filter((c) => c.platform === p && c.status === "connected").length} hint="connected" />
+          <StatCard
+            key={p}
+            label={p[0]!.toUpperCase() + p.slice(1)}
+            value={list.filter((c) => c.platform === p && c.status === "connected").length}
+            hint="on current page"
+          />
         ))}
-        <StatCard label="Need reconnecting soon" value={all.filter((c) => expiring(c.token_expires_at)).length} hint="Expiring within 7 days" />
+        <StatCard
+          label="Expiring soon"
+          value={list.filter((c) => expiring(c.tokenExpiresAt)).length}
+          hint="Tokens expiring within 7 days"
+        />
       </div>
-      <select className="field mb-4 w-48" aria-label="Filter by platform" value={platform} onChange={(e) => setPlatform(e.target.value)}>
-        <option value="all">All platforms</option>
-        {PLATFORMS.map((p) => <option key={p} value={p}>{p}</option>)}
-      </select>
-      <LoadState loading={channels.isLoading} error={channels.error} />
-      <div className="card overflow-x-auto">
+
+      <div className="mb-4 flex flex-wrap gap-3">
+        <input
+          className="field max-w-xs"
+          placeholder="Search merchant or handle"
+          aria-label="Search channels"
+          value={q}
+          onChange={(e) => {
+            setQ(e.target.value);
+            setPage(1);
+          }}
+        />
+        <select
+          className="field w-48"
+          aria-label="Filter by platform"
+          value={platform}
+          onChange={(e) => {
+            setPlatform(e.target.value);
+            setPage(1);
+          }}
+        >
+          <option value="all">All platforms</option>
+          {PLATFORMS.map((p) => (
+            <option key={p} value={p}>
+              {p[0]!.toUpperCase() + p.slice(1)}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <LoadState loading={channelsQuery.isLoading} error={channelsQuery.error} />
+
+      <div className="overflow-x-auto rounded-xl border border-[#E5E2F5] bg-white">
         <table>
-          <thead><tr><th>Merchant</th><th>Platform</th><th>Account</th><th>Status</th><th>Access expires</th><th>Last update</th></tr></thead>
+          <thead>
+            <tr>
+              <th>Merchant</th>
+              <th>Platform</th>
+              <th>Account</th>
+              <th>Connection</th>
+              <th>Last health</th>
+              <th>Token expiry</th>
+              <th>Updated</th>
+              <th />
+            </tr>
+          </thead>
           <tbody>
-            {list.map((c) => (
-              <tr key={c.id}>
-                <td>{names.get(c.user_id) ?? "—"}</td>
-                <td className="capitalize">{c.platform}</td>
-                <td>{c.account_name || "—"}<div className="muted text-xs">{c.account_id}</div></td>
-                <td><span className={c.status === "connected" ? "tag tag-ok" : "tag tag-bad"}>{c.status}</span></td>
-                <td>{c.token_expires_at ? <span className={expiring(c.token_expires_at) ? "tag tag-warn" : ""}>{formatDate(c.token_expires_at)}</span> : "No expiry"}</td>
-                <td className="muted text-xs">{formatDate(c.updated_at)}</td>
+            {list.map((c) => {
+              const rowKey = `${c.userId}:${c.platform}`;
+              const isChecking = checkingKey === rowKey;
+              return (
+                <tr key={`${c.id}_${rowKey}`}>
+                  <td>
+                    <Link
+                      to="/admin/merchants/$userId"
+                      params={{ userId: c.userId }}
+                      className="font-medium text-[#16132B] hover:text-[#6039F5]"
+                    >
+                      {c.merchantName}
+                    </Link>
+                  </td>
+                  <td className="capitalize font-semibold text-[#16132B]">{c.platform}</td>
+                  <td>
+                    <p className="text-sm text-[#16132B]">{c.accountName || "—"}</p>
+                    <p className="font-mono text-xs text-[#524E6E]">{c.accountId}</p>
+                  </td>
+                  <td>
+                    <AdminStatusBadge
+                      status={c.status === "connected" ? "ok" : "bad"}
+                      label={`${c.status} · ${c.connectionMode}`}
+                    />
+                  </td>
+                  <td>
+                    {c.healthStatus ? (
+                      <div>
+                        <AdminStatusBadge
+                          status={
+                            c.healthStatus === "healthy"
+                              ? "ok"
+                              : c.healthStatus === "error"
+                                ? "bad"
+                                : "warn"
+                          }
+                          label={c.healthStatus}
+                        />
+                        {c.healthDetail && (
+                          <p className="mt-1 max-w-[240px] truncate text-xs text-[#524E6E]">
+                            {c.healthDetail}
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-xs text-[#524E6E]">Not checked</span>
+                    )}
+                  </td>
+                  <td className="text-xs text-[#524E6E] tabular-nums">
+                    {c.tokenExpiresAt ? (
+                      <AdminStatusBadge
+                        status={expiring(c.tokenExpiresAt) ? "warn" : "neutral"}
+                        label={formatDate(c.tokenExpiresAt)}
+                      />
+                    ) : (
+                      "No expiry"
+                    )}
+                  </td>
+                  <td className="text-xs text-[#524E6E] tabular-nums whitespace-nowrap">
+                    {formatDate(c.updatedAt)}
+                  </td>
+                  <td className="whitespace-nowrap text-right">
+                    <button
+                      type="button"
+                      disabled={isChecking}
+                      onClick={() => checkHealth.mutate(c)}
+                      className="btn btn-ghost btn-sm mr-2 gap-1.5"
+                    >
+                      <Activity size={14} aria-hidden="true" />
+                      <span>{isChecking ? "Checking…" : "Health check"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDisconnectTarget(c)}
+                      className="btn btn-ghost btn-sm gap-1.5 text-[#991B1B]"
+                    >
+                      <Unplug size={14} aria-hidden="true" />
+                      <span>Disconnect</span>
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+            {!channelsQuery.isLoading && list.length === 0 && (
+              <tr>
+                <td colSpan={8}>
+                  <AdminEmptyState
+                    message="No social accounts match these filters."
+                    onReset={() => {
+                      setPlatform("all");
+                      setQ("");
+                      setPage(1);
+                    }}
+                  />
+                </td>
               </tr>
-            ))}
-            {!channels.isLoading && list.length === 0 && <tr><td colSpan={6} className="muted">No social accounts connected yet.</td></tr>}
+            )}
           </tbody>
         </table>
       </div>
+
+      <AdminPaginationBar pagination={pagination} onPageChange={setPage} />
+
+      <ConfirmActionModal
+        open={disconnectTarget !== null}
+        destructive
+        pending={disconnect.isPending}
+        title={
+          disconnectTarget
+            ? `Disconnect ${disconnectTarget.platform} for ${disconnectTarget.merchantName}?`
+            : "Disconnect channel"
+        }
+        description="This clears stored channel credentials and disconnects automated messaging for this merchant until they reconnect."
+        confirmLabel="Disconnect channel"
+        onCancel={() => setDisconnectTarget(null)}
+        onConfirm={() => {
+          if (disconnectTarget) disconnect.mutate(disconnectTarget);
+        }}
+      />
     </AdminShell>
   );
 }

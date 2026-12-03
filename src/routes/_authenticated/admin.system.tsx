@@ -1,0 +1,603 @@
+import { createFileRoute } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Copy, Database, Eye, RotateCw, ShieldAlert } from "lucide-react";
+import { toast } from "sonner";
+import {
+  AdminEmptyState,
+  AdminPaginationBar,
+  AdminShell,
+  AdminStatusBadge,
+  LoadState,
+} from "@/components/admin-shell";
+import {
+  adminBackfillPostgres,
+  adminReplayWebhook,
+  adminUpdateSystemSettings,
+  formatDateTime,
+  useAdminSession,
+  useAdminSystemInfo,
+  useAdminWebhooks,
+  type AdminGlobalSystemSettings,
+  type AdminWebhookEvent,
+} from "@/lib/admin";
+
+export const Route = createFileRoute("/_authenticated/admin/system")({
+  head: () => ({
+    meta: [
+      { title: "System, kill switches & webhooks · selliboo admin" },
+      {
+        name: "description",
+        content:
+          "Global kill switches, diagnostics, Postgres backfill, and webhook replay console.",
+      },
+      { name: "robots", content: "noindex" },
+    ],
+  }),
+  component: SystemConsole,
+});
+
+function SystemConsole() {
+  const qc = useQueryClient();
+  const { data: session } = useAdminSession();
+  const isSuperAdmin = session?.role === "admin";
+  const systemQuery = useAdminSystemInfo();
+
+  const [tab, setTab] = useState<"switches" | "webhooks" | "database">("switches");
+  const [draft, setDraft] = useState<AdminGlobalSystemSettings | null>(null);
+
+  // Webhooks filter & drawer
+  const [whPage, setWhPage] = useState(1);
+  const [whProvider, setWhProvider] = useState("all");
+  const [whStatus, setWhStatus] = useState("all");
+  const [whQ, setWhQ] = useState("");
+  const [selectedWebhook, setSelectedWebhook] = useState<AdminWebhookEvent | null>(null);
+
+  const webhooksQuery = useAdminWebhooks({
+    page: whPage,
+    pageSize: 25,
+    provider: whProvider,
+    status: whStatus,
+    q: whQ,
+  });
+
+  useEffect(() => {
+    if (systemQuery.data?.settings) {
+      setDraft(systemQuery.data.settings);
+    }
+  }, [systemQuery.data?.settings]);
+
+  const saveSwitches = useMutation({
+    mutationFn: (next: Partial<AdminGlobalSystemSettings>) => adminUpdateSystemSettings(next),
+    onSuccess: () => {
+      toast.success("Platform system flags updated");
+      void qc.invalidateQueries({ queryKey: ["admin", "system"] });
+      void qc.invalidateQueries({ queryKey: ["platform", "status"] });
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not save system settings"),
+  });
+
+  const backfillPg = useMutation({
+    mutationFn: () => adminBackfillPostgres(),
+    onSuccess: (res) => {
+      if (res.available) {
+        toast.success(`Synced ${res.syncedRows} tenant rows to PostgreSQL`);
+      } else {
+        toast.error(res.skippedReason || "Apply the PostgreSQL schema first.");
+      }
+      void qc.invalidateQueries({ queryKey: ["admin", "system"] });
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "PostgreSQL backfill failed"),
+  });
+
+  const replayWh = useMutation({
+    mutationFn: (id: string) => adminReplayWebhook(id),
+    onSuccess: (res) => {
+      if (res.ok) toast.success(`Replayed: ${res.detail}`);
+      else toast.error(`Replay returned ${res.httpStatus}: ${res.detail}`);
+      void qc.invalidateQueries({ queryKey: ["admin", "webhooks"] });
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Webhook replay failed"),
+  });
+
+  const sys = systemQuery.data;
+  const diag = sys?.diagnostics;
+  const dbStatus = sys?.databaseStatus;
+
+  const SWITCHES: ReadonlyArray<{
+    key: keyof Pick<
+      AdminGlobalSystemSettings,
+      | "maintenanceMode"
+      | "disableNewSignups"
+      | "pauseAiAutoReplies"
+      | "pauseSocialPublishing"
+      | "pausePaystackCheckouts"
+      | "whatsappWebhooksEnabled"
+      | "metaWebhooksEnabled"
+      | "tiktokWebhooksEnabled"
+    >;
+    label: string;
+    desc: string;
+    dangerOnTrue?: boolean;
+  }> = [
+    {
+      key: "maintenanceMode",
+      label: "Global maintenance banner",
+      desc: "Displays an urgent scheduled maintenance banner inside every merchant dashboard.",
+      dangerOnTrue: true,
+    },
+    {
+      key: "disableNewSignups",
+      label: "Freeze new workspace signups",
+      desc: "Blocks new account provisioning and storefront auto-creation across the platform.",
+      dangerOnTrue: true,
+    },
+    {
+      key: "pausePaystackCheckouts",
+      label: "Pause Paystack checkouts & upgrades",
+      desc: "Halts plan upgrades, credit top-ups, and storefront Paystack checkout initialization.",
+      dangerOnTrue: true,
+    },
+    {
+      key: "pauseAiAutoReplies",
+      label: "Pause Gemini AI reply drafts",
+      desc: "Stops AI reply suggestions & auto-drafts globally while preserving manual Inbox replies.",
+      dangerOnTrue: true,
+    },
+    {
+      key: "pauseSocialPublishing",
+      label: "Pause scheduled Social Studio publishing",
+      desc: "Halts outbound Instagram, Facebook, and TikTok post publishing.",
+      dangerOnTrue: true,
+    },
+    {
+      key: "whatsappWebhooksEnabled",
+      label: "Accept WhatsApp Cloud API webhooks",
+      desc: "When disabled, inbound WhatsApp webhook deliveries return 503 for later retry.",
+    },
+    {
+      key: "metaWebhooksEnabled",
+      label: "Accept Meta (Instagram & Facebook) webhooks",
+      desc: "Controls ingestion of inbound Instagram/Messenger DMs and comments.",
+    },
+    {
+      key: "tiktokWebhooksEnabled",
+      label: "Accept TikTok webhooks",
+      desc: "Controls ingestion of inbound TikTok Business events.",
+    },
+  ];
+
+  async function copySql() {
+    if (!sys?.schemaSql) return;
+    await navigator.clipboard.writeText(sys.schemaSql);
+    toast.success("Enterprise PostgreSQL SQL copied to clipboard");
+  }
+
+  return (
+    <AdminShell
+      title="System, kill switches & webhooks"
+      intro="Platform-wide circuit breakers, live environment diagnostics, webhook delivery replay console, and PostgreSQL schema migration tools."
+    >
+      <LoadState loading={systemQuery.isLoading} error={systemQuery.error} />
+
+      <div className="mb-5 flex flex-wrap gap-2">
+        <button
+          type="button"
+          className="tabbtn"
+          aria-pressed={tab === "switches"}
+          onClick={() => setTab("switches")}
+        >
+          Kill switches & diagnostics
+        </button>
+        <button
+          type="button"
+          className="tabbtn"
+          aria-pressed={tab === "webhooks"}
+          onClick={() => setTab("webhooks")}
+        >
+          Webhook delivery & replay
+        </button>
+        <button
+          type="button"
+          className="tabbtn"
+          aria-pressed={tab === "database"}
+          onClick={() => setTab("database")}
+        >
+          PostgreSQL schema & backfill
+        </button>
+      </div>
+
+      {tab === "switches" && draft && (
+        <div className="grid gap-6 lg:grid-cols-12">
+          <section className="space-y-4 rounded-xl border border-[#E5E2F5] bg-white p-5 lg:col-span-7">
+            <div className="flex items-center gap-2">
+              <ShieldAlert size={18} className="text-[#991B1B]" aria-hidden="true" />
+              <h2 className="text-base font-bold text-[#16132B]">
+                Circuit breakers & kill switches
+              </h2>
+            </div>
+
+            <div className="divide-y divide-[#F1EFF9]">
+              {SWITCHES.map((sw) => (
+                <label
+                  key={sw.key}
+                  className="flex cursor-pointer items-center justify-between gap-4 py-3"
+                >
+                  <div>
+                    <p className="text-sm font-semibold text-[#16132B]">{sw.label}</p>
+                    <p className="text-xs text-[#524E6E]">{sw.desc}</p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    disabled={!isSuperAdmin}
+                    checked={Boolean(draft[sw.key])}
+                    onChange={(e) => setDraft({ ...draft, [sw.key]: e.target.checked })}
+                    className="h-5 w-5 shrink-0 accent-[#6039F5]"
+                  />
+                </label>
+              ))}
+            </div>
+
+            <label className="block text-sm font-semibold text-[#16132B]">
+              Maintenance banner message
+              <input
+                disabled={!isSuperAdmin}
+                className="field mt-1"
+                value={draft.maintenanceMessage}
+                onChange={(e) => setDraft({ ...draft, maintenanceMessage: e.target.value })}
+              />
+            </label>
+
+            {isSuperAdmin && (
+              <div className="flex justify-end pt-2">
+                <button
+                  type="button"
+                  disabled={saveSwitches.isPending}
+                  onClick={() =>
+                    saveSwitches.mutate({
+                      maintenanceMode: draft.maintenanceMode,
+                      maintenanceMessage: draft.maintenanceMessage,
+                      disableNewSignups: draft.disableNewSignups,
+                      pauseAiAutoReplies: draft.pauseAiAutoReplies,
+                      pauseSocialPublishing: draft.pauseSocialPublishing,
+                      pausePaystackCheckouts: draft.pausePaystackCheckouts,
+                      whatsappWebhooksEnabled: draft.whatsappWebhooksEnabled,
+                      metaWebhooksEnabled: draft.metaWebhooksEnabled,
+                      tiktokWebhooksEnabled: draft.tiktokWebhooksEnabled,
+                    })
+                  }
+                  className="btn btn-primary"
+                >
+                  {saveSwitches.isPending ? "Applying…" : "Save circuit breakers"}
+                </button>
+              </div>
+            )}
+          </section>
+
+          <section className="rounded-xl border border-[#E5E2F5] bg-white p-5 lg:col-span-5">
+            <h2 className="mb-3 text-base font-bold text-[#16132B]">
+              Live platform integration diagnostics
+            </h2>
+            <p className="mb-4 text-xs text-[#524E6E]">
+              Server-side readiness check without exposing secret values.
+            </p>
+            <div className="divide-y divide-[#F1EFF9] text-sm">
+              {[
+                ["Supabase Service Role", diag?.supabaseServiceRole],
+                ["Paystack Secret Key", diag?.paystackConfigured],
+                ["Gemini API Key", diag?.geminiConfigured],
+                ["Meta App ID & Secret", diag?.metaOAuthConfigured],
+                ["WhatsApp Verify Token", diag?.whatsappVerifyConfigured],
+                ["TikTok Client Credentials", diag?.tiktokOAuthConfigured],
+                ["Persistent Storage Bucket", diag?.persistentStorageConfigured],
+                ["HMAC Session Signing Secret", diag?.sessionSigningConfigured],
+              ].map(([name, ok]) => (
+                <div key={String(name)} className="flex items-center justify-between py-2.5">
+                  <span className="font-medium text-[#16132B]">{name}</span>
+                  <AdminStatusBadge
+                    status={ok ? "ok" : "bad"}
+                    label={ok ? "Configured" : "Missing"}
+                  />
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {tab === "webhooks" && (
+        <>
+          <div className="mb-4 flex flex-wrap gap-3">
+            <input
+              className="field max-w-sm"
+              placeholder="Search event type, slug, summary or error"
+              aria-label="Search webhook events"
+              value={whQ}
+              onChange={(e) => {
+                setWhQ(e.target.value);
+                setWhPage(1);
+              }}
+            />
+            <select
+              className="field w-40"
+              aria-label="Filter provider"
+              value={whProvider}
+              onChange={(e) => {
+                setWhProvider(e.target.value);
+                setWhPage(1);
+              }}
+            >
+              <option value="all">All providers</option>
+              <option value="paystack">Paystack</option>
+              <option value="whatsapp">WhatsApp</option>
+              <option value="meta">Meta</option>
+              <option value="tiktok">TikTok</option>
+            </select>
+            <select
+              className="field w-36"
+              aria-label="Filter delivery status"
+              value={whStatus}
+              onChange={(e) => {
+                setWhStatus(e.target.value);
+                setWhPage(1);
+              }}
+            >
+              <option value="all">All statuses</option>
+              <option value="ok">OK</option>
+              <option value="failed">Failed</option>
+              <option value="skipped">Skipped</option>
+            </select>
+          </div>
+
+          <LoadState loading={webhooksQuery.isLoading} error={webhooksQuery.error} />
+
+          <div className="overflow-x-auto rounded-xl border border-[#E5E2F5] bg-white">
+            <table>
+              <thead>
+                <tr>
+                  <th>Received</th>
+                  <th>Provider</th>
+                  <th>Event</th>
+                  <th>Summary</th>
+                  <th>Status</th>
+                  <th>Replays</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {(webhooksQuery.data?.events ?? []).map((w) => (
+                  <tr key={w.id}>
+                    <td className="text-xs text-[#524E6E] tabular-nums whitespace-nowrap">
+                      {formatDateTime(w.createdAt)}
+                    </td>
+                    <td className="capitalize font-semibold">{w.provider}</td>
+                    <td className="font-mono text-xs">{w.eventType}</td>
+                    <td className="max-w-[260px] truncate text-xs text-[#524E6E]">
+                      {w.payloadSummary}
+                    </td>
+                    <td>
+                      <AdminStatusBadge
+                        status={w.status === "ok" ? "ok" : w.status === "failed" ? "bad" : "warn"}
+                        label={`${w.status} (${w.httpStatus})`}
+                      />
+                    </td>
+                    <td className="font-mono text-xs tabular-nums">{w.replayCount}</td>
+                    <td className="whitespace-nowrap text-right">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedWebhook(w)}
+                        className="btn btn-ghost btn-sm mr-2 gap-1"
+                      >
+                        <Eye size={13} aria-hidden="true" />
+                        <span>Payload</span>
+                      </button>
+                      {isSuperAdmin && (
+                        <button
+                          type="button"
+                          disabled={replayWh.isPending}
+                          onClick={() => replayWh.mutate(w.id)}
+                          className="btn btn-ghost btn-sm gap-1"
+                        >
+                          <RotateCw size={13} aria-hidden="true" />
+                          <span>Replay</span>
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+                {!webhooksQuery.isLoading && (webhooksQuery.data?.events ?? []).length === 0 && (
+                  <tr>
+                    <td colSpan={7}>
+                      <AdminEmptyState message="No webhook deliveries logged yet." />
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+          <AdminPaginationBar
+            pagination={webhooksQuery.data?.pagination}
+            onPageChange={setWhPage}
+          />
+        </>
+      )}
+
+      {tab === "database" && (
+        <div className="space-y-6">
+          <section className="rounded-xl border border-[#E5E2F5] bg-white p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Database size={18} className="text-[#6039F5]" aria-hidden="true" />
+                <div>
+                  <h2 className="text-base font-bold text-[#16132B]">
+                    Enterprise PostgreSQL table readiness
+                  </h2>
+                  <p className="text-xs text-[#524E6E]">
+                    Enterprise data uses Postgres-first writes with durable Storage fallback until
+                    these SQL tables are provisioned.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={systemQuery.isFetching}
+                  onClick={() => void systemQuery.refetch()}
+                  className="btn btn-ghost btn-sm gap-1.5"
+                >
+                  <RotateCw
+                    size={13}
+                    className={systemQuery.isFetching ? "animate-spin" : ""}
+                    aria-hidden="true"
+                  />
+                  <span>{systemQuery.isFetching ? "Checking…" : "Re-check status"}</span>
+                </button>
+                {isSuperAdmin && (
+                  <button
+                    type="button"
+                    disabled={backfillPg.isPending}
+                    onClick={() => backfillPg.mutate()}
+                    className="btn btn-primary btn-sm"
+                  >
+                    {backfillPg.isPending ? "Syncing…" : "Sync Storage → Postgres"}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {(() => {
+              const errEntries = Object.entries(dbStatus?.tableErrors ?? {});
+              if (errEntries.length === 0) return null;
+              const sampleError = errEntries[0]?.[1] || "";
+              const isSchemaCacheStale =
+                sampleError.includes("PGRST205") ||
+                sampleError.toLowerCase().includes("schema cache");
+              return (
+                <div className="mt-4 rounded-xl border border-[#F59E0B] bg-[#FEF3C7] p-4 text-xs text-[#92400E]">
+                  <p className="font-bold">
+                    {isSchemaCacheStale
+                      ? "PostgREST schema cache needs a reload"
+                      : "PostgreSQL diagnostic message"}
+                  </p>
+                  <p className="mt-1 leading-relaxed">
+                    {isSchemaCacheStale
+                      ? "Even after creating the tables in Supabase SQL Editor, PostgREST caches table schemas briefly. Run the command below in Supabase SQL Editor and click Re-check status."
+                      : `First reported table probe error (${errEntries[0]?.[0]}): ${sampleError}`}
+                  </p>
+                  {isSchemaCacheStale && (
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                      <code className="rounded bg-[#16132B] px-2.5 py-1.5 font-mono text-[11px] text-[#D8FA78]">
+                        GRANT USAGE ON SCHEMA public TO service_role; GRANT ALL ON ALL TABLES IN
+                        SCHEMA public TO service_role; NOTIFY pgrst, &apos;reload schema&apos;;
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(
+                            "GRANT USAGE ON SCHEMA public TO service_role;\nGRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;\nNOTIFY pgrst, 'reload schema';",
+                          );
+                          toast.success("Schema reload SQL copied");
+                        }}
+                        className="btn btn-ghost btn-sm bg-white"
+                      >
+                        Copy reload SQL
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {Object.entries(dbStatus?.tables ?? {}).map(([tbl, ready]) => (
+                <div
+                  key={tbl}
+                  title={dbStatus?.tableErrors?.[tbl] || undefined}
+                  className="flex items-center justify-between rounded-lg border border-[#ECE9F8] px-3 py-2 text-xs"
+                >
+                  <span className="font-mono font-semibold text-[#16132B]">{tbl}</span>
+                  <AdminStatusBadge
+                    status={ready ? "ok" : "warn"}
+                    label={ready ? "Ready" : "Fallback"}
+                  />
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-[#E5E2F5] bg-white p-5">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-[#16132B]">Supabase PostgreSQL schema DDL</h2>
+              <button
+                type="button"
+                onClick={() => void copySql()}
+                className="btn btn-ghost btn-sm gap-1"
+              >
+                <Copy size={13} aria-hidden="true" />
+                <span>Copy SQL</span>
+              </button>
+            </div>
+            <pre className="max-h-96 overflow-auto rounded-xl bg-[#16132B] p-4 font-mono text-xs leading-relaxed text-[#E5E2F5]">
+              {sys?.schemaSql || ""}
+            </pre>
+          </section>
+        </div>
+      )}
+
+      {selectedWebhook && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-black/40"
+          onClick={() => setSelectedWebhook(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Webhook payload inspector"
+            onClick={(e) => e.stopPropagation()}
+            className="h-full w-full max-w-lg overflow-y-auto bg-white p-6 space-y-4"
+          >
+            <div className="flex items-start justify-between">
+              <div>
+                <h2 className="text-lg font-bold text-[#16132B]">
+                  {selectedWebhook.provider.toUpperCase()} · {selectedWebhook.eventType}
+                </h2>
+                <p className="text-xs text-[#524E6E] tabular-nums">
+                  {formatDateTime(selectedWebhook.createdAt)} · HTTP {selectedWebhook.httpStatus}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedWebhook(null)}
+                className="btn btn-ghost btn-sm"
+              >
+                Close
+              </button>
+            </div>
+
+            {selectedWebhook.errorMessage && (
+              <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3 text-xs text-[#991B1B]">
+                {selectedWebhook.errorMessage}
+              </div>
+            )}
+
+            <pre className="overflow-auto rounded-xl bg-[#16132B] p-4 font-mono text-xs text-[#D8FA78]">
+              {selectedWebhook.rawPayload || selectedWebhook.payloadSummary}
+            </pre>
+
+            {isSuperAdmin && (
+              <button
+                type="button"
+                disabled={replayWh.isPending}
+                onClick={() => replayWh.mutate(selectedWebhook.id)}
+                className="btn btn-primary w-full gap-1.5"
+              >
+                <RotateCw size={14} aria-hidden="true" />
+                <span>Replay this webhook</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </AdminShell>
+  );
+}

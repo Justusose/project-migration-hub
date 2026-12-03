@@ -1,4 +1,4 @@
-import { PLANS, type Plan } from "@/lib/plans";
+import { getUnifiedPlanSpec, PLANS, type Plan, type UnifiedPlanSpec } from "@/lib/plans";
 
 export type PlanId = Plan["id"];
 export type WorkspaceStatus = "active" | "suspended";
@@ -9,8 +9,8 @@ export interface WorkspaceControl {
   bonus_ad_days: number;
 }
 
-export function planById(id: string): Plan {
-  return PLANS.find((p) => p.id === id) ?? PLANS[0]!;
+export function planById(id: string): UnifiedPlanSpec {
+  return getUnifiedPlanSpec(id);
 }
 
 /** Ad days a workspace may use this month: the plan's package plus any bonus an admin granted. */
@@ -29,4 +29,8 @@ export function countByPlan(controls: readonly WorkspaceControl[]): Record<PlanI
   const out: Record<PlanId, number> = { free: 0, starter: 0, growth: 0, pro: 0 };
   for (const c of controls) out[planById(c.plan).id] += 1;
   return out;
+}
+
+export function unusedPlansNote(): number {
+  return PLANS.length;
 }

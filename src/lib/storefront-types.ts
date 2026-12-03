@@ -661,6 +661,11 @@ export const NotificationPreferencesSchema = z.object({
   dailySummaryHour: z.string().max(10).default("18:00"),
 });
 
+export const UnifiedPlanIdSchema = z.preprocess(
+  (v) => (typeof v === "string" && v.trim().toLowerCase() === "business" ? "pro" : v),
+  z.enum(["free", "starter", "growth", "pro"]),
+);
+
 export const BillingInvoiceSchema = z.object({
   id: z.string().min(1).max(80),
   date: z.string(),
@@ -669,12 +674,12 @@ export const BillingInvoiceSchema = z.object({
   status: z.enum(["paid", "pending"]),
   reference: z.string().max(100).optional(),
   kind: z.enum(["plan", "topup"]),
-  planId: z.enum(["starter", "growth", "business"]).optional(),
+  planId: UnifiedPlanIdSchema.optional(),
   creditsAdded: z.number().int().min(0).optional(),
 });
 
 export const BillingWorkspaceSchema = z.object({
-  planId: z.enum(["starter", "growth", "business"]).default("starter"),
+  planId: UnifiedPlanIdSchema.default("free"),
   messageCredits: z.number().int().min(0).default(250),
   monthlyIncludedCredits: z.number().int().min(0).default(250),
   creditsUsedThisMonth: z.number().int().min(0).default(0),

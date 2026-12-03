@@ -26,6 +26,8 @@ import { ResilientImage } from "@/components/resilient-image";
 import { supabase } from "@/integrations/supabase/client";
 import { clearRememberedAuthSession } from "@/lib/auth-session";
 import { compressProductPhoto } from "@/lib/media-compression";
+import { usePlatformPlans } from "@/lib/admin";
+import { normalizePlanId, UNIFIED_PLAN_SPECS, type UnifiedPlanId } from "@/lib/plans";
 import {
   deleteMyAccount,
   downloadBusinessExport,
@@ -1224,36 +1226,6 @@ export function NotificationsSubPage({
 /* -------------------------------------------------------------------------- */
 /* 5. Plan & Billing Sub-Page                                                 */
 /* -------------------------------------------------------------------------- */
-const PLAN_DETAILS = [
-  {
-    id: "starter" as const,
-    name: "Starter",
-    audience: "For solo sellers launching on WhatsApp",
-    priceLabel: "₦0 / month",
-    credits: "250 message credits / mo",
-    seats: "1 team member",
-    channels: "WhatsApp, Instagram & Storefront",
-  },
-  {
-    id: "growth" as const,
-    name: "Growth",
-    audience: "For growing brands replying across teams",
-    priceLabel: "₦15,000 / month",
-    credits: "2,500 message credits / mo",
-    seats: "Up to 5 team members",
-    channels: "All channels + AI suggested replies",
-  },
-  {
-    id: "business" as const,
-    name: "Business",
-    audience: "For high-volume multi-staff commerce",
-    priceLabel: "₦45,000 / month",
-    credits: "10,000 message credits / mo",
-    seats: "Unlimited team members",
-    channels: "Priority Meta sync & custom templates",
-  },
-];
-
 export function BillingSubPage({
   initialBilling,
   pendingVerifyRef,
@@ -1265,7 +1237,18 @@ export function BillingSubPage({
   onSaved: (next: TenantSettingsWorkspace) => void;
   onToast: (msg: string) => void;
 }) {
+  const { data: platformPlans } = usePlatformPlans();
+  const dynamicPlans = platformPlans?.plans?.length ? platformPlans.plans : UNIFIED_PLAN_SPECS;
+  const dynamicPacks = platformPlans?.topupPacks?.length
+    ? platformPlans.topupPacks
+    : [
+        { id: "pack_500" as const, label: "500 credits", priceNgn: 3500, credits: 500 },
+        { id: "pack_2000" as const, label: "2,000 credits", priceNgn: 12000, credits: 2000 },
+        { id: "pack_5000" as const, label: "5,000 credits", priceNgn: 25000, credits: 5000 },
+      ];
+
   const [billing, setBilling] = useState<BillingWorkspaceState>(initialBilling);
+  const [promoCode, setPromoCode] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [activeCheckout, setActiveCheckout] = useState<{
     url: string;
@@ -1283,10 +1266,15 @@ export function BillingSubPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingVerifyRef]);
 
-  async function handlePlanSelect(planId: "starter" | "growth" | "business") {
+  async function handlePlanSelect(planId: UnifiedPlanId) {
     setBusyKey(planId);
     try {
-      const res = await startBillingCheckout({ kind: "plan", planId });
+      const cleanPromo = promoCode.trim();
+      const res = await startBillingCheckout({
+        kind: "plan",
+        planId,
+        ...(cleanPromo ? { promoCode: cleanPromo } : {}),
+      });
       if (res.error) {
         onToast(res.error);
         return;
@@ -1306,7 +1294,12 @@ export function BillingSubPage({
   async function handleTopup(packId: "pack_500" | "pack_2000" | "pack_5000") {
     setBusyKey(packId);
     try {
-      const res = await startBillingCheckout({ kind: "topup", packId });
+      const cleanPromo = promoCode.trim();
+      const res = await startBillingCheckout({
+        kind: "topup",
+        packId,
+        ...(cleanPromo ? { promoCode: cleanPromo } : {}),
+      });
       if (res.error) {
         onToast(res.error);
         return;
@@ -1441,36 +1434,44 @@ export function BillingSubPage({
 
         {/* Top-up packs */}
         <div className="mt-5 grid grid-cols-1 gap-3 border-t border-[#F2EEFE] pt-5 sm:grid-cols-3">
-          {(
-            [
-              ["pack_500", "500 credits", 3500],
-              ["pack_2000", "2,000 credits", 12000],
-              ["pack_5000", "5,000 credits", 25000],
-            ] as const
-          ).map(([packId, label, price]) => (
+          {dynamicPacks.map((pack) => (
             <button
-              key={packId}
+              key={pack.id}
               type="button"
               disabled={busyKey !== null}
-              onClick={() => void handleTopup(packId)}
+              onClick={() => void handleTopup(pack.id)}
               className="flex flex-col items-start rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-4 text-left hover:border-[#6039F5] hover:bg-white disabled:opacity-60"
             >
-              <span className="text-sm font-bold text-[#16132B] tabular-nums">{label}</span>
+              <span className="text-sm font-bold text-[#16132B] tabular-nums">{pack.label}</span>
               <span className="mt-1 font-mono text-base font-semibold text-[#6039F5] tabular-nums">
-                {formatNaira(price)}
+                {formatNaira(pack.priceNgn)}
               </span>
               <span className="mt-2 text-xs font-semibold text-[#28234A]">
-                {busyKey === packId ? "Preparing checkout…" : "Top up now →"}
+                {busyKey === pack.id ? "Preparing checkout…" : "Top up now →"}
               </span>
             </button>
           ))}
         </div>
+
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#F2EEFE] pt-4">
+          <label htmlFor="billing-promo" className="text-xs font-semibold text-[#524E6E]">
+            Have a promo or partner coupon code?
+          </label>
+          <input
+            id="billing-promo"
+            type="text"
+            value={promoCode}
+            onChange={(e) => setPromoCode(e.target.value.toUpperCase())}
+            placeholder="ENTER CODE (OPTIONAL)"
+            className="min-h-[36px] w-full max-w-[220px] rounded-lg border border-[#C6C0DE] px-3 font-mono text-xs uppercase text-[#16132B]"
+          />
+        </div>
       </div>
 
       {/* Plans */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        {PLAN_DETAILS.map((plan) => {
-          const isCurrent = billing.planId === plan.id;
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {dynamicPlans.map((plan) => {
+          const isCurrent = normalizePlanId(billing.planId) === plan.id;
           return (
             <div
               key={plan.id}
@@ -1487,12 +1488,17 @@ export function BillingSubPage({
                 </div>
                 <p className="mt-1 text-xs text-[#524E6E]">{plan.audience}</p>
                 <p className="mt-4 font-mono text-xl font-bold text-[#16132B] tabular-nums">
-                  {plan.priceLabel}
+                  {plan.price === 0 ? "₦0 / month" : `${formatNaira(plan.price)} / mo`}
                 </p>
                 <ul className="mt-4 space-y-2 border-t border-[#E5E2F5] pt-3 text-xs text-[#28234A] tabular-nums">
-                  <li>{plan.credits}</li>
+                  <li>{plan.monthlyCredits.toLocaleString("en-US")} message credits / mo</li>
+                  <li>
+                    {plan.adDays > 0
+                      ? `${plan.adDays} managed ad days / mo`
+                      : "Organic storefront & inbox"}
+                  </li>
                   <li>{plan.seats}</li>
-                  <li>{plan.channels}</li>
+                  <li>{plan.channelsSummary}</li>
                 </ul>
               </div>
 
@@ -1510,8 +1516,8 @@ export function BillingSubPage({
                   ? "Active plan"
                   : busyKey === plan.id
                     ? "Starting checkout…"
-                    : plan.id === "starter"
-                      ? "Switch to Starter"
+                    : plan.id === "free"
+                      ? "Switch to Free"
                       : `Upgrade to ${plan.name}`}
               </button>
             </div>

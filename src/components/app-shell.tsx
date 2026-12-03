@@ -3,16 +3,19 @@ import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
+  AlertTriangle,
   BarChart3,
   CreditCard,
   LayoutDashboard,
   LogOut,
+  Megaphone,
   Menu,
   MessageSquare,
   Package,
   Repeat,
   Settings,
   Share2,
+  ShieldAlert,
   ShieldCheck,
   ShoppingBag,
   Store,
@@ -23,9 +26,15 @@ import {
 } from "lucide-react";
 import { SellibooLogo } from "@/components/selliboo-brand";
 import { supabase } from "@/integrations/supabase/client";
-import { clearRememberedAuthSession, resolveAuthenticatedSession } from "@/lib/auth-session";
 import { fetchSocialLeadsUnreadCount, useStorefrontSyncOnMount } from "@/lib/storefront-sync";
-import { useIsAdmin } from "@/lib/admin";
+import {
+  clearImpersonationSession,
+  dismissPlatformBroadcast,
+  installImpersonationFetchInterceptor,
+  useActiveImpersonation,
+  useAdminSession,
+  usePlatformStatus,
+} from "@/lib/admin";
 
 export const appCss =
   "\nbody{margin:0;font-family:'Plus Jakarta Sans',system-ui,sans-serif;color:#16132B;background:#F7F6FC}\nh1,h2,h3{font-family:'Plus Jakarta Sans',system-ui,sans-serif;margin:0;letter-spacing:-0.015em}\np{margin:0}\na{color:#6039F5;text-decoration:none}\nbutton,input,select,textarea{font-family:inherit}\n.btn{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:44px;padding:0 18px;border-radius:10px;font-weight:600;font-size:14px;cursor:pointer;border:0;text-decoration:none;transition:background-color 150ms ease,border-color 150ms ease}\n.btn:disabled{opacity:.6;cursor:default}\n.btn-primary{background:#6039F5;color:#fff}\n.btn-primary:hover{background:#4C26DC;color:#fff}\n.btn-ghost{background:#fff;color:#16132B;border:1.5px solid #C6C0DE}\n.btn-ghost:hover{background:#F7F6FC;color:#16132B}\n.btn-sm{min-height:38px;padding:0 14px;font-size:13px;border-radius:8px}\n.card{background:#fff;border:1px solid #E5E2F5;border-radius:14px}\n.field{width:100%;box-sizing:border-box;min-height:44px;border:1.5px solid #C6C0DE;border-radius:10px;padding:0 12px;font-size:15px;color:#16132B;background:#fff}\ntextarea.field{padding:10px 12px;min-height:88px;line-height:1.5;resize:vertical}\n.field:focus{border-color:#6039F5;outline:3px solid rgba(96,57,245,0.18);outline-offset:0}\n.tag{display:inline-block;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;background:#F2EEFE;color:#4C26DC;white-space:nowrap}\n.tag-warn{background:#FEF3C7;color:#92400E}\n.muted{color:#524E6E}\n.row{display:flex;flex-wrap:wrap;gap:12px}\n.convo{display:block;width:100%;box-sizing:border-box;text-align:left;border:0;border-bottom:1px solid #ECE9F8;background:#fff;padding:14px 16px;cursor:pointer}\n.convo:hover{background:#F7F6FC}\n.tabbtn{min-height:40px;padding:0 14px;border:1.5px solid #C6C0DE;background:#fff;border-radius:10px;font-weight:600;font-size:13px;cursor:pointer;color:#16132B}\n.tabbtn[aria-pressed=true]{background:#6039F5;color:#fff;border-color:#6039F5}\ntable{border-collapse:collapse;width:100%}\nth{text-align:left;font-size:13px;font-weight:600;color:#524E6E;padding:12px 16px;border-bottom:1px solid #E5E2F5;background:#F7F6FC}\ntd{padding:12px 16px;border-bottom:1px solid #F1EFF9;font-size:14px}\n.stat{flex:1 1 180px;padding:18px 20px}\n.stat b{display:block;font-size:26px;margin-top:6px;font-variant-numeric:tabular-nums}\n.sidebar-scroll{scrollbar-width:thin;scrollbar-color:rgba(22,19,43,0.18) transparent}\n.sidebar-scroll::-webkit-scrollbar{width:5px}\n.sidebar-scroll::-webkit-scrollbar-track{background:transparent}\n.sidebar-scroll::-webkit-scrollbar-thumb{background:rgba(22,19,43,0.16);border-radius:999px}\n.sidebar-scroll::-webkit-scrollbar-thumb:hover{background:rgba(22,19,43,0.32)}\n:focus-visible{outline:3px solid #6039F5;outline-offset:2px}\n.dark :focus-visible{outline-color:#D8FA78}\n";
@@ -36,12 +45,12 @@ export function useProfile() {
   return useQuery({
     queryKey: ["profile"],
     queryFn: async () => {
-      const auth = await resolveAuthenticatedSession();
-      if (!auth.user) return null;
+      const { data: u } = await supabase.auth.getUser();
+      if (!u.user) return null;
       const { data, error } = await supabase
         .from("profiles")
         .select("*")
-        .eq("id", auth.user.id)
+        .eq("id", u.user.id)
         .maybeSingle();
       if (error) throw error;
       return data;
@@ -51,8 +60,32 @@ export function useProfile() {
 
 export function BusinessName() {
   useStorefrontSyncOnMount();
+  const imp = useActiveImpersonation();
   const { data } = useProfile();
-  const bizName = data?.business_name || "Your business";
+
+  const { data: impProfile } = useQuery({
+    queryKey: ["impersonation", "profile", imp?.targetUserId],
+    enabled: Boolean(imp?.targetUserId),
+    queryFn: async () => {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (!token) return null;
+      const res = await fetch("/api/impersonation/profile", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return null;
+      return (await res.json()) as {
+        impersonating?: boolean;
+        businessName?: string;
+        targetEmail?: string;
+      };
+    },
+  });
+
+  const bizName = imp
+    ? impProfile?.businessName || imp.targetBusinessName || "Merchant workspace"
+    : data?.business_name || "Your business";
+  const subLabel = imp ? imp.targetEmail || "Support session" : data?.full_name || "Merchant";
   const initial = bizName.trim().charAt(0).toUpperCase() || "S";
 
   return (
@@ -65,7 +98,83 @@ export function BusinessName() {
       </div>
       <div className="min-w-0">
         <p className="truncate text-[13.5px] font-semibold text-[#16132B]">{bizName}</p>
-        <p className="mt-0.5 truncate text-xs text-[#524E6E]">{data?.full_name || "Merchant"}</p>
+        <p className="mt-0.5 truncate text-xs text-[#524E6E]">{subLabel}</p>
+      </div>
+    </div>
+  );
+}
+
+function formatCountdown(expiresAt: string, nowMs: number): string {
+  const diffSec = Math.max(0, Math.floor((new Date(expiresAt).getTime() - nowMs) / 1000));
+  const mins = Math.floor(diffSec / 60);
+  const secs = diffSec % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function ImpersonationTunnelBanner() {
+  const imp = useActiveImpersonation();
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [exiting, setExiting] = useState(false);
+
+  useEffect(() => {
+    if (!imp) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [imp]);
+
+  if (!imp) return null;
+
+  const remaining = formatCountdown(imp.expiresAt, nowMs);
+
+  async function handleExit() {
+    if (!imp) return;
+    setExiting(true);
+    const targetId = imp.targetUserId;
+    try {
+      await clearImpersonationSession();
+      await qc.invalidateQueries();
+      void navigate({
+        to: "/admin/merchants/$userId",
+        params: { userId: targetId },
+      });
+    } finally {
+      setExiting(false);
+    }
+  }
+
+  return (
+    <div
+      role="region"
+      aria-label="Active support impersonation session"
+      className="sticky top-0 z-50 border-b border-[#D8FA78]/35 bg-[#16132B] px-4 py-2.5 text-white"
+    >
+      <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2.5 text-xs sm:text-sm">
+          <ShieldAlert size={16} aria-hidden="true" className="shrink-0 text-[#D8FA78]" />
+          <p className="truncate">
+            <span className="font-bold text-[#D8FA78]">Support view:</span>{" "}
+            <span className="font-semibold">{imp.targetBusinessName}</span>{" "}
+            <span className="text-[#C9C5E0]">({imp.targetEmail})</span>
+            {imp.reason ? (
+              <span className="hidden text-[#C9C5E0] md:inline"> · Reason: {imp.reason}</span>
+            ) : null}
+          </p>
+        </div>
+        <div className="flex items-center gap-3">
+          <span className="font-mono text-xs font-bold text-[#D8FA78] tabular-nums">
+            Expires in {remaining}
+          </span>
+          <button
+            type="button"
+            disabled={exiting}
+            onClick={() => void handleExit()}
+            className="min-h-[32px] rounded-lg bg-[#D8FA78] px-3 text-xs font-bold text-[#16132B] hover:bg-[#ccf55c] disabled:opacity-60"
+          >
+            {exiting ? "Exiting…" : "Exit support view"}
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -128,7 +237,8 @@ function SidebarNav({
   socialLeadsCount: number;
   onNavigate?: () => void;
 }) {
-  const { data: isAdmin = false } = useIsAdmin();
+  const { data: adminSession } = useAdminSession();
+  const isAdmin = Boolean(adminSession?.isAdmin);
   return (
     <nav aria-label="App navigation" className="space-y-5">
       {navSections.map((section) => (
@@ -188,7 +298,7 @@ function SidebarNav({
             className="flex min-h-[40px] items-center gap-2.5 rounded-lg bg-[#16132B] px-3 text-[14px] font-semibold text-[#D8FA78]"
           >
             <ShieldCheck size={17} aria-hidden="true" />
-            <span>Super Admin</span>
+            <span>{adminSession?.role === "moderator" ? "Moderation" : "Super Admin"}</span>
           </Link>
         </div>
       )}
@@ -210,8 +320,15 @@ export function AppShell({
   children: ReactNode;
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [dismissedIds, setDismissedIds] = useState<string[]>([]);
   const navigate = useNavigate();
   const qc = useQueryClient();
+
+  useEffect(() => {
+    installImpersonationFetchInterceptor();
+  }, []);
+
+  const { data: platformStatus } = usePlatformStatus();
 
   const { data: needsCount = 0 } = useQuery({
     queryKey: ["inboxNeedsCount"],
@@ -242,16 +359,31 @@ export function AppShell({
   }, [drawerOpen]);
 
   async function signOut() {
-    clearRememberedAuthSession();
+    await clearImpersonationSession();
     await qc.cancelQueries();
     qc.clear();
     await supabase.auth.signOut();
     void navigate({ to: "/signin", replace: true });
   }
 
+  async function handleDismissBroadcast(id: string) {
+    setDismissedIds((prev) => [...prev, id]);
+    try {
+      await dismissPlatformBroadcast(id);
+      await qc.invalidateQueries({ queryKey: ["platform", "status"] });
+    } catch {
+      // Optimistically dismissed locally
+    }
+  }
+
+  const visibleBroadcasts = (platformStatus?.broadcasts ?? []).filter(
+    (b) => !dismissedIds.includes(b.id),
+  );
+
   return (
     <>
       <style>{appCss}</style>
+      <ImpersonationTunnelBanner />
       <div className="min-h-screen bg-[#F7F6FC] text-[#16132B] lg:flex">
         {/* Compact mobile/tablet top bar */}
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-[#E5E2F5] bg-white/95 px-4 text-[#16132B] backdrop-blur-md lg:hidden">
@@ -384,6 +516,55 @@ export function AppShell({
               : "flex-1 min-w-0 px-4 py-6 pb-16 sm:px-6 lg:px-9 lg:py-8"
           }
         >
+          {(platformStatus?.maintenanceMode || visibleBroadcasts.length > 0) && (
+            <div className={fullBleed ? "space-y-2 px-4 pt-4 sm:px-6" : "mb-4 space-y-2"}>
+              {platformStatus?.maintenanceMode && (
+                <div className="flex items-start gap-2.5 rounded-xl border border-[#F59E0B] bg-[#FEF3C7] px-4 py-3 text-sm text-[#92400E]">
+                  <AlertTriangle size={17} aria-hidden="true" className="mt-0.5 shrink-0" />
+                  <div>
+                    <p className="font-bold">Scheduled maintenance in progress</p>
+                    <p className="text-xs leading-relaxed">
+                      {platformStatus.maintenanceMessage ||
+                        "Some background writes are temporarily paused while our engineering team updates services."}
+                    </p>
+                  </div>
+                </div>
+              )}
+              {visibleBroadcasts.map((b) => {
+                const style =
+                  b.severity === "critical"
+                    ? "border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]"
+                    : b.severity === "warning"
+                      ? "border-[#FDE68A] bg-[#FEF3C7] text-[#92400E]"
+                      : "border-[#DDD6FE] bg-[#F2EEFE] text-[#4C26DC]";
+                return (
+                  <div
+                    key={b.id}
+                    className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${style}`}
+                  >
+                    <div className="flex min-w-0 items-start gap-2.5">
+                      <Megaphone size={16} aria-hidden="true" className="mt-0.5 shrink-0" />
+                      <div className="min-w-0">
+                        <p className="font-bold">{b.title}</p>
+                        <p className="mt-0.5 text-xs leading-relaxed opacity-90">{b.body}</p>
+                      </div>
+                    </div>
+                    {b.dismissible && (
+                      <button
+                        type="button"
+                        aria-label={`Dismiss announcement ${b.title}`}
+                        onClick={() => void handleDismissBroadcast(b.id)}
+                        className="shrink-0 rounded-md p-1 opacity-75 hover:opacity-100"
+                      >
+                        <X size={15} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           {!fullBleed && (
             <header className="mb-4 space-y-1.5 sm:mb-5">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">

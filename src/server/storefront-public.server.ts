@@ -25,7 +25,9 @@ import {
   getTenantChannels,
   getTenantCustomersWorkspace,
   getTenantSettingsWorkspace,
+  isWorkspaceSuspended,
 } from "./storefront-store.server";
+import { getStorefrontGovernanceBySlug } from "./enterprise-store.server";
 
 export async function lookupStorefrontFromSupabasePostgres(
   cleanSlug: string,
@@ -101,6 +103,24 @@ export async function lookupStorefrontFromSupabasePostgres(
   }
 }
 
+export async function isStorefrontSlugSuspended(cleanSlug: string): Promise<boolean> {
+  const snapshot =
+    (await getStorefrontBySlug(cleanSlug)) ??
+    (await lookupStorefrontFromSupabasePostgres(cleanSlug));
+  if (!snapshot) return false;
+  return isWorkspaceSuspended(snapshot.userId);
+}
+
+export async function isStorefrontBlocked(
+  cleanSlug: string,
+): Promise<"suspended" | "frozen" | null> {
+  const clean = cleanSlug.toLowerCase().trim();
+  const gov = await getStorefrontGovernanceBySlug(clean);
+  if (gov?.frozen) return "frozen";
+  if (await isStorefrontSlugSuspended(clean)) return "suspended";
+  return null;
+}
+
 export async function resolvePublishedStorefront(
   cleanSlug: string,
   viewerUserId?: string,
@@ -110,6 +130,13 @@ export async function resolvePublishedStorefront(
     snapshot = await lookupStorefrontFromSupabasePostgres(cleanSlug, viewerUserId);
   }
   if (!snapshot) return null;
+  if (await isWorkspaceSuspended(snapshot.userId)) {
+    return null;
+  }
+  const gov = await getStorefrontGovernanceBySlug(cleanSlug);
+  if (gov?.frozen) {
+    return null;
+  }
   if (!snapshot.published && (!viewerUserId || snapshot.userId !== viewerUserId)) {
     return null;
   }
@@ -259,7 +286,17 @@ export async function loadPublicStorefrontPayload(
   }
   verifiedReviews.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
-  const approvedTrust = sanitizeApprovedStorefrontTrust(snapshot.trust);
+  const gov = await getStorefrontGovernanceBySlug(cleanSlug);
+  const effectiveTrust =
+    gov?.trustApproved === false
+      ? undefined
+      : gov?.trustApproved === true && snapshot.trust
+        ? {
+            ...snapshot.trust,
+            identity: { ...snapshot.trust.identity, approved: true },
+          }
+        : snapshot.trust;
+  const approvedTrust = sanitizeApprovedStorefrontTrust(effectiveTrust);
   const safePixels = sanitizePublicPixels(snapshot.pixels);
   const normalizedTheme = normalizeStorefrontThemeConfig(snapshot.theme);
   const nowMs = Date.now();

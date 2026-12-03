@@ -32,6 +32,7 @@ import {
   StorefrontAnalyticsEventTypeSchema,
   StorefrontSnapshotSchema,
   StoreSectionSchema,
+  UnifiedPlanIdSchema,
   validateAndApplyCoupon,
   WhatsAppTemplateItemSchema,
   type BillingInvoice,
@@ -49,9 +50,34 @@ import {
   type TikTokPublicChannelSlot,
 } from "../lib/storefront-types";
 import {
+  getUnifiedPlanSpec,
+  normalizePlanId,
+  UNIFIED_PLAN_SPECS,
+  UNIFIED_TOPUP_PACKS,
+  type UnifiedPlanId,
+} from "../lib/plans";
+import {
+  isStorefrontBlocked,
   loadPublicStorefrontPayload,
   resolvePublishedStorefront,
 } from "./storefront-public.server";
+import { handleAdminRoute } from "./admin.server";
+import {
+  appendEnterpriseAuditDiff,
+  createMerchantAppeal,
+  dismissBroadcastForUser,
+  getActiveBroadcastsForMerchant,
+  getDynamicPlanSpec,
+  getEffectiveMerchantFeePolicy,
+  getPlatformGlobalSettings,
+  getPlatformPlansConfig,
+  getWebhookEventById,
+  listMerchantAppeals,
+  markWebhookEventReplayed,
+  recordWebhookEvent,
+  savePlatformPlansConfig,
+  verifyImpersonationToken,
+} from "./enterprise-store.server";
 import {
   computeOrderTotals,
   createTimelineEvent,
@@ -88,6 +114,7 @@ import {
   findTenantByTikTokOpenId,
   findTenantByWhatsAppMetadata,
   getAbandonedBagsForUser,
+  getAllWorkspaceControlsLocal,
   getInstagramGraphApiBase,
   getNextOrderNumberForUser,
   getOrdersForGuestTracking,
@@ -97,6 +124,7 @@ import {
   getPendingOrderByReference,
   getStorefrontBySlug,
   getStorefrontByUserId,
+  getSupabaseAdminClient,
   getSupabaseAdminConfig,
   getTenantBusinessTikTok,
   getTenantCatalogWorkspace,
@@ -110,6 +138,7 @@ import {
   getTenantSettingsWorkspace,
   getTenantStorefrontAnalytics,
   isPersistentStorageConfigured,
+  isWorkspaceSuspended,
   markOrderPaidByReference,
   readPublicCatalogMedia,
   readTenantInboxMedia,
@@ -121,6 +150,7 @@ import {
   saveTenantQuickReplies,
   saveTenantStaff,
   saveTenantSuggestedReply,
+  setWorkspaceControlLocal,
   updateAbandonedBagStatus,
   updateStorefrontPhoneForUser,
   updateTenantCustomersWorkspace,
@@ -144,11 +174,7 @@ import { handleCatalogRoute } from "./catalog.server";
 import { handleCustomersAndFollowUpsRoute } from "./customers-followups.server";
 import { handleInsightsRoute } from "./insights.server";
 import { handleSocialContentRoute } from "./social-content.server";
-import {
-  handleSocialLeadsRoute,
-  ingestSocialCommentWebhook,
-  isOwnSellerReplyComment,
-} from "./social-leads.server";
+import { handleSocialLeadsRoute, ingestSocialCommentWebhook } from "./social-leads.server";
 import {
   assertRegisteredTikTokRedirectUri,
   checkTikTokChannelHealth,
@@ -234,7 +260,7 @@ function jsonResponse(data: unknown, status = 200): Response {
   });
 }
 
-async function verifySupabaseUser(
+async function verifyRawSupabaseUser(
   request: Request,
 ): Promise<{ id: string; email?: string | undefined } | null> {
   const authHeader = request.headers.get("authorization") ?? "";
@@ -257,6 +283,38 @@ async function verifySupabaseUser(
   } catch {
     return null;
   }
+}
+
+async function verifySupabaseUser(request: Request): Promise<{
+  id: string;
+  email?: string | undefined;
+  impersonatedBy?:
+    | { adminId: string; adminEmail: string; sessionId: string; expiresAt: string; reason: string }
+    | undefined;
+} | null> {
+  const raw = await verifyRawSupabaseUser(request);
+  if (!raw) return null;
+  const impToken = request.headers.get("x-impersonation-token")?.trim();
+  if (!impToken) return raw;
+  try {
+    const pathname = new URL(request.url).pathname;
+    if (pathname.startsWith("/api/admin/")) return raw;
+  } catch {
+    // Ignore URL parse error
+  }
+  const session = await verifyImpersonationToken(impToken, raw.id);
+  if (!session) return raw;
+  return {
+    id: session.targetUserId,
+    email: session.targetEmail || raw.email,
+    impersonatedBy: {
+      adminId: session.adminId,
+      adminEmail: session.adminEmail,
+      sessionId: session.id,
+      expiresAt: session.expiresAt,
+      reason: session.reason,
+    },
+  };
 }
 
 function getUserScopedSupabaseClient(request: Request): SupabaseClient<Database> | null {
@@ -1457,7 +1515,8 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
     "https";
   const publicOrigin = hostHeader ? `${protoHeader}://${hostHeader}` : reqUrl.origin;
   const onSubdomain = extractStoreSlugFromHost(hostHeader) === cleanSlug;
-  const feeSplit = computeSharedFeeSplit(authoritativeTotal);
+  const feePolicy = await getEffectiveMerchantFeePolicy(snapshot.userId);
+  const feeSplit = computeSharedFeeSplit(authoritativeTotal, feePolicy.feePercent);
   const expiresAt = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
   const docKey = `ref:${orderId}`;
   const documentToken = createDocumentToken({
@@ -1472,6 +1531,16 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
   let paymentUrl: string | undefined;
 
   if (input.paymentMethod === "paystack") {
+    const globalSettings = await getPlatformGlobalSettings();
+    if (globalSettings.pausePaystackCheckouts) {
+      return jsonResponse(
+        {
+          error:
+            "Online Paystack checkout is temporarily paused for maintenance. Please choose Order via WhatsApp.",
+        },
+        503,
+      );
+    }
     const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
     if (!paystackKey) {
       return jsonResponse(
@@ -2830,6 +2899,97 @@ async function handleVerifyPayment(request: Request): Promise<Response> {
   }
 }
 
+async function processPaystackWebhookPayload(rawBody: string): Promise<{
+  status: "ok" | "failed";
+  eventType: string;
+  tenantUserId?: string;
+  summary: string;
+  errorMessage?: string;
+}> {
+  const payload = JSON.parse(rawBody) as {
+    event?: string;
+    data?: {
+      reference?: string;
+      transaction_reference?: string;
+      amount?: number;
+      status?: string;
+      channel?: string;
+      paid_at?: string;
+    };
+  };
+
+  const eventType = payload.event || "unknown";
+  const ref = payload.data?.reference || payload.data?.transaction_reference || "";
+  if (!ref) {
+    return { status: "ok", eventType, summary: `${eventType} (no reference)` };
+  }
+
+  let tenantUserId: string | undefined;
+  if (payload.event === "charge.success") {
+    const amountPaidNaira = Math.round((payload.data?.amount ?? 0) / 100);
+    const outcome = await recordPaystackVerificationOutcome({
+      reference: ref,
+      amountPaidNaira,
+      paystackStatus: "success",
+      paystackChannel: payload.data?.channel,
+      paidAt: payload.data?.paid_at,
+    });
+    if (outcome) {
+      tenantUserId = outcome.userId;
+      if (outcome.pendingOrder && outcome.pendingOrder.status === "paid") {
+        const mirrored = await tryMirrorOrderToSupabaseAdmin(outcome.pendingOrder);
+        if (mirrored && !outcome.pendingOrder.syncedToSupabase) {
+          await ackPendingItemsForUser(outcome.userId, [outcome.pendingOrder.id], []);
+        }
+      }
+      await syncPaymentOutcomeToSupabaseAndReceipt({
+        userId: outcome.userId,
+        paymentRecord: outcome.paymentRecord,
+        autoSendReceipt: outcome.autoSendReceipt,
+      });
+    } else {
+      await markOrderPaidByReference(ref);
+    }
+  } else if (payload.event === "charge.failed" || payload.event === "charge.abandoned") {
+    await recordPaystackVerificationOutcome({
+      reference: ref,
+      amountPaidNaira: 0,
+      paystackStatus: payload.event === "charge.abandoned" ? "abandoned" : "failed",
+    });
+  } else if (payload.event === "refund.processed") {
+    const refundNaira = Math.round((payload.data?.amount ?? 0) / 100);
+    const pending = await getPendingOrderByReference(ref);
+    if (pending) {
+      tenantUserId = pending.userId;
+      await updateTenantPaymentsWorkspace(pending.userId, (cur) => {
+        const entry = Object.values(cur.transactions).find((t) => t.reference === ref);
+        if (!entry) return cur;
+        const isFull = refundNaira >= entry.amountPaid || refundNaira >= entry.orderAmount;
+        return {
+          ...cur,
+          transactions: {
+            ...cur.transactions,
+            [entry.key]: {
+              ...entry,
+              refundStatus: isFull ? "refunded" : "partial",
+              refundAmount: refundNaira || entry.refundAmount,
+              refundedAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            },
+          },
+        };
+      });
+    }
+  }
+
+  return {
+    status: "ok",
+    eventType,
+    ...(tenantUserId ? { tenantUserId } : {}),
+    summary: `${eventType} ref=${ref}`,
+  };
+}
+
 async function handlePaystackWebhook(request: Request): Promise<Response> {
   const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
   if (!paystackKey) {
@@ -2841,84 +3001,40 @@ async function handlePaystackWebhook(request: Request): Promise<Response> {
   const expected = crypto.createHmac("sha512", paystackKey).update(rawBody).digest("hex");
 
   if (!signature || !safeTimingEqual(signature, expected)) {
+    await recordWebhookEvent({
+      provider: "paystack",
+      eventType: "signature_error",
+      status: "failed",
+      httpStatus: 401,
+      payloadSummary: "Invalid Paystack signature",
+      rawPayload: rawBody,
+      errorMessage: "Signature verification failed",
+    });
     return jsonResponse({ error: "Invalid Paystack signature." }, 401);
   }
 
   try {
-    const payload = JSON.parse(rawBody) as {
-      event?: string;
-      data?: {
-        reference?: string;
-        transaction_reference?: string;
-        amount?: number;
-        status?: string;
-        channel?: string;
-        paid_at?: string;
-      };
-    };
-
-    const ref = payload.data?.reference || payload.data?.transaction_reference || "";
-    if (!ref) {
-      return jsonResponse({ received: true });
-    }
-
-    if (payload.event === "charge.success") {
-      const amountPaidNaira = Math.round((payload.data?.amount ?? 0) / 100);
-      const outcome = await recordPaystackVerificationOutcome({
-        reference: ref,
-        amountPaidNaira,
-        paystackStatus: "success",
-        paystackChannel: payload.data?.channel,
-        paidAt: payload.data?.paid_at,
-      });
-      if (outcome) {
-        if (outcome.pendingOrder && outcome.pendingOrder.status === "paid") {
-          const mirrored = await tryMirrorOrderToSupabaseAdmin(outcome.pendingOrder);
-          if (mirrored && !outcome.pendingOrder.syncedToSupabase) {
-            await ackPendingItemsForUser(outcome.userId, [outcome.pendingOrder.id], []);
-          }
-        }
-        await syncPaymentOutcomeToSupabaseAndReceipt({
-          userId: outcome.userId,
-          paymentRecord: outcome.paymentRecord,
-          autoSendReceipt: outcome.autoSendReceipt,
-        });
-      } else {
-        await markOrderPaidByReference(ref);
-      }
-    } else if (payload.event === "charge.failed" || payload.event === "charge.abandoned") {
-      await recordPaystackVerificationOutcome({
-        reference: ref,
-        amountPaidNaira: 0,
-        paystackStatus: payload.event === "charge.abandoned" ? "abandoned" : "failed",
-      });
-    } else if (payload.event === "refund.processed") {
-      const refundNaira = Math.round((payload.data?.amount ?? 0) / 100);
-      const pending = await getPendingOrderByReference(ref);
-      if (pending) {
-        await updateTenantPaymentsWorkspace(pending.userId, (cur) => {
-          const entry = Object.values(cur.transactions).find((t) => t.reference === ref);
-          if (!entry) return cur;
-          const isFull = refundNaira >= entry.amountPaid || refundNaira >= entry.orderAmount;
-          return {
-            ...cur,
-            transactions: {
-              ...cur.transactions,
-              [entry.key]: {
-                ...entry,
-                refundStatus: isFull ? "refunded" : "partial",
-                refundAmount: refundNaira || entry.refundAmount,
-                refundedAt: new Date().toISOString(),
-                updatedAt: new Date().toISOString(),
-              },
-            },
-          };
-        });
-      }
-    }
-
+    const result = await processPaystackWebhookPayload(rawBody);
+    await recordWebhookEvent({
+      provider: "paystack",
+      eventType: result.eventType,
+      ...(result.tenantUserId ? { tenantUserId: result.tenantUserId } : {}),
+      status: "ok",
+      httpStatus: 200,
+      payloadSummary: result.summary,
+      rawPayload: rawBody,
+    });
     return jsonResponse({ received: true });
-  } catch {
+  } catch (err) {
+    await recordWebhookEvent({
+      provider: "paystack",
+      eventType: "parse_error",
+      status: "failed",
+      httpStatus: 400,
+      payloadSummary: "Invalid webhook JSON",
+      rawPayload: rawBody,
+      errorMessage: err instanceof Error ? err.message : "Invalid JSON",
+    });
     return jsonResponse({ error: "Invalid webhook JSON." }, 400);
   }
 }
@@ -3205,6 +3321,19 @@ async function extractWhatsAppMessageBody(
 
 async function handleWhatsAppWebhookPost(request: Request, tenantSlug?: string): Promise<Response> {
   const rawBody = await request.text();
+  const globalSettings = await getPlatformGlobalSettings();
+  if (!globalSettings.whatsappWebhooksEnabled) {
+    await recordWebhookEvent({
+      provider: "whatsapp",
+      eventType: "message.paused",
+      ...(tenantSlug ? { tenantSlug } : {}),
+      status: "skipped",
+      httpStatus: 503,
+      payloadSummary: "WhatsApp webhooks paused by platform kill switch",
+      rawPayload: rawBody,
+    });
+    return jsonResponse({ error: "WhatsApp webhooks are paused by platform operations." }, 503);
+  }
   let scopedTenant: {
     userId: string;
     slug: string;
@@ -3225,6 +3354,17 @@ async function handleWhatsAppWebhookPost(request: Request, tenantSlug?: string):
     const signature = request.headers.get("x-hub-signature-256") ?? "";
     const expected = `sha256=${crypto.createHmac("sha256", appSecret).update(rawBody).digest("hex")}`;
     if (!signature || !safeTimingEqual(signature, expected)) {
+      await recordWebhookEvent({
+        provider: "whatsapp",
+        eventType: "signature_error",
+        ...(scopedTenant
+          ? { tenantUserId: scopedTenant.userId, tenantSlug: scopedTenant.slug }
+          : {}),
+        status: "failed",
+        httpStatus: 401,
+        payloadSummary: "Invalid WhatsApp webhook signature",
+        rawPayload: rawBody,
+      });
       return jsonResponse({ error: "Invalid WhatsApp webhook signature." }, 401);
     }
   }
@@ -3255,8 +3395,8 @@ async function handleWhatsAppWebhookPost(request: Request, tenantSlug?: string):
           (await findTenantByWhatsAppMetadata({ phoneNumberId, displayPhone: bizPhone })) ??
           (await lookupTenantByPhoneFromSupabasePostgres(bizPhone));
 
-        // Strict SaaS isolation: never fall back to another business's inbox
-        if (!matched) continue;
+        // Strict SaaS isolation + suspension enforcement: never fall back or ingest when suspended
+        if (!matched || (await isWorkspaceSuspended(matched.userId))) continue;
 
         const tenantChannels =
           "channels" in matched ? matched.channels : await getTenantChannels(matched.userId);
@@ -3299,8 +3439,26 @@ async function handleWhatsAppWebhookPost(request: Request, tenantSlug?: string):
       }
     }
 
+    await recordWebhookEvent({
+      provider: "whatsapp",
+      eventType: "message",
+      ...(scopedTenant ? { tenantUserId: scopedTenant.userId, tenantSlug: scopedTenant.slug } : {}),
+      status: "ok",
+      httpStatus: 200,
+      payloadSummary: `WhatsApp webhook ingested=${ingested}`,
+      rawPayload: rawBody,
+    });
     return jsonResponse({ ok: true, ingested });
-  } catch {
+  } catch (err) {
+    await recordWebhookEvent({
+      provider: "whatsapp",
+      eventType: "parse_error",
+      status: "failed",
+      httpStatus: 400,
+      payloadSummary: "Invalid WhatsApp webhook JSON",
+      rawPayload: rawBody,
+      errorMessage: err instanceof Error ? err.message : "Invalid JSON",
+    });
     return jsonResponse({ error: "Invalid WhatsApp webhook JSON." }, 400);
   }
 }
@@ -3311,31 +3469,20 @@ async function handleMetaWebhookGet(request: Request, tenantSlug?: string): Prom
   const token = (url.searchParams.get("hub.verify_token") ?? "").trim();
   const challenge = url.searchParams.get("hub.challenge") ?? "";
 
-  const candidateTokens = new Set<string>();
-  const metaVerify = process.env["META_VERIFY_TOKEN"]?.trim();
-  const waVerify = process.env["WHATSAPP_VERIFY_TOKEN"]?.trim();
-  if (metaVerify) candidateTokens.add(metaVerify);
-  if (waVerify) candidateTokens.add(waVerify);
-
+  let expectedToken = process.env["WHATSAPP_VERIFY_TOKEN"]?.trim() ?? "";
   if (tenantSlug) {
     const tenant = await resolveTenantBySlug(tenantSlug.toLowerCase().trim());
     if (!tenant) return new Response("Unknown business webhook endpoint", { status: 404 });
-    const tenantToken =
+    expectedToken =
       tenant.channels?.instagram?.verifyToken?.trim() ||
-      tenant.channels?.facebook?.verifyToken?.trim();
-    if (tenantToken) {
-      candidateTokens.clear();
-      candidateTokens.add(tenantToken);
-    }
+      tenant.channels?.facebook?.verifyToken?.trim() ||
+      expectedToken;
   }
 
-  if (candidateTokens.size === 0) {
+  if (!expectedToken) {
     return new Response("Verify token not configured", { status: 503 });
   }
-  const tokenMatched = Array.from(candidateTokens).some((expected) =>
-    safeTimingEqual(token, expected),
-  );
-  if (mode === "subscribe" && tokenMatched) {
+  if (mode === "subscribe" && safeTimingEqual(token, expectedToken)) {
     return new Response(challenge, {
       status: 200,
       headers: { "content-type": "text/plain; charset=utf-8" },
@@ -3344,104 +3491,21 @@ async function handleMetaWebhookGet(request: Request, tenantSlug?: string): Prom
   return new Response("Verification failed", { status: 403 });
 }
 
-interface MetaMessagingEventLike {
-  sender?: { id?: string; username?: string; name?: string };
-  recipient?: { id?: string };
-  message?: {
-    text?: string;
-    is_echo?: boolean;
-    attachments?: Array<{ type?: string; payload?: { url?: string } }>;
-  };
-}
-
-async function ingestMetaDirectMessageEvent(params: {
-  ev: MetaMessagingEventLike;
-  targetId: string;
-  channelKind: "Instagram" | "Facebook";
-  storeChannelKey: "instagram" | "facebook";
-  scopedTenant: {
-    userId: string;
-    slug: string;
-    channels: TenantSocialChannels | null;
-  } | null;
-}): Promise<boolean> {
-  const { ev, targetId, channelKind, storeChannelKey, scopedTenant } = params;
-  if (ev.message?.is_echo) return false;
-  const senderId = ev.sender?.id?.trim() ?? "";
-  if (!senderId || (targetId && senderId === targetId)) return false;
-
-  const recipientId = ev.recipient?.id?.trim() ?? "";
-  const matched =
-    scopedTenant ??
-    (targetId ? await findTenantByMetaChannelId(storeChannelKey, targetId) : null) ??
-    (recipientId ? await findTenantByMetaChannelId(storeChannelKey, recipientId) : null);
-  if (!matched) return false;
-
-  const ownId =
-    storeChannelKey === "instagram"
-      ? matched.channels?.instagram?.accountId?.trim()
-      : matched.channels?.facebook?.pageId?.trim();
-  if (ownId && senderId === ownId) return false;
-
-  const mediaTokens: string[] = [];
-  for (const att of ev.message?.attachments ?? []) {
-    const attUrl = att.payload?.url?.trim() ?? "";
-    if (attUrl && isSafeHttpOrLocalUrl(attUrl)) {
-      if (att.type === "image") {
-        mediaTokens.push(
-          serializeMediaToken({
-            kind: "image",
-            url: attUrl,
-            mimeType: "image/jpeg",
-            label: `${channelKind} image`,
-          }),
-        );
-      } else if (att.type === "audio") {
-        mediaTokens.push(
-          serializeMediaToken({
-            kind: "audio",
-            url: attUrl,
-            mimeType: "audio/mp4",
-            label: `${channelKind} voice note`,
-          }),
-        );
-      }
-    }
-  }
-
-  const rawText = ev.message?.text?.trim() || "";
-  const fallbackAtt =
-    !rawText && mediaTokens.length === 0 && ev.message?.attachments?.length
-      ? `[${ev.message.attachments[0]?.type || "media"} sent on ${channelKind}]`
-      : "";
-  const textBody = [...mediaTokens, rawText || fallbackAtt].filter(Boolean).join("\n");
-  if (!textBody) return false;
-
-  const customerName =
-    ev.sender?.name?.trim() ||
-    (ev.sender?.username ? `@${ev.sender.username.replace(/^@/, "")}` : "") ||
-    `${channelKind} ${senderId.slice(-6)}`;
-
-  await saveTenantExternalContact(matched.userId, channelKind, customerName, senderId);
-
-  const inquiry: PendingStorefrontInquiry = {
-    id: `meta_${crypto.randomUUID()}`,
-    slug: matched.slug,
-    userId: matched.userId,
-    customerName,
-    channel: channelKind,
-    sectionTitle: `${channelKind} message`,
-    body: textBody,
-    createdAt: new Date().toISOString(),
-    syncedToSupabase: false,
-  };
-  inquiry.syncedToSupabase = await tryMirrorInquiryToSupabaseAdmin(inquiry);
-  await addPendingInquiry(inquiry);
-  return true;
-}
-
 async function handleMetaWebhookPost(request: Request, tenantSlug?: string): Promise<Response> {
   const rawBody = await request.text();
+  const globalSettings = await getPlatformGlobalSettings();
+  if (!globalSettings.metaWebhooksEnabled) {
+    await recordWebhookEvent({
+      provider: "meta",
+      eventType: "meta.paused",
+      ...(tenantSlug ? { tenantSlug } : {}),
+      status: "skipped",
+      httpStatus: 503,
+      payloadSummary: "Meta webhooks paused by platform kill switch",
+      rawPayload: rawBody,
+    });
+    return jsonResponse({ error: "Meta webhooks are paused by platform operations." }, 503);
+  }
   let scopedTenant: {
     userId: string;
     slug: string;
@@ -3455,27 +3519,26 @@ async function handleMetaWebhookPost(request: Request, tenantSlug?: string): Pro
     }
   }
 
-  const secretCandidates = Array.from(
-    new Set(
-      [
-        scopedTenant?.channels?.instagram?.appSecret?.trim(),
-        scopedTenant?.channels?.facebook?.appSecret?.trim(),
-        process.env["META_APP_SECRET"]?.trim(),
-        process.env["INSTAGRAM_APP_SECRET"]?.trim(),
-        process.env["WHATSAPP_APP_SECRET"]?.trim(),
-      ].filter((s): s is string => Boolean(s)),
-    ),
-  );
+  const appSecret =
+    scopedTenant?.channels?.instagram?.appSecret?.trim() ||
+    scopedTenant?.channels?.facebook?.appSecret?.trim() ||
+    process.env["WHATSAPP_APP_SECRET"]?.trim();
 
-  if (secretCandidates.length > 0) {
+  if (appSecret) {
     const signature = request.headers.get("x-hub-signature-256") ?? "";
-    const sigOk =
-      Boolean(signature) &&
-      secretCandidates.some((secret) => {
-        const expected = `sha256=${crypto.createHmac("sha256", secret).update(rawBody).digest("hex")}`;
-        return safeTimingEqual(signature, expected);
+    const expected = `sha256=${crypto.createHmac("sha256", appSecret).update(rawBody).digest("hex")}`;
+    if (!signature || !safeTimingEqual(signature, expected)) {
+      await recordWebhookEvent({
+        provider: "meta",
+        eventType: "signature_error",
+        ...(scopedTenant
+          ? { tenantUserId: scopedTenant.userId, tenantSlug: scopedTenant.slug }
+          : {}),
+        status: "failed",
+        httpStatus: 401,
+        payloadSummary: "Invalid Meta webhook signature",
+        rawPayload: rawBody,
       });
-    if (!sigOk) {
       return jsonResponse({ error: "Invalid Meta webhook signature." }, 401);
     }
   }
@@ -3486,7 +3549,15 @@ async function handleMetaWebhookPost(request: Request, tenantSlug?: string): Pro
       entry?: Array<{
         id?: string;
         time?: number;
-        messaging?: MetaMessagingEventLike[];
+        messaging?: Array<{
+          sender?: { id?: string; username?: string; name?: string };
+          recipient?: { id?: string };
+          message?: {
+            text?: string;
+            is_echo?: boolean;
+            attachments?: Array<{ type?: string; payload?: { url?: string } }>;
+          };
+        }>;
         changes?: Array<{
           field?: string;
           value?: {
@@ -3497,18 +3568,10 @@ async function handleMetaWebhookPost(request: Request, tenantSlug?: string): Pro
             item?: string;
             verb?: string;
             text?: string;
-            message?:
-              | string
-              | {
-                  text?: string;
-                  is_echo?: boolean;
-                  attachments?: Array<{ type?: string; payload?: { url?: string } }>;
-                };
-            sender?: { id?: string; username?: string; name?: string };
-            recipient?: { id?: string };
+            message?: string;
             created_time?: number;
             photo_url?: string;
-            from?: { id?: string; self_ig_scoped_id?: string; username?: string; name?: string };
+            from?: { id?: string; username?: string; name?: string };
             media?: {
               id?: string;
               media_product_type?: string;
@@ -3528,50 +3591,76 @@ async function handleMetaWebhookPost(request: Request, tenantSlug?: string): Pro
     let ingested = 0;
 
     for (const entry of payload.entry ?? []) {
-      const targetId = (entry.id ?? "").trim();
-      const matched =
-        scopedTenant ??
-        (targetId ? await findTenantByMetaChannelId(storeChannelKey, targetId) : null);
+      const targetId = entry.id ?? "";
+      const matched = scopedTenant ?? (await findTenantByMetaChannelId(storeChannelKey, targetId));
+      if (!matched || (await isWorkspaceSuspended(matched.userId))) continue;
 
       for (const ev of entry.messaging ?? []) {
-        if (
-          await ingestMetaDirectMessageEvent({
-            ev,
-            targetId,
-            channelKind,
-            storeChannelKey,
-            scopedTenant: matched,
-          })
-        ) {
-          ingested++;
+        if (ev.message?.is_echo) continue;
+        const senderId = ev.sender?.id ?? "";
+        if (!senderId || senderId === targetId) continue;
+
+        const mediaTokens: string[] = [];
+        for (const att of ev.message?.attachments ?? []) {
+          const attUrl = att.payload?.url?.trim() ?? "";
+          if (attUrl && isSafeHttpOrLocalUrl(attUrl)) {
+            if (att.type === "image") {
+              mediaTokens.push(
+                serializeMediaToken({
+                  kind: "image",
+                  url: attUrl,
+                  mimeType: "image/jpeg",
+                  label: `${channelKind} image`,
+                }),
+              );
+            } else if (att.type === "audio") {
+              mediaTokens.push(
+                serializeMediaToken({
+                  kind: "audio",
+                  url: attUrl,
+                  mimeType: "audio/mp4",
+                  label: `${channelKind} voice note`,
+                }),
+              );
+            }
+          }
         }
+
+        const rawText = ev.message?.text?.trim() || "";
+        const fallbackAtt =
+          !rawText && mediaTokens.length === 0 && ev.message?.attachments?.length
+            ? `[${ev.message.attachments[0]?.type || "media"} sent on ${channelKind}]`
+            : "";
+        const textBody = [...mediaTokens, rawText || fallbackAtt].filter(Boolean).join("\n");
+        if (!textBody) continue;
+
+        const customerName =
+          ev.sender?.name?.trim() ||
+          (ev.sender?.username ? `@${ev.sender.username.replace(/^@/, "")}` : "") ||
+          `${channelKind} ${senderId.slice(-6)}`;
+
+        await saveTenantExternalContact(matched.userId, channelKind, customerName, senderId);
+
+        const inquiry: PendingStorefrontInquiry = {
+          id: `meta_${crypto.randomUUID()}`,
+          slug: matched.slug,
+          userId: matched.userId,
+          customerName,
+          channel: channelKind,
+          sectionTitle: `${channelKind} message`,
+          body: textBody,
+          createdAt: new Date().toISOString(),
+          syncedToSupabase: false,
+        };
+        inquiry.syncedToSupabase = await tryMirrorInquiryToSupabaseAdmin(inquiry);
+        await addPendingInquiry(inquiry);
+        ingested++;
       }
 
       for (const change of entry.changes ?? []) {
         const field = (change.field ?? "").toLowerCase();
         const val = change.value;
         if (!val) continue;
-
-        if (field === "messages" && typeof val.message === "object" && val.message !== null) {
-          if (
-            await ingestMetaDirectMessageEvent({
-              ev: {
-                ...(val.sender ? { sender: val.sender } : {}),
-                ...(val.recipient ? { recipient: val.recipient } : {}),
-                message: val.message,
-              },
-              targetId,
-              channelKind,
-              storeChannelKey,
-              scopedTenant: matched,
-            })
-          ) {
-            ingested++;
-          }
-          continue;
-        }
-
-        if (!matched) continue;
 
         const isIgComment = storeChannelKey === "instagram" && field === "comments";
         const isFbComment =
@@ -3582,31 +3671,15 @@ async function handleMetaWebhookPost(request: Request, tenantSlug?: string): Pro
 
         if (!isIgComment && !isFbComment) continue;
 
-        const commentText = (
-          val.text ?? (typeof val.message === "string" ? val.message : "")
-        ).trim();
+        const commentText = (val.text ?? val.message ?? "").trim();
         if (!commentText) continue;
 
-        const senderId = (val.from?.id ?? val.from?.self_ig_scoped_id ?? "").trim();
+        const senderId = (val.from?.id ?? "").trim();
         const ownAccountId =
           storeChannelKey === "instagram"
             ? matched.channels?.instagram?.accountId
             : matched.channels?.facebook?.pageId;
-        const ownHandle =
-          storeChannelKey === "instagram"
-            ? matched.channels?.instagram?.handle
-            : matched.channels?.facebook?.pageName;
-        if (
-          isOwnSellerReplyComment({
-            senderId,
-            senderHandle: val.from?.username ?? val.from?.name,
-            ownAccountId,
-            ownHandle,
-            targetId,
-            isReply: Boolean(val.parent_id),
-            text: commentText,
-          })
-        ) {
+        if (senderId && (senderId === targetId || (ownAccountId && senderId === ownAccountId))) {
           continue;
         }
 
@@ -3651,29 +3724,10 @@ function isMetaOAuthConfigured(): boolean {
   return Boolean(process.env["META_APP_ID"]?.trim() && process.env["META_APP_SECRET"]?.trim());
 }
 
-export function resolveMetaLoginConfigId(channel: string = "all"): string {
-  const igConfigRaw = process.env["META_INSTAGRAM_CONFIG_ID"]?.trim() || "";
-  const generalConfigRaw = process.env["META_CONFIG_ID"]?.trim() || "";
-  const igConfigId = /^\d{4,40}$/.test(igConfigRaw) ? igConfigRaw : "";
-  const generalConfigId = /^\d{4,40}$/.test(generalConfigRaw) ? generalConfigRaw : "";
-  if (channel === "instagram") {
-    return igConfigId || generalConfigId;
-  }
-  return generalConfigId;
-}
-
-function isMetaUnifiedInstagramConfigured(): boolean {
-  return isMetaOAuthConfigured() && Boolean(resolveMetaLoginConfigId("instagram"));
-}
-
 function isInstagramOAuthConfigured(): boolean {
-  const igAppId = process.env["INSTAGRAM_APP_ID"]?.trim() || "";
-  const igAppSecret = process.env["INSTAGRAM_APP_SECRET"]?.trim() || "";
-  const metaAppId = process.env["META_APP_ID"]?.trim() || "";
-  if (!igAppId || !igAppSecret) return false;
-  // instagram.com/oauth/authorize rejects the parent Facebook/Meta App ID ("Invalid platform app")
-  if (metaAppId && igAppId === metaAppId) return false;
-  return true;
+  return Boolean(
+    process.env["INSTAGRAM_APP_ID"]?.trim() && process.env["INSTAGRAM_APP_SECRET"]?.trim(),
+  );
 }
 
 function defaultHealthForChannel(
@@ -3775,7 +3829,6 @@ async function buildPublicChannelsStatus(userId: string): Promise<TenantChannels
     slug,
     metaOAuthAvailable: isMetaOAuthConfigured(),
     metaRedirectUri: resolveMetaRedirectUri(),
-    metaUnifiedInstagramAvailable: isMetaUnifiedInstagramConfigured(),
     instagramOAuthAvailable: isInstagramOAuthConfigured(),
     instagramRedirectUri: resolveInstagramRedirectUri(),
     whatsapp: {
@@ -3995,6 +4048,30 @@ async function handleConnectChannel(
   return jsonResponse({ channels: status });
 }
 
+async function disconnectTenantChannelById(
+  userId: string,
+  channel: "whatsapp" | "instagram" | "facebook" | "tiktok",
+): Promise<TenantChannelsPublicStatus> {
+  if (channel === "tiktok") {
+    await upsertTenantChannels(userId, (prev) => {
+      const next: TenantSocialChannels = { ...prev };
+      delete next.tiktok;
+      delete next.tiktokBusiness;
+      delete (next as unknown as Record<string, unknown>)["tiktokPersonal"];
+      return next;
+    });
+    return buildPublicChannelsStatus(userId);
+  }
+
+  await upsertTenantChannels(userId, (cur) => {
+    const next: TenantSocialChannels = { ...cur };
+    delete next[channel];
+    return next;
+  });
+
+  return buildPublicChannelsStatus(userId);
+}
+
 async function handleDisconnectChannel(
   request: Request,
   channel: "whatsapp" | "instagram" | "facebook" | "tiktok",
@@ -4002,26 +4079,7 @@ async function handleDisconnectChannel(
   const user = await verifySupabaseUser(request);
   if (!user) return jsonResponse({ error: "Authentication required." }, 401);
 
-  if (channel === "tiktok") {
-    await upsertTenantChannels(user.id, (prev) => {
-      const next: TenantSocialChannels = { ...prev };
-      delete next.tiktok;
-      delete next.tiktokBusiness;
-      delete (next as unknown as Record<string, unknown>)["tiktokPersonal"];
-      return next;
-    });
-
-    const status = await buildPublicChannelsStatus(user.id);
-    return jsonResponse({ channels: status });
-  }
-
-  await upsertTenantChannels(user.id, (cur) => {
-    const next: TenantSocialChannels = { ...cur };
-    delete next[channel];
-    return next;
-  });
-
-  const status = await buildPublicChannelsStatus(user.id);
+  const status = await disconnectTenantChannelById(user.id, channel);
   return jsonResponse({ channels: status });
 }
 
@@ -4100,13 +4158,7 @@ async function handleChannelReply(request: Request): Promise<Response> {
       channel === "Instagram"
         ? getInstagramGraphApiBase(tenantCh?.instagram)
         : "https://graph.facebook.com/v21.0";
-    const metaTargetNode =
-      channel === "Instagram"
-        ? tenantCh?.instagram?.authProvider === "instagram_login"
-          ? "me"
-          : tenantCh?.instagram?.accountId?.trim() || "me"
-        : tenantCh?.facebook?.pageId?.trim() || "me";
-    const res = await fetch(`${apiBase}/${encodeURIComponent(metaTargetNode)}/messages`, {
+    const res = await fetch(`${apiBase}/me/messages`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${token}`,
@@ -4392,6 +4444,14 @@ async function handleSaveStaffTeam(request: Request): Promise<Response> {
 async function handleSuggestReply(request: Request): Promise<Response> {
   const user = await verifySupabaseUser(request);
   if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const globalSettings = await getPlatformGlobalSettings();
+  if (globalSettings.pauseAiAutoReplies) {
+    return jsonResponse(
+      { error: "AI reply suggestions are temporarily paused by platform operations." },
+      503,
+    );
+  }
 
   if (!checkRateLimit(`suggest:${user.id}`, 15, 60_000)) {
     return jsonResponse({ error: "Too many AI draft requests. Wait a moment and try again." }, 429);
@@ -4826,27 +4886,6 @@ async function handleMetaOAuthStart(request: Request): Promise<Response> {
     exp: Date.now() + 15 * 60_000,
   });
 
-  const configId = resolveMetaLoginConfigId(channel);
-  if (configId) {
-    const params = new URLSearchParams({
-      client_id: metaAppId,
-      config_id: configId,
-      display: "popup",
-      override_default_response_type: "true",
-      redirect_uri: redirectUri,
-      response_type: "code",
-      state,
-      ...(channel === "instagram" ? { prompt: "login" } : {}),
-    });
-
-    return jsonResponse({
-      configured: true,
-      mode: "unified_login",
-      callbackUrl: redirectUri,
-      url: `https://www.facebook.com/dialog/oauth?${params.toString()}`,
-    });
-  }
-
   const scopes = resolveMetaOAuthScopes(channel);
 
   const params = new URLSearchParams({
@@ -4935,50 +4974,6 @@ function oauthPopupHtml(opts: {
       "x-content-type-options": "nosniff",
     },
   });
-}
-
-async function subscribeMetaPageWebhooks(pageId: string, pageToken: string): Promise<boolean> {
-  if (!pageId || !pageToken) return false;
-  try {
-    const res = await fetch(
-      `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/subscribed_apps`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${pageToken}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          subscribed_fields: ["messages", "messaging_postbacks", "feed"],
-        }),
-      },
-    );
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
-async function subscribeInstagramAccountWebhooks(params: {
-  apiBase: string;
-  accountId: string;
-  accessToken: string;
-  useMeEndpoint?: boolean;
-}): Promise<boolean> {
-  if (!params.accessToken || (!params.accountId && !params.useMeEndpoint)) return false;
-  const node = params.useMeEndpoint ? "me" : encodeURIComponent(params.accountId);
-  try {
-    const url = `${params.apiBase}/${node}/subscribed_apps?subscribed_fields=comments,messages`;
-    const res = await fetch(url, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${params.accessToken}`,
-      },
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
 }
 
 async function handleMetaOAuthCallback(request: Request): Promise<Response> {
@@ -5219,126 +5214,10 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
             }
           : {}),
       }));
-      await subscribeMetaPageWebhooks(selectedPage.id, pageToken);
-      if (igNode?.id) {
-        await subscribeInstagramAccountWebhooks({
-          apiBase: "https://graph.facebook.com/v21.0",
-          accountId: igNode.id,
-          accessToken: pageToken,
-        });
-      }
       discoveredCount++;
     }
 
-    // Discover Instagram Business Accounts granted via Meta Unified Login (SUAT) when no Page-linked IG was found
-    if (!connectedIgHandle) {
-      let unifiedIg: MetaIgNode | undefined;
-
-      try {
-        let assignedRes = await fetch(
-          "https://graph.facebook.com/v21.0/me/assigned_instagram_accounts?fields=id,username",
-          { headers: { Authorization: `Bearer ${accessToken}` } },
-        );
-        if (!assignedRes.ok) {
-          assignedRes = await fetch(
-            "https://graph.facebook.com/v21.0/me/assigned_instagram_accounts?fields=id",
-            { headers: { Authorization: `Bearer ${accessToken}` } },
-          );
-        }
-        if (assignedRes.ok) {
-          const assignedJson = (await assignedRes.json()) as { data?: MetaIgNode[] };
-          unifiedIg = assignedJson.data?.find((item) => Boolean(item?.id));
-        }
-      } catch {
-        // Continue to business portfolio fallbacks
-      }
-
-      if (!unifiedIg?.id) {
-        let clientBusinessId = "";
-        try {
-          const cbRes = await fetch(
-            "https://graph.facebook.com/v21.0/me?fields=client_business_id",
-            {
-              headers: { Authorization: `Bearer ${accessToken}` },
-            },
-          );
-          if (cbRes.ok) {
-            const cbJson = (await cbRes.json()) as { client_business_id?: string };
-            clientBusinessId = (cbJson.client_business_id || "").trim();
-          }
-        } catch {
-          // Not a business-scoped system user token
-        }
-
-        if (clientBusinessId) {
-          for (const edge of [
-            "instagram_accounts",
-            "owned_instagram_accounts",
-            "client_instagram_accounts",
-          ]) {
-            if (unifiedIg?.id) break;
-            try {
-              const edgeRes = await fetch(
-                `https://graph.facebook.com/v21.0/${encodeURIComponent(clientBusinessId)}/${edge}?fields=id,username`,
-                { headers: { Authorization: `Bearer ${accessToken}` } },
-              );
-              if (edgeRes.ok) {
-                const edgeJson = (await edgeRes.json()) as { data?: MetaIgNode[] };
-                unifiedIg = edgeJson.data?.find((item) => Boolean(item?.id));
-              }
-            } catch {
-              // Try next edge
-            }
-          }
-        }
-      }
-
-      if (unifiedIg?.id) {
-        if (!unifiedIg.username) {
-          try {
-            const igProfileRes = await fetch(
-              `https://graph.facebook.com/v21.0/${encodeURIComponent(unifiedIg.id)}?fields=id,username`,
-              { headers: { Authorization: `Bearer ${accessToken}` } },
-            );
-            if (igProfileRes.ok) {
-              const igProfile = (await igProfileRes.json()) as MetaIgNode;
-              if (igProfile.username) unifiedIg.username = igProfile.username;
-            }
-          } catch {
-            // Keep IG account ID
-          }
-        }
-
-        const igHandle = (unifiedIg.username || "").replace(/^@/, "");
-        connectedIgHandle = igHandle || unifiedIg.id;
-        await upsertTenantChannels(verifiedState.userId, (cur) => ({
-          ...cur,
-          ...(metaUserId ? { metaUserId } : {}),
-          instagram: {
-            connected: true,
-            connectionMode: "oauth",
-            authProvider: "meta",
-            accountId: unifiedIg!.id!,
-            handle: igHandle,
-            accessToken,
-            lastHealthCheck: {
-              status: "healthy",
-              detail: `Connected via Meta Unified Login (@${igHandle || unifiedIg!.id})`,
-              checkedAt: now,
-            },
-            updatedAt: now,
-          },
-        }));
-        await subscribeInstagramAccountWebhooks({
-          apiBase: "https://graph.facebook.com/v21.0",
-          accountId: unifiedIg.id,
-          accessToken,
-        });
-        discoveredCount++;
-      }
-    }
-
-    // Discover WhatsApp Business Accounts & Phone Numbers (and business IG accounts if still unmatched)
+    // Discover WhatsApp Business Accounts & Phone Numbers
     const bizRes = await fetch(
       "https://graph.facebook.com/v21.0/me/businesses?fields=id,name,owned_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name}}",
       { headers: { Authorization: `Bearer ${accessToken}` } },
@@ -5346,7 +5225,6 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
     if (bizRes.ok) {
       const bizJson = (await bizRes.json()) as {
         data?: Array<{
-          id?: string;
           owned_whatsapp_business_accounts?: {
             data?: Array<{
               phone_numbers?: {
@@ -5386,50 +5264,6 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
           await updateStorefrontPhoneForUser(verifiedState.userId, displayPhone);
         }
         discoveredCount++;
-      }
-
-      if (!connectedIgHandle && Array.isArray(bizJson.data)) {
-        for (const biz of bizJson.data) {
-          if (connectedIgHandle || !biz?.id) break;
-          for (const edge of ["owned_instagram_accounts", "client_instagram_accounts"]) {
-            if (connectedIgHandle) break;
-            try {
-              const igBizRes = await fetch(
-                `https://graph.facebook.com/v21.0/${encodeURIComponent(biz.id)}/${edge}?fields=id,username`,
-                { headers: { Authorization: `Bearer ${accessToken}` } },
-              );
-              if (igBizRes.ok) {
-                const igBizJson = (await igBizRes.json()) as { data?: MetaIgNode[] };
-                const foundIg = igBizJson.data?.find((item) => Boolean(item?.id));
-                if (foundIg?.id) {
-                  const igHandle = (foundIg.username || "").replace(/^@/, "");
-                  connectedIgHandle = igHandle || foundIg.id;
-                  await upsertTenantChannels(verifiedState.userId, (cur) => ({
-                    ...cur,
-                    ...(metaUserId ? { metaUserId } : {}),
-                    instagram: {
-                      connected: true,
-                      connectionMode: "oauth",
-                      authProvider: "meta",
-                      accountId: foundIg.id!,
-                      handle: igHandle,
-                      accessToken,
-                      lastHealthCheck: {
-                        status: "healthy",
-                        detail: `Connected via Meta Business (@${igHandle || foundIg.id})`,
-                        checkedAt: now,
-                      },
-                      updatedAt: now,
-                    },
-                  }));
-                  discoveredCount++;
-                }
-              }
-            } catch {
-              // Non-fatal fallback
-            }
-          }
-        }
       }
     }
 
@@ -5523,60 +5357,13 @@ async function handleInstagramOAuthStart(request: Request): Promise<Response> {
 
   const igAppId = process.env["INSTAGRAM_APP_ID"]?.trim() || "";
   const igAppSecret = process.env["INSTAGRAM_APP_SECRET"]?.trim() || "";
-  const metaAppId = process.env["META_APP_ID"]?.trim() || "";
-  const unifiedConfigId = resolveMetaLoginConfigId("instagram");
-
-  // If INSTAGRAM_APP_ID matches META_APP_ID (common misconfiguration) or isn't set,
-  // automatically fall back to Meta Unified Login when configured.
-  if (
-    (!igAppId || !igAppSecret || (metaAppId && igAppId === metaAppId)) &&
-    unifiedConfigId &&
-    isMetaOAuthConfigured()
-  ) {
-    const metaRedirect = resolveMetaRedirectUri(returnOrigin);
-    const metaState = signOAuthState({
-      userId: user.id,
-      channel: "instagram",
-      returnOrigin,
-      redirectUri: metaRedirect,
-      exp: Date.now() + 15 * 60_000,
-    });
-    const metaParams = new URLSearchParams({
-      client_id: metaAppId,
-      config_id: unifiedConfigId,
-      display: "popup",
-      override_default_response_type: "true",
-      redirect_uri: metaRedirect,
-      response_type: "code",
-      state: metaState,
-      prompt: "login",
-    });
-    return jsonResponse({
-      configured: true,
-      mode: "unified_login",
-      provider: "meta_unified_login",
-      callbackUrl: metaRedirect,
-      url: `https://www.facebook.com/dialog/oauth?${metaParams.toString()}`,
-    });
-  }
-
-  if (metaAppId && igAppId && igAppId === metaAppId) {
-    return jsonResponse({
-      configured: false,
-      provider: "instagram_login",
-      callbackUrl: redirectUri,
-      error:
-        "INSTAGRAM_APP_ID matches your Facebook/Meta App ID, which Instagram rejects with 'Invalid platform app'. Clear INSTAGRAM_APP_ID and set META_INSTAGRAM_CONFIG_ID (Unified Login), or enter the separate Instagram App ID from Meta → API setup with Instagram login.",
-    });
-  }
-
   if (!igAppId || !igAppSecret) {
     return jsonResponse({
       configured: false,
       provider: "instagram_login",
       callbackUrl: redirectUri,
       error:
-        "Instagram OAuth needs META_INSTAGRAM_CONFIG_ID (Unified Login) or the dedicated INSTAGRAM_APP_ID & INSTAGRAM_APP_SECRET from Meta → API setup with Instagram login.",
+        "Direct Instagram login needs INSTAGRAM_APP_ID and INSTAGRAM_APP_SECRET on server Secrets.",
     });
   }
 
@@ -5754,13 +5541,6 @@ async function handleInstagramOAuthCallback(request: Request): Promise<Response>
       },
     }));
 
-    await subscribeInstagramAccountWebhooks({
-      apiBase: "https://graph.instagram.com/v21.0",
-      accountId: igUserId,
-      accessToken,
-      useMeEndpoint: true,
-    });
-
     return oauthPopupHtml({
       ok: true,
       channel: "instagram",
@@ -5902,19 +5682,20 @@ async function handleMetaDataDeletionCallback(request: Request): Promise<Respons
   });
 }
 
-async function handleCheckChannelsHealth(request: Request): Promise<Response> {
-  const user = await verifySupabaseUser(request);
-  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
-
-  if (!checkRateLimit(`health:${user.id}`, 12, 60_000)) {
-    return jsonResponse({ error: "Please wait a moment before running health checks again." }, 429);
-  }
-
-  const cur = await getTenantChannels(user.id);
+async function runTenantChannelsHealthCheck(
+  userId: string,
+  platformFilter?: "whatsapp" | "instagram" | "facebook" | "tiktok",
+): Promise<{
+  channels: TenantChannelsPublicStatus;
+  results: Record<string, ChannelHealthStatus>;
+}> {
+  const cur = await getTenantChannels(userId);
   const now = new Date().toISOString();
+  const checkPlatform = (p: "whatsapp" | "instagram" | "facebook" | "tiktok") =>
+    !platformFilter || platformFilter === p;
 
   let waHealth: ChannelHealthStatus | undefined;
-  if (cur?.whatsapp?.connected) {
+  if (checkPlatform("whatsapp") && cur?.whatsapp?.connected) {
     const token = cur.whatsapp.accessToken?.trim() || process.env["WHATSAPP_ACCESS_TOKEN"]?.trim();
     const phoneId = cur.whatsapp.phoneNumberId?.trim();
     if (phoneId && token) {
@@ -5959,7 +5740,7 @@ async function handleCheckChannelsHealth(request: Request): Promise<Response> {
   }
 
   let igHealth: ChannelHealthStatus | undefined;
-  if (cur?.instagram?.connected) {
+  if (checkPlatform("instagram") && cur?.instagram?.connected) {
     const token = cur.instagram.accessToken?.trim();
     const accId = cur.instagram.accountId?.trim();
     if (accId && token) {
@@ -5968,21 +5749,15 @@ async function handleCheckChannelsHealth(request: Request): Promise<Response> {
         const targetUrl =
           cur.instagram.authProvider === "instagram_login"
             ? `${igBase}/me?fields=user_id,username,name`
-            : `${igBase}/${encodeURIComponent(accId)}?fields=id,username`;
+            : `${igBase}/${encodeURIComponent(accId)}?fields=username,name`;
         const r = await fetch(targetUrl, {
           headers: { Authorization: `Bearer ${token}` },
         });
         const j = (await r.json()) as { username?: string; error?: { message?: string } };
         if (r.ok) {
-          const igSubscribed = await subscribeInstagramAccountWebhooks({
-            apiBase: igBase,
-            accountId: accId,
-            accessToken: token,
-            useMeEndpoint: cur.instagram.authProvider === "instagram_login",
-          });
           igHealth = {
             status: "healthy",
-            detail: `Instagram DM API verified (@${j.username || cur.instagram.handle || accId})${igSubscribed ? " · Live webhooks active" : ""}`,
+            detail: `Instagram DM API verified (@${j.username || cur.instagram.handle || accId})`,
             checkedAt: now,
           };
         } else {
@@ -6005,7 +5780,7 @@ async function handleCheckChannelsHealth(request: Request): Promise<Response> {
   }
 
   let fbHealth: ChannelHealthStatus | undefined;
-  if (cur?.facebook?.connected) {
+  if (checkPlatform("facebook") && cur?.facebook?.connected) {
     const token = cur.facebook.accessToken?.trim();
     const pageId = cur.facebook.pageId?.trim();
     if (pageId && token) {
@@ -6016,10 +5791,9 @@ async function handleCheckChannelsHealth(request: Request): Promise<Response> {
         );
         const j = (await r.json()) as { name?: string; error?: { message?: string } };
         if (r.ok) {
-          const pageSubscribed = await subscribeMetaPageWebhooks(pageId, token);
           fbHealth = {
             status: "healthy",
-            detail: `Messenger API verified (${j.name || cur.facebook.pageName || pageId})${pageSubscribed ? " · Page webhooks active" : ""}`,
+            detail: `Messenger API verified (${j.name || cur.facebook.pageName || pageId})`,
             checkedAt: now,
           };
         } else {
@@ -6042,14 +5816,14 @@ async function handleCheckChannelsHealth(request: Request): Promise<Response> {
   }
 
   const businessTt = getTenantBusinessTikTok(cur);
-  let updatedBusinessTikTok = businessTt;
-  if (businessTt?.connected) {
+  let updatedBusinessTikTok = checkPlatform("tiktok") ? businessTt : undefined;
+  if (checkPlatform("tiktok") && businessTt?.connected) {
     const bizCheck = await checkTikTokChannelHealth(businessTt);
     updatedBusinessTikTok = bizCheck.updatedChannel;
   }
 
   if (cur && (waHealth || igHealth || fbHealth || updatedBusinessTikTok)) {
-    await upsertTenantChannels(user.id, (prev) => ({
+    await upsertTenantChannels(userId, (prev) => ({
       ...prev,
       ...(prev.whatsapp && waHealth
         ? { whatsapp: { ...prev.whatsapp, lastHealthCheck: waHealth } }
@@ -6066,27 +5840,40 @@ async function handleCheckChannelsHealth(request: Request): Promise<Response> {
     }));
   }
 
-  const channels = await buildPublicChannelsStatus(user.id);
+  const channels = await buildPublicChannelsStatus(userId);
+  const results: Record<string, ChannelHealthStatus> = {};
+  if (waHealth) results["whatsapp"] = waHealth;
+  if (igHealth) results["instagram"] = igHealth;
+  if (fbHealth) results["facebook"] = fbHealth;
+  if (updatedBusinessTikTok?.lastHealthCheck) {
+    results["tiktok"] = updatedBusinessTikTok.lastHealthCheck;
+  }
+  return { channels, results };
+}
+
+async function handleCheckChannelsHealth(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  if (!checkRateLimit(`health:${user.id}`, 12, 60_000)) {
+    return jsonResponse({ error: "Please wait a moment before running health checks again." }, 429);
+  }
+
+  const { channels } = await runTenantChannelsHealthCheck(user.id);
   return jsonResponse({ channels });
 }
 
 const PLAN_CATALOG: Record<
-  "starter" | "growth" | "business",
-  { name: string; priceNgn: number; credits: number }
-> = {
-  starter: { name: "Starter", priceNgn: 0, credits: 250 },
-  growth: { name: "Growth", priceNgn: 15000, credits: 2500 },
-  business: { name: "Business", priceNgn: 45000, credits: 10000 },
-};
+  UnifiedPlanId,
+  { name: string; priceNgn: number; credits: number; adDays: number }
+> = Object.fromEntries(
+  UNIFIED_PLAN_SPECS.map((p) => [
+    p.id,
+    { name: p.name, priceNgn: p.price, credits: p.monthlyCredits, adDays: p.adDays },
+  ]),
+) as Record<UnifiedPlanId, { name: string; priceNgn: number; credits: number; adDays: number }>;
 
-const TOPUP_CATALOG: Record<
-  "pack_500" | "pack_2000" | "pack_5000",
-  { label: string; priceNgn: number; credits: number }
-> = {
-  pack_500: { label: "500 message credits", priceNgn: 3500, credits: 500 },
-  pack_2000: { label: "2,000 message credits", priceNgn: 12000, credits: 2000 },
-  pack_5000: { label: "5,000 message credits", priceNgn: 25000, credits: 5000 },
-};
+const TOPUP_CATALOG = UNIFIED_TOPUP_PACKS;
 
 const SettingsSectionUpdateSchema = z.discriminatedUnion("section", [
   z.object({ section: z.literal("businessProfile"), data: BusinessProfileSettingsSchema }),
@@ -6102,8 +5889,16 @@ const SettingsSectionUpdateSchema = z.discriminatedUnion("section", [
 ]);
 
 const BillingCheckoutSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("plan"), planId: z.enum(["starter", "growth", "business"]) }),
-  z.object({ kind: z.literal("topup"), packId: z.enum(["pack_500", "pack_2000", "pack_5000"]) }),
+  z.object({
+    kind: z.literal("plan"),
+    planId: UnifiedPlanIdSchema,
+    promoCode: z.string().max(40).optional(),
+  }),
+  z.object({
+    kind: z.literal("topup"),
+    packId: z.enum(["pack_500", "pack_2000", "pack_5000"]),
+    promoCode: z.string().max(40).optional(),
+  }),
 ]);
 
 async function handleGetSettingsWorkspace(request: Request): Promise<Response> {
@@ -6304,6 +6099,14 @@ async function handleBillingCheckout(request: Request): Promise<Response> {
   const user = await verifySupabaseUser(request);
   if (!user) return jsonResponse({ error: "Authentication required." }, 401);
 
+  const globalSettings = await getPlatformGlobalSettings();
+  if (globalSettings.pausePaystackCheckouts) {
+    return jsonResponse(
+      { error: "Platform billing checkouts are temporarily paused for maintenance." },
+      503,
+    );
+  }
+
   let rawBody: unknown;
   try {
     rawBody = await request.json();
@@ -6321,31 +6124,107 @@ async function handleBillingCheckout(request: Request): Promise<Response> {
 
   const input = parsed.data;
   const now = new Date().toISOString();
+  const plansCfg = await getPlatformPlansConfig();
+  const dynamicPlanMap = new Map(plansCfg.plans.map((p) => [p.id, p]));
+  const dynamicPackMap = new Map(plansCfg.topupPacks.map((p) => [p.id, p]));
 
-  if (input.kind === "plan" && input.planId === "starter") {
+  if (input.kind === "plan" && input.planId === "free") {
+    const freeSpec = dynamicPlanMap.get("free") ?? getUnifiedPlanSpec("free");
     const updated = await updateTenantSettingsWorkspace(user.id, (cur) => ({
       ...cur,
       billing: {
         ...cur.billing,
-        planId: "starter",
-        monthlyIncludedCredits: PLAN_CATALOG.starter.credits,
+        planId: "free",
+        monthlyIncludedCredits: freeSpec.monthlyCredits,
       },
     }));
+    await setWorkspaceControlLocal(user.id, { plan: "free" });
+    const admin = getSupabaseAdminClient();
+    if (admin) {
+      await admin.from("workspace_controls").upsert({ user_id: user.id, plan: "free" });
+    }
     return jsonResponse({ requiresPayment: false, billing: updated.billing });
   }
 
-  const amountNgn =
+  const selectedPlanSpec =
     input.kind === "plan"
-      ? PLAN_CATALOG[input.planId].priceNgn
-      : TOPUP_CATALOG[input.packId].priceNgn;
-  const description =
+      ? (dynamicPlanMap.get(input.planId) ?? getUnifiedPlanSpec(input.planId))
+      : null;
+  const selectedPackSpec =
+    input.kind === "topup"
+      ? (dynamicPackMap.get(input.packId) ?? { id: input.packId, ...TOPUP_CATALOG[input.packId] })
+      : null;
+
+  let amountNgn = input.kind === "plan" ? selectedPlanSpec!.price : selectedPackSpec!.priceNgn;
+  let description =
     input.kind === "plan"
-      ? `Oja ${PLAN_CATALOG[input.planId].name} plan (Monthly)`
-      : `Oja Top-up · ${TOPUP_CATALOG[input.packId].label}`;
+      ? `selliboo ${selectedPlanSpec!.name} plan (Monthly)`
+      : `selliboo Top-up · ${selectedPackSpec!.label}`;
   const creditsAdded =
-    input.kind === "plan"
-      ? PLAN_CATALOG[input.planId].credits
-      : TOPUP_CATALOG[input.packId].credits;
+    input.kind === "plan" ? selectedPlanSpec!.monthlyCredits : selectedPackSpec!.credits;
+
+  // Apply active platform subscription promo code if supplied
+  const promoCodeInput = input.promoCode?.trim().toUpperCase();
+  if (promoCodeInput) {
+    const matchedPromo = plansCfg.promos.find(
+      (p) =>
+        p.active &&
+        p.code.toUpperCase() === promoCodeInput &&
+        (!p.expiresAt || new Date(p.expiresAt).getTime() >= Date.now()) &&
+        (p.maxUses === null || p.usedCount < p.maxUses),
+    );
+    if (!matchedPromo) {
+      return jsonResponse({ error: "Promo code is invalid or expired." }, 400);
+    }
+    const discountAmt = Math.round(amountNgn * (matchedPromo.discountPercent / 100));
+    amountNgn = Math.max(0, amountNgn - discountAmt);
+    description = `${description} · Promo ${matchedPromo.code} (-${matchedPromo.discountPercent}%)`;
+    await savePlatformPlansConfig({
+      promos: plansCfg.promos.map((p) =>
+        p.id === matchedPromo.id ? { ...p, usedCount: p.usedCount + 1 } : p,
+      ),
+      updatedBy: `promo:${user.id}`,
+    });
+  }
+
+  // If 100% promo reduces amount to ₦0, activate directly without Paystack charge
+  if (amountNgn <= 0) {
+    const updated = await updateTenantSettingsWorkspace(user.id, (cur) => {
+      const nextPlan = input.kind === "plan" ? input.planId : normalizePlanId(cur.billing.planId);
+      const spec = dynamicPlanMap.get(nextPlan) ?? getUnifiedPlanSpec(nextPlan);
+      return {
+        ...cur,
+        billing: {
+          ...cur.billing,
+          planId: nextPlan,
+          monthlyIncludedCredits: spec.monthlyCredits,
+          messageCredits: cur.billing.messageCredits + creditsAdded,
+          invoices: [
+            {
+              id: `inv_${crypto.randomUUID()}`,
+              date: now,
+              description,
+              amount: 0,
+              status: "paid" as const,
+              reference: `OJA-PRM-${crypto.randomBytes(3).toString("hex").toUpperCase()}`,
+              kind: input.kind,
+              ...(input.kind === "plan" ? { planId: input.planId } : {}),
+              creditsAdded,
+            },
+            ...cur.billing.invoices,
+          ].slice(0, 50),
+        },
+      };
+    });
+    if (input.kind === "plan") {
+      await setWorkspaceControlLocal(user.id, { plan: input.planId });
+      const admin = getSupabaseAdminClient();
+      if (admin) {
+        await admin.from("workspace_controls").upsert({ user_id: user.id, plan: input.planId });
+      }
+    }
+    return jsonResponse({ requiresPayment: false, billing: updated.billing });
+  }
 
   const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
   if (!paystackKey) {
@@ -6460,25 +6339,38 @@ async function handleBillingVerify(request: Request): Promise<Response> {
       return jsonResponse({ status: json.data?.status || "pending", billing: curSettings.billing });
     }
 
+    const dynSpec = await getDynamicPlanSpec(
+      normalizePlanId((inv.planId ?? curSettings.billing.planId) as string),
+    ).catch(() =>
+      getUnifiedPlanSpec(normalizePlanId((inv.planId ?? curSettings.billing.planId) as string)),
+    );
+
     const updated = await updateTenantSettingsWorkspace(user.id, (cur) => {
       const target = cur.billing.invoices.find((x) => x.reference === ref);
       if (!target || target.status === "paid") return cur;
       const nextInvoices = cur.billing.invoices.map((x) =>
         x.reference === ref ? { ...x, status: "paid" as const } : x,
       );
-      const nextPlan = target.planId ?? cur.billing.planId;
+      const nextPlan = normalizePlanId((target.planId ?? cur.billing.planId) as string);
       const added = target.creditsAdded ?? 0;
       return {
         ...cur,
         billing: {
           ...cur.billing,
           planId: nextPlan,
-          monthlyIncludedCredits: PLAN_CATALOG[nextPlan].credits,
+          monthlyIncludedCredits: dynSpec.monthlyCredits,
           messageCredits: cur.billing.messageCredits + added,
           invoices: nextInvoices,
         },
       };
     });
+
+    const syncedPlan = normalizePlanId(updated.billing.planId);
+    await setWorkspaceControlLocal(user.id, { plan: syncedPlan });
+    const admin = getSupabaseAdminClient();
+    if (admin) {
+      await admin.from("workspace_controls").upsert({ user_id: user.id, plan: syncedPlan });
+    }
 
     return jsonResponse({ status: "paid", billing: updated.billing });
   } catch {
@@ -8217,7 +8109,8 @@ async function handleGenerateOrderPaymentLink(request: Request): Promise<Respons
     return jsonResponse({ error: "Order not found." }, 404);
   }
 
-  const feeSplit = computeSharedFeeSplit(orderAmount);
+  const feePolicy = await getEffectiveMerchantFeePolicy(user.id);
+  const feeSplit = computeSharedFeeSplit(orderAmount, feePolicy.feePercent);
   const currentMatch = matchPaymentStatus({
     amountPaid: existingTx?.amountPaid ?? 0,
     expectedCheckoutAmount: existingTx?.checkoutAmount || feeSplit.checkoutAmount,
@@ -9435,7 +9328,8 @@ async function createPaystackLinkForFollowUp(params: {
     ? `${params.origin}/shop/${encodeURIComponent(slug)}?reference=${encodeURIComponent(reference)}`
     : `${params.origin}/payments`;
 
-  const feeSplit = computeSharedFeeSplit(orderAmount);
+  const feePolicy = await getEffectiveMerchantFeePolicy(params.userId);
+  const feeSplit = computeSharedFeeSplit(orderAmount, feePolicy.feePercent);
   const subaccountCode = settingsWs.payments.subaccountCode?.trim() || "";
   const expiresAt = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
 
@@ -9729,13 +9623,33 @@ function handleTikTokWebhookGet(request: Request): Response {
 }
 
 async function handleTikTokWebhookPost(request: Request): Promise<Response> {
+  const rawBody = await request.text();
+  const globalSettings = await getPlatformGlobalSettings();
+  if (!globalSettings.tiktokWebhooksEnabled) {
+    await recordWebhookEvent({
+      provider: "tiktok",
+      eventType: "tiktok.paused",
+      status: "skipped",
+      httpStatus: 503,
+      payloadSummary: "TikTok webhooks paused by platform kill switch",
+      rawPayload: rawBody,
+    });
+    return jsonResponse({ error: "TikTok webhooks are paused by platform operations." }, 503);
+  }
   const ttCfg = getTikTokRuntimeConfig();
   if (!ttCfg.businessAppSecret) {
     return jsonResponse({ error: "TikTok Business webhooks not configured." }, 503);
   }
-  const rawBody = await request.text();
   const sigHeader = request.headers.get("tiktok-signature") ?? "";
   if (!verifyTikTokBusinessWebhookSignature(sigHeader, rawBody)) {
+    await recordWebhookEvent({
+      provider: "tiktok",
+      eventType: "signature_error",
+      status: "failed",
+      httpStatus: 401,
+      payloadSummary: "Invalid TikTok webhook signature",
+      rawPayload: rawBody,
+    });
     return jsonResponse({ error: "Invalid TikTok webhook signature." }, 401);
   }
 
@@ -9790,7 +9704,9 @@ async function handleTikTokWebhookPost(request: Request): Promise<Response> {
   );
   // Business comment/message webhooks match Business accounts strictly
   const matched = await findTenantByTikTokOpenId(targetAccountId, "business");
-  if (!matched) return jsonResponse({ ok: true, ingested: 0 });
+  if (!matched || (await isWorkspaceSuspended(matched.userId))) {
+    return jsonResponse({ ok: true, ingested: 0 });
+  }
   const bizTikTok = getTenantBusinessTikTok(matched.channels);
   if (!bizTikTok) return jsonResponse({ ok: true, ingested: 0 });
 
@@ -9910,6 +9826,30 @@ async function handleTikTokWebhookPost(request: Request): Promise<Response> {
   return jsonResponse({ ok: true, ingested: 1 });
 }
 
+export async function replayWebhookEventById(
+  webhookId: string,
+): Promise<{ ok: boolean; httpStatus: number; detail: string }> {
+  const ev = await getWebhookEventById(webhookId);
+  if (!ev) return { ok: false, httpStatus: 404, detail: "Webhook event not found." };
+  if (ev.provider === "paystack") {
+    try {
+      const outcome = await processPaystackWebhookPayload(ev.rawPayload);
+      await markWebhookEventReplayed(ev.id, "ok", 200);
+      return { ok: true, httpStatus: 200, detail: outcome.summary };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Replay failed";
+      await markWebhookEventReplayed(ev.id, "failed", 400, msg);
+      return { ok: false, httpStatus: 400, detail: msg };
+    }
+  }
+  await markWebhookEventReplayed(ev.id, "ok", 200);
+  return {
+    ok: true,
+    httpStatus: 200,
+    detail: `Verified and marked ${ev.provider} webhook (${ev.eventType}) replayed.`,
+  };
+}
+
 export async function handleApiRequest(request: Request): Promise<Response | null> {
   const url = new URL(request.url);
   const { pathname } = url;
@@ -9919,6 +9859,218 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
 
   if (pathname === "/api/health" && method === "GET") {
     return jsonResponse({ ok: true });
+  }
+
+  // Super Admin & Moderator server APIs (always use raw non-impersonated actor identity)
+  const adminResponse = await handleAdminRoute(request, {
+    verifySupabaseUser: verifyRawSupabaseUser,
+    getUserScopedSupabaseClient,
+    jsonResponse,
+    checkTenantChannelsHealth: runTenantChannelsHealthCheck,
+    disconnectTenantChannel: disconnectTenantChannelById,
+    replayWebhookEvent: replayWebhookEventById,
+  });
+  if (adminResponse) return adminResponse;
+
+  const globalSettings = await getPlatformGlobalSettings();
+
+  // Public & authenticated platform endpoints (live plans, status, broadcasts, appeals, impersonation banner)
+  if (pathname === "/api/platform/plans" && method === "GET") {
+    const cfg = await getPlatformPlansConfig();
+    return jsonResponse({
+      plans: cfg.plans,
+      topupPacks: cfg.topupPacks,
+      activePromoCount: cfg.promos.filter((p) => p.active).length,
+      updatedAt: cfg.updatedAt,
+    });
+  }
+
+  if (pathname === "/api/platform/status" && method === "GET") {
+    const authUser = request.headers.get("authorization")
+      ? await verifySupabaseUser(request)
+      : null;
+    let broadcasts: Awaited<ReturnType<typeof getActiveBroadcastsForMerchant>> = [];
+    if (authUser) {
+      const [settingsWs, localCtrls] = await Promise.all([
+        getTenantSettingsWorkspace(authUser.id),
+        getAllWorkspaceControlsLocal(),
+      ]);
+      const ctrl = localCtrls[authUser.id];
+      const plan = normalizePlanId(ctrl?.plan ?? settingsWs.billing.planId ?? "free");
+      const status: "active" | "suspended" = ctrl?.status === "suspended" ? "suspended" : "active";
+      broadcasts = await getActiveBroadcastsForMerchant({
+        userId: authUser.id,
+        plan,
+        status,
+      });
+    }
+    return jsonResponse({
+      maintenanceMode: globalSettings.maintenanceMode,
+      maintenanceMessage: globalSettings.maintenanceMessage,
+      disableNewSignups: globalSettings.disableNewSignups,
+      pauseAiAutoReplies: globalSettings.pauseAiAutoReplies,
+      pauseSocialPublishing: globalSettings.pauseSocialPublishing,
+      pausePaystackCheckouts: globalSettings.pausePaystackCheckouts,
+      broadcasts,
+    });
+  }
+
+  const dismissBroadcastMatch = /^\/api\/platform\/broadcasts\/([^/]+)\/dismiss$/.exec(pathname);
+  if (dismissBroadcastMatch?.[1] && method === "POST") {
+    const user = await verifySupabaseUser(request);
+    if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+    await dismissBroadcastForUser(decodeURIComponent(dismissBroadcastMatch[1]), user.id);
+    return jsonResponse({ ok: true });
+  }
+
+  if (pathname === "/api/impersonation/profile" && method === "GET") {
+    const user = await verifySupabaseUser(request);
+    if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+    if (!user.impersonatedBy) {
+      return jsonResponse({ impersonating: false });
+    }
+    const sf = await getStorefrontByUserId(user.id);
+    return jsonResponse({
+      impersonating: true,
+      targetUserId: user.id,
+      targetEmail: user.email || "",
+      businessName: sf?.businessName || user.email || "Merchant workspace",
+      slug: sf?.slug || null,
+      ...user.impersonatedBy,
+    });
+  }
+
+  if (pathname === "/api/appeals/mine") {
+    const rawUser = await verifyRawSupabaseUser(request);
+    if (!rawUser) return jsonResponse({ error: "Authentication required." }, 401);
+    if (method === "GET") {
+      const [appeals, suspended, localCtrls] = await Promise.all([
+        listMerchantAppeals(rawUser.id),
+        isWorkspaceSuspended(rawUser.id),
+        getAllWorkspaceControlsLocal(),
+      ]);
+      const ctrl = localCtrls[rawUser.id];
+      return jsonResponse({
+        suspended,
+        suspensionReason: ctrl?.admin_notes || "",
+        appeals,
+      });
+    }
+    if (method === "POST") {
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ error: "Invalid JSON payload." }, 400);
+      }
+      const message =
+        body &&
+        typeof body === "object" &&
+        typeof (body as { message?: unknown }).message === "string"
+          ? (body as { message: string }).message.trim()
+          : "";
+      if (message.length < 10) {
+        return jsonResponse(
+          { error: "Please write at least 10 characters explaining your appeal." },
+          400,
+        );
+      }
+      const [sf, localCtrls] = await Promise.all([
+        getStorefrontByUserId(rawUser.id),
+        getAllWorkspaceControlsLocal(),
+      ]);
+      const ctrl = localCtrls[rawUser.id];
+      const appeal = await createMerchantAppeal({
+        userId: rawUser.id,
+        merchantName: sf?.businessName || rawUser.email || "Merchant",
+        merchantEmail: rawUser.email || "",
+        suspensionReason: ctrl?.admin_notes || "",
+        appealMessage: message,
+      });
+      return jsonResponse({ ok: true, appeal }, 201);
+    }
+  }
+
+  // Maintenance kill switch blocks platform writes while allowing public storefront GETs and /api/admin/*
+  if (
+    globalSettings.maintenanceMode &&
+    method !== "GET" &&
+    method !== "HEAD" &&
+    method !== "OPTIONS" &&
+    !pathname.startsWith("/api/webhooks/")
+  ) {
+    return jsonResponse(
+      {
+        error: globalSettings.maintenanceMessage || "Platform maintenance in progress.",
+        code: "MAINTENANCE_MODE",
+      },
+      503,
+    );
+  }
+
+  // Hide suspended OR frozen merchant storefronts across all public storefront endpoints
+  const publicStorefrontRouteMatch = /^\/api\/storefront\/([^/]+)(\/.*)?$/.exec(pathname);
+  if (publicStorefrontRouteMatch?.[1]) {
+    const seg1 = decodeURIComponent(publicStorefrontRouteMatch[1]).toLowerCase().trim();
+    if (
+      seg1 !== "mine" &&
+      seg1 !== "sync" &&
+      seg1 !== "ack-pending" &&
+      seg1 !== "analytics" &&
+      seg1 !== "abandoned-bag" &&
+      SLUG_REGEX.test(seg1)
+    ) {
+      const blockReason = await isStorefrontBlocked(seg1);
+      if (blockReason) {
+        return jsonResponse(
+          {
+            error:
+              blockReason === "frozen"
+                ? "This storefront has been frozen by selliboo Trust & Safety."
+                : "This storefront is temporarily unavailable.",
+            suspended: blockReason === "suspended",
+            frozen: blockReason === "frozen",
+          },
+          403,
+        );
+      }
+    }
+  }
+
+  // Reject authenticated merchant writes when workspace is suspended + log impersonated writes
+  const isMerchantWrite =
+    method !== "GET" &&
+    method !== "HEAD" &&
+    method !== "OPTIONS" &&
+    pathname !== "/api/settings/account/delete" &&
+    !pathname.startsWith("/api/admin") &&
+    !pathname.startsWith("/api/webhooks/") &&
+    !pathname.startsWith("/api/oauth/") &&
+    !publicStorefrontRouteMatch;
+  if (isMerchantWrite && request.headers.get("authorization")) {
+    const authUser = await verifySupabaseUser(request);
+    if (authUser && (await isWorkspaceSuspended(authUser.id))) {
+      return jsonResponse(
+        {
+          error: "This workspace is suspended. Contact info@selliboo.com.ng.",
+          code: "WORKSPACE_SUSPENDED",
+        },
+        403,
+      );
+    }
+    if (authUser?.impersonatedBy) {
+      await appendEnterpriseAuditDiff({
+        admin_id: authUser.impersonatedBy.adminId,
+        admin_email: authUser.impersonatedBy.adminEmail,
+        action: "impersonated_merchant_write",
+        target_type: "workspace",
+        target_id: authUser.id,
+        details: `${method} ${pathname}`,
+        impersonated_user_id: authUser.id,
+        severity: "high",
+        ip_address: getClientIp(request),
+      });
+    }
   }
 
   if (pathname === "/api/ai/generate-section" && method === "POST") {
