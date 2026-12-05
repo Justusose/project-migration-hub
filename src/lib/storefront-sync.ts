@@ -169,7 +169,13 @@ export async function sendWhatsAppOrBuildLink(payload: {
   itemsSummary?: string | undefined;
   amount?: number | undefined;
   attachPaystackLink?: boolean | undefined;
-}): Promise<{ data?: SendWhatsAppResponse | undefined; error?: string | undefined }> {
+}): Promise<{
+  data?: SendWhatsAppResponse | undefined;
+  error?: string | undefined;
+  code?: string | undefined;
+  missingPermissions?: string[] | undefined;
+  reconnectUrl?: string | undefined;
+}> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to send messages." };
 
@@ -181,8 +187,22 @@ export async function sendWhatsAppOrBuildLink(payload: {
     },
     body: JSON.stringify(payload),
   });
-  const json = (await res.json()) as SendWhatsAppResponse & { error?: string };
-  if (!res.ok) return { error: json.error || "Could not prepare WhatsApp message." };
+  const json = (await res.json()) as SendWhatsAppResponse & {
+    error?: string;
+    code?: string;
+    missingPermissions?: string[];
+    reconnectUrl?: string;
+  };
+  if (!res.ok) {
+    return {
+      error: json.error || "Could not prepare WhatsApp message.",
+      ...(json.code ? { code: json.code } : {}),
+      ...(Array.isArray(json.missingPermissions)
+        ? { missingPermissions: json.missingPermissions }
+        : {}),
+      ...(json.reconnectUrl ? { reconnectUrl: json.reconnectUrl } : {}),
+    };
+  }
   return { data: json };
 }
 
@@ -199,8 +219,16 @@ export async function fetchMyChannels(): Promise<TenantChannelsPublicStatus | nu
 
 export async function connectTenantChannel(
   channel: "whatsapp" | "instagram" | "facebook" | "tiktok",
-  payload: Record<string, string>,
-): Promise<{ channels?: TenantChannelsPublicStatus | undefined; error?: string | undefined }> {
+  payload: Record<string, string | boolean | undefined>,
+): Promise<{
+  channels?: TenantChannelsPublicStatus | undefined;
+  error?: string | undefined;
+  code?: string | undefined;
+  currentProvider?: "meta" | "instagram_login" | undefined;
+  targetProvider?: "meta" | "instagram_login" | undefined;
+  currentHandle?: string | undefined;
+  historyPreserved?: boolean | undefined;
+}> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to connect channels." };
   const res = await withImpersonationFetch(`/api/channels/${channel}`, {
@@ -214,8 +242,24 @@ export async function connectTenantChannel(
   const json = (await res.json()) as {
     channels?: TenantChannelsPublicStatus;
     error?: string;
+    code?: string;
+    currentProvider?: "meta" | "instagram_login";
+    targetProvider?: "meta" | "instagram_login";
+    currentHandle?: string;
+    historyPreserved?: boolean;
   };
-  if (!res.ok) return { error: json.error || `Could not connect ${channel}.` };
+  if (!res.ok) {
+    return {
+      error: json.error || `Could not connect ${channel}.`,
+      ...(json.code ? { code: json.code } : {}),
+      ...(json.currentProvider ? { currentProvider: json.currentProvider } : {}),
+      ...(json.targetProvider ? { targetProvider: json.targetProvider } : {}),
+      ...(json.currentHandle ? { currentHandle: json.currentHandle } : {}),
+      ...(typeof json.historyPreserved === "boolean"
+        ? { historyPreserved: json.historyPreserved }
+        : {}),
+    };
+  }
   return { channels: json.channels };
 }
 
@@ -243,7 +287,14 @@ export async function sendChannelReply(payload: {
   channel: "Instagram" | "Facebook";
   customerName: string;
   message: string;
-}): Promise<{ delivered: boolean; reason?: string | undefined; error?: string | undefined }> {
+}): Promise<{
+  delivered: boolean;
+  reason?: string | undefined;
+  error?: string | undefined;
+  code?: string | undefined;
+  missingPermissions?: string[] | undefined;
+  reconnectUrl?: string | undefined;
+}> {
   const token = await getAccessToken();
   if (!token) return { delivered: false, error: "Sign in to reply." };
   const res = await withImpersonationFetch("/api/channels/reply", {
@@ -254,9 +305,34 @@ export async function sendChannelReply(payload: {
     },
     body: JSON.stringify(payload),
   });
-  const json = (await res.json()) as { delivered?: boolean; reason?: string; error?: string };
-  if (!res.ok) return { delivered: false, error: json.error || "Could not send reply." };
-  return { delivered: Boolean(json.delivered), reason: json.reason };
+  const json = (await res.json()) as {
+    delivered?: boolean;
+    reason?: string;
+    error?: string;
+    code?: string;
+    missingPermissions?: string[];
+    reconnectUrl?: string;
+  };
+  if (!res.ok) {
+    return {
+      delivered: false,
+      error: json.error || "Could not send reply.",
+      ...(json.code ? { code: json.code } : {}),
+      ...(Array.isArray(json.missingPermissions)
+        ? { missingPermissions: json.missingPermissions }
+        : {}),
+      ...(json.reconnectUrl ? { reconnectUrl: json.reconnectUrl } : {}),
+    };
+  }
+  return {
+    delivered: Boolean(json.delivered),
+    reason: json.reason,
+    ...(json.code ? { code: json.code } : {}),
+    ...(Array.isArray(json.missingPermissions)
+      ? { missingPermissions: json.missingPermissions }
+      : {}),
+    ...(json.reconnectUrl ? { reconnectUrl: json.reconnectUrl } : {}),
+  };
 }
 
 export async function fetchInboxWorkspace(): Promise<{
@@ -471,18 +547,150 @@ export async function runChannelsHealthCheck(): Promise<{
   return { channels: json.channels };
 }
 
+export async function fetchChannelPermissions(): Promise<{
+  channels?: TenantChannelsPublicStatus | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to inspect channel permissions." };
+  const res = await withImpersonationFetch("/api/channels/permissions", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const json = (await res.json()) as {
+    channels?: TenantChannelsPublicStatus;
+    error?: string;
+  };
+  if (!res.ok) return { error: json.error || "Could not load channel permissions." };
+  return { channels: json.channels };
+}
+
+export async function refreshDirectInstagramToken(): Promise<{
+  ok: boolean;
+  tokenRef?: string | undefined;
+  tokenExpiresAt?: string | undefined;
+  lastTokenRefreshAt?: string | undefined;
+  channels?: TenantChannelsPublicStatus | undefined;
+  code?: string | undefined;
+  error?: string | undefined;
+  remedialAction?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, error: "Sign in to refresh Instagram token." };
+  const res = await withImpersonationFetch("/api/channels/instagram/refresh", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const json = (await res.json()) as {
+    ok?: boolean;
+    tokenRef?: string;
+    tokenExpiresAt?: string;
+    lastTokenRefreshAt?: string;
+    channels?: TenantChannelsPublicStatus;
+    code?: string;
+    error?: string;
+    remedialAction?: string;
+  };
+  if (!res.ok || !json.ok) {
+    return {
+      ok: false,
+      code: json.code,
+      error: json.error || "Could not refresh Instagram token.",
+      remedialAction: json.remedialAction,
+    };
+  }
+  return {
+    ok: true,
+    tokenRef: json.tokenRef,
+    tokenExpiresAt: json.tokenExpiresAt,
+    lastTokenRefreshAt: json.lastTokenRefreshAt,
+    channels: json.channels,
+  };
+}
+
+export async function fetchInstagramInsights(params?: {
+  metric?: string;
+  period?: string;
+}): Promise<{
+  ok: boolean;
+  provider?: "meta" | "instagram_login" | undefined;
+  host?: string | undefined;
+  metrics?: Array<{
+    name: string;
+    period?: string;
+    title?: string;
+    values: Array<{ value: number | Record<string, number>; end_time?: string }>;
+  }>;
+  code?: string | undefined;
+  error?: string | undefined;
+  reconnectUrl?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, error: "Sign in to fetch Instagram insights." };
+  const qs = new URLSearchParams();
+  if (params?.metric) qs.set("metric", params.metric);
+  if (params?.period) qs.set("period", params.period);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await withImpersonationFetch(`/api/channels/instagram/insights${suffix}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const json = (await res.json()) as {
+    ok?: boolean;
+    provider?: "meta" | "instagram_login";
+    host?: string;
+    metrics?: Array<{
+      name: string;
+      period?: string;
+      title?: string;
+      values: Array<{ value: number | Record<string, number>; end_time?: string }>;
+    }>;
+    code?: string;
+    error?: string;
+    reconnectUrl?: string;
+  };
+  if (!res.ok || !json.ok) {
+    return {
+      ok: false,
+      code: json.code,
+      error: json.error || "Could not fetch Instagram insights.",
+      reconnectUrl: json.reconnectUrl,
+    };
+  }
+  return {
+    ok: true,
+    provider: json.provider,
+    host: json.host,
+    metrics: json.metrics ?? [],
+  };
+}
+
 export async function startMetaOAuth(
   channel: "whatsapp" | "instagram" | "facebook" | "all" | "identity" | "ads" | "leads" | "full_29",
+  options?: {
+    capabilities?: readonly string[] | undefined;
+    rerequest?: boolean | undefined;
+    confirmSwitch?: boolean | undefined;
+  },
 ): Promise<{
   configured: boolean;
   url?: string | undefined;
   callbackUrl?: string | undefined;
+  scopes?: string[] | undefined;
+  code?: string | undefined;
+  currentProvider?: "meta" | "instagram_login" | undefined;
+  targetProvider?: "meta" | "instagram_login" | undefined;
+  currentHandle?: string | undefined;
+  historyPreserved?: boolean | undefined;
   error?: string | undefined;
 }> {
   const token = await getAccessToken();
   if (!token) return { configured: false, error: "Sign in to connect channels." };
   const origin = typeof window !== "undefined" ? window.location.origin : "";
   const params = new URLSearchParams({ channel, origin });
+  if (options?.capabilities && options.capabilities.length > 0) {
+    params.set("capabilities", options.capabilities.join(","));
+  }
+  if (options?.rerequest) params.set("rerequest", "1");
+  if (options?.confirmSwitch) params.set("confirmSwitch", "1");
   const res = await withImpersonationFetch(`/api/oauth/meta/start?${params.toString()}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -490,21 +698,40 @@ export async function startMetaOAuth(
     configured: boolean;
     url?: string;
     callbackUrl?: string;
+    scopes?: string[];
+    code?: string;
+    currentProvider?: "meta" | "instagram_login";
+    targetProvider?: "meta" | "instagram_login";
+    currentHandle?: string;
+    historyPreserved?: boolean;
     error?: string;
   };
 }
 
-export async function startInstagramOAuth(): Promise<{
+export async function startInstagramOAuth(options?: {
+  capabilities?: readonly string[] | undefined;
+  confirmSwitch?: boolean | undefined;
+}): Promise<{
   configured: boolean;
   provider?: "instagram_login" | undefined;
   url?: string | undefined;
   callbackUrl?: string | undefined;
+  scopes?: string[] | undefined;
+  code?: string | undefined;
+  currentProvider?: "meta" | "instagram_login" | undefined;
+  targetProvider?: "meta" | "instagram_login" | undefined;
+  currentHandle?: string | undefined;
+  historyPreserved?: boolean | undefined;
   error?: string | undefined;
 }> {
   const token = await getAccessToken();
   if (!token) return { configured: false, error: "Sign in to connect channels." };
   const origin = typeof window !== "undefined" ? window.location.origin : "";
   const params = new URLSearchParams({ origin });
+  if (options?.capabilities && options.capabilities.length > 0) {
+    params.set("capabilities", options.capabilities.join(","));
+  }
+  if (options?.confirmSwitch) params.set("confirmSwitch", "1");
   const res = await withImpersonationFetch(`/api/oauth/instagram/start?${params.toString()}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -513,6 +740,12 @@ export async function startInstagramOAuth(): Promise<{
     provider?: "instagram_login";
     url?: string;
     callbackUrl?: string;
+    scopes?: string[];
+    code?: string;
+    currentProvider?: "meta" | "instagram_login";
+    targetProvider?: "meta" | "instagram_login";
+    currentHandle?: string;
+    historyPreserved?: boolean;
     error?: string;
   };
 }
@@ -2420,6 +2653,9 @@ export async function createOrPublishSocialContent(payload: {
   item?: SocialContentItem | undefined;
   workspace?: SocialContentWorkspaceResponse | undefined;
   error?: string | undefined;
+  code?: string | undefined;
+  missingPermissions?: string[] | undefined;
+  reconnectUrl?: string | undefined;
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to manage social content." };
@@ -2434,8 +2670,14 @@ export async function createOrPublishSocialContent(payload: {
   let json: {
     item?: SocialContentItem;
     workspace?: SocialContentWorkspaceResponse;
-    results?: Record<string, { error?: string }>;
+    results?: Record<
+      string,
+      { error?: string; code?: string; missingPermissions?: string[]; reconnectUrl?: string }
+    >;
     error?: string;
+    code?: string;
+    missingPermissions?: string[];
+    reconnectUrl?: string;
   } = {};
   try {
     json = (await res.json()) as typeof json;
@@ -2455,9 +2697,22 @@ export async function createOrPublishSocialContent(payload: {
         (channelErrs.length > 0
           ? channelErrs.join(" · ")
           : `Could not save or publish post (HTTP ${res.status}).`),
+      ...(json.code ? { code: json.code } : {}),
+      ...(Array.isArray(json.missingPermissions)
+        ? { missingPermissions: json.missingPermissions }
+        : {}),
+      ...(json.reconnectUrl ? { reconnectUrl: json.reconnectUrl } : {}),
     };
   }
-  return { item: json.item, workspace: json.workspace };
+  return {
+    item: json.item,
+    workspace: json.workspace,
+    ...(json.code ? { code: json.code } : {}),
+    ...(Array.isArray(json.missingPermissions)
+      ? { missingPermissions: json.missingPermissions }
+      : {}),
+    ...(json.reconnectUrl ? { reconnectUrl: json.reconnectUrl } : {}),
+  };
 }
 
 export async function updateSocialContentItem(
@@ -2478,6 +2733,9 @@ export async function updateSocialContentItem(
   workspace?: SocialContentWorkspaceResponse | undefined;
   notices?: string[] | undefined;
   error?: string | undefined;
+  code?: string | undefined;
+  missingPermissions?: string[] | undefined;
+  reconnectUrl?: string | undefined;
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to update social content." };
@@ -2494,14 +2752,35 @@ export async function updateSocialContentItem(
     workspace?: SocialContentWorkspaceResponse;
     notices?: string[];
     error?: string;
+    code?: string;
+    missingPermissions?: string[];
+    reconnectUrl?: string;
   } = {};
   try {
     json = (await res.json()) as typeof json;
   } catch {
     json = {};
   }
-  if (!res.ok) return { error: json.error || `Could not update post (HTTP ${res.status}).` };
-  return { item: json.item, workspace: json.workspace, notices: json.notices };
+  if (!res.ok) {
+    return {
+      error: json.error || `Could not update post (HTTP ${res.status}).`,
+      ...(json.code ? { code: json.code } : {}),
+      ...(Array.isArray(json.missingPermissions)
+        ? { missingPermissions: json.missingPermissions }
+        : {}),
+      ...(json.reconnectUrl ? { reconnectUrl: json.reconnectUrl } : {}),
+    };
+  }
+  return {
+    item: json.item,
+    workspace: json.workspace,
+    notices: json.notices,
+    ...(json.code ? { code: json.code } : {}),
+    ...(Array.isArray(json.missingPermissions)
+      ? { missingPermissions: json.missingPermissions }
+      : {}),
+    ...(json.reconnectUrl ? { reconnectUrl: json.reconnectUrl } : {}),
+  };
 }
 
 export async function deleteSocialContentItem(
@@ -2512,6 +2791,9 @@ export async function deleteSocialContentItem(
   notices?: string[] | undefined;
   workspace?: SocialContentWorkspaceResponse | undefined;
   error?: string | undefined;
+  code?: string | undefined;
+  missingPermissions?: string[] | undefined;
+  reconnectUrl?: string | undefined;
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to delete social content." };
@@ -2527,12 +2809,33 @@ export async function deleteSocialContentItem(
     notices?: string[];
     workspace?: SocialContentWorkspaceResponse;
     error?: string;
+    code?: string;
+    missingPermissions?: string[];
+    reconnectUrl?: string;
   } = {};
   try {
     json = (await res.json()) as typeof json;
   } catch {
     json = {};
   }
-  if (!res.ok) return { error: json.error || `Could not delete post (HTTP ${res.status}).` };
-  return { deleted: json.deleted, notices: json.notices, workspace: json.workspace };
+  if (!res.ok) {
+    return {
+      error: json.error || `Could not delete post (HTTP ${res.status}).`,
+      ...(json.code ? { code: json.code } : {}),
+      ...(Array.isArray(json.missingPermissions)
+        ? { missingPermissions: json.missingPermissions }
+        : {}),
+      ...(json.reconnectUrl ? { reconnectUrl: json.reconnectUrl } : {}),
+    };
+  }
+  return {
+    deleted: json.deleted,
+    notices: json.notices,
+    workspace: json.workspace,
+    ...(json.code ? { code: json.code } : {}),
+    ...(Array.isArray(json.missingPermissions)
+      ? { missingPermissions: json.missingPermissions }
+      : {}),
+    ...(json.reconnectUrl ? { reconnectUrl: json.reconnectUrl } : {}),
+  };
 }

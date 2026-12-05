@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
+import type { MetaChannelCapabilitySnapshot } from "../lib/meta-permissions";
 import {
   extractStoreSlugFromHost,
   normalizeStorefrontThemeConfig,
@@ -56,7 +58,19 @@ export interface TenantWhatsAppChannel {
   verifyToken?: string | undefined;
   appSecret?: string | undefined;
   lastHealthCheck?: ChannelHealthStatus | undefined;
+  capabilitiesSnapshot?: MetaChannelCapabilitySnapshot | undefined;
   updatedAt: string;
+}
+
+export interface InstagramConnectionHistoryEntry {
+  authProvider: "meta" | "instagram_login";
+  accountId: string;
+  handle: string;
+  linkedPageId?: string | undefined;
+  linkedPageName?: string | undefined;
+  connectedAt: string;
+  replacedAt?: string | undefined;
+  reason?: string | undefined;
 }
 
 export interface TenantInstagramChannel {
@@ -65,11 +79,32 @@ export interface TenantInstagramChannel {
   authProvider?: "meta" | "instagram_login" | undefined;
   accountId: string;
   handle: string;
+  linkedPageId?: string | undefined;
+  linkedPageName?: string | undefined;
+  appId?: string | undefined;
+  tokenType?: "facebook_page_token" | "meta_user_token" | "instagram_user_token" | undefined;
+  tokenRef?: string | undefined;
+  grantedScopes?: string[] | undefined;
+  tokenExpiresAt?: string | undefined;
+  lastTokenRefreshAt?: string | undefined;
+  connectionHistory?: InstagramConnectionHistoryEntry[] | undefined;
   accessToken?: string | undefined;
   verifyToken?: string | undefined;
   appSecret?: string | undefined;
   lastHealthCheck?: ChannelHealthStatus | undefined;
+  capabilitiesSnapshot?: MetaChannelCapabilitySnapshot | undefined;
   updatedAt: string;
+}
+
+export function computeInstagramTokenRef(
+  accessToken?: string | null,
+  provider: "meta" | "instagram_login" = "meta",
+): string | undefined {
+  const clean = (accessToken || "").trim();
+  if (!clean) return undefined;
+  const prefix = provider === "instagram_login" ? "ig_dir" : "ig_fb";
+  const digest = createHash("sha256").update(clean).digest("hex").slice(0, 8);
+  return `${prefix}_${digest}`;
 }
 
 export function getInstagramGraphApiBase(
@@ -89,6 +124,7 @@ export interface TenantFacebookChannel {
   verifyToken?: string | undefined;
   appSecret?: string | undefined;
   lastHealthCheck?: ChannelHealthStatus | undefined;
+  capabilitiesSnapshot?: MetaChannelCapabilitySnapshot | undefined;
   updatedAt: string;
 }
 
@@ -220,7 +256,7 @@ const STORAGE_OBJECT = "storefronts.json";
 const IS_VERCEL = Boolean(process.env["VERCEL"]);
 const VITEST_WORKER =
   process.env["VITEST"] === "true"
-    ? process.env["VITEST_WORKER_ID"] || process.env["VITEST_POOL_ID"] || String(process.pid)
+    ? `${process.pid}-${process.env["VITEST_WORKER_ID"] || process.env["VITEST_POOL_ID"] || "0"}`
     : "";
 const DATA_DIR = VITEST_WORKER
   ? path.resolve(os.tmpdir(), `oja-vitest-${VITEST_WORKER}`)
@@ -532,7 +568,10 @@ export function disconnectMetaOAuthByMetaUserId(metaUserId: string): Promise<str
           updatedAt: now,
         };
       }
-      if (cur.instagram?.connectionMode === "oauth") {
+      if (
+        cur.instagram?.connectionMode === "oauth" &&
+        cur.instagram.authProvider !== "instagram_login"
+      ) {
         next.instagram = {
           ...cur.instagram,
           connected: false,
@@ -558,6 +597,85 @@ export function disconnectMetaOAuthByMetaUserId(metaUserId: string): Promise<str
           updatedAt: now,
         };
       }
+
+      data.channels[uid] = next;
+      affectedUserIds.push(uid);
+    }
+
+    if (affectedUserIds.length > 0) {
+      await writeStoreFile(data);
+      for (const uid of affectedUserIds) {
+        const updatedCh = data.channels[uid];
+        if (updatedCh) {
+          await mirrorSocialConnections(uid, updatedCh);
+        }
+      }
+    }
+
+    return affectedUserIds;
+  });
+}
+
+export async function findOtherTenantUsingInstagramAccount(
+  accountId: string,
+  excludeUserId: string,
+): Promise<{ userId: string; handle: string; authProvider: "meta" | "instagram_login" } | null> {
+  const cleanId = accountId.trim();
+  if (!cleanId) return null;
+  const data = await readStoreFile(true);
+  for (const [uid, cur] of Object.entries(data.channels)) {
+    if (uid === excludeUserId) continue;
+    const ig = cur.instagram;
+    if (ig?.connected && (ig.accountId || "").trim() === cleanId) {
+      return {
+        userId: uid,
+        handle: ig.handle || cleanId,
+        authProvider: ig.authProvider === "instagram_login" ? "instagram_login" : "meta",
+      };
+    }
+  }
+  return null;
+}
+
+export function disconnectInstagramByAccountId(
+  accountId: string,
+  reason = "Disconnected via Direct Instagram Login deauthorization",
+): Promise<string[]> {
+  const cleanId = accountId.trim();
+  if (!cleanId) return Promise.resolve([]);
+  return serialized(async () => {
+    const data = await readStoreFile(true);
+    const now = new Date().toISOString();
+    const affectedUserIds: string[] = [];
+
+    for (const [uid, cur] of Object.entries(data.channels)) {
+      const ig = cur.instagram;
+      if (!ig || (ig.accountId || "").trim() !== cleanId) continue;
+      if (ig.authProvider !== "instagram_login") continue;
+
+      const next: TenantSocialChannels = {
+        ...cur,
+        instagram: {
+          ...ig,
+          connected: false,
+          accessToken: "",
+          lastHealthCheck: {
+            status: "disconnected",
+            detail: reason,
+            checkedAt: now,
+          },
+          ...(ig.capabilitiesSnapshot
+            ? {
+                capabilitiesSnapshot: {
+                  ...ig.capabilitiesSnapshot,
+                  tokenStatus: "revoked",
+                  lastCheckedAt: now,
+                },
+              }
+            : {}),
+          updatedAt: now,
+        },
+      };
 
       data.channels[uid] = next;
       affectedUserIds.push(uid);
@@ -610,9 +728,10 @@ function socialConnectionRows(ch: TenantSocialChannels) {
       ),
     );
   if (ch.instagram?.connected)
-    rows.push(
-      base("instagram", ch.instagram.accountId, ch.instagram.handle, ch.instagram.accessToken),
-    );
+    rows.push({
+      ...base("instagram", ch.instagram.accountId, ch.instagram.handle, ch.instagram.accessToken),
+      token_expires_at: ch.instagram.tokenExpiresAt || null,
+    });
   if (ch.facebook?.connected)
     rows.push(base("facebook", ch.facebook.pageId, ch.facebook.pageName, ch.facebook.accessToken));
   const primaryTikTok = getTenantBusinessTikTok(ch);

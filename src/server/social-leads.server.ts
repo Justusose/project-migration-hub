@@ -28,6 +28,7 @@ import {
 import { recordMetaGraphErrorIntoSnapshot } from "./meta-permissions.server";
 import {
   appendTenantSocialLead,
+  getInstagramGraphApiBase,
   getStorefrontByUserId,
   getTenantBusinessTikTok,
   getTenantCatalogWorkspace,

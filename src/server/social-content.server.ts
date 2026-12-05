@@ -11,12 +11,12 @@ import {
   type SocialContentItem,
   type SocialContentStatus,
   type SocialContentWorkspaceResponse,
+  type SocialPermissionIssue,
   type SocialPublishPlatform,
   type TenantSocialContentWorkspace,
 } from "../lib/social-content";
 import { buildStorefrontLiveUrl } from "../lib/storefront-types";
 import {
-  getInstagramGraphApiBase,
   getStorefrontByUserId,
   getTenantBusinessTikTok,
   getTenantCatalogWorkspace,
@@ -27,6 +27,13 @@ import {
   upsertTenantChannels,
   type TenantSocialChannels,
 } from "./storefront-store.server";
+import {
+  buildMetaReconnectUrl,
+  checkMetaCapabilityAccess,
+  classifyMetaGraphError,
+} from "../lib/meta-permissions";
+import { recordMetaGraphErrorIntoSnapshot } from "./meta-permissions.server";
+import { createInstagramAdapter } from "./instagram-adapters.server";
 import { extractPageMentionIds } from "../lib/meta-capabilities";
 import { isAppFeatureApproved, recordMetaResponseRateHeaders } from "./meta-platform.server";
 import {
@@ -224,8 +231,43 @@ export function buildConnectedSocialAccounts(
   const ig = channels?.instagram;
   const tt = getTenantBusinessTikTok(channels);
 
-  const fbLive = Boolean(fb?.connected && fb.pageId?.trim() && fb.accessToken?.trim());
-  const igLive = Boolean(ig?.connected && ig.accountId?.trim() && ig.accessToken?.trim());
+  const fbBaseLive = Boolean(fb?.connected && fb.pageId?.trim() && fb.accessToken?.trim());
+  const fbPubGate = fbBaseLive
+    ? checkMetaCapabilityAccess({
+        snapshot: fb?.capabilitiesSnapshot,
+        channel: "facebook",
+        capability: "fb_publishing",
+      })
+    : null;
+  const fbReadGate = fbBaseLive
+    ? checkMetaCapabilityAccess({
+        snapshot: fb?.capabilitiesSnapshot,
+        channel: "facebook",
+        capability: "fb_connect",
+      })
+    : null;
+  const fbCanPublish = fbBaseLive && (fbPubGate?.allowed ?? true);
+  const fbCanSync = fbBaseLive && (fbReadGate?.allowed ?? true);
+
+  const igBaseLive = Boolean(ig?.connected && ig.accountId?.trim() && ig.accessToken?.trim());
+  const igDirect = ig?.authProvider === "instagram_login";
+  const igPubGate = igBaseLive
+    ? checkMetaCapabilityAccess({
+        snapshot: ig?.capabilitiesSnapshot,
+        channel: "instagram",
+        capability: igDirect ? "ig_direct_publishing" : "ig_fb_publishing",
+      })
+    : null;
+  const igReadGate = igBaseLive
+    ? checkMetaCapabilityAccess({
+        snapshot: ig?.capabilitiesSnapshot,
+        channel: "instagram",
+        capability: igDirect ? "ig_direct_connect" : "ig_fb_connect",
+      })
+    : null;
+  const igCanPublish = igBaseLive && (igPubGate?.allowed ?? true);
+  const igCanSync = igBaseLive && (igReadGate?.allowed ?? true);
+
   const ttLive = Boolean(tt?.connected && tt.openId?.trim() && tt.accessToken?.trim());
 
   return [
@@ -233,29 +275,48 @@ export function buildConnectedSocialAccounts(
       platform: "facebook",
       label: "Facebook Page",
       connected: Boolean(fb?.connected),
-      canPublishLive: fbLive,
-      canSyncPosts: fbLive,
-      canEditLive: fbLive,
-      canDeleteLive: fbLive,
+      canPublishLive: fbCanPublish,
+      canSyncPosts: fbCanSync,
+      canEditLive: fbCanPublish,
+      canDeleteLive: fbCanPublish,
       accountName: fb?.connected ? fb.pageName || fb.pageId || "Facebook Page" : "Not connected",
       accountId: fb?.pageId ?? "",
-      modeLabel: fbLive
+      modeLabel: fbCanPublish
         ? "Graph API ready"
-        : fb?.connected
-          ? "Page linked (connect Meta for live posting)"
-          : "Disconnected",
-      statusNote: fbLive
+        : fbBaseLive && fbPubGate && !fbPubGate.allowed
+          ? fbPubGate.details.code === "meta_token_revoked" ||
+            fbPubGate.details.code === "meta_token_expired"
+            ? "Reconnect required"
+            : "Publishing permission missing"
+          : fb?.connected
+            ? "Page linked (connect Meta for live posting)"
+            : "Disconnected",
+      statusNote: fbCanPublish
         ? "Supports publishing text, images, and videos, editing post captions, and deleting posts."
-        : fb?.connected
-          ? "Connect Meta in Settings → Channels to publish, edit, and sync live Facebook Page posts."
-          : "Connect your Facebook Page in Settings → Channels to publish and manage Page posts.",
+        : fbBaseLive && fbPubGate && !fbPubGate.allowed
+          ? fbPubGate.details.error
+          : fb?.connected
+            ? "Connect Meta in Settings → Channels to publish, edit, and sync live Facebook Page posts."
+            : "Connect your Facebook Page in Settings → Channels to publish and manage Page posts.",
+      ...(fb?.capabilitiesSnapshot?.tokenStatus
+        ? { tokenStatus: fb.capabilitiesSnapshot.tokenStatus }
+        : {}),
+      ...(fbPubGate && !fbPubGate.allowed
+        ? {
+            missingPermissions: fbPubGate.details.missingPermissions,
+            ...(fbPubGate.details.missingTasks?.length
+              ? { missingTasks: fbPubGate.details.missingTasks }
+              : {}),
+            reconnectUrl: fbPubGate.details.reconnectUrl,
+          }
+        : {}),
     },
     {
       platform: "instagram",
       label: "Instagram Business",
       connected: Boolean(ig?.connected),
-      canPublishLive: igLive,
-      canSyncPosts: igLive,
+      canPublishLive: igCanPublish,
+      canSyncPosts: igCanSync,
       canEditLive: false,
       canDeleteLive: false,
       accountName: ig?.connected
@@ -264,18 +325,36 @@ export function buildConnectedSocialAccounts(
           : ig.accountId || "Instagram Business"
         : "Not connected",
       accountId: ig?.accountId ?? "",
-      modeLabel: igLive
-        ? "Graph API ready"
-        : ig?.connected
-          ? "Handle linked (connect Meta for live posting)"
-          : "Disconnected",
-      statusNote: igLive
+      modeLabel: igCanPublish
+        ? igDirect
+          ? "Direct IG Login ready"
+          : "Facebook Login ready"
+        : igBaseLive && igPubGate && !igPubGate.allowed
+          ? igPubGate.details.code === "meta_token_revoked" ||
+            igPubGate.details.code === "meta_token_expired"
+            ? "Reconnect required"
+            : "Publishing permission missing"
+          : ig?.connected
+            ? "Handle linked (connect Meta for live posting)"
+            : "Disconnected",
+      statusNote: igCanPublish
         ? "Publishes photo & Reel posts and syncs your feed. Instagram API restricts post-publish caption edits or remote deletion."
-        : ig?.connected
-          ? "Connect Meta in Settings → Channels with an Instagram Business account to publish and sync."
-          : "Connect your Instagram Business account via Meta in Settings → Channels.",
+        : igBaseLive && igPubGate && !igPubGate.allowed
+          ? igPubGate.details.error
+          : ig?.connected
+            ? "Connect Meta in Settings → Channels with an Instagram Business account to publish and sync."
+            : "Connect your Instagram Business account via Meta or Direct Instagram Login in Settings → Channels.",
       requiresMediaNote:
         "Requires a public image or video URL (Instagram does not allow text-only posts).",
+      ...(ig?.capabilitiesSnapshot?.tokenStatus
+        ? { tokenStatus: ig.capabilitiesSnapshot.tokenStatus }
+        : {}),
+      ...(igPubGate && !igPubGate.allowed
+        ? {
+            missingPermissions: igPubGate.details.missingPermissions,
+            reconnectUrl: igPubGate.details.reconnectUrl,
+          }
+        : {}),
     },
     {
       platform: "tiktok",
@@ -345,7 +424,16 @@ function deriveAggregateStatus(
   return "draft";
 }
 
+const META_FORBIDDEN_CODES = new Set([
+  "meta_permission_declined",
+  "meta_permission_missing",
+  "meta_token_revoked",
+  "meta_token_expired",
+  "meta_task_missing",
+]);
+
 async function publishToFacebookPage(params: {
+  userId?: string;
   channels: TenantSocialChannels | null | undefined;
   caption: string;
   mediaType: "text" | "image" | "video";
@@ -360,6 +448,23 @@ async function publishToFacebookPage(params: {
       platform: "facebook",
       status: "failed",
       error: "Facebook Page is not connected with Meta OAuth / Page access token in Settings.",
+    };
+  }
+
+  const fbGate = checkMetaCapabilityAccess({
+    snapshot: fb.capabilitiesSnapshot,
+    channel: "facebook",
+    capability: "fb_publishing",
+  });
+  if (!fbGate.allowed) {
+    return {
+      platform: "facebook",
+      status: "failed",
+      error: fbGate.details.error,
+      code: fbGate.details.code,
+      missingPermissions: fbGate.details.missingPermissions,
+      reconnectUrl: fbGate.details.reconnectUrl,
+      remedialAction: fbGate.details.remedialAction,
     };
   }
 
@@ -465,16 +570,44 @@ async function publishToFacebookPage(params: {
     const json = (await res.json()) as {
       id?: string;
       post_id?: string;
-      error?: { message?: string };
+      error?: { code?: number; error_subcode?: number; message?: string };
     };
     const remotePostId = json.post_id || json.id;
     if (!res.ok || !remotePostId) {
+      const classified = json.error ? classifyMetaGraphError(json.error) : null;
+      if (
+        json.error &&
+        params.userId &&
+        (classified?.isPermissionError || classified?.tokenStatus)
+      ) {
+        await recordMetaGraphErrorIntoSnapshot({
+          userId: params.userId,
+          channel: "facebook",
+          error: json.error,
+        });
+      }
+      const errCode =
+        classified?.tokenStatus === "revoked"
+          ? "meta_token_revoked"
+          : classified?.tokenStatus === "expired"
+            ? "meta_token_expired"
+            : classified?.isPermissionError
+              ? "meta_permission_missing"
+              : undefined;
       return {
         platform: "facebook",
         status: "failed",
         error:
           json.error?.message ||
           "Facebook Graph API rejected the post. Confirm pages_manage_posts permission is granted.",
+        ...(errCode
+          ? {
+              code: errCode,
+              missingPermissions: classified?.missingPermissions ?? ["pages_manage_posts"],
+              reconnectUrl: buildMetaReconnectUrl("facebook", ["fb_publishing"]),
+              remedialAction: "Reconnect your Facebook Page with publishing consent in Settings.",
+            }
+          : {}),
       };
     }
 
@@ -495,6 +628,7 @@ async function publishToFacebookPage(params: {
 }
 
 async function publishToInstagramBusiness(params: {
+  userId?: string;
   channels: TenantSocialChannels | null | undefined;
   caption: string;
   mediaType: "text" | "image" | "video";
@@ -526,200 +660,38 @@ async function publishToInstagramBusiness(params: {
     };
   }
 
-  const accountId = ig.accountId.trim();
-  const token = ig.accessToken.trim();
-  const igApiBase = getInstagramGraphApiBase(ig);
+  const adapter = createInstagramAdapter(ig);
+  const res = await adapter.publishMedia({
+    caption: params.caption,
+    mediaType: params.mediaType,
+    mediaUrls: mediaList,
+  });
 
-  try {
-    let creationId: string | undefined;
-
-    if (params.mediaType === "image" && mediaList.length > 1) {
-      const childIds: string[] = [];
-      for (const imgUrl of mediaList.slice(0, 10)) {
-        const childRes = await fetch(`${igApiBase}/${encodeURIComponent(accountId)}/media`, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({
-            image_url: imgUrl,
-            is_carousel_item: true,
-          }),
-        });
-        const childJson = (await childRes.json()) as {
-          id?: string;
-          error?: { message?: string };
-        };
-        if (!childRes.ok || !childJson.id) {
-          return {
-            platform: "instagram",
-            status: "failed",
-            error:
-              childJson.error?.message || "Instagram could not prepare one of the carousel images.",
-          };
-        }
-        childIds.push(childJson.id);
-      }
-
-      const carouselRes = await fetch(`${igApiBase}/${encodeURIComponent(accountId)}/media`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          media_type: "CAROUSEL",
-          children: childIds,
-          caption: params.caption,
-        }),
+  if (!res.ok || !res.remotePostId) {
+    if (res.graphError && params.userId) {
+      await recordMetaGraphErrorIntoSnapshot({
+        userId: params.userId,
+        channel: "instagram",
+        error: res.graphError,
       });
-      const carouselJson = (await carouselRes.json()) as {
-        id?: string;
-        error?: { message?: string };
-      };
-      if (!carouselRes.ok || !carouselJson.id) {
-        return {
-          platform: "instagram",
-          status: "failed",
-          error:
-            carouselJson.error?.message ||
-            "Instagram could not create the multi-photo carousel container.",
-        };
-      }
-      creationId = carouselJson.id;
-    } else {
-      const createBody =
-        params.mediaType === "video"
-          ? {
-              media_type: "REELS",
-              video_url: mediaList[0],
-              caption: params.caption,
-            }
-          : {
-              image_url: mediaList[0],
-              caption: params.caption,
-            };
-
-      const createRes = await fetch(`${igApiBase}/${encodeURIComponent(accountId)}/media`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify(createBody),
-      });
-      const createJson = (await createRes.json()) as {
-        id?: string;
-        error?: { message?: string };
-      };
-      if (!createRes.ok || !createJson.id) {
-        return {
-          platform: "instagram",
-          status: "failed",
-          error:
-            createJson.error?.message ||
-            "Instagram could not prepare the media container. Confirm instagram_content_publish permission.",
-        };
-      }
-      creationId = createJson.id;
     }
-
-    // Poll Instagram container status before calling media_publish so Reels/Carousels don't double-publish or fail while IN_PROGRESS
-    const maxPolls = params.mediaType === "video" || mediaList.length > 1 ? 4 : 2;
-    for (let attempt = 0; attempt < maxPolls; attempt++) {
-      try {
-        const statusRes = await fetch(
-          `${igApiBase}/${encodeURIComponent(creationId)}?fields=status_code,status`,
-          { headers: { Authorization: `Bearer ${token}` } },
-        );
-        await recordMetaResponseRateHeaders(statusRes.headers);
-        if (statusRes.ok) {
-          const statusJson = (await statusRes.json()) as {
-            status_code?: string;
-            status?: string;
-          };
-          const code = (statusJson.status_code || statusJson.status || "").toUpperCase();
-          if (code === "FINISHED" || code === "PUBLISHED") {
-            break;
-          }
-          if (code === "ERROR" || code === "EXPIRED") {
-            return {
-              platform: "instagram",
-              status: "failed",
-              error: `Instagram media container failed with status ${code}. Check media aspect ratio and codec.`,
-            };
-          }
-        }
-      } catch {
-        // Proceed to publish check if status endpoint is unavailable
-        break;
-      }
-      if (attempt < maxPolls - 1) {
-        await new Promise((r) => setTimeout(r, 900));
-      }
-    }
-
-    let publishRes = await fetch(`${igApiBase}/${encodeURIComponent(accountId)}/media_publish`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({ creation_id: creationId }),
-    });
-    await recordMetaResponseRateHeaders(publishRes.headers);
-    let publishJson = (await publishRes.json()) as {
-      id?: string;
-      error?: { message?: string; code?: number; error_subcode?: number };
-    };
-    const transientIgMsg = (publishJson.error?.message || "").toLowerCase();
-    const isIgProcessing =
-      !publishRes.ok &&
-      params.mediaType === "video" &&
-      (transientIgMsg.includes("not ready") ||
-        transientIgMsg.includes("processing") ||
-        transientIgMsg.includes("in_progress") ||
-        publishJson.error?.code === 9007 ||
-        publishJson.error?.error_subcode === 2207027);
-    if (isIgProcessing) {
-      await new Promise((r) => setTimeout(r, 1500));
-      publishRes = await fetch(`${igApiBase}/${encodeURIComponent(accountId)}/media_publish`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ creation_id: creationId }),
-      });
-      await recordMetaResponseRateHeaders(publishRes.headers);
-      publishJson = (await publishRes.json()) as {
-        id?: string;
-        error?: { message?: string; code?: number; error_subcode?: number };
-      };
-    }
-    if (!publishRes.ok || !publishJson.id) {
-      return {
-        platform: "instagram",
-        status: "failed",
-        error:
-          publishJson.error?.message || "Instagram created the media container but publish failed.",
-      };
-    }
-
-    return {
-      platform: "instagram",
-      status: "published",
-      remotePostId: publishJson.id,
-      publishedAt: nowIso,
-    };
-  } catch {
     return {
       platform: "instagram",
       status: "failed",
-      error: "Could not reach Instagram Graph API to publish post.",
+      error: res.error || "Instagram Graph API rejected this post.",
+      ...(res.code ? { code: res.code } : {}),
+      ...(res.missingPermissions?.length ? { missingPermissions: res.missingPermissions } : {}),
+      ...(res.reconnectUrl ? { reconnectUrl: res.reconnectUrl } : {}),
+      ...(res.remedialAction ? { remedialAction: res.remedialAction } : {}),
     };
   }
+
+  return {
+    platform: "instagram",
+    status: "published",
+    remotePostId: res.remotePostId,
+    publishedAt: res.publishedAt || nowIso,
+  };
 }
 
 async function publishToTikTokBusiness(params: {
@@ -880,132 +852,143 @@ async function syncLiveSocialPosts(
 ): Promise<{
   syncedPosts: SocialContentItem[];
   notices: Partial<Record<SocialPublishPlatform, string>>;
+  permissionIssues: Partial<Record<SocialPublishPlatform, SocialPermissionIssue>>;
 }> {
   const syncedPosts: SocialContentItem[] = [];
   const notices: Partial<Record<SocialPublishPlatform, string>> = {};
+  const permissionIssues: Partial<Record<SocialPublishPlatform, SocialPermissionIssue>> = {};
   const nowIso = new Date().toISOString();
 
-  // 1. Facebook Page posts (with progressive field & edge fallbacks)
+  // 1. Facebook Page posts (gated by fb_connect snapshot + progressive field/edge fallbacks)
   const fb = channels?.facebook;
   if (fb?.connected && fb.pageId?.trim() && fb.accessToken?.trim()) {
-    try {
-      const fbResult = await fetchFacebookPageRecentPosts(fb.pageId, fb.accessToken);
-      if (fbResult.posts.length > 0) {
-        for (const p of fbResult.posts) {
-          if (!p.id) continue;
-          const firstAttachment = p.attachments?.data?.[0];
-          const attachType = firstAttachment?.media_type?.toLowerCase() ?? "";
-          const previewImage = p.full_picture || firstAttachment?.media?.image?.src || "";
-          const mediaType: "text" | "image" | "video" =
-            attachType === "video" || attachType === "video_inline"
-              ? "video"
-              : previewImage || attachType === "photo"
-                ? "image"
-                : "text";
-          const created = p.created_time ? new Date(p.created_time).toISOString() : nowIso;
-          const captionText = (p.message ?? p.story ?? "").trim() || "(Facebook Page post)";
-          syncedPosts.push({
-            id: `fb:${p.id}`,
-            userId,
-            source: "synced",
-            caption: captionText,
-            mediaType,
-            ...(previewImage ? { mediaUrl: previewImage } : {}),
-            targets: ["facebook"],
-            status: "published",
-            channelResults: {
-              facebook: {
-                platform: "facebook",
-                status: "published",
-                remotePostId: p.id,
-                ...(p.permalink_url ? { permalink: p.permalink_url } : {}),
-                publishedAt: created,
+    const fbReadGate = checkMetaCapabilityAccess({
+      snapshot: fb.capabilitiesSnapshot,
+      channel: "facebook",
+      capability: "fb_connect",
+    });
+    if (!fbReadGate.allowed) {
+      notices.facebook = fbReadGate.details.error;
+      permissionIssues.facebook = {
+        error: fbReadGate.details.error,
+        code: fbReadGate.details.code,
+        capability: fbReadGate.details.capability,
+        missingPermissions: fbReadGate.details.missingPermissions,
+        reconnectUrl: fbReadGate.details.reconnectUrl,
+        remedialAction: fbReadGate.details.remedialAction,
+      };
+    } else {
+      try {
+        const fbResult = await fetchFacebookPageRecentPosts(fb.pageId, fb.accessToken);
+        if (fbResult.posts.length > 0) {
+          for (const p of fbResult.posts) {
+            if (!p.id) continue;
+            const firstAttachment = p.attachments?.data?.[0];
+            const attachType = firstAttachment?.media_type?.toLowerCase() ?? "";
+            const previewImage = p.full_picture || firstAttachment?.media?.image?.src || "";
+            const mediaType: "text" | "image" | "video" =
+              attachType === "video" || attachType === "video_inline"
+                ? "video"
+                : previewImage || attachType === "photo"
+                  ? "image"
+                  : "text";
+            const created = p.created_time ? new Date(p.created_time).toISOString() : nowIso;
+            const captionText = (p.message ?? p.story ?? "").trim() || "(Facebook Page post)";
+            syncedPosts.push({
+              id: `fb:${p.id}`,
+              userId,
+              source: "synced",
+              caption: captionText,
+              mediaType,
+              ...(previewImage ? { mediaUrl: previewImage } : {}),
+              targets: ["facebook"],
+              status: "published",
+              channelResults: {
+                facebook: {
+                  platform: "facebook",
+                  status: "published",
+                  remotePostId: p.id,
+                  ...(p.permalink_url ? { permalink: p.permalink_url } : {}),
+                  publishedAt: created,
+                },
               },
-            },
-            createdAt: created,
-            updatedAt: created,
-            publishedAt: created,
-          });
+              createdAt: created,
+              updatedAt: created,
+              publishedAt: created,
+            });
+          }
+        } else if (fbResult.error) {
+          notices.facebook = fbResult.error;
         }
-      } else if (fbResult.error) {
-        notices.facebook = fbResult.error;
+      } catch {
+        notices.facebook = "Could not reach Facebook Graph API to sync Page posts.";
       }
-    } catch {
-      notices.facebook = "Could not reach Facebook Graph API to sync Page posts.";
     }
   }
 
-  // 2. Instagram Business media
+  // 2. Instagram Business media (routed strictly via provider-specific adapter)
   const ig = channels?.instagram;
   if (ig?.connected && ig.accountId?.trim() && ig.accessToken?.trim()) {
-    try {
-      const igUrl = new URL(
-        `${getInstagramGraphApiBase(ig)}/${encodeURIComponent(ig.accountId.trim())}/media`,
-      );
-      igUrl.searchParams.set(
-        "fields",
-        "id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count",
-      );
-      igUrl.searchParams.set("limit", "12");
-      const igRes = await fetch(igUrl.toString(), {
-        headers: { Authorization: `Bearer ${ig.accessToken.trim()}` },
-      });
-      const igJson = (await igRes.json()) as {
-        data?: Array<{
-          id?: string;
-          caption?: string;
-          media_type?: string;
-          media_url?: string;
-          thumbnail_url?: string;
-          permalink?: string;
-          timestamp?: string;
-          like_count?: number;
-          comments_count?: number;
-        }>;
-        error?: { message?: string };
-      };
-      if (igRes.ok && Array.isArray(igJson.data)) {
-        for (const m of igJson.data) {
-          if (!m.id) continue;
-          const isVideo = m.media_type === "VIDEO" || m.media_type === "REELS";
-          const created = m.timestamp ? new Date(m.timestamp).toISOString() : nowIso;
-          const previewUrl = m.thumbnail_url || m.media_url;
-          syncedPosts.push({
-            id: `ig:${m.id}`,
-            userId,
-            source: "synced",
-            caption: (m.caption ?? "").trim() || "(Instagram post)",
-            mediaType: isVideo ? "video" : "image",
-            ...(previewUrl ? { mediaUrl: previewUrl } : {}),
-            targets: ["instagram"],
-            status: "published",
-            channelResults: {
-              instagram: {
-                platform: "instagram",
-                status: "published",
-                remotePostId: m.id,
-                ...(m.permalink ? { permalink: m.permalink } : {}),
-                publishedAt: created,
-              },
+    const adapter = createInstagramAdapter(ig);
+    const igList = await adapter.listMedia({ limit: 12 });
+    if (igList.ok) {
+      for (const m of igList.posts) {
+        const created = m.timestamp ? new Date(m.timestamp).toISOString() : nowIso;
+        syncedPosts.push({
+          id: `ig:${m.id}`,
+          userId,
+          source: "synced",
+          caption: m.caption || "(Instagram post)",
+          mediaType: m.mediaType,
+          ...(m.mediaUrl ? { mediaUrl: m.mediaUrl } : {}),
+          targets: ["instagram"],
+          status: "published",
+          channelResults: {
+            instagram: {
+              platform: "instagram",
+              status: "published",
+              remotePostId: m.id,
+              ...(m.permalink ? { permalink: m.permalink } : {}),
+              publishedAt: created,
             },
-            ...(typeof m.like_count === "number" || typeof m.comments_count === "number"
-              ? {
-                  metrics: {
-                    ...(typeof m.like_count === "number" ? { likes: m.like_count } : {}),
-                    ...(typeof m.comments_count === "number" ? { comments: m.comments_count } : {}),
-                  },
-                }
-              : {}),
-            createdAt: created,
-            updatedAt: created,
-            publishedAt: created,
-          });
-        }
-      } else if (igJson.error?.message) {
-        notices.instagram = igJson.error.message;
+          },
+          ...(typeof m.likes === "number" || typeof m.commentsCount === "number"
+            ? {
+                metrics: {
+                  ...(typeof m.likes === "number" ? { likes: m.likes } : {}),
+                  ...(typeof m.commentsCount === "number" ? { comments: m.commentsCount } : {}),
+                },
+              }
+            : {}),
+          createdAt: created,
+          updatedAt: created,
+          publishedAt: created,
+        });
       }
-    } catch {
-      notices.instagram = "Could not reach Instagram Graph API to sync posts.";
+    } else {
+      if (igList.graphError) {
+        await recordMetaGraphErrorIntoSnapshot({
+          userId,
+          channel: "instagram",
+          error: igList.graphError,
+        });
+      }
+      if (igList.error) {
+        notices.instagram = igList.error;
+      }
+      if (igList.code && META_FORBIDDEN_CODES.has(igList.code)) {
+        const cap = ig.authProvider === "instagram_login" ? "ig_direct_connect" : "ig_fb_connect";
+        permissionIssues.instagram = {
+          error: igList.error || "Instagram authorization needs attention.",
+          code: igList.code,
+          capability: cap,
+          missingPermissions: [
+            ig.authProvider === "instagram_login" ? "instagram_business_basic" : "instagram_basic",
+          ],
+          reconnectUrl: buildMetaReconnectUrl("instagram", [cap]),
+          remedialAction: igList.remedialAction || "Reconnect Instagram in Settings → Channels.",
+        };
+      }
     }
   }
 
@@ -1060,7 +1043,7 @@ async function syncLiveSocialPosts(
   syncedPosts.sort((a, b) =>
     (b.publishedAt || b.createdAt).localeCompare(a.publishedAt || a.createdAt),
   );
-  return { syncedPosts, notices };
+  return { syncedPosts, notices, permissionIssues };
 }
 
 function mergeWorkspaceItems(ws: TenantSocialContentWorkspace): SocialContentItem[] {
@@ -1104,6 +1087,7 @@ export async function publishAcrossTargets(params: {
   for (const target of params.targets) {
     if (target === "facebook") {
       results["facebook"] = await publishToFacebookPage({
+        userId: params.userId,
         channels: params.channels,
         caption: params.caption,
         mediaType: params.mediaType,
@@ -1113,6 +1097,7 @@ export async function publishAcrossTargets(params: {
       });
     } else if (target === "instagram") {
       results["instagram"] = await publishToInstagramBusiness({
+        userId: params.userId,
         channels: params.channels,
         caption: params.caption,
         mediaType: params.mediaType,
@@ -1159,11 +1144,15 @@ export async function handleSocialContentRoute(
 
     let workspace = existingWs;
     let syncNotices: Partial<Record<SocialPublishPlatform, string>> | undefined;
+    let permissionIssues: Partial<Record<SocialPublishPlatform, SocialPermissionIssue>> | undefined;
 
     if (sync) {
       const synced = await syncLiveSocialPosts(user.id, channels);
       if (Object.keys(synced.notices).length > 0) {
         syncNotices = synced.notices;
+      }
+      if (Object.keys(synced.permissionIssues).length > 0) {
+        permissionIssues = synced.permissionIssues;
       }
       const syncTime = new Date().toISOString();
       // Preserve edits/notes on previously synced items when refreshing metrics/feed
@@ -1198,6 +1187,7 @@ export async function handleSocialContentRoute(
       businessName: storefront?.businessName || "Your Shop",
       ...(workspace.lastSyncedAt ? { lastSyncedAt: workspace.lastSyncedAt } : {}),
       ...(syncNotices ? { syncNotices } : {}),
+      ...(permissionIssues ? { permissionIssues } : {}),
     };
     return deps.jsonResponse(payload);
   }
@@ -1430,6 +1420,15 @@ export async function handleSocialContentRoute(
       })
       .filter(Boolean);
 
+    const primaryStructuredFailure = !hasSuccess
+      ? uniqueTargets.map((t) => results[t]).find((r) => Boolean(r?.code))
+      : undefined;
+    const isForbiddenFailure =
+      !hasSuccess &&
+      Boolean(
+        primaryStructuredFailure?.code && META_FORBIDDEN_CODES.has(primaryStructuredFailure.code),
+      );
+
     return deps.jsonResponse(
       {
         item,
@@ -1441,10 +1440,20 @@ export async function handleSocialContentRoute(
                 failureMessages.length > 0
                   ? failureMessages.join(" · ")
                   : "Live publishing failed on the selected channels. Connect your channel OAuth in Settings → Channels and try again.",
+              ...(primaryStructuredFailure?.code ? { code: primaryStructuredFailure.code } : {}),
+              ...(primaryStructuredFailure?.missingPermissions?.length
+                ? { missingPermissions: primaryStructuredFailure.missingPermissions }
+                : {}),
+              ...(primaryStructuredFailure?.reconnectUrl
+                ? { reconnectUrl: primaryStructuredFailure.reconnectUrl }
+                : {}),
+              ...(primaryStructuredFailure?.remedialAction
+                ? { remedialAction: primaryStructuredFailure.remedialAction }
+                : {}),
             }
           : {}),
       },
-      hasSuccess ? 201 : 400,
+      hasSuccess ? 201 : isForbiddenFailure ? 403 : 400,
     );
   }
 
@@ -1614,12 +1623,38 @@ export async function handleSocialContentRoute(
           updatedAt: nowIso,
         }));
 
-        return deps.jsonResponse({
-          item: updated,
-          ok: true,
-          notices: remoteNotices,
-          remoteNotices,
-        });
+        const putPrimaryFail =
+          d.publishNow && nextStatus === "failed"
+            ? nextTargets.map((t) => nextResults[t]).find((r) => Boolean(r?.code))
+            : undefined;
+        const putForbidden = Boolean(
+          putPrimaryFail?.code && META_FORBIDDEN_CODES.has(putPrimaryFail.code),
+        );
+
+        return deps.jsonResponse(
+          {
+            item: updated,
+            ok: !putForbidden,
+            notices: remoteNotices,
+            remoteNotices,
+            ...(putForbidden
+              ? {
+                  error: remoteNotices.join(" · ") || putPrimaryFail?.error,
+                  code: putPrimaryFail?.code,
+                  ...(putPrimaryFail?.missingPermissions?.length
+                    ? { missingPermissions: putPrimaryFail.missingPermissions }
+                    : {}),
+                  ...(putPrimaryFail?.reconnectUrl
+                    ? { reconnectUrl: putPrimaryFail.reconnectUrl }
+                    : {}),
+                  ...(putPrimaryFail?.remedialAction
+                    ? { remedialAction: putPrimaryFail.remedialAction }
+                    : {}),
+                }
+              : {}),
+          },
+          putForbidden ? 403 : 200,
+        );
       }
 
       // Case 2: Published / Synced item -> push live Facebook caption edit where allowed & note IG/TikTok API limits
@@ -1627,6 +1662,23 @@ export async function handleSocialContentRoute(
       if (d.caption !== undefined && d.caption !== existingItem.caption) {
         const fbTarget = existingItem.channelResults["facebook"];
         if (fbTarget?.remotePostId && channels?.facebook?.accessToken) {
+          const fbEditGate = checkMetaCapabilityAccess({
+            snapshot: channels.facebook.capabilitiesSnapshot,
+            channel: "facebook",
+            capability: "fb_publishing",
+          });
+          if (!fbEditGate.allowed) {
+            return deps.jsonResponse(
+              {
+                error: fbEditGate.details.error,
+                code: fbEditGate.details.code,
+                missingPermissions: fbEditGate.details.missingPermissions,
+                reconnectUrl: fbEditGate.details.reconnectUrl,
+                remedialAction: fbEditGate.details.remedialAction,
+              },
+              403,
+            );
+          }
           try {
             const fbRes = await fetch(
               `https://graph.facebook.com/v21.0/${encodeURIComponent(fbTarget.remotePostId)}`,
@@ -1641,12 +1693,19 @@ export async function handleSocialContentRoute(
             );
             const fbJson = (await fbRes.json()) as {
               success?: boolean;
-              error?: { message?: string };
+              error?: { code?: number; error_subcode?: number; message?: string };
             };
             if (fbRes.ok) {
               finalCaption = d.caption;
               remoteNotices.push("Updated live Facebook Page post caption.");
             } else {
+              if (fbJson.error) {
+                await recordMetaGraphErrorIntoSnapshot({
+                  userId: user.id,
+                  channel: "facebook",
+                  error: fbJson.error,
+                });
+              }
               remoteNotices.push(
                 fbJson.error?.message || "Facebook did not allow updating this post caption.",
               );
@@ -1723,6 +1782,23 @@ export async function handleSocialContentRoute(
       if (deleteRemote) {
         const fbTarget = existingItem.channelResults["facebook"];
         if (fbTarget?.remotePostId && channels?.facebook?.accessToken) {
+          const fbDelGate = checkMetaCapabilityAccess({
+            snapshot: channels.facebook.capabilitiesSnapshot,
+            channel: "facebook",
+            capability: "fb_publishing",
+          });
+          if (!fbDelGate.allowed) {
+            return deps.jsonResponse(
+              {
+                error: fbDelGate.details.error,
+                code: fbDelGate.details.code,
+                missingPermissions: fbDelGate.details.missingPermissions,
+                reconnectUrl: fbDelGate.details.reconnectUrl,
+                remedialAction: fbDelGate.details.remedialAction,
+              },
+              403,
+            );
+          }
           try {
             const fbDelRes = await fetch(
               `https://graph.facebook.com/v21.0/${encodeURIComponent(fbTarget.remotePostId)}`,
@@ -1733,11 +1809,18 @@ export async function handleSocialContentRoute(
             );
             const fbDelJson = (await fbDelRes.json()) as {
               success?: boolean;
-              error?: { message?: string };
+              error?: { code?: number; error_subcode?: number; message?: string };
             };
             if (fbDelRes.ok && fbDelJson.success !== false) {
               remoteNotices.push("Deleted live post from Facebook Page.");
             } else {
+              if (fbDelJson.error) {
+                await recordMetaGraphErrorIntoSnapshot({
+                  userId: user.id,
+                  channel: "facebook",
+                  error: fbDelJson.error,
+                });
+              }
               remoteNotices.push(
                 fbDelJson.error?.message || "Facebook rejected remote post deletion.",
               );

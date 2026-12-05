@@ -890,36 +890,47 @@ export async function handleMetaPlatformRoute(
 
     if (token && recipientId) {
       try {
-        const apiBase =
-          d.channel === "Instagram"
-            ? getInstagramGraphApiBase(channels?.instagram)
-            : "https://graph.facebook.com/v21.0";
-        const sendUrl =
-          d.channel === "Instagram" &&
-          channels?.instagram?.authProvider === "meta" &&
-          channels.instagram.accountId
-            ? `${apiBase}/${encodeURIComponent(channels.instagram.accountId)}/messages`
-            : `${apiBase}/me/messages`;
-
-        const res = await fetch(sendUrl, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({
-            recipient: { id: recipientId },
-            messaging_type: "MESSAGE_TAG",
-            tag: "HUMAN_AGENT",
-            message: { text: d.message },
-          }),
-        });
-        await recordMetaResponseRateHeaders(res.headers);
-        const json = (await res.json()) as { error?: { message?: string } };
-        if (res.ok) {
-          delivered = true;
+        let sendUrl: string | null = null;
+        if (d.channel === "Instagram") {
+          const ig = channels?.instagram;
+          const apiBase = getInstagramGraphApiBase(ig);
+          if (ig?.authProvider === "instagram_login") {
+            sendUrl = `${apiBase}/me/messages`;
+          } else if (ig?.accountId?.trim()) {
+            sendUrl = `${apiBase}/${encodeURIComponent(ig.accountId.trim())}/messages`;
+          } else {
+            deliveryError = "Instagram Business Account ID is missing for Facebook Login delivery.";
+          }
         } else {
-          deliveryError = json.error?.message || `Meta Graph HTTP ${res.status}`;
+          const pageId = channels?.facebook?.pageId?.trim();
+          if (pageId) {
+            sendUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/messages`;
+          } else {
+            deliveryError = "Facebook Page ID is missing for Messenger delivery.";
+          }
+        }
+
+        if (sendUrl) {
+          const res = await fetch(sendUrl, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              recipient: { id: recipientId },
+              messaging_type: "MESSAGE_TAG",
+              tag: "HUMAN_AGENT",
+              message: { text: d.message },
+            }),
+          });
+          await recordMetaResponseRateHeaders(res.headers);
+          const json = (await res.json()) as { error?: { message?: string } };
+          if (res.ok) {
+            delivered = true;
+          } else {
+            deliveryError = json.error?.message || `Meta Graph HTTP ${res.status}`;
+          }
         }
       } catch {
         deliveryError = "Could not reach Meta Messaging API.";
@@ -1719,30 +1730,34 @@ export async function handleMetaPlatformRoute(
 
     let delivered = false;
     let deliveryError: string | undefined;
-    if (token && recipientId) {
+    const utilityPageId = (tpl.pageId || channels?.facebook?.pageId || "").trim();
+    if (token && recipientId && utilityPageId) {
       try {
-        const res = await fetch("https://graph.facebook.com/v21.0/me/messages", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({
-            recipient: { id: recipientId },
-            message: {
-              template: {
-                name: tpl.name,
-                language: { code: tpl.language },
-                components: [
-                  {
-                    type: "body",
-                    parameters: d.variables.map((v) => ({ type: "text", text: v })),
-                  },
-                ],
-              },
+        const res = await fetch(
+          `https://graph.facebook.com/v21.0/${encodeURIComponent(utilityPageId)}/messages`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              "content-type": "application/json",
             },
-          }),
-        });
+            body: JSON.stringify({
+              recipient: { id: recipientId },
+              message: {
+                template: {
+                  name: tpl.name,
+                  language: { code: tpl.language },
+                  components: [
+                    {
+                      type: "body",
+                      parameters: d.variables.map((v) => ({ type: "text", text: v })),
+                    },
+                  ],
+                },
+              },
+            }),
+          },
+        );
         await recordMetaResponseRateHeaders(res.headers);
         const json = (await res.json()) as { error?: { message?: string } };
         if (res.ok) delivered = true;
@@ -1751,7 +1766,7 @@ export async function handleMetaPlatformRoute(
         deliveryError = "Could not reach Messenger Utility send endpoint.";
       }
     } else {
-      deliveryError = "Recipient PSID or Page access token unavailable yet.";
+      deliveryError = "Recipient PSID, Page ID, or Page access token unavailable yet.";
     }
 
     return deps.jsonResponse({

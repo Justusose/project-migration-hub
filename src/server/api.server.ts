@@ -108,14 +108,16 @@ import {
   ackPendingItemsForUser,
   addPendingInquiry,
   addPendingOrder,
+  computeInstagramTokenRef,
   deleteAllTenantData,
+  disconnectInstagramByAccountId,
   disconnectMetaOAuthByMetaUserId,
+  findOtherTenantUsingInstagramAccount,
   findTenantByMetaChannelId,
   findTenantByTikTokOpenId,
   findTenantByWhatsAppMetadata,
   getAbandonedBagsForUser,
   getAllWorkspaceControlsLocal,
-  getInstagramGraphApiBase,
   getNextOrderNumberForUser,
   getOrdersForGuestTracking,
   getPaymentDocumentKeyByReference,
@@ -162,9 +164,34 @@ import {
   upsertAbandonedBagRecord,
   upsertStorefront,
   upsertTenantChannels,
+  type InstagramConnectionHistoryEntry,
+  type TenantInstagramChannel,
   type TenantSocialChannels,
   type TenantTikTokChannel,
 } from "./storefront-store.server";
+import {
+  buildMetaReconnectUrl,
+  checkMetaCapabilityAccess,
+  classifyMetaGraphError,
+  evaluateMetaChannelCapabilitySnapshot,
+  META_GRAPH_API_VERSION,
+  MetaScopeValidationError,
+  validateMetaTokenFamily,
+  type MetaCapabilityId,
+  type MetaChannelCapabilitySnapshot,
+} from "../lib/meta-permissions";
+import {
+  inspectMetaPageTasks,
+  introspectMetaAccessToken,
+  recordMetaGraphErrorIntoSnapshot,
+  resolveValidatedInstagramEnvScopes,
+  resolveValidatedMetaEnvScopes,
+} from "./meta-permissions.server";
+import {
+  createInstagramAdapter,
+  isInstagramTokenExpiringSoon,
+  sendFacebookPageMessengerMessage,
+} from "./instagram-adapters.server";
 import {
   computeEffectiveStock,
   computePriceRange,
@@ -807,6 +834,10 @@ const ConnectInstagramSchema = z
     accountId: z.string().trim().max(80).default(""),
     handle: z.string().trim().max(80).default(""),
     connectionMode: z.enum(["oauth", "easy", "manual"]).optional(),
+    authProvider: z.enum(["meta", "instagram_login"]).optional(),
+    linkedPageId: z.string().trim().max(80).optional(),
+    linkedPageName: z.string().trim().max(120).optional(),
+    confirmSwitch: z.boolean().optional(),
     accessToken: z.string().trim().max(500).optional(),
     verifyToken: z.string().trim().max(120).optional(),
     appSecret: z.string().trim().max(120).optional(),
@@ -2513,6 +2544,11 @@ async function sendWhatsAppCloudTextForUser(
   sent: boolean;
   cloudApiConfigured: boolean;
   error?: string | undefined;
+  code?: string | undefined;
+  missingPermissions?: string[] | undefined;
+  declinedPermissions?: string[] | undefined;
+  reconnectUrl?: string | undefined;
+  blocked?: boolean | undefined;
   waDigits: string;
 }> {
   const waDigits = normalizeNigerianWhatsApp(customerPhone);
@@ -2529,13 +2565,34 @@ async function sendWhatsAppCloudTextForUser(
   const phoneNumberId = tenantPhoneId || envPhoneId;
   const cloudApiConfigured = Boolean(accessToken && phoneNumberId);
 
+  if (tenantToken && tenantCh?.whatsapp?.capabilitiesSnapshot) {
+    const gate = checkMetaCapabilityAccess({
+      snapshot: tenantCh.whatsapp.capabilitiesSnapshot,
+      channel: "whatsapp",
+      capability: "wa_messaging",
+    });
+    if (!gate.allowed) {
+      return {
+        sent: false,
+        cloudApiConfigured,
+        blocked: true,
+        error: gate.details.error,
+        code: gate.details.code,
+        missingPermissions: gate.details.missingPermissions,
+        declinedPermissions: gate.details.declinedPermissions,
+        reconnectUrl: gate.details.reconnectUrl,
+        waDigits,
+      };
+    }
+  }
+
   if (!cloudApiConfigured || !accessToken || !phoneNumberId || !waDigits) {
     return { sent: false, cloudApiConfigured, waDigits };
   }
 
   try {
     const waRes = await fetch(
-      `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneNumberId)}/messages`,
+      `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(phoneNumberId)}/messages`,
       {
         method: "POST",
         headers: {
@@ -2550,14 +2607,36 @@ async function sendWhatsAppCloudTextForUser(
         }),
       },
     );
-    const waJson = (await waRes.json()) as { error?: { message?: string } };
+    const waJson = (await waRes.json()) as {
+      error?: { code?: number; error_subcode?: number; message?: string };
+    };
     if (waRes.ok) {
       return { sent: true, cloudApiConfigured: true, waDigits };
     }
+    if (waJson.error && tenantToken) {
+      await recordMetaGraphErrorIntoSnapshot({
+        userId,
+        channel: "whatsapp",
+        error: waJson.error,
+      });
+    }
+    const classified = waJson.error ? classifyMetaGraphError(waJson.error) : null;
     return {
       sent: false,
       cloudApiConfigured: true,
       error: waJson.error?.message || "Meta WhatsApp API could not deliver this message.",
+      ...(classified?.isPermissionError || classified?.tokenStatus
+        ? {
+            code:
+              classified.tokenStatus === "revoked"
+                ? "meta_token_revoked"
+                : classified.tokenStatus === "expired"
+                  ? "meta_token_expired"
+                  : "meta_permission_missing",
+            missingPermissions: classified.missingPermissions,
+            reconnectUrl: buildMetaReconnectUrl("whatsapp", ["wa_messaging"]),
+          }
+        : {}),
       waDigits,
     };
   } catch {
@@ -3557,16 +3636,27 @@ async function handleMetaWebhookPost(request: Request, tenantSlug?: string): Pro
     }
   }
 
-  const appSecret =
-    scopedTenant?.channels?.instagram?.appSecret?.trim() ||
-    scopedTenant?.channels?.facebook?.appSecret?.trim() ||
-    process.env["META_APP_SECRET"]?.trim() ||
-    process.env["WHATSAPP_APP_SECRET"]?.trim();
+  const candidateSecrets = Array.from(
+    new Set(
+      [
+        scopedTenant?.channels?.instagram?.appSecret?.trim(),
+        scopedTenant?.channels?.facebook?.appSecret?.trim(),
+        process.env["META_APP_SECRET"]?.trim(),
+        process.env["INSTAGRAM_APP_SECRET"]?.trim(),
+        process.env["WHATSAPP_APP_SECRET"]?.trim(),
+      ].filter((s): s is string => Boolean(s)),
+    ),
+  );
 
-  if (appSecret) {
+  if (candidateSecrets.length > 0) {
     const signature = request.headers.get("x-hub-signature-256") ?? "";
-    const expected = `sha256=${crypto.createHmac("sha256", appSecret).update(rawBody).digest("hex")}`;
-    if (!signature || !safeTimingEqual(signature, expected)) {
+    const sigValid =
+      Boolean(signature) &&
+      candidateSecrets.some((secret) => {
+        const expected = `sha256=${crypto.createHmac("sha256", secret).update(rawBody).digest("hex")}`;
+        return safeTimingEqual(signature, expected);
+      });
+    if (!sigValid) {
       await recordWebhookEvent({
         provider: "meta",
         eventType: "signature_error",
@@ -3987,16 +4077,66 @@ async function buildPublicChannelsStatus(userId: string): Promise<TenantChannels
       hasCustomVerifyToken: Boolean(tenantCh?.whatsapp?.verifyToken),
       webhookPath: `/api/webhooks/whatsapp/${encodeURIComponent(slug)}`,
       health: defaultHealthForChannel("whatsapp", tenantCh),
+      ...(tenantCh?.whatsapp?.capabilitiesSnapshot
+        ? { capabilitiesSnapshot: tenantCh.whatsapp.capabilitiesSnapshot }
+        : {}),
     },
     instagram: {
       connected: Boolean(tenantCh?.instagram?.connected),
       connectionMode:
         tenantCh?.instagram?.connectionMode ?? (tenantCh?.instagram?.accountId ? "manual" : "easy"),
+      ...(tenantCh?.instagram?.authProvider
+        ? { authProvider: tenantCh.instagram.authProvider }
+        : {}),
       accountId: tenantCh?.instagram?.accountId ?? "",
       handle: tenantCh?.instagram?.handle ?? "",
+      ...(tenantCh?.instagram?.linkedPageId
+        ? { linkedPageId: tenantCh.instagram.linkedPageId }
+        : {}),
+      ...(tenantCh?.instagram?.linkedPageName
+        ? { linkedPageName: tenantCh.instagram.linkedPageName }
+        : {}),
+      ...(tenantCh?.instagram?.appId ? { appId: tenantCh.instagram.appId } : {}),
+      ...(tenantCh?.instagram?.tokenType ? { tokenType: tenantCh.instagram.tokenType } : {}),
+      ...(tenantCh?.instagram?.tokenRef ||
+      (tenantCh?.instagram?.accessToken
+        ? computeInstagramTokenRef(
+            tenantCh.instagram.accessToken,
+            tenantCh.instagram.authProvider === "instagram_login" ? "instagram_login" : "meta",
+          )
+        : undefined)
+        ? {
+            tokenRef:
+              tenantCh?.instagram?.tokenRef ||
+              computeInstagramTokenRef(
+                tenantCh?.instagram?.accessToken,
+                tenantCh?.instagram?.authProvider === "instagram_login"
+                  ? "instagram_login"
+                  : "meta",
+              ),
+          }
+        : {}),
+      ...(tenantCh?.instagram?.grantedScopes
+        ? { grantedScopes: tenantCh.instagram.grantedScopes }
+        : {}),
+      ...(tenantCh?.instagram?.tokenExpiresAt
+        ? { tokenExpiresAt: tenantCh.instagram.tokenExpiresAt }
+        : {}),
+      ...(tenantCh?.instagram?.lastTokenRefreshAt
+        ? { lastTokenRefreshAt: tenantCh.instagram.lastTokenRefreshAt }
+        : {}),
+      ...(tenantCh?.instagram?.tokenExpiresAt
+        ? { expiringSoon: isInstagramTokenExpiringSoon(tenantCh.instagram.tokenExpiresAt, 7) }
+        : {}),
+      ...(tenantCh?.instagram?.connectionHistory && tenantCh.instagram.connectionHistory.length > 0
+        ? { connectionHistory: tenantCh.instagram.connectionHistory }
+        : {}),
       hasAccessToken: Boolean(tenantCh?.instagram?.accessToken),
       webhookPath: `/api/webhooks/meta/${encodeURIComponent(slug)}`,
       health: defaultHealthForChannel("instagram", tenantCh),
+      ...(tenantCh?.instagram?.capabilitiesSnapshot
+        ? { capabilitiesSnapshot: tenantCh.instagram.capabilitiesSnapshot }
+        : {}),
     },
     facebook: {
       connected: Boolean(tenantCh?.facebook?.connected),
@@ -4007,6 +4147,9 @@ async function buildPublicChannelsStatus(userId: string): Promise<TenantChannels
       hasAccessToken: Boolean(tenantCh?.facebook?.accessToken),
       webhookPath: `/api/webhooks/meta/${encodeURIComponent(slug)}`,
       health: defaultHealthForChannel("facebook", tenantCh),
+      ...(tenantCh?.facebook?.capabilitiesSnapshot
+        ? { capabilitiesSnapshot: tenantCh.facebook.capabilitiesSnapshot }
+        : {}),
     },
     tiktokOAuthAvailable: isTikTokOAuthConfigured(),
     tiktokBusinessOAuthAvailable: isBusinessTikTokConfigured(),
@@ -4024,6 +4167,185 @@ async function handleGetChannels(request: Request): Promise<Response> {
   if (!user) return jsonResponse({ error: "Authentication required." }, 401);
   const status = await buildPublicChannelsStatus(user.id);
   return jsonResponse({ channels: status });
+}
+
+async function handleGetChannelPermissions(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+  const status = await buildPublicChannelsStatus(user.id);
+  return jsonResponse({
+    apiVersion: META_GRAPH_API_VERSION,
+    checkedAt: new Date().toISOString(),
+    channels: {
+      whatsapp: status.whatsapp,
+      instagram: status.instagram,
+      facebook: status.facebook,
+    },
+  });
+}
+
+async function handleRefreshInstagramToken(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const cur = await getTenantChannels(user.id);
+  const ig = cur?.instagram;
+  if (!ig?.connected || !ig.accessToken?.trim()) {
+    return jsonResponse(
+      {
+        ok: false,
+        code: "meta_channel_disconnected",
+        error: "Connect an Instagram account before refreshing its token.",
+      },
+      400,
+    );
+  }
+
+  if (ig.authProvider !== "instagram_login") {
+    return jsonResponse(
+      {
+        ok: false,
+        code: "unsupported_for_facebook_login",
+        error:
+          "Facebook Login Instagram connections renew via Facebook OAuth reauthorization rather than ig_refresh_token.",
+        remedialAction: "Use Reconnect via Facebook Login in Settings > Channels.",
+      },
+      400,
+    );
+  }
+
+  const adapter = createInstagramAdapter(ig);
+  const res = await adapter.refreshToken();
+  if (!res.ok || !res.accessToken) {
+    if (res.graphError) {
+      await recordMetaGraphErrorIntoSnapshot({
+        userId: user.id,
+        channel: "instagram",
+        error: res.graphError,
+      });
+    }
+    const status =
+      res.code === "meta_token_revoked" || res.code === "meta_token_expired"
+        ? 403
+        : res.code === "cross_provider_token" || res.code === "cross_provider_scope"
+          ? 400
+          : 502;
+    return jsonResponse(
+      {
+        ok: false,
+        code: res.code || "refresh_failed",
+        error: res.error || "Could not refresh Direct Instagram Login token.",
+        remedialAction:
+          res.remedialAction || "Reconnect via Direct Instagram Login in Settings > Channels.",
+        reconnectUrl: buildMetaReconnectUrl("instagram", ["ig_direct_connect"]),
+      },
+      status,
+    );
+  }
+
+  const nowIso = res.lastTokenRefreshAt || new Date().toISOString();
+  const nextTokenRef = res.tokenRef || computeInstagramTokenRef(res.accessToken, "instagram_login");
+
+  await upsertTenantChannels(user.id, (prev) => {
+    if (!prev.instagram) return prev;
+    return {
+      ...prev,
+      instagram: {
+        ...prev.instagram,
+        accessToken: res.accessToken,
+        tokenRef: nextTokenRef,
+        tokenType: "instagram_user_token",
+        tokenExpiresAt: res.tokenExpiresAt,
+        lastTokenRefreshAt: nowIso,
+        ...(prev.instagram.capabilitiesSnapshot
+          ? {
+              capabilitiesSnapshot: {
+                ...prev.instagram.capabilitiesSnapshot,
+                tokenStatus: "valid",
+                tokenExpiresAt: res.tokenExpiresAt,
+                checkedAt: nowIso,
+              },
+            }
+          : {}),
+        lastHealthCheck: {
+          status: "healthy",
+          detail: `Direct Instagram token refreshed (@${prev.instagram.handle || prev.instagram.accountId})`,
+          checkedAt: nowIso,
+        },
+        updatedAt: nowIso,
+      },
+    };
+  });
+
+  const channels = await buildPublicChannelsStatus(user.id);
+  return jsonResponse({
+    ok: true,
+    tokenRef: nextTokenRef,
+    tokenExpiresAt: res.tokenExpiresAt,
+    lastTokenRefreshAt: nowIso,
+    channels,
+  });
+}
+
+async function handleGetInstagramInsights(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const cur = await getTenantChannels(user.id);
+  const ig = cur?.instagram;
+  if (!ig?.connected || !ig.accessToken?.trim()) {
+    return jsonResponse(
+      {
+        ok: false,
+        code: "meta_channel_disconnected",
+        error: "Connect an Instagram account to view insights.",
+      },
+      400,
+    );
+  }
+
+  const url = new URL(request.url);
+  const metric = url.searchParams.get("metric")?.trim() || undefined;
+  const period = url.searchParams.get("period")?.trim() || undefined;
+
+  const adapter = createInstagramAdapter(ig);
+  const res = await adapter.getInsights({ metric, period });
+  if (!res.ok) {
+    if (res.graphError) {
+      await recordMetaGraphErrorIntoSnapshot({
+        userId: user.id,
+        channel: "instagram",
+        error: res.graphError,
+      });
+    }
+    const status =
+      res.code === "meta_permission_missing" ||
+      res.code === "meta_permission_declined" ||
+      res.code === "meta_token_revoked" ||
+      res.code === "meta_token_expired"
+        ? 403
+        : res.code === "cross_provider_token" || res.code === "cross_provider_scope"
+          ? 400
+          : 502;
+    return jsonResponse(
+      {
+        ok: false,
+        code: res.code || "insights_unavailable",
+        error: res.error || "Could not load Instagram insights.",
+        ...(res.missingPermissions ? { missingPermissions: res.missingPermissions } : {}),
+        ...(res.reconnectUrl ? { reconnectUrl: res.reconnectUrl } : {}),
+        ...(res.remedialAction ? { remedialAction: res.remedialAction } : {}),
+      },
+      status,
+    );
+  }
+
+  return jsonResponse({
+    ok: true,
+    provider: adapter.provider,
+    host: res.host,
+    metrics: res.metrics ?? [],
+  });
 }
 
 async function handleConnectChannel(
@@ -4086,22 +4408,137 @@ async function handleConnectChannel(
       );
     }
     const d = parsed.data;
+    const existingChannels = await getTenantChannels(user.id);
+    const existingIg = existingChannels?.instagram;
+    const targetProvider: "meta" | "instagram_login" =
+      d.authProvider ?? existingIg?.authProvider ?? "meta";
+    const nextToken = d.accessToken || existingIg?.accessToken || "";
+    const cleanAccountId = d.accountId.trim();
+    const cleanLinkedPageId =
+      targetProvider === "instagram_login"
+        ? undefined
+        : d.linkedPageId?.trim() || existingIg?.linkedPageId?.trim() || undefined;
+    const cleanLinkedPageName =
+      targetProvider === "instagram_login"
+        ? undefined
+        : d.linkedPageName?.trim() || existingIg?.linkedPageName?.trim() || undefined;
+
+    if (nextToken) {
+      const tokenCheck = validateMetaTokenFamily({
+        provider: targetProvider,
+        accessToken: nextToken,
+      });
+      if (!tokenCheck.ok) {
+        return jsonResponse(
+          {
+            code: tokenCheck.code,
+            error: tokenCheck.reason,
+            remedialAction: tokenCheck.remedialAction,
+          },
+          400,
+        );
+      }
+    }
+
+    if (cleanAccountId && cleanLinkedPageId && cleanAccountId === cleanLinkedPageId) {
+      return jsonResponse(
+        {
+          code: "ig_invalid_binding",
+          error: "Instagram Account ID and linked Facebook Page ID must be distinct remote IDs.",
+        },
+        400,
+      );
+    }
+
+    if (
+      existingIg?.connected &&
+      existingIg.accountId &&
+      existingIg.authProvider &&
+      existingIg.authProvider !== targetProvider &&
+      !d.confirmSwitch
+    ) {
+      return jsonResponse(
+        {
+          code: "ig_switch_confirmation_required",
+          currentProvider: existingIg.authProvider,
+          targetProvider,
+          currentHandle: existingIg.handle || existingIg.accountId,
+          historyPreserved: true,
+          error: `Instagram is currently connected via ${existingIg.authProvider === "instagram_login" ? "Direct Instagram Login" : "Facebook Login"}. Confirm switching providers to preserve tenant history.`,
+        },
+        409,
+      );
+    }
+
+    if (cleanAccountId) {
+      const conflict = await findOtherTenantUsingInstagramAccount(cleanAccountId, user.id);
+      if (conflict) {
+        return jsonResponse(
+          {
+            code: "ig_duplicate_account",
+            error: `Instagram account ${cleanAccountId} is already connected to another Selliboo store. Disconnect it there first before linking here.`,
+          },
+          409,
+        );
+      }
+    }
+
     const mode = d.connectionMode ?? (d.accountId || d.accessToken ? "manual" : "easy");
     await upsertTenantChannels(user.id, (cur) => {
-      const nextToken = d.accessToken || cur.instagram?.accessToken;
+      const prevIg = cur.instagram;
+      const isSwitching =
+        Boolean(prevIg?.connected) &&
+        Boolean(prevIg?.accountId) &&
+        (prevIg?.authProvider || "meta") !== targetProvider;
+      const prevHistory: InstagramConnectionHistoryEntry[] = [...(prevIg?.connectionHistory ?? [])];
+      if (isSwitching && prevIg) {
+        prevHistory.push({
+          authProvider: prevIg.authProvider === "instagram_login" ? "instagram_login" : "meta",
+          accountId: prevIg.accountId,
+          handle: prevIg.handle,
+          ...(prevIg.linkedPageId ? { linkedPageId: prevIg.linkedPageId } : {}),
+          ...(prevIg.linkedPageName ? { linkedPageName: prevIg.linkedPageName } : {}),
+          connectedAt: prevIg.updatedAt || now,
+          replacedAt: now,
+          reason:
+            targetProvider === "instagram_login"
+              ? "Switched to Direct Instagram Login (history preserved)"
+              : "Switched to Facebook Login (history preserved)",
+        });
+      }
+      const tokenType =
+        targetProvider === "instagram_login"
+          ? "instagram_user_token"
+          : cleanLinkedPageId
+            ? "facebook_page_token"
+            : "meta_user_token";
+      const tokenRef = computeInstagramTokenRef(nextToken, targetProvider);
       return {
         ...cur,
         instagram: {
           connected: true,
           connectionMode: mode,
-          accountId: d.accountId,
+          authProvider: targetProvider,
+          accountId: cleanAccountId,
           handle: d.handle.replace(/^@/, ""),
-          accessToken: nextToken,
-          verifyToken: d.verifyToken || cur.instagram?.verifyToken,
-          appSecret: d.appSecret || cur.instagram?.appSecret,
+          ...(cleanLinkedPageId ? { linkedPageId: cleanLinkedPageId } : {}),
+          ...(cleanLinkedPageName ? { linkedPageName: cleanLinkedPageName } : {}),
+          tokenType,
+          ...(tokenRef ? { tokenRef } : {}),
+          ...(prevHistory.length > 0 ? { connectionHistory: prevHistory } : {}),
+          accessToken: nextToken || undefined,
+          verifyToken: d.verifyToken || prevIg?.verifyToken,
+          appSecret: d.appSecret || prevIg?.appSecret,
           lastHealthCheck:
-            d.accountId && nextToken
-              ? { status: "healthy", detail: "Instagram Messaging API saved", checkedAt: now }
+            cleanAccountId && nextToken
+              ? {
+                  status: "healthy",
+                  detail:
+                    targetProvider === "instagram_login"
+                      ? "Direct Instagram Login credentials saved"
+                      : "Instagram Messaging API (Facebook Login) saved",
+                  checkedAt: now,
+                }
               : {
                   status: "warning",
                   detail: "Instagram handle linked · Connect Meta to auto-sync DMs",
@@ -4278,64 +4715,191 @@ async function handleChannelReply(request: Request): Promise<Response> {
     });
   }
 
-  const token =
-    channel === "Instagram" ? tenantCh?.instagram?.accessToken : tenantCh?.facebook?.accessToken;
-
-  if (!token) {
-    return jsonResponse({
-      ok: true,
-      delivered: false,
-      reason: `Connect your ${channel} access token in Settings to send replies automatically.`,
-    });
-  }
-
-  if (!recipientId) {
-    return jsonResponse({
-      ok: true,
-      delivered: false,
-      reason: `No ${channel} sender ID is linked to ${customerName} yet (replies are automatic once they message your connected account).`,
-    });
-  }
-
-  try {
-    const apiBase =
-      channel === "Instagram"
-        ? getInstagramGraphApiBase(tenantCh?.instagram)
-        : "https://graph.facebook.com/v21.0";
-    const sendEndpoint =
-      channel === "Instagram" &&
-      tenantCh?.instagram?.authProvider === "meta" &&
-      tenantCh.instagram.accountId
-        ? `${apiBase}/${encodeURIComponent(tenantCh.instagram.accountId)}/messages`
-        : `${apiBase}/me/messages`;
-    const res = await fetch(sendEndpoint, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        recipient: { id: recipientId },
-        message: { text: message },
-      }),
-    });
-    await recordMetaResponseRateHeaders(res.headers);
-    const json = (await res.json()) as { error?: { message?: string } };
-    if (res.ok) {
-      return jsonResponse({ ok: true, delivered: true });
+  if (channel === "Instagram") {
+    const ig = tenantCh?.instagram;
+    if (ig?.capabilitiesSnapshot) {
+      const capId: MetaCapabilityId =
+        ig.authProvider === "instagram_login" ? "ig_direct_messaging" : "ig_fb_messaging";
+      const gate = checkMetaCapabilityAccess({
+        snapshot: ig.capabilitiesSnapshot,
+        channel: "instagram",
+        capability: capId,
+      });
+      if (!gate.allowed) {
+        return jsonResponse({ ok: false, delivered: false, ...gate.details }, 403);
+      }
+    }
+    if (!ig?.accessToken?.trim()) {
+      return jsonResponse({
+        ok: true,
+        delivered: false,
+        reason: "Connect your Instagram access token in Settings to send replies automatically.",
+      });
+    }
+    if (!recipientId) {
+      return jsonResponse({
+        ok: true,
+        delivered: false,
+        reason: `No Instagram sender ID is linked to ${customerName} yet (replies are automatic once they message your connected account).`,
+      });
+    }
+    const adapter = createInstagramAdapter(ig);
+    const binding = adapter.validateBinding();
+    if (!binding.ok) {
+      return jsonResponse(
+        {
+          ok: false,
+          delivered: false,
+          code: binding.code,
+          error: binding.error,
+          remedialAction: binding.remedialAction,
+        },
+        400,
+      );
+    }
+    const sendRes = await adapter.sendDirectMessage({ recipientId, text: message });
+    if (sendRes.ok) {
+      return jsonResponse({
+        ok: true,
+        delivered: true,
+        provider: adapter.provider,
+        ...(sendRes.endpointUsed ? { endpointUsed: sendRes.endpointUsed } : {}),
+      });
+    }
+    if (sendRes.graphError) {
+      await recordMetaGraphErrorIntoSnapshot({
+        userId: user.id,
+        channel: "instagram",
+        error: sendRes.graphError,
+      });
+    }
+    if (
+      sendRes.code === "cross_provider_token" ||
+      sendRes.code === "cross_provider_scope" ||
+      sendRes.code === "ig_invalid_binding"
+    ) {
+      return jsonResponse(
+        {
+          ok: false,
+          delivered: false,
+          code: sendRes.code,
+          error: sendRes.error,
+          remedialAction: sendRes.remedialAction,
+        },
+        400,
+      );
+    }
+    if (
+      sendRes.code === "meta_permission_missing" ||
+      sendRes.code === "meta_permission_declined" ||
+      sendRes.code === "meta_token_revoked" ||
+      sendRes.code === "meta_token_expired"
+    ) {
+      return jsonResponse(
+        {
+          ok: false,
+          delivered: false,
+          code: sendRes.code,
+          error: sendRes.error,
+          ...(sendRes.missingPermissions ? { missingPermissions: sendRes.missingPermissions } : {}),
+          ...(sendRes.reconnectUrl ? { reconnectUrl: sendRes.reconnectUrl } : {}),
+          ...(sendRes.remedialAction ? { remedialAction: sendRes.remedialAction } : {}),
+        },
+        403,
+      );
     }
     return jsonResponse({
       ok: true,
       delivered: false,
-      reason: json.error?.message || `Meta ${channel} API could not deliver this message.`,
+      reason: sendRes.error || "Meta Instagram API could not deliver this message.",
     });
-  } catch {
+  }
+
+  // Facebook Page Messenger (strictly /{pageId}/messages, never /me/messages)
+  const fb = tenantCh?.facebook;
+  if (fb?.capabilitiesSnapshot) {
+    const gate = checkMetaCapabilityAccess({
+      snapshot: fb.capabilitiesSnapshot,
+      channel: "facebook",
+      capability: "fb_messaging",
+    });
+    if (!gate.allowed) {
+      return jsonResponse({ ok: false, delivered: false, ...gate.details }, 403);
+    }
+  }
+  if (!fb?.accessToken?.trim() || !fb.pageId?.trim()) {
     return jsonResponse({
       ok: true,
       delivered: false,
-      reason: `Could not reach Meta ${channel} API.`,
+      reason: "Connect your Facebook Page access token in Settings to send replies automatically.",
     });
   }
+  if (!recipientId) {
+    return jsonResponse({
+      ok: true,
+      delivered: false,
+      reason: `No Facebook sender ID is linked to ${customerName} yet (replies are automatic once they message your connected account).`,
+    });
+  }
+
+  const fbSend = await sendFacebookPageMessengerMessage({
+    pageId: fb.pageId,
+    pageAccessToken: fb.accessToken,
+    recipientId,
+    text: message,
+  });
+  if (fbSend.ok) {
+    return jsonResponse({
+      ok: true,
+      delivered: true,
+      ...(fbSend.endpointUsed ? { endpointUsed: fbSend.endpointUsed } : {}),
+    });
+  }
+  if (fbSend.graphError) {
+    await recordMetaGraphErrorIntoSnapshot({
+      userId: user.id,
+      channel: "facebook",
+      error: fbSend.graphError,
+    });
+  }
+  if (fbSend.code === "cross_provider_token" || fbSend.code === "cross_provider_scope") {
+    return jsonResponse(
+      {
+        ok: false,
+        delivered: false,
+        code: fbSend.code,
+        error: fbSend.error,
+        remedialAction: fbSend.remedialAction,
+      },
+      400,
+    );
+  }
+  if (
+    fbSend.code === "meta_permission_missing" ||
+    fbSend.code === "meta_permission_declined" ||
+    fbSend.code === "meta_token_revoked" ||
+    fbSend.code === "meta_token_expired"
+  ) {
+    return jsonResponse(
+      {
+        ok: false,
+        delivered: false,
+        code: fbSend.code,
+        error: fbSend.error,
+        ...(fbSend.missingPermissions ? { missingPermissions: fbSend.missingPermissions } : {}),
+        ...(fbSend.reconnectUrl
+          ? { reconnectUrl: fbSend.reconnectUrl }
+          : { reconnectUrl: buildMetaReconnectUrl("facebook", ["fb_messaging"]) }),
+        ...(fbSend.remedialAction ? { remedialAction: fbSend.remedialAction } : {}),
+      },
+      403,
+    );
+  }
+  return jsonResponse({
+    ok: true,
+    delivered: false,
+    reason: fbSend.error || "Meta Facebook API could not deliver this message.",
+  });
 }
 
 async function handleSendWhatsApp(request: Request): Promise<Response> {
@@ -4501,6 +5065,20 @@ async function handleSendWhatsApp(request: Request): Promise<Response> {
     input.customerPhone ?? "",
     finalMessage,
   );
+  if (waSend.blocked) {
+    return jsonResponse(
+      {
+        ok: false,
+        sentViaCloudApi: false,
+        error: waSend.error,
+        code: waSend.code,
+        missingPermissions: waSend.missingPermissions,
+        declinedPermissions: waSend.declinedPermissions,
+        reconnectUrl: waSend.reconnectUrl,
+      },
+      403,
+    );
+  }
   const whatsappUrl = waSend.waDigits
     ? `https://wa.me/${waSend.waDigits}?text=${encodeURIComponent(finalMessage)}`
     : null;
@@ -4510,6 +5088,9 @@ async function handleSendWhatsApp(request: Request): Promise<Response> {
     sentViaCloudApi: waSend.sent,
     cloudApiConfigured: waSend.cloudApiConfigured,
     ...(waSend.error ? { cloudApiError: waSend.error } : {}),
+    ...(waSend.code ? { code: waSend.code } : {}),
+    ...(waSend.missingPermissions ? { missingPermissions: waSend.missingPermissions } : {}),
+    ...(waSend.reconnectUrl ? { reconnectUrl: waSend.reconnectUrl } : {}),
     whatsappUrl,
     finalMessage,
     paymentUrl,
@@ -4890,6 +5471,8 @@ function signOAuthState(payload: {
   userId: string;
   channel: string;
   accountType?: TikTokAccountType;
+  capabilities?: string[];
+  confirmSwitch?: boolean;
   returnOrigin: string;
   redirectUri: string;
   exp: number;
@@ -4906,6 +5489,8 @@ function verifyOAuthState(token: string): {
   userId: string;
   channel: string;
   accountType?: TikTokAccountType;
+  capabilities?: string[];
+  confirmSwitch?: boolean;
   returnOrigin: string;
   redirectUri: string;
   exp: number;
@@ -4924,6 +5509,8 @@ function verifyOAuthState(token: string): {
       userId?: string;
       channel?: string;
       accountType?: TikTokAccountType;
+      capabilities?: unknown;
+      confirmSwitch?: unknown;
       returnOrigin?: string;
       redirectUri?: string;
       exp?: number;
@@ -4931,10 +5518,15 @@ function verifyOAuthState(token: string): {
     if (!parsed.userId || !parsed.redirectUri || !parsed.exp || Date.now() > parsed.exp) {
       return null;
     }
+    const cleanCaps = Array.isArray(parsed.capabilities)
+      ? parsed.capabilities.filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+      : undefined;
     return {
       userId: parsed.userId,
       channel: parsed.channel || "all",
       ...(parsed.accountType ? { accountType: parsed.accountType } : {}),
+      ...(cleanCaps && cleanCaps.length > 0 ? { capabilities: cleanCaps } : {}),
+      ...(parsed.confirmSwitch === true ? { confirmSwitch: true } : {}),
       returnOrigin: parsed.returnOrigin || "",
       redirectUri: parsed.redirectUri,
       exp: parsed.exp,
@@ -4985,11 +5577,6 @@ function isAllowedMetaCallbackUri(rawUri: string): boolean {
   }
 }
 
-const DEFAULT_META_ALL_SCOPES =
-  "pages_show_list,pages_read_engagement,pages_messaging,whatsapp_business_management,whatsapp_business_messaging,business_management";
-const DEFAULT_META_PAGE_SCOPES = "pages_show_list,pages_read_engagement,pages_messaging";
-const DEFAULT_META_WHATSAPP_SCOPES =
-  "whatsapp_business_management,whatsapp_business_messaging,business_management";
 const DEFAULT_META_IDENTITY_SCOPES = "public_profile,email";
 const DEFAULT_META_ADS_SCOPES =
   "ads_read,ads_management,pages_manage_ads,business_management,facebook_branded_content_ads_brand";
@@ -4998,27 +5585,24 @@ const DEFAULT_META_LEADS_SCOPES =
 const DEFAULT_META_FULL_29_SCOPES =
   "public_profile,email,pages_show_list,pages_read_engagement,pages_messaging,pages_manage_posts,pages_read_user_content,pages_manage_engagement,pages_utility_messaging,pages_manage_ads,read_insights,leads_retrieval,instagram_basic,instagram_manage_messages,instagram_content_publish,instagram_manage_comments,instagram_manage_insights,instagram_manage_events,whatsapp_business_management,whatsapp_business_messaging,business_management,ads_read,ads_management,facebook_branded_content_ads_brand";
 
-export function resolveMetaOAuthScopes(channel: string = "all"): string {
+function parseRequestedCapabilitiesParam(raw: string | null): string[] | undefined {
+  if (!raw) return undefined;
+  const list = raw
+    .split(/[\s,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return list.length > 0 ? Array.from(new Set(list)) : undefined;
+}
+
+export function resolveMetaOAuthScopes(
+  channel: string = "all",
+  requestedCapabilities?: readonly string[],
+): string {
   if (channel === "identity") return DEFAULT_META_IDENTITY_SCOPES;
   if (channel === "ads") return DEFAULT_META_ADS_SCOPES;
   if (channel === "leads") return DEFAULT_META_LEADS_SCOPES;
   if (channel === "full_29") return DEFAULT_META_FULL_29_SCOPES;
-
-  const configured = process.env["META_SCOPES"]?.trim() || "";
-  if (configured) {
-    const clean = Array.from(
-      new Set(
-        configured
-          .split(/[\s,]+/)
-          .map((s) => s.trim().toLowerCase())
-          .filter((s) => /^[a-z][a-z0-9_]{1,64}$/.test(s)),
-      ),
-    );
-    if (clean.length > 0) return clean.join(",");
-  }
-  if (channel === "whatsapp") return DEFAULT_META_WHATSAPP_SCOPES;
-  if (channel === "facebook" || channel === "instagram") return DEFAULT_META_PAGE_SCOPES;
-  return DEFAULT_META_ALL_SCOPES;
+  return resolveValidatedMetaEnvScopes(channel, requestedCapabilities).join(",");
 }
 
 export function resolveMetaLoginConfigId(channel: string = "all"): string {
@@ -5037,10 +5621,14 @@ function buildMetaUnifiedOAuthResponse(opts: {
   redirectUri: string;
   metaAppId: string;
   configId: string;
+  confirmSwitch?: boolean | undefined;
+  capabilities?: string[] | undefined;
 }): Response {
   const state = signOAuthState({
     userId: opts.userId,
     channel: opts.channel,
+    ...(opts.capabilities ? { capabilities: opts.capabilities } : {}),
+    ...(opts.confirmSwitch ? { confirmSwitch: true } : {}),
     returnOrigin: opts.returnOrigin,
     redirectUri: opts.redirectUri,
     exp: Date.now() + 15 * 60_000,
@@ -5069,6 +5657,14 @@ async function handleMetaOAuthStart(request: Request): Promise<Response> {
   const reqUrl = new URL(request.url);
   const channel = reqUrl.searchParams.get("channel") || "all";
   const clientOrigin = reqUrl.searchParams.get("origin") || "";
+  const rerequest =
+    reqUrl.searchParams.get("rerequest") === "1" || reqUrl.searchParams.get("rerequest") === "true";
+  const confirmSwitch =
+    reqUrl.searchParams.get("confirmSwitch") === "1" ||
+    reqUrl.searchParams.get("confirmSwitch") === "true";
+  const requestedCapabilities = parseRequestedCapabilitiesParam(
+    reqUrl.searchParams.get("capabilities"),
+  );
   const returnOrigin = resolveOAuthBaseOrigin(request, clientOrigin);
   const redirectUri = resolveMetaRedirectUri(returnOrigin);
 
@@ -5082,8 +5678,59 @@ async function handleMetaOAuthStart(request: Request): Promise<Response> {
     });
   }
 
+  // Require explicit confirmation when switching an active Direct Instagram Login binding to Facebook Login
+  if (channel === "instagram" && !confirmSwitch) {
+    const existingCh = await getTenantChannels(user.id);
+    if (
+      existingCh?.instagram?.connected &&
+      existingCh.instagram.authProvider === "instagram_login"
+    ) {
+      return jsonResponse(
+        {
+          configured: true,
+          code: "ig_switch_confirmation_required",
+          currentProvider: "instagram_login",
+          targetProvider: "meta",
+          currentHandle: existingCh.instagram.handle || existingCh.instagram.accountId,
+          historyPreserved: true,
+          error:
+            "Instagram is currently connected via Direct Instagram Login. Confirm switching to Facebook Login (your inbox, leads, and posts stay preserved).",
+        },
+        409,
+      );
+    }
+  }
+
+  let scopesList: string[];
+  try {
+    scopesList = resolveMetaOAuthScopes(channel, requestedCapabilities)
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  } catch (err) {
+    if (err instanceof MetaScopeValidationError) {
+      return jsonResponse(
+        {
+          configured: false,
+          code: err.code,
+          invalidTokens: err.invalidTokens,
+          error: err.message,
+        },
+        400,
+      );
+    }
+    return jsonResponse(
+      {
+        configured: false,
+        code: "invalid_scope_config",
+        error: err instanceof Error ? err.message : "Invalid Meta OAuth scope configuration.",
+      },
+      400,
+    );
+  }
+
   const configId = resolveMetaLoginConfigId(channel);
-  if (configId) {
+  if (configId && !rerequest && !requestedCapabilities) {
     return buildMetaUnifiedOAuthResponse({
       userId: user.id,
       channel,
@@ -5091,31 +5738,37 @@ async function handleMetaOAuthStart(request: Request): Promise<Response> {
       redirectUri,
       metaAppId,
       configId,
+      confirmSwitch,
+      capabilities: requestedCapabilities,
     });
   }
 
   const state = signOAuthState({
     userId: user.id,
     channel,
+    ...(requestedCapabilities ? { capabilities: requestedCapabilities } : {}),
+    ...(confirmSwitch ? { confirmSwitch: true } : {}),
     returnOrigin,
     redirectUri,
     exp: Date.now() + 15 * 60_000,
   });
-
-  const scopes = resolveMetaOAuthScopes(channel);
 
   const params = new URLSearchParams({
     client_id: metaAppId,
     redirect_uri: redirectUri,
     state,
     response_type: "code",
-    scope: scopes,
+    scope: scopesList.join(","),
   });
+  if (rerequest) {
+    params.set("auth_type", "rerequest");
+  }
 
   return jsonResponse({
     configured: true,
     callbackUrl: redirectUri,
-    url: `https://www.facebook.com/v21.0/dialog/oauth?${params.toString()}`,
+    scopes: scopesList,
+    url: `https://www.facebook.com/${META_GRAPH_API_VERSION}/dialog/oauth?${params.toString()}`,
   });
 }
 
@@ -5313,26 +5966,12 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       // Non-fatal
     }
 
-    const grantedScopesList: string[] = [];
-    const declinedScopesList: string[] = [];
-    try {
-      const permRes = await fetch("https://graph.facebook.com/v21.0/me/permissions", {
-        headers: { Authorization: `Bearer ${accessToken}` },
-      });
-      await recordMetaResponseRateHeaders(permRes.headers);
-      if (permRes.ok) {
-        const permJson = (await permRes.json()) as {
-          data?: Array<{ permission?: string; status?: string }>;
-        };
-        for (const row of permJson.data ?? []) {
-          if (!row.permission) continue;
-          if (row.status === "granted") grantedScopesList.push(row.permission);
-          else if (row.status === "declined") declinedScopesList.push(row.permission);
-        }
-      }
-    } catch {
-      // Tolerate when /me/permissions is unavailable
-    }
+    const introspected = await introspectMetaAccessToken({
+      accessToken,
+      provider: "meta",
+    });
+    const grantedScopesList: string[] = [...introspected.grantedScopes];
+    const declinedScopesList: string[] = [...introspected.declinedScopes];
 
     if (verifiedState.channel === "identity") {
       if (!metaUserId) {
@@ -5461,7 +6100,109 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       const igNode =
         selectedPage.instagram_business_account ?? selectedPage.connected_instagram_account;
       connectedFbName = selectedPage.name || selectedPage.id;
-      connectedIgHandle = igNode?.id ? (igNode.username || igNode.id).replace(/^@/, "") : "";
+
+      const inlineTasks = Array.isArray(selectedPage.tasks)
+        ? selectedPage.tasks
+            .filter((t): t is string => typeof t === "string" && t.trim().length > 0)
+            .map((t) => t.trim().toUpperCase())
+        : [];
+      const pageTasks =
+        inlineTasks.length > 0
+          ? inlineTasks
+          : await inspectMetaPageTasks(selectedPage.id, pageToken);
+
+      const effectiveFbScopes =
+        grantedScopesList.length > 0
+          ? grantedScopesList
+          : resolveMetaOAuthScopes(verifiedState.channel, verifiedState.capabilities)
+              .split(",")
+              .filter(Boolean);
+
+      const fbSnapshot = evaluateMetaChannelCapabilitySnapshot({
+        channel: "facebook",
+        provider: "meta",
+        assetId: selectedPage.id,
+        assetName: selectedPage.name || "Facebook Page",
+        tokenStatus: introspected.tokenStatus === "missing" ? "valid" : introspected.tokenStatus,
+        tokenExpiresAt: introspected.tokenExpiresAt,
+        dataAccessExpiresAt: introspected.dataAccessExpiresAt,
+        grantedScopes: effectiveFbScopes,
+        declinedScopes: declinedScopesList,
+        assetTasks: pageTasks,
+        optedInCapabilities: verifiedState.capabilities as MetaCapabilityId[] | undefined,
+        checkedAt: now,
+      });
+
+      let igChannelToSave: TenantInstagramChannel | undefined;
+      if (igNode?.id) {
+        const dupIg = await findOtherTenantUsingInstagramAccount(igNode.id, verifiedState.userId);
+        const existingTenant = await getTenantChannels(verifiedState.userId);
+        const prevIg = existingTenant?.instagram;
+        const keepExistingDirect =
+          prevIg?.connected &&
+          prevIg.authProvider === "instagram_login" &&
+          verifiedState.channel === "facebook" &&
+          !verifiedState.confirmSwitch;
+
+        if (!dupIg && !keepExistingDirect) {
+          connectedIgHandle = (igNode.username || igNode.id).replace(/^@/, "");
+          const isSwitchingFromDirect =
+            Boolean(prevIg?.connected) &&
+            Boolean(prevIg?.accountId) &&
+            prevIg?.authProvider === "instagram_login";
+          const nextHistory: InstagramConnectionHistoryEntry[] = [
+            ...(prevIg?.connectionHistory ?? []),
+          ];
+          if (isSwitchingFromDirect && prevIg) {
+            nextHistory.push({
+              authProvider: "instagram_login",
+              accountId: prevIg.accountId,
+              handle: prevIg.handle,
+              connectedAt: prevIg.updatedAt || now,
+              replacedAt: now,
+              reason: "Switched to Facebook Login (history preserved)",
+            });
+          }
+          const igSnapshot = evaluateMetaChannelCapabilitySnapshot({
+            channel: "instagram",
+            provider: "meta",
+            assetId: igNode.id,
+            assetName: connectedIgHandle,
+            tokenStatus:
+              introspected.tokenStatus === "missing" ? "valid" : introspected.tokenStatus,
+            tokenExpiresAt: introspected.tokenExpiresAt,
+            dataAccessExpiresAt: introspected.dataAccessExpiresAt,
+            grantedScopes: effectiveFbScopes,
+            declinedScopes: declinedScopesList,
+            assetTasks: pageTasks,
+            optedInCapabilities: verifiedState.capabilities as MetaCapabilityId[] | undefined,
+            checkedAt: now,
+          });
+          igChannelToSave = {
+            connected: true,
+            connectionMode: "oauth",
+            authProvider: "meta",
+            accountId: igNode.id,
+            handle: (igNode.username || "").replace(/^@/, ""),
+            linkedPageId: selectedPage.id,
+            linkedPageName: selectedPage.name || "Facebook Page",
+            appId: metaAppId,
+            tokenType: "facebook_page_token",
+            tokenRef: computeInstagramTokenRef(pageToken, "meta"),
+            grantedScopes: effectiveFbScopes,
+            ...(introspected.tokenExpiresAt ? { tokenExpiresAt: introspected.tokenExpiresAt } : {}),
+            ...(nextHistory.length > 0 ? { connectionHistory: nextHistory } : {}),
+            accessToken: pageToken,
+            capabilitiesSnapshot: igSnapshot,
+            lastHealthCheck: {
+              status: "healthy",
+              detail: `Connected via Facebook Login (@${igNode.username || igNode.id})`,
+              checkedAt: now,
+            },
+            updatedAt: now,
+          };
+        }
+      }
 
       await upsertTenantChannels(verifiedState.userId, (cur) => ({
         ...cur,
@@ -5472,6 +6213,7 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
           pageId: selectedPage.id!,
           pageName: selectedPage.name || "Facebook Page",
           accessToken: pageToken,
+          capabilitiesSnapshot: fbSnapshot,
           lastHealthCheck: {
             status: "healthy",
             detail: `Connected via Meta (${selectedPage.name || selectedPage.id})`,
@@ -5479,25 +6221,33 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
           },
           updatedAt: now,
         },
-        ...(igNode?.id
-          ? {
-              instagram: {
-                connected: true,
-                connectionMode: "oauth",
-                authProvider: "meta",
-                accountId: igNode.id,
-                handle: (igNode.username || "").replace(/^@/, ""),
-                accessToken: pageToken,
-                lastHealthCheck: {
-                  status: "healthy",
-                  detail: `Connected via Meta (@${igNode.username || igNode.id})`,
-                  checkedAt: now,
-                },
-                updatedAt: now,
-              },
-            }
-          : {}),
+        ...(igChannelToSave ? { instagram: igChannelToSave } : {}),
       }));
+
+      // Best-effort webhook subscriptions for Page & Page-linked IG
+      try {
+        await fetch(
+          `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(selectedPage.id)}/subscribed_apps`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${pageToken}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              subscribed_fields: ["messages", "messaging_postbacks", "feed"],
+            }),
+          },
+        );
+      } catch {
+        // Non-fatal
+      }
+      if (igChannelToSave) {
+        await createInstagramAdapter(igChannelToSave)
+          .subscribeWebhooks({ fields: ["comments", "messages"] })
+          .catch(() => undefined);
+      }
+
       discoveredCount++;
     }
 
@@ -5608,6 +6358,25 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       if (firstPhone?.id) {
         const displayPhone = firstPhone.display_phone_number || "";
         connectedWaPhone = firstPhone.verified_name || displayPhone || firstPhone.id;
+        const effectiveWaScopes =
+          grantedScopesList.length > 0
+            ? grantedScopesList
+            : resolveMetaOAuthScopes(verifiedState.channel, verifiedState.capabilities)
+                .split(",")
+                .filter(Boolean);
+        const waSnapshot = evaluateMetaChannelCapabilitySnapshot({
+          channel: "whatsapp",
+          provider: "meta",
+          assetId: firstPhone.id,
+          assetName: firstPhone.verified_name || displayPhone || firstPhone.id,
+          tokenStatus: introspected.tokenStatus === "missing" ? "valid" : introspected.tokenStatus,
+          tokenExpiresAt: introspected.tokenExpiresAt,
+          dataAccessExpiresAt: introspected.dataAccessExpiresAt,
+          grantedScopes: effectiveWaScopes,
+          declinedScopes: declinedScopesList,
+          optedInCapabilities: verifiedState.capabilities as MetaCapabilityId[] | undefined,
+          checkedAt: now,
+        });
         await upsertTenantChannels(verifiedState.userId, (cur) => ({
           ...cur,
           ...(metaUserId ? { metaUserId } : {}),
@@ -5617,6 +6386,7 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
             phoneNumberId: firstPhone.id!,
             displayPhone,
             accessToken,
+            capabilitiesSnapshot: waSnapshot,
             lastHealthCheck: {
               status: "healthy",
               detail: `Connected via Meta (${firstPhone.verified_name || displayPhone})`,
@@ -5632,31 +6402,38 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       }
     }
 
-    // Discover Ad Accounts when ads_read/ads_management scope granted
+    // Discover Ad Accounts only when ads_read/ads_management scope granted or ads channel selected
     const discoveredAdAccounts: Array<{
       id?: string;
       name?: string;
       currency?: string;
       timezone_name?: string;
     }> = [];
-    try {
-      const adAccRes = await fetch(
-        "https://graph.facebook.com/v21.0/me/adaccounts?fields=id,name,currency,timezone_name&limit=25",
-        { headers: { Authorization: `Bearer ${accessToken}` } },
-      );
-      if (adAccRes.ok) {
-        const adAccJson = (await adAccRes.json()) as {
-          data?: Array<{
-            id?: string;
-            name?: string;
-            currency?: string;
-            timezone_name?: string;
-          }>;
-        };
-        if (Array.isArray(adAccJson.data)) discoveredAdAccounts.push(...adAccJson.data);
+    const shouldCheckAds =
+      verifiedState.channel === "ads" ||
+      verifiedState.channel === "full_29" ||
+      grantedScopesList.includes("ads_read") ||
+      grantedScopesList.includes("ads_management");
+    if (shouldCheckAds) {
+      try {
+        const adAccRes = await fetch(
+          `https://graph.facebook.com/${META_GRAPH_API_VERSION}/me/adaccounts?fields=id,name,currency,timezone_name&limit=25`,
+          { headers: { Authorization: `Bearer ${accessToken}` } },
+        );
+        if (adAccRes.ok) {
+          const adAccJson = (await adAccRes.json()) as {
+            data?: Array<{
+              id?: string;
+              name?: string;
+              currency?: string;
+              timezone_name?: string;
+            }>;
+          };
+          if (Array.isArray(adAccJson.data)) discoveredAdAccounts.push(...adAccJson.data);
+        }
+      } catch {
+        // Non-fatal
       }
-    } catch {
-      // Non-fatal
     }
 
     const effectiveGranted =
@@ -5744,20 +6521,8 @@ function isAllowedInstagramCallbackUri(rawUri: string): boolean {
   }
 }
 
-export function resolveInstagramOAuthScopes(): string {
-  const configured = process.env["INSTAGRAM_SCOPES"]?.trim() || "";
-  if (configured) {
-    const clean = Array.from(
-      new Set(
-        configured
-          .split(/[\s,]+/)
-          .map((s) => s.trim().toLowerCase())
-          .filter((s) => /^[a-z][a-z0-9_]{1,64}$/.test(s)),
-      ),
-    );
-    if (clean.length > 0) return clean.join(",");
-  }
-  return DEFAULT_INSTAGRAM_LOGIN_SCOPES;
+export function resolveInstagramOAuthScopes(requestedCapabilities?: readonly string[]): string {
+  return resolveValidatedInstagramEnvScopes(requestedCapabilities).join(",");
 }
 
 async function handleInstagramOAuthStart(request: Request): Promise<Response> {
@@ -5766,6 +6531,12 @@ async function handleInstagramOAuthStart(request: Request): Promise<Response> {
 
   const reqUrl = new URL(request.url);
   const clientOrigin = reqUrl.searchParams.get("origin") || "";
+  const confirmSwitch =
+    reqUrl.searchParams.get("confirmSwitch") === "1" ||
+    reqUrl.searchParams.get("confirmSwitch") === "true";
+  const requestedCapabilities = parseRequestedCapabilitiesParam(
+    reqUrl.searchParams.get("capabilities"),
+  );
   const returnOrigin = resolveOAuthBaseOrigin(request, clientOrigin);
   const redirectUri = resolveInstagramRedirectUri(returnOrigin);
 
@@ -5774,16 +6545,40 @@ async function handleInstagramOAuthStart(request: Request): Promise<Response> {
   const metaAppId = process.env["META_APP_ID"]?.trim() || "";
   const unifiedConfigId = resolveMetaLoginConfigId("instagram");
 
+  const existingCh = await getTenantChannels(user.id);
+  const existingIg = existingCh?.instagram;
+
+  const fallbackToUnified = () => {
+    if (existingIg?.connected && existingIg.authProvider === "instagram_login" && !confirmSwitch) {
+      return jsonResponse(
+        {
+          configured: true,
+          code: "ig_switch_confirmation_required",
+          currentProvider: "instagram_login",
+          targetProvider: "meta",
+          currentHandle: existingIg.handle || existingIg.accountId,
+          historyPreserved: true,
+          error:
+            "Instagram is currently connected via Direct Instagram Login. Confirm switching to Meta Unified Login (your history stays preserved).",
+        },
+        409,
+      );
+    }
+    return buildMetaUnifiedOAuthResponse({
+      userId: user.id,
+      channel: "instagram",
+      returnOrigin,
+      redirectUri: resolveMetaRedirectUri(returnOrigin),
+      metaAppId,
+      configId: unifiedConfigId,
+      confirmSwitch,
+      capabilities: requestedCapabilities,
+    });
+  };
+
   if (metaAppId && igAppId === metaAppId) {
     if (isMetaOAuthConfigured() && unifiedConfigId) {
-      return buildMetaUnifiedOAuthResponse({
-        userId: user.id,
-        channel: "instagram",
-        returnOrigin,
-        redirectUri: resolveMetaRedirectUri(returnOrigin),
-        metaAppId,
-        configId: unifiedConfigId,
-      });
+      return fallbackToUnified();
     }
     return jsonResponse({
       configured: false,
@@ -5796,14 +6591,7 @@ async function handleInstagramOAuthStart(request: Request): Promise<Response> {
 
   if (!igAppId || !igAppSecret) {
     if (isMetaOAuthConfigured() && unifiedConfigId) {
-      return buildMetaUnifiedOAuthResponse({
-        userId: user.id,
-        channel: "instagram",
-        returnOrigin,
-        redirectUri: resolveMetaRedirectUri(returnOrigin),
-        metaAppId,
-        configId: unifiedConfigId,
-      });
+      return fallbackToUnified();
     }
     return jsonResponse({
       configured: false,
@@ -5814,9 +6602,60 @@ async function handleInstagramOAuthStart(request: Request): Promise<Response> {
     });
   }
 
+  if (
+    existingIg?.connected &&
+    existingIg.accountId &&
+    (existingIg.authProvider || "meta") !== "instagram_login" &&
+    !confirmSwitch
+  ) {
+    return jsonResponse(
+      {
+        configured: true,
+        provider: "instagram_login",
+        code: "ig_switch_confirmation_required",
+        currentProvider: "meta",
+        targetProvider: "instagram_login",
+        currentHandle: existingIg.handle || existingIg.accountId,
+        historyPreserved: true,
+        error:
+          "Instagram is currently connected via Facebook Login. Confirm switching to Direct Instagram Login (your inbox, leads, and posts stay preserved).",
+      },
+      409,
+    );
+  }
+
+  let scopesList: string[];
+  try {
+    scopesList = resolveValidatedInstagramEnvScopes(requestedCapabilities);
+  } catch (err) {
+    if (err instanceof MetaScopeValidationError) {
+      return jsonResponse(
+        {
+          configured: false,
+          provider: "instagram_login",
+          code: err.code,
+          invalidTokens: err.invalidTokens,
+          error: err.message,
+        },
+        400,
+      );
+    }
+    return jsonResponse(
+      {
+        configured: false,
+        provider: "instagram_login",
+        code: "invalid_scope_config",
+        error: err instanceof Error ? err.message : "Invalid Instagram OAuth scope configuration.",
+      },
+      400,
+    );
+  }
+
   const state = signOAuthState({
     userId: user.id,
     channel: "instagram",
+    ...(requestedCapabilities ? { capabilities: requestedCapabilities } : {}),
+    ...(confirmSwitch ? { confirmSwitch: true } : {}),
     returnOrigin,
     redirectUri,
     exp: Date.now() + 15 * 60_000,
@@ -5826,7 +6665,7 @@ async function handleInstagramOAuthStart(request: Request): Promise<Response> {
     client_id: igAppId,
     redirect_uri: redirectUri,
     response_type: "code",
-    scope: resolveInstagramOAuthScopes(),
+    scope: scopesList.join(","),
     state,
   });
 
@@ -5834,6 +6673,7 @@ async function handleInstagramOAuthStart(request: Request): Promise<Response> {
     configured: true,
     provider: "instagram_login",
     callbackUrl: redirectUri,
+    scopes: scopesList,
     url: `https://www.instagram.com/oauth/authorize?${params.toString()}`,
   });
 }
@@ -5904,13 +6744,20 @@ async function handleInstagramOAuthCallback(request: Request): Promise<Response>
     const tokenJson = (await tokenRes.json()) as {
       access_token?: string;
       user_id?: string | number;
-      data?: Array<{ access_token?: string; user_id?: string | number }>;
+      permissions?: string | string[];
+      data?: Array<{
+        access_token?: string;
+        user_id?: string | number;
+        permissions?: string | string[];
+      }>;
       error_message?: string;
     };
     const shortToken = tokenJson.access_token || tokenJson.data?.[0]?.access_token || "";
     const rawIgUserId = tokenJson.user_id ?? tokenJson.data?.[0]?.user_id;
+    const rawPerms = tokenJson.permissions ?? tokenJson.data?.[0]?.permissions;
     let accessToken = shortToken;
     let igUserId = rawIgUserId !== undefined ? String(rawIgUserId) : "";
+    let tokenExpiresAt: string | undefined;
 
     if (!tokenRes.ok || !accessToken) {
       return oauthPopupHtml({
@@ -5932,8 +6779,11 @@ async function handleInstagramOAuthCallback(request: Request): Promise<Response>
         `https://graph.instagram.com/access_token?${longParams.toString()}`,
       );
       if (longRes.ok) {
-        const longJson = (await longRes.json()) as { access_token?: string };
+        const longJson = (await longRes.json()) as { access_token?: string; expires_in?: number };
         if (longJson.access_token) accessToken = longJson.access_token;
+        if (typeof longJson.expires_in === "number" && longJson.expires_in > 0) {
+          tokenExpiresAt = new Date(Date.now() + longJson.expires_in * 1000).toISOString();
+        }
       }
     } catch {
       // Keep short-lived token if exchange fails
@@ -5945,7 +6795,9 @@ async function handleInstagramOAuthCallback(request: Request): Promise<Response>
         fields: "user_id,username,name",
         access_token: accessToken,
       });
-      const meRes = await fetch(`https://graph.instagram.com/v21.0/me?${meParams.toString()}`);
+      const meRes = await fetch(
+        `https://graph.instagram.com/${META_GRAPH_API_VERSION}/me?${meParams.toString()}`,
+      );
       if (meRes.ok) {
         const meJson = (await meRes.json()) as {
           id?: string;
@@ -5969,29 +6821,99 @@ async function handleInstagramOAuthCallback(request: Request): Promise<Response>
       });
     }
 
+    const dupIg = await findOtherTenantUsingInstagramAccount(igUserId, verifiedState.userId);
+    if (dupIg) {
+      return oauthPopupHtml({
+        ok: false,
+        channel: "instagram",
+        message: `Instagram account @${handle || igUserId} is already connected to another Selliboo store. Disconnect it there first before linking here.`,
+        targetOrigin: verifiedState.returnOrigin,
+      });
+    }
+
+    const requestedScopes = resolveValidatedInstagramEnvScopes(verifiedState.capabilities);
+    const parsedPerms = Array.isArray(rawPerms)
+      ? rawPerms.map((p) => String(p).trim().toLowerCase()).filter(Boolean)
+      : typeof rawPerms === "string"
+        ? rawPerms
+            .split(/[\s,]+/)
+            .map((p) => p.trim().toLowerCase())
+            .filter(Boolean)
+        : [];
+    const grantedScopes = parsedPerms.length > 0 ? parsedPerms : requestedScopes;
+    const declinedScopes = requestedScopes.filter((s) => !grantedScopes.includes(s));
+
     const now = new Date().toISOString();
-    await upsertTenantChannels(verifiedState.userId, (cur) => ({
-      ...cur,
-      instagram: {
+    const igSnapshot = evaluateMetaChannelCapabilitySnapshot({
+      channel: "instagram",
+      provider: "instagram_login",
+      assetId: igUserId,
+      assetName: handle || igUserId,
+      tokenStatus: "valid",
+      tokenExpiresAt,
+      grantedScopes,
+      declinedScopes,
+      optedInCapabilities: verifiedState.capabilities as MetaCapabilityId[] | undefined,
+      checkedAt: now,
+    });
+
+    let savedIgChannel: TenantInstagramChannel | undefined;
+    await upsertTenantChannels(verifiedState.userId, (cur) => {
+      const prevIg = cur.instagram;
+      const isSwitchingFromMeta =
+        Boolean(prevIg?.connected) &&
+        Boolean(prevIg?.accountId) &&
+        (prevIg?.authProvider || "meta") !== "instagram_login";
+      const nextHistory: InstagramConnectionHistoryEntry[] = [...(prevIg?.connectionHistory ?? [])];
+      if (isSwitchingFromMeta && prevIg) {
+        nextHistory.push({
+          authProvider: "meta",
+          accountId: prevIg.accountId,
+          handle: prevIg.handle,
+          ...(prevIg.linkedPageId ? { linkedPageId: prevIg.linkedPageId } : {}),
+          ...(prevIg.linkedPageName ? { linkedPageName: prevIg.linkedPageName } : {}),
+          connectedAt: prevIg.updatedAt || now,
+          replacedAt: now,
+          reason: "Switched to Direct Instagram Login (history preserved)",
+        });
+      }
+      savedIgChannel = {
         connected: true,
         connectionMode: "oauth",
         authProvider: "instagram_login",
         accountId: igUserId,
         handle,
+        appId: igAppId,
+        tokenType: "instagram_user_token",
+        tokenRef: computeInstagramTokenRef(accessToken, "instagram_login"),
+        grantedScopes,
+        ...(tokenExpiresAt ? { tokenExpiresAt } : {}),
+        ...(nextHistory.length > 0 ? { connectionHistory: nextHistory } : {}),
         accessToken,
+        capabilitiesSnapshot: igSnapshot,
         lastHealthCheck: {
           status: "healthy",
-          detail: `Connected via Instagram Login (@${handle || igUserId})`,
+          detail: `Connected via Direct Instagram Login (@${handle || igUserId})`,
           checkedAt: now,
         },
         updatedAt: now,
-      },
-    }));
+      };
+      return {
+        ...cur,
+        instagram: savedIgChannel,
+      };
+    });
+
+    if (savedIgChannel) {
+      await createInstagramAdapter(savedIgChannel)
+        .subscribeWebhooks({ fields: ["comments", "messages"] })
+        .catch(() => undefined);
+    }
 
     await upsertDiscoveredMetaAssets({
       userId: verifiedState.userId,
       provider: "instagram_direct",
-      grantedScopes: resolveInstagramOAuthScopes().split(","),
+      grantedScopes,
       assets: [
         {
           id: `asset_ig_direct_${igUserId}`,
@@ -6003,7 +6925,7 @@ async function handleInstagramOAuthCallback(request: Request): Promise<Response>
           tasks: ["MANAGE", "MESSAGING", "CREATE_CONTENT", "MODERATE"],
           selected: true,
           state: "subscribed_healthy",
-          apiVersion: "v21.0",
+          apiVersion: META_GRAPH_API_VERSION,
           lastCheckedAt: now,
           rawToken: accessToken,
         },
@@ -6013,7 +6935,8 @@ async function handleInstagramOAuthCallback(request: Request): Promise<Response>
     return oauthPopupHtml({
       ok: true,
       channel: "instagram",
-      message: `Connected Instagram (@${handle || igUserId}) to Selliboo.`,
+      grantedScopes,
+      message: `Connected Instagram (@${handle || igUserId}) via Direct Instagram Login.`,
       targetOrigin: verifiedState.returnOrigin,
     });
   } catch {
@@ -6119,6 +7042,32 @@ async function handleMetaDeauthorizeCallback(request: Request): Promise<Response
       new Set([...channelUids, ...(linkedIdent ? [linkedIdent.userId] : [])]),
     );
     await Promise.all(allUids.map((uid) => disconnectTenantMetaAssets({ userId: uid })));
+  }
+
+  return jsonResponse({ ok: true });
+}
+
+async function handleInstagramDeauthorizeCallback(request: Request): Promise<Response> {
+  const method = request.method.toUpperCase();
+  if (method === "GET" || method === "HEAD") {
+    return method === "HEAD"
+      ? new Response(null, { status: 200 })
+      : jsonResponse({ ok: true, endpoint: "instagram-deauthorize" });
+  }
+
+  const igAppSecret = process.env["INSTAGRAM_APP_SECRET"]?.trim() || "";
+  if (!igAppSecret) {
+    return jsonResponse({ error: "INSTAGRAM_APP_SECRET is not configured." }, 503);
+  }
+
+  const signedRequest = await extractMetaSignedRequest(request);
+  const payload = parseAndVerifyMetaSignedRequest(signedRequest, igAppSecret);
+  if (!payload) {
+    return jsonResponse({ error: "Invalid Instagram signed_request." }, 400);
+  }
+
+  if (payload.user_id) {
+    await disconnectInstagramByAccountId(payload.user_id);
   }
 
   return jsonResponse({ ok: true });
@@ -6245,47 +7194,73 @@ async function runTenantChannelsHealthCheck(
   }
 
   let igHealth: ChannelHealthStatus | undefined;
+  let igSnapshotUpdate: MetaChannelCapabilitySnapshot | undefined;
   if (checkPlatform("instagram") && cur?.instagram?.connected) {
     const token = cur.instagram.accessToken?.trim();
     const accId = cur.instagram.accountId?.trim();
+    const isDirect = cur.instagram.authProvider === "instagram_login";
     if (accId && token) {
-      try {
-        const igBase = getInstagramGraphApiBase(cur.instagram);
-        const targetUrl =
-          cur.instagram.authProvider === "instagram_login"
-            ? `${igBase}/me?fields=user_id,username,name`
-            : `${igBase}/${encodeURIComponent(accId)}?fields=id,username`;
-        const r = await fetch(targetUrl, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        const j = (await r.json()) as { username?: string; error?: { message?: string } };
-        if (r.ok) {
-          let webhookSuffix = "";
-          if (cur.instagram.authProvider !== "instagram_login") {
-            try {
-              const subRes = await fetch(
-                `https://graph.facebook.com/v21.0/${encodeURIComponent(accId)}/subscribed_apps?subscribed_fields=messages,comments`,
-                { method: "POST", headers: { Authorization: `Bearer ${token}` } },
-              );
-              if (subRes.ok) webhookSuffix = " · Live webhooks active";
-            } catch {
-              // Ignore webhook auto-subscribe network hiccup during health check
-            }
-          }
-          igHealth = {
-            status: "healthy",
-            detail: `Instagram DM API verified (@${j.username || cur.instagram.handle || accId})${webhookSuffix}`,
-            checkedAt: now,
-          };
-        } else {
-          igHealth = {
-            status: "error",
-            detail: j.error?.message || "Instagram token needs reconnection",
-            checkedAt: now,
-          };
+      const adapter = createInstagramAdapter(cur.instagram);
+      const ownership = await adapter.verifyOwnership();
+      if (ownership.ok) {
+        let webhookSuffix = "";
+        try {
+          const subRes = await adapter.subscribeWebhooks({ fields: ["comments", "messages"] });
+          if (subRes.ok) webhookSuffix = " · Live webhooks active";
+        } catch {
+          // Ignore webhook auto-subscribe network hiccup during health check
         }
-      } catch {
-        igHealth = { status: "error", detail: "Could not reach Meta Graph API", checkedAt: now };
+        const prevSnap = cur.instagram.capabilitiesSnapshot;
+        if (prevSnap) {
+          igSnapshotUpdate = evaluateMetaChannelCapabilitySnapshot({
+            channel: "instagram",
+            provider: isDirect ? "instagram_login" : "meta",
+            assetId: accId,
+            assetName: ownership.username || cur.instagram.handle || accId,
+            tokenStatus: "valid",
+            tokenExpiresAt: cur.instagram.tokenExpiresAt ?? prevSnap.tokenExpiresAt,
+            dataAccessExpiresAt: prevSnap.dataAccessExpiresAt,
+            grantedScopes:
+              cur.instagram.grantedScopes && cur.instagram.grantedScopes.length > 0
+                ? cur.instagram.grantedScopes
+                : prevSnap.grantedScopes,
+            declinedScopes: prevSnap.declinedScopes,
+            assetTasks: prevSnap.assetTasks,
+            optedInCapabilities: prevSnap.optedInCapabilities as MetaCapabilityId[] | undefined,
+            checkedAt: now,
+          });
+        }
+        igHealth = {
+          status: "healthy",
+          detail: `Instagram DM API verified (@${ownership.username || cur.instagram.handle || accId})${webhookSuffix}`,
+          checkedAt: now,
+        };
+      } else {
+        const nextStatus =
+          ownership.code === "meta_token_revoked"
+            ? "revoked"
+            : ownership.code === "meta_token_expired"
+              ? "expired"
+              : "invalid";
+        igSnapshotUpdate = evaluateMetaChannelCapabilitySnapshot({
+          channel: "instagram",
+          provider: isDirect ? "instagram_login" : "meta",
+          assetId: accId,
+          assetName: cur.instagram.handle || accId,
+          tokenStatus: nextStatus,
+          tokenExpiresAt:
+            cur.instagram.tokenExpiresAt ?? cur.instagram.capabilitiesSnapshot?.tokenExpiresAt,
+          grantedScopes:
+            cur.instagram.grantedScopes ?? cur.instagram.capabilitiesSnapshot?.grantedScopes ?? [],
+          declinedScopes: cur.instagram.capabilitiesSnapshot?.declinedScopes ?? [],
+          lastErrorMessage: ownership.error,
+          checkedAt: now,
+        });
+        igHealth = {
+          status: "error",
+          detail: ownership.error || "Instagram token needs reconnection",
+          checkedAt: now,
+        };
       }
     } else {
       igHealth = {
@@ -6297,36 +7272,91 @@ async function runTenantChannelsHealthCheck(
   }
 
   let fbHealth: ChannelHealthStatus | undefined;
+  let fbSnapshotUpdate: MetaChannelCapabilitySnapshot | undefined;
   if (checkPlatform("facebook") && cur?.facebook?.connected) {
     const token = cur.facebook.accessToken?.trim();
     const pageId = cur.facebook.pageId?.trim();
     if (pageId && token) {
+      const prevSnap = cur.facebook.capabilitiesSnapshot;
+      const introspected = await introspectMetaAccessToken({
+        accessToken: token,
+        provider: "meta",
+        fallbackGrantedScopes: prevSnap?.grantedScopes,
+      });
+      const pageTasks = await inspectMetaPageTasks(pageId, token);
+      const effectiveTasks = pageTasks.length > 0 ? pageTasks : (prevSnap?.assetTasks ?? []);
       try {
         const r = await fetch(
-          `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}?fields=name`,
+          `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(pageId)}?fields=name`,
           { headers: { Authorization: `Bearer ${token}` } },
         );
-        const j = (await r.json()) as { name?: string; error?: { message?: string } };
-        if (r.ok) {
+        const j = (await r.json()) as {
+          name?: string;
+          error?: { code?: number; error_subcode?: number; message?: string };
+        };
+        const isTokenDead =
+          introspected.tokenStatus === "revoked" ||
+          introspected.tokenStatus === "expired" ||
+          introspected.tokenStatus === "invalid";
+        if (r.ok && !isTokenDead) {
           let fbWebhookSuffix = "";
           try {
             const subRes = await fetch(
-              `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/subscribed_apps?subscribed_fields=messages,feed`,
+              `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(pageId)}/subscribed_apps?subscribed_fields=messages,feed`,
               { method: "POST", headers: { Authorization: `Bearer ${token}` } },
             );
             if (subRes.ok) fbWebhookSuffix = " · Page webhooks active";
           } catch {
             // Ignore webhook auto-subscribe network hiccup
           }
+          fbSnapshotUpdate = evaluateMetaChannelCapabilitySnapshot({
+            channel: "facebook",
+            provider: "meta",
+            assetId: pageId,
+            assetName: j.name || cur.facebook.pageName || pageId,
+            tokenStatus: introspected.introspectionSucceeded ? "valid" : "unverified",
+            tokenExpiresAt: introspected.tokenExpiresAt ?? prevSnap?.tokenExpiresAt,
+            dataAccessExpiresAt: introspected.dataAccessExpiresAt ?? prevSnap?.dataAccessExpiresAt,
+            grantedScopes: introspected.grantedScopes,
+            declinedScopes: introspected.declinedScopes,
+            assetTasks: effectiveTasks,
+            optedInCapabilities: prevSnap?.optedInCapabilities as MetaCapabilityId[] | undefined,
+            checkedAt: now,
+          });
           fbHealth = {
             status: "healthy",
             detail: `Messenger API verified (${j.name || cur.facebook.pageName || pageId})${fbWebhookSuffix}`,
             checkedAt: now,
           };
         } else {
+          const classified = j.error ? classifyMetaGraphError(j.error) : null;
+          const finalTokenStatus =
+            introspected.tokenStatus === "revoked" || classified?.tokenStatus === "revoked"
+              ? "revoked"
+              : introspected.tokenStatus === "expired" || classified?.tokenStatus === "expired"
+                ? "expired"
+                : "invalid";
+          fbSnapshotUpdate = evaluateMetaChannelCapabilitySnapshot({
+            channel: "facebook",
+            provider: "meta",
+            assetId: pageId,
+            assetName: cur.facebook.pageName || pageId,
+            tokenStatus: finalTokenStatus,
+            tokenExpiresAt: introspected.tokenExpiresAt ?? prevSnap?.tokenExpiresAt,
+            dataAccessExpiresAt: introspected.dataAccessExpiresAt ?? prevSnap?.dataAccessExpiresAt,
+            grantedScopes: introspected.grantedScopes,
+            declinedScopes: introspected.declinedScopes,
+            assetTasks: effectiveTasks,
+            lastErrorCode: j.error?.code ?? introspected.lastErrorCode,
+            lastErrorMessage: j.error?.message ?? introspected.lastErrorMessage,
+            checkedAt: now,
+          });
           fbHealth = {
             status: "error",
-            detail: j.error?.message || "Facebook Page token needs reconnection",
+            detail:
+              j.error?.message ||
+              introspected.lastErrorMessage ||
+              "Facebook Page token needs reconnection",
             checkedAt: now,
           };
         }
@@ -6349,17 +7379,37 @@ async function runTenantChannelsHealthCheck(
     updatedBusinessTikTok = bizCheck.updatedChannel;
   }
 
-  if (cur && (waHealth || igHealth || fbHealth || updatedBusinessTikTok)) {
+  if (
+    cur &&
+    (waHealth ||
+      igHealth ||
+      fbHealth ||
+      igSnapshotUpdate ||
+      fbSnapshotUpdate ||
+      updatedBusinessTikTok)
+  ) {
     await upsertTenantChannels(userId, (prev) => ({
       ...prev,
       ...(prev.whatsapp && waHealth
         ? { whatsapp: { ...prev.whatsapp, lastHealthCheck: waHealth } }
         : {}),
-      ...(prev.instagram && igHealth
-        ? { instagram: { ...prev.instagram, lastHealthCheck: igHealth } }
+      ...(prev.instagram && (igHealth || igSnapshotUpdate)
+        ? {
+            instagram: {
+              ...prev.instagram,
+              ...(igHealth ? { lastHealthCheck: igHealth } : {}),
+              ...(igSnapshotUpdate ? { capabilitiesSnapshot: igSnapshotUpdate } : {}),
+            },
+          }
         : {}),
-      ...(prev.facebook && fbHealth
-        ? { facebook: { ...prev.facebook, lastHealthCheck: fbHealth } }
+      ...(prev.facebook && (fbHealth || fbSnapshotUpdate)
+        ? {
+            facebook: {
+              ...prev.facebook,
+              ...(fbHealth ? { lastHealthCheck: fbHealth } : {}),
+              ...(fbSnapshotUpdate ? { capabilitiesSnapshot: fbSnapshotUpdate } : {}),
+            },
+          }
         : {}),
       ...(updatedBusinessTikTok
         ? { tiktokBusiness: updatedBusinessTikTok, tiktok: updatedBusinessTikTok }
@@ -10659,6 +11709,14 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
     return handleInstagramOAuthCallback(request);
   }
 
+  if (
+    (pathname === "/api/oauth/instagram/deauthorize" ||
+      pathname === "/api/oauth/instagram/deauthorize/") &&
+    (method === "POST" || method === "GET" || method === "HEAD")
+  ) {
+    return handleInstagramDeauthorizeCallback(request);
+  }
+
   if (pathname === "/api/oauth/tiktok/start" && method === "GET") {
     return handleTikTokOAuthStart(request);
   }
@@ -10755,8 +11813,20 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
     return handleGetChannels(request);
   }
 
+  if (pathname === "/api/channels/permissions" && method === "GET") {
+    return handleGetChannelPermissions(request);
+  }
+
   if (pathname === "/api/channels/health" && method === "POST") {
     return handleCheckChannelsHealth(request);
+  }
+
+  if (pathname === "/api/channels/instagram/refresh" && method === "POST") {
+    return handleRefreshInstagramToken(request);
+  }
+
+  if (pathname === "/api/channels/instagram/insights" && method === "GET") {
+    return handleGetInstagramInsights(request);
   }
 
   if (pathname === "/api/channels/reply" && method === "POST") {
