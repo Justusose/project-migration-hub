@@ -188,6 +188,7 @@ interface NavItem {
     | "/payments"
     | "/social-leads"
     | "/manage-accounts"
+    | "/ads-manager"
     | "/customers"
     | "/website"
     | "/catalog"
@@ -213,6 +214,7 @@ const navSections: ReadonlyArray<{ heading: string; items: readonly NavItem[] }>
     items: [
       { to: "/social-leads", label: "Social Leads", icon: Target },
       { to: "/manage-accounts", label: "Social Studio", icon: Share2 },
+      { to: "/ads-manager", label: "Ads Manager", icon: Megaphone },
       { to: "/customers", label: "Customers", icon: Users },
       { to: "/follow-ups", label: "Follow-ups", icon: Repeat },
       { to: "/insights", label: "Insights", icon: BarChart3 },

@@ -4,8 +4,11 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import {
   AlertTriangle,
   ArrowLeft,
+  AtSign,
+  Calendar,
   Check,
   CheckCircle2,
+  Clock,
   ExternalLink,
   FileText,
   Film,
@@ -50,6 +53,14 @@ import {
   updateSocialContentItem,
   uploadSocialMedia,
 } from "@/lib/storefront-sync";
+import {
+  cancelScheduledPostClient,
+  createScheduledPostClient,
+  fetchPageMentionsSearch,
+  fetchScheduledPostsAndMentions,
+  replyIncomingMentionClient,
+  runDueScheduledPostsClient,
+} from "@/lib/meta-sync";
 import { formatNaira, isSafeHttpOrLocalUrl } from "@/lib/storefront-types";
 
 interface ManageAccountsSearch {
@@ -292,7 +303,35 @@ function SocialStudioPage() {
     disableDuet: false,
     disableStitch: false,
   });
-  const [composerBusy, setComposerBusy] = useState<"draft" | "publish" | null>(null);
+  const [composerBusy, setComposerBusy] = useState<"draft" | "publish" | "schedule" | null>(null);
+
+  // M03: Page @Mentions & Scheduled Publishing state
+  const [showMentionTray, setShowMentionTray] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState("");
+  const [mentionSearching, setMentionSearching] = useState(false);
+  const [mentionSuggestions, setMentionSuggestions] = useState<
+    Array<{ id: string; name: string; category?: string }>
+  >([]);
+  const [pageMentionsApprovedFlag, setPageMentionsApprovedFlag] = useState<boolean | null>(null);
+  const [scheduleEnabled, setScheduleEnabled] = useState(false);
+  const [scheduledFor, setScheduledFor] = useState(() => {
+    const dt = new Date(Date.now() + 60 * 60_000);
+    return dt.toISOString().slice(0, 16);
+  });
+  const [scheduleTimezone, setScheduleTimezone] = useState("Africa/Lagos");
+  const [studioMetaTab, setStudioMetaTab] = useState<"none" | "scheduled" | "mentions">("none");
+  const [runningDuePosts, setRunningDuePosts] = useState(false);
+  const [cancelingPostId, setCancelingPostId] = useState<string | null>(null);
+  const [mentionReplyText, setMentionReplyText] = useState<Record<string, string>>({});
+  const [replyingMentionId, setReplyingMentionId] = useState<string | null>(null);
+
+  const { data: scheduledAndMentions, refetch: refetchScheduledAndMentions } = useQuery({
+    queryKey: ["metaScheduledAndMentions"],
+    queryFn: async () => {
+      const res = await fetchScheduledPostsAndMentions();
+      return res.ok ? (res.data ?? null) : null;
+    },
+  });
 
   // Library sync & filter state
   const [syncingLive, setSyncingLive] = useState(false);
@@ -656,6 +695,142 @@ function SocialStudioPage() {
       });
     } finally {
       setSyncingLive(false);
+    }
+  }
+
+  async function handleSearchPageMentions(q: string) {
+    setMentionQuery(q);
+    setMentionSearching(true);
+    try {
+      const res = await fetchPageMentionsSearch(q.trim());
+      if (res.ok && res.data) {
+        setMentionSuggestions(res.data.pageSuggestions);
+        setPageMentionsApprovedFlag(res.data.pageMentionsApproved);
+      } else if (res.error) {
+        setToast({ kind: "error", text: res.error });
+      }
+    } finally {
+      setMentionSearching(false);
+    }
+  }
+
+  function insertPageMentionToken(pageId: string, pageName: string) {
+    const token = `@[${pageId}]`;
+    setCaption((prev) => {
+      const trimmed = prev.trimEnd();
+      return trimmed ? `${trimmed} ${token} ` : `${token} `;
+    });
+    setToast({ kind: "info", text: `Inserted verified Page mention ${token} (${pageName}).` });
+  }
+
+  async function handleSchedulePostSubmit() {
+    if (selectedTargets.length === 0) {
+      setToast({
+        kind: "error",
+        text: "Select at least one social channel icon at the top right first.",
+      });
+      return;
+    }
+    if (!caption.trim() && mediaUrls.length === 0) {
+      setToast({
+        kind: "error",
+        text: "Write a caption or upload photos/video first.",
+      });
+      return;
+    }
+    const isoTarget = new Date(scheduledFor).toISOString();
+    if (!scheduledFor || Number.isNaN(new Date(scheduledFor).getTime())) {
+      setToast({ kind: "error", text: "Choose a valid future date and time to schedule." });
+      return;
+    }
+    setComposerBusy("schedule");
+    try {
+      const res = await createScheduledPostClient({
+        caption: caption.trim(),
+        mediaType,
+        ...(mediaUrls[0] ? { mediaUrl: mediaUrls[0] } : {}),
+        ...(mediaUrls.length > 0 ? { mediaUrls } : {}),
+        targets: selectedTargets,
+        scheduledFor: isoTarget,
+        timezone: scheduleTimezone,
+      });
+      if (!res.ok) {
+        setToast({
+          kind: "error",
+          text: res.structuredError?.remediation || res.error || "Could not schedule post.",
+        });
+        return;
+      }
+      await refetchScheduledAndMentions();
+      resetComposer();
+      setScheduleEnabled(false);
+      closeCreatePage();
+      setStudioMetaTab("scheduled");
+      setToast({
+        kind: "info",
+        text: `Scheduled post for ${formatDateTime(isoTarget)} (${scheduleTimezone}).`,
+      });
+    } finally {
+      setComposerBusy(null);
+    }
+  }
+
+  async function handleRunDueScheduledPosts() {
+    setRunningDuePosts(true);
+    try {
+      const res = await runDueScheduledPostsClient();
+      if (!res.ok) {
+        setToast({ kind: "error", text: res.error || "Could not execute due scheduled posts." });
+        return;
+      }
+      await Promise.all([refetchScheduledAndMentions(), refetch()]);
+      setToast({
+        kind: "info",
+        text: `Processed ${res.data?.processedCount ?? 0} due scheduled post(s).`,
+      });
+    } finally {
+      setRunningDuePosts(false);
+    }
+  }
+
+  async function handleCancelScheduledPost(id: string) {
+    setCancelingPostId(id);
+    try {
+      const res = await cancelScheduledPostClient(id);
+      if (!res.ok) {
+        setToast({ kind: "error", text: res.error || "Could not cancel scheduled post." });
+        return;
+      }
+      await refetchScheduledAndMentions();
+      setToast({ kind: "info", text: "Scheduled post canceled." });
+    } finally {
+      setCancelingPostId(null);
+    }
+  }
+
+  async function handleReplyIncomingMention(mentionId: string) {
+    const msg = (mentionReplyText[mentionId] || "").trim();
+    if (!msg) return;
+    setReplyingMentionId(mentionId);
+    try {
+      const res = await replyIncomingMentionClient(mentionId, msg);
+      if (!res.ok) {
+        setToast({
+          kind: "error",
+          text: res.structuredError?.remediation || res.error || "Could not reply to mention.",
+        });
+        return;
+      }
+      setMentionReplyText((prev) => ({ ...prev, [mentionId]: "" }));
+      await refetchScheduledAndMentions();
+      setToast({
+        kind: "info",
+        text: res.data?.delivered
+          ? "Mention reply sent to Facebook Page comment."
+          : "Mention reply logged (live Page token/feature approval pending).",
+      });
+    } finally {
+      setReplyingMentionId(null);
     }
   }
 
@@ -1406,6 +1581,116 @@ function SocialStudioPage() {
                 </div>
               )}
 
+              {showMentionTray && (
+                <div className="rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#16132B]">
+                      Mention Verified Facebook Page (<code>@[PAGE_ID]</code>)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowMentionTray(false)}
+                      className="text-[11px] font-semibold text-[#524E6E] hover:text-[#16132B]"
+                    >
+                      Close
+                    </button>
+                  </div>
+                  {pageMentionsApprovedFlag === false && (
+                    <p className="rounded-md border border-[#F5D0A9] bg-[#FFFBEB] px-2.5 py-1.5 text-[11px] text-[#7A4A00]">
+                      Page Mentions app feature is currently dev-only/unapproved on Meta. Live{" "}
+                      <code>@[PAGE_ID]</code> posts require Page Mentions approval in Super Admin.
+                    </p>
+                  )}
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={mentionQuery}
+                      onChange={(e) => setMentionQuery(e.target.value)}
+                      placeholder="Search Facebook Page name or ID…"
+                      className="field min-h-[34px] flex-1 bg-white text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={mentionSearching}
+                      onClick={() => void handleSearchPageMentions(mentionQuery)}
+                      className="btn btn-ghost btn-sm text-xs"
+                    >
+                      {mentionSearching ? "Searching…" : "Find Page"}
+                    </button>
+                  </div>
+                  {mentionSuggestions.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {mentionSuggestions.map((page) => (
+                        <button
+                          key={page.id}
+                          type="button"
+                          onClick={() => insertPageMentionToken(page.id, page.name)}
+                          className="inline-flex items-center gap-1 rounded-md border border-[#D9D3F5] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#4C26DC] hover:bg-[#F2EEFE]"
+                        >
+                          <AtSign size={11} aria-hidden="true" />
+                          <span>{page.name}</span>
+                          <span className="text-[#7B7699]">({page.id})</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {scheduleEnabled && (
+                <div className="rounded-lg border border-[#E5E2F5] bg-[#FAF9FE] p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#16132B]">
+                      <Calendar size={14} className="text-[#6039F5]" aria-hidden="true" />
+                      Schedule Publish Window
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setScheduleEnabled(false)}
+                      className="text-[11px] font-semibold text-[#524E6E] hover:text-[#16132B]"
+                    >
+                      Switch to Post Now
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div>
+                      <label
+                        htmlFor="schedule-dt"
+                        className="block text-[11px] font-semibold text-[#524E6E]"
+                      >
+                        Date &amp; Time
+                      </label>
+                      <input
+                        id="schedule-dt"
+                        type="datetime-local"
+                        value={scheduledFor}
+                        onChange={(e) => setScheduledFor(e.target.value)}
+                        className="field mt-1 min-h-[36px] bg-white text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="schedule-tz"
+                        className="block text-[11px] font-semibold text-[#524E6E]"
+                      >
+                        Timezone
+                      </label>
+                      <select
+                        id="schedule-tz"
+                        value={scheduleTimezone}
+                        onChange={(e) => setScheduleTimezone(e.target.value)}
+                        className="field mt-1 min-h-[36px] bg-white text-xs"
+                      >
+                        <option value="Africa/Lagos">Africa/Lagos (WAT)</option>
+                        <option value="UTC">UTC</option>
+                        <option value="Europe/London">Europe/London</option>
+                        <option value="America/New_York">America/New_York</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Facebook-Style "Add to your post" Action Tray */}
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E5E2F5] px-3.5 py-2">
                 <span className="text-xs font-semibold text-[#16132B]">Add to your post</span>
@@ -1436,6 +1721,44 @@ function SocialStudioPage() {
                   >
                     <Package size={16} aria-hidden="true" />
                     <span className="hidden sm:inline">Product</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !showMentionTray;
+                      setShowMentionTray(next);
+                      if (next && mentionSuggestions.length === 0) {
+                        void handleSearchPageMentions("");
+                      }
+                    }}
+                    aria-expanded={showMentionTray}
+                    title="Mention a verified Facebook Page (@[PAGE_ID])"
+                    aria-label="Mention verified Facebook Page"
+                    className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-colors ${
+                      showMentionTray
+                        ? "bg-[#E0F2FE] text-[#0369A1]"
+                        : "text-[#0284C7] hover:bg-[#F0F9FF]"
+                    }`}
+                  >
+                    <AtSign size={15} aria-hidden="true" />
+                    <span className="hidden sm:inline">@Page</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setScheduleEnabled((v) => !v)}
+                    aria-expanded={scheduleEnabled}
+                    title="Schedule post for later"
+                    aria-label="Schedule post for later"
+                    className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-colors ${
+                      scheduleEnabled
+                        ? "bg-[#F2EEFE] text-[#4C26DC]"
+                        : "text-[#524E6E] hover:bg-[#F7F6FC]"
+                    }`}
+                  >
+                    <Clock size={15} aria-hidden="true" />
+                    <span className="hidden sm:inline">Schedule</span>
                   </button>
 
                   {selectedTargets.includes("tiktok") && (
@@ -1493,21 +1816,39 @@ function SocialStudioPage() {
                 <span>Save Draft</span>
               </button>
 
-              <button
-                type="button"
-                disabled={composerBusy !== null || uploadingMedia}
-                onClick={() => void handleCreateSubmit("publish")}
-                className="btn btn-primary btn-sm flex-1 gap-1.5 whitespace-nowrap"
-              >
-                {composerBusy === "publish" ? (
-                  <Loader2 size={14} className="animate-spin" aria-hidden="true" />
-                ) : (
-                  <Send size={14} aria-hidden="true" />
-                )}
-                <span>
-                  Publish{selectedTargets.length > 0 ? ` (${selectedTargets.length})` : ""}
-                </span>
-              </button>
+              {scheduleEnabled ? (
+                <button
+                  type="button"
+                  disabled={composerBusy !== null || uploadingMedia}
+                  onClick={() => void handleSchedulePostSubmit()}
+                  className="btn btn-primary btn-sm flex-1 gap-1.5 whitespace-nowrap"
+                >
+                  {composerBusy === "schedule" ? (
+                    <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Clock size={14} aria-hidden="true" />
+                  )}
+                  <span>
+                    Schedule Post{selectedTargets.length > 0 ? ` (${selectedTargets.length})` : ""}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={composerBusy !== null || uploadingMedia}
+                  onClick={() => void handleCreateSubmit("publish")}
+                  className="btn btn-primary btn-sm flex-1 gap-1.5 whitespace-nowrap"
+                >
+                  {composerBusy === "publish" ? (
+                    <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Send size={14} aria-hidden="true" />
+                  )}
+                  <span>
+                    Publish{selectedTargets.length > 0 ? ` (${selectedTargets.length})` : ""}
+                  </span>
+                </button>
+              )}
             </div>
           </section>
 
@@ -1758,6 +2099,140 @@ function SocialStudioPage() {
               {stats.attentionCount}
             </p>
           </div>
+        </div>
+
+        {/* M03: Scheduled Queue & Incoming Page @Mentions Bar */}
+        <div className="rounded-xl border border-[#E5E2F5] bg-white p-3.5 sm:p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setStudioMetaTab((t) => (t === "scheduled" ? "none" : "scheduled"))}
+                className={`btn btn-sm gap-1.5 text-xs ${
+                  studioMetaTab === "scheduled" ? "btn-primary" : "btn-ghost"
+                }`}
+              >
+                <Clock size={13} aria-hidden="true" />
+                <span>Scheduled Queue ({scheduledAndMentions?.scheduledPosts?.length ?? 0})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setStudioMetaTab((t) => (t === "mentions" ? "none" : "mentions"))}
+                className={`btn btn-sm gap-1.5 text-xs ${
+                  studioMetaTab === "mentions" ? "btn-primary" : "btn-ghost"
+                }`}
+              >
+                <AtSign size={13} aria-hidden="true" />
+                <span>
+                  Incoming @Mentions ({scheduledAndMentions?.incomingMentions?.length ?? 0})
+                </span>
+              </button>
+            </div>
+            <button
+              type="button"
+              disabled={runningDuePosts}
+              onClick={() => void handleRunDueScheduledPosts()}
+              className="btn btn-ghost btn-sm text-xs"
+            >
+              {runningDuePosts ? "Running…" : "Run Due Posts Now"}
+            </button>
+          </div>
+
+          {studioMetaTab === "scheduled" && (
+            <div className="mt-3 space-y-2 border-t border-[#F1EFF9] pt-3">
+              {!scheduledAndMentions?.scheduledPosts?.length ? (
+                <p className="text-xs text-[#524E6E]">
+                  No scheduled posts yet. Use <strong>Create post → Schedule</strong> to queue timed
+                  posts.
+                </p>
+              ) : (
+                scheduledAndMentions.scheduledPosts.map((sp) => (
+                  <div
+                    key={sp.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E5E2F5] bg-[#FAF9FE] px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-semibold text-[#16132B]">
+                        {sp.caption || "(Media post)"}
+                      </p>
+                      <p className="text-[11px] text-[#524E6E]">
+                        {formatDateTime(sp.scheduledFor)} ({sp.timezone}) · {sp.targets.join(", ")}{" "}
+                        · <strong className="uppercase">{sp.status}</strong>
+                      </p>
+                    </div>
+                    {sp.status === "scheduled" && (
+                      <button
+                        type="button"
+                        disabled={cancelingPostId === sp.id}
+                        onClick={() => void handleCancelScheduledPost(sp.id)}
+                        className="btn btn-ghost btn-sm text-xs text-[#B42318]"
+                      >
+                        {cancelingPostId === sp.id ? "Canceling…" : "Cancel"}
+                      </button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {studioMetaTab === "mentions" && (
+            <div className="mt-3 space-y-2.5 border-t border-[#F1EFF9] pt-3">
+              {scheduledAndMentions && !scheduledAndMentions.pageMentionsApproved && (
+                <p className="rounded-lg border border-[#F5D0A9] bg-[#FFFBEB] px-3 py-1.5 text-[11px] text-[#7A4A00]">
+                  Page Mentions app feature is not yet approved on Meta; webhook mentions and
+                  replies will execute locally once enabled.
+                </p>
+              )}
+              {!scheduledAndMentions?.incomingMentions?.length ? (
+                <p className="text-xs text-[#524E6E]">
+                  No incoming Facebook Page @mentions recorded yet.
+                </p>
+              ) : (
+                scheduledAndMentions.incomingMentions.map((m) => (
+                  <div
+                    key={m.id}
+                    className="rounded-lg border border-[#E5E2F5] bg-[#FAF9FE] p-3 text-xs space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-[#16132B]">{m.authorName}</span>
+                      <span className="text-[11px] text-[#524E6E]">
+                        {formatDateTime(m.createdAt)} · {m.replied ? "Replied" : "Open"}
+                      </span>
+                    </div>
+                    <p className="text-[#28234A]">{m.message}</p>
+                    {m.replyMessage ? (
+                      <p className="rounded bg-white px-2.5 py-1.5 text-[11px] text-[#065F46]">
+                        <strong>Reply sent:</strong> {m.replyMessage}
+                      </p>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={mentionReplyText[m.id] || ""}
+                          onChange={(e) =>
+                            setMentionReplyText((prev) => ({ ...prev, [m.id]: e.target.value }))
+                          }
+                          placeholder="Reply to this @mention…"
+                          className="field min-h-[34px] flex-1 bg-white text-xs"
+                        />
+                        <button
+                          type="button"
+                          disabled={
+                            replyingMentionId === m.id || !(mentionReplyText[m.id] || "").trim()
+                          }
+                          onClick={() => void handleReplyIncomingMention(m.id)}
+                          className="btn btn-primary btn-sm text-xs"
+                        >
+                          {replyingMentionId === m.id ? "Sending…" : "Reply"}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          )}
         </div>
 
         {/* Compact Unified Content Library */}

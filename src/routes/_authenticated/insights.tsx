@@ -39,6 +39,10 @@ import {
   type InsightsRangeDays,
 } from "@/lib/insights";
 import { fetchInsightsWorkspace, generateInsightsAiAdvisor } from "@/lib/storefront-sync";
+import { withImpersonationFetch } from "@/lib/admin";
+import { getActiveAccessToken } from "@/lib/auth-session";
+import { fetchMetaSocialInsights, syncMetaSocialInsights } from "@/lib/meta-sync";
+import type { MetaMetricCatalogItem, MetaSocialInsightRow } from "@/lib/meta-capabilities";
 
 export const Route = createFileRoute("/_authenticated/insights")({
   head: () => ({
@@ -143,6 +147,9 @@ function InsightsPage() {
   const [mobileOptionsOpen, setMobileOptionsOpen] = useState(false);
   const [toast, setToast] = useState("");
   const [aiError, setAiError] = useState("");
+  const [socialPlatformTab, setSocialPlatformTab] = useState<"facebook" | "instagram">("facebook");
+  const [showMetricCatalog, setShowMetricCatalog] = useState(false);
+  const [socialSyncBusy, setSocialSyncBusy] = useState(false);
   const mobileOptionsRef = useRef<HTMLDivElement | null>(null);
 
   const showToast = (msg: string) => {
@@ -205,6 +212,46 @@ function InsightsPage() {
     const csv = buildFollowUpTargetsCsv(workspace.unpaidCustomers, workspace.lapsedCustomers);
     downloadTextFile(`oja-recovery-targets-${new Date().toISOString().slice(0, 10)}.csv`, csv);
     showToast("Unpaid & lapsed buyer list exported.");
+  };
+
+  const socialInsightsQuery = useQuery({
+    queryKey: ["metaSocialInsights"],
+    queryFn: async () => {
+      const res = await fetchMetaSocialInsights();
+      return res.ok && res.data
+        ? res.data
+        : { catalog: [] as MetaMetricCatalogItem[], rows: [] as MetaSocialInsightRow[] };
+    },
+  });
+
+  const handleSyncSocialInsights = async () => {
+    setSocialSyncBusy(true);
+    try {
+      const res = await syncMetaSocialInsights();
+      if (!res.ok) {
+        showToast(res.error || "Could not sync Meta social insights.");
+        return;
+      }
+      await qc.invalidateQueries({ queryKey: ["metaSocialInsights"] });
+      showToast("Meta Social Insights refreshed.");
+    } finally {
+      setSocialSyncBusy(false);
+    }
+  };
+
+  const handleExportSocialInsightsCsv = async () => {
+    const token = await getActiveAccessToken();
+    if (!token) return;
+    const res = await withImpersonationFetch("/api/meta/insights/export", {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) {
+      showToast("Could not export social insights CSV.");
+      return;
+    }
+    const csv = await res.text();
+    downloadTextFile(`selliboo-meta-insights-${new Date().toISOString().slice(0, 10)}.csv`, csv);
+    showToast("Non-PII Meta Social Insights CSV exported.");
   };
 
   const handlePrintReport = () => {
@@ -1498,6 +1545,147 @@ function InsightsPage() {
           </section>
         </div>
       ) : null}
+
+      {/* M06: Meta Social Insights (Strictly Separated from Paystack Sales Totals) */}
+      <section className="mt-6 rounded-2xl border border-[#E5E2F5] bg-white p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <BarChart3 className="h-4 w-4 text-[#6039F5]" />
+              <h2 className="text-base font-bold text-[#16132B]">
+                Meta Social Insights (Page &amp; Instagram Organic Metrics)
+              </h2>
+            </div>
+            <p className="mt-1 text-xs text-[#524E6E]">
+              Organic Facebook Page and Instagram reach/engagement metrics are kept separate from
+              Paystack settlement revenue totals.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowMetricCatalog((v) => !v)}
+              className="btn btn-ghost btn-sm"
+            >
+              {showMetricCatalog ? "Hide Metric Catalog" : "Metric Catalog"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleExportSocialInsightsCsv()}
+              className="btn btn-ghost btn-sm gap-1.5"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Export Non-PII CSV</span>
+            </button>
+            <button
+              type="button"
+              disabled={socialSyncBusy}
+              onClick={() => void handleSyncSocialInsights()}
+              className="btn btn-primary btn-sm gap-1.5"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${socialSyncBusy ? "animate-spin" : ""}`} />
+              <span>{socialSyncBusy ? "Syncing…" : "Sync Social Insights"}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-4 flex items-center gap-2">
+          {(["facebook", "instagram"] as const).map((plat) => (
+            <button
+              key={plat}
+              type="button"
+              onClick={() => setSocialPlatformTab(plat)}
+              className={`min-h-[34px] rounded-lg px-3.5 text-xs font-bold capitalize transition-colors ${
+                socialPlatformTab === plat
+                  ? "bg-[#16132B] text-white"
+                  : "border border-[#E5E2F5] bg-[#F7F6FC] text-[#524E6E] hover:text-[#16132B]"
+              }`}
+            >
+              {plat === "facebook" ? "Facebook Page" : "Instagram Business"}
+            </button>
+          ))}
+        </div>
+
+        {(() => {
+          const allRows = socialInsightsQuery.data?.rows ?? [];
+          const platRows = allRows.filter((r) => r.platform === socialPlatformTab);
+          if (platRows.length === 0) {
+            return (
+              <div className="mt-4">
+                <Empty>
+                  No {socialPlatformTab === "facebook" ? "Facebook Page" : "Instagram"} insights
+                  synced yet. Click <strong>Sync Social Insights</strong> after connecting your
+                  channel.
+                </Empty>
+              </div>
+            );
+          }
+          return (
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {platRows.map((row) => (
+                <div
+                  key={`${row.platform}:${row.metricKey}`}
+                  className="rounded-xl border border-[#E5E2F5] bg-[#FAFAFE] p-4"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#524E6E]">{row.label}</span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                        row.availability === "available"
+                          ? "bg-[#ECFDF3] text-[#166534]"
+                          : row.availability === "zero"
+                            ? "bg-[#F2EEFE] text-[#4C26DC]"
+                            : "bg-[#FEF3C7] text-[#92400E]"
+                      }`}
+                    >
+                      {row.availability.replace("_", " ")}
+                    </span>
+                  </div>
+                  <div className="mt-2 text-2xl font-bold text-[#16132B] tabular-nums">
+                    {row.value === null ? "Unavailable" : row.value.toLocaleString()}
+                  </div>
+                  <div className="mt-1 font-mono text-[10px] text-[#7A7499]">{row.metricKey}</div>
+                  {row.reason && <p className="mt-1.5 text-[11px] text-[#92400E]">{row.reason}</p>}
+                </div>
+              ))}
+            </div>
+          );
+        })()}
+
+        {showMetricCatalog && (
+          <div className="mt-4 overflow-x-auto rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3">
+            <div className="mb-2 text-xs font-bold text-[#16132B]">
+              Versioned Graph API Metric Catalog (v21.0)
+            </div>
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-[#E5E2F5] text-[11px] text-[#524E6E]">
+                  <th className="!bg-transparent !py-1.5">Platform</th>
+                  <th className="!bg-transparent !py-1.5">Metric Key</th>
+                  <th className="!bg-transparent !py-1.5">Period</th>
+                  <th className="!bg-transparent !py-1.5">Status</th>
+                  <th className="!bg-transparent !py-1.5">Definition</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5E2F5]">
+                {(socialInsightsQuery.data?.catalog ?? []).map((m) => (
+                  <tr key={`${m.platform}:${m.key}`}>
+                    <td className="!py-2 font-semibold capitalize">{m.platform}</td>
+                    <td className="!py-2 font-mono text-[11px]">{m.key}</td>
+                    <td className="!py-2 font-mono text-[11px]">{m.period}</td>
+                    <td className="!py-2">
+                      <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-bold uppercase">
+                        {m.status}
+                      </span>
+                    </td>
+                    <td className="!py-2 text-[#524E6E]">{m.description}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </AppShell>
   );
 }

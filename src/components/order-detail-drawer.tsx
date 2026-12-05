@@ -43,6 +43,12 @@ import {
   updatePipelineOrder,
   type OrderPipelineAction,
 } from "@/lib/storefront-sync";
+import {
+  dispatchIgConversionClient,
+  fetchUtilityTemplatesWorkspace,
+  sendUtilityTemplateClient,
+} from "@/lib/meta-sync";
+import type { MessengerUtilityTemplateRecord } from "@/lib/meta-capabilities";
 
 interface OrderDetailDrawerProps {
   card: HydratedPipelineOrder | null;
@@ -103,7 +109,24 @@ export function OrderDetailDrawer({
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [reminderBox, setReminderBox] = useState<ReminderResultBox | null>(null);
   const [activeTab, setActiveTab] = useState<"details" | "flags" | "timeline">("details");
+  const [utilityTemplates, setUtilityTemplates] = useState<MessengerUtilityTemplateRecord[]>([]);
+  const [selectedTemplateId, setSelectedTemplateId] = useState("");
   const lastSyncedRef = useRef<string>("");
+
+  useEffect(() => {
+    let active = true;
+    void fetchUtilityTemplatesWorkspace().then((res) => {
+      if (active && res.ok && res.data) {
+        setUtilityTemplates(res.data.templates);
+        if (res.data.templates[0]) {
+          setSelectedTemplateId((prev) => prev || res.data!.templates[0]!.id);
+        }
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!card) {
@@ -969,6 +992,136 @@ export function OrderDetailDrawer({
                   placeholder="Sizing requests, payment proof notes, rider dispatch notes..."
                   className="w-full rounded-xl border border-[#C6C0DE] px-3 py-2 text-sm text-[#16132B] focus:border-[#6039F5] focus:outline-none"
                 />
+              </div>
+
+              {/* Meta Conversions API & Messenger Utility Update */}
+              <div className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-4 space-y-3">
+                <div>
+                  <h3 className="text-xs font-bold uppercase tracking-wide text-[#16132B]">
+                    Meta Conversions &amp; Utility Dispatch
+                  </h3>
+                  <p className="mt-0.5 text-[11px] text-[#524E6E]">
+                    Send an idempotent Instagram Business Messaging conversion event or trigger an
+                    approved Messenger Utility update.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={async () => {
+                      setBusyAction("meta_capi_purchase");
+                      try {
+                        const res = await dispatchIgConversionClient({
+                          eventName: "Purchase",
+                          ...(card.orderId ? { orderId: card.orderId } : {}),
+                          ...(card.orderNumber != null ? { orderNumber: card.orderNumber } : {}),
+                          customerName: card.customerName,
+                          valueNgn: liveTotals.total,
+                        });
+                        if (res.ok) {
+                          onToast("Instagram CAPI Purchase event recorded.");
+                        } else {
+                          onToast(
+                            res.structuredError?.remediation ||
+                              res.error ||
+                              "Could not dispatch IG conversion.",
+                          );
+                        }
+                      } finally {
+                        setBusyAction(null);
+                      }
+                    }}
+                    className="min-h-[34px] rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:border-[#6039F5] disabled:opacity-60"
+                  >
+                    {busyAction === "meta_capi_purchase" ? "Sending…" : "Send IG CAPI Purchase"}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={async () => {
+                      setBusyAction("meta_capi_checkout");
+                      try {
+                        const res = await dispatchIgConversionClient({
+                          eventName: "InitiateCheckout",
+                          ...(card.orderId ? { orderId: card.orderId } : {}),
+                          ...(card.orderNumber != null ? { orderNumber: card.orderNumber } : {}),
+                          customerName: card.customerName,
+                          valueNgn: liveTotals.total,
+                        });
+                        if (res.ok) {
+                          onToast("Instagram CAPI Checkout event recorded.");
+                        } else {
+                          onToast(
+                            res.structuredError?.remediation ||
+                              res.error ||
+                              "Could not dispatch IG conversion.",
+                          );
+                        }
+                      } finally {
+                        setBusyAction(null);
+                      }
+                    }}
+                    className="min-h-[34px] rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:border-[#6039F5] disabled:opacity-60"
+                  >
+                    {busyAction === "meta_capi_checkout" ? "Sending…" : "Send IG CAPI Checkout"}
+                  </button>
+                </div>
+
+                {utilityTemplates.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <select
+                      value={selectedTemplateId}
+                      onChange={(e) => setSelectedTemplateId(e.target.value)}
+                      className="min-h-[36px] flex-1 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs"
+                    >
+                      {utilityTemplates.map((tpl) => (
+                        <option key={tpl.id} value={tpl.id}>
+                          {tpl.name} ({tpl.status})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={busyAction !== null || !selectedTemplateId}
+                      onClick={async () => {
+                        setBusyAction("meta_utility_send");
+                        try {
+                          const res = await sendUtilityTemplateClient({
+                            templateId: selectedTemplateId,
+                            customerName: card.customerName,
+                            variables: [
+                              card.customerName,
+                              String(card.orderNumber ?? card.key),
+                              formatNaira(liveTotals.total),
+                            ],
+                            ...(card.orderNumber != null ? { orderNumber: card.orderNumber } : {}),
+                          });
+                          if (res.ok) {
+                            onToast(
+                              res.data?.delivered
+                                ? "Messenger Utility update sent."
+                                : res.data?.reason || "Utility notification queued.",
+                            );
+                          } else {
+                            onToast(
+                              res.structuredError?.remediation ||
+                                res.error ||
+                                "Utility send blocked.",
+                            );
+                          }
+                        } finally {
+                          setBusyAction(null);
+                        }
+                      }}
+                      className="min-h-[36px] rounded-lg bg-[#6039F5] px-3 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+                    >
+                      {busyAction === "meta_utility_send" ? "Sending…" : "Send Utility Update"}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}

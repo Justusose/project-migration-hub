@@ -49,6 +49,13 @@ import {
   sendWhatsAppOrBuildLink,
   uploadInboxMedia,
 } from "@/lib/storefront-sync";
+import {
+  fetchConversationPolicy,
+  fetchScopedContactProfile,
+  fetchUtilityTemplatesWorkspace,
+  sendHumanAgentReplyClient,
+  sendUtilityTemplateClient,
+} from "@/lib/meta-sync";
 import { buildCatalogQuoteText, computePriceRange } from "@/lib/catalog";
 
 export const Route = createFileRoute("/_authenticated/inbox")({
@@ -211,6 +218,18 @@ function InboxPage() {
   const [teamModalOpen, setTeamModalOpen] = useState(false);
   const [staffName, setStaffName] = useState("");
   const [staffRole, setStaffRole] = useState("Sales rep");
+
+  // Meta M02 & M05: Human Agent + Messenger Utility Template modals
+  const [humanAgentModalOpen, setHumanAgentModalOpen] = useState(false);
+  const [humanAgentReason, setHumanAgentReason] = useState("Order dispatch & delivery support");
+  const [humanAgentMessage, setHumanAgentMessage] = useState("");
+  const [humanAgentSending, setHumanAgentSending] = useState(false);
+
+  const [utilitySendOpen, setUtilitySendOpen] = useState(false);
+  const [utilityTemplateId, setUtilityTemplateId] = useState("");
+  const [utilityOrderNum, setUtilityOrderNum] = useState("");
+  const [utilityVarNote, setUtilityVarNote] = useState("");
+  const [utilitySending, setUtilitySending] = useState(false);
 
   const say = (msg: string) => {
     setToast(msg);
@@ -427,6 +446,68 @@ function InboxPage() {
     : undefined;
 
   const activeConvoId = activeConvo?.id ?? null;
+
+  const lastCustomerMsgAt = useMemo(() => {
+    const custMsgs = activeMsgs.filter((m) => m.sender === "customer");
+    return custMsgs.length > 0 ? custMsgs[custMsgs.length - 1]?.created_at : undefined;
+  }, [activeMsgs]);
+
+  const isMetaInboxChannel =
+    activeConvo?.channel === "Facebook" ||
+    activeConvo?.channel === "Instagram" ||
+    activeConvo?.channel === "WhatsApp";
+
+  const { data: metaPolicyData, refetch: refetchPolicy } = useQuery({
+    queryKey: [
+      "metaInboxPolicy",
+      activeConvoId,
+      activeConvo?.channel,
+      activeConvo?.customer_name,
+      lastCustomerMsgAt,
+    ],
+    enabled: Boolean(activeConvo && isMetaInboxChannel),
+    queryFn: async () => {
+      if (!activeConvo || !isMetaInboxChannel) return null;
+      const res = await fetchConversationPolicy({
+        channel: activeConvo.channel as "Facebook" | "Instagram" | "WhatsApp",
+        customerName: activeConvo.customer_name,
+        ...(lastCustomerMsgAt ? { lastCustomerMessageAt: lastCustomerMsgAt } : {}),
+      });
+      return res.ok ? (res.data ?? null) : null;
+    },
+  });
+
+  const {
+    data: scopedProfileData,
+    isFetching: refreshingScopedProfile,
+    refetch: refetchScopedProfile,
+  } = useQuery({
+    queryKey: [
+      "metaScopedProfile",
+      activeConvoId,
+      activeConvo?.channel,
+      activeConvo?.customer_name,
+    ],
+    enabled: Boolean(activeConvo && isMetaInboxChannel),
+    queryFn: async () => {
+      if (!activeConvo || !isMetaInboxChannel) return null;
+      const provider = activeConvo.channel.toLowerCase() as "facebook" | "instagram" | "whatsapp";
+      const res = await fetchScopedContactProfile({
+        provider,
+        customerName: activeConvo.customer_name,
+      });
+      return res.ok ? (res.data?.profile ?? null) : null;
+    },
+  });
+
+  const { data: utilityWorkspace } = useQuery({
+    queryKey: ["metaUtilityWorkspace"],
+    enabled: activeConvo?.channel === "Facebook",
+    queryFn: async () => {
+      const res = await fetchUtilityTemplatesWorkspace();
+      return res.ok ? (res.data ?? null) : null;
+    },
+  });
 
   // Keep internal note buffer synced when switching threads
   useEffect(() => {
@@ -921,6 +1002,87 @@ function InboxPage() {
     refreshAll();
   }
 
+  async function handleSendHumanAgentReply() {
+    if (!activeConvo) return;
+    if (activeConvo.channel !== "Facebook" && activeConvo.channel !== "Instagram") return;
+    if (!humanAgentMessage.trim() || !humanAgentReason.trim()) {
+      say("Enter both support reason and your manual reply message.");
+      return;
+    }
+    setHumanAgentSending(true);
+    try {
+      const res = await sendHumanAgentReplyClient({
+        channel: activeConvo.channel,
+        customerName: activeConvo.customer_name,
+        message: humanAgentMessage.trim(),
+        supportReason: humanAgentReason.trim(),
+        ...(lastCustomerMsgAt ? { lastCustomerMessageAt: lastCustomerMsgAt } : {}),
+      });
+      if (!res.ok) {
+        say(res.error || "Human Agent reply blocked by Meta policy.");
+        return;
+      }
+      await supabase.from("messages").insert({
+        conversation_id: activeConvo.id,
+        sender: "you",
+        body: `[Human Agent] ${humanAgentMessage.trim()}`,
+      });
+      setHumanAgentModalOpen(false);
+      setHumanAgentMessage("");
+      void refetchPolicy();
+      refreshAll();
+      say(
+        res.data?.delivered
+          ? `Human Agent reply sent on ${activeConvo.channel}`
+          : res.data?.reason || "Human Agent reply logged with policy audit.",
+      );
+    } finally {
+      setHumanAgentSending(false);
+    }
+  }
+
+  async function handleSendUtilityTemplateMessage() {
+    if (!activeConvo) return;
+    const pickedId = utilityTemplateId || utilityWorkspace?.templates[0]?.id || "";
+    if (!pickedId) {
+      say("Save or adopt a Messenger Utility Template in Settings → Templates first.");
+      return;
+    }
+    setUtilitySending(true);
+    try {
+      const orderNum = utilityOrderNum ? Number(utilityOrderNum) : activeOrders[0]?.order_number;
+      const res = await sendUtilityTemplateClient({
+        templateId: pickedId,
+        customerName: activeConvo.customer_name,
+        variables: [
+          activeConvo.customer_name,
+          String(orderNum ?? "1001"),
+          utilityVarNote.trim() || "Confirmed & processing",
+        ],
+        ...(orderNum !== undefined && Number.isFinite(orderNum) ? { orderNumber: orderNum } : {}),
+      });
+      if (!res.ok) {
+        say(res.error || "Could not dispatch Messenger utility template.");
+        return;
+      }
+      await supabase.from("messages").insert({
+        conversation_id: activeConvo.id,
+        sender: "you",
+        body: `[Messenger Utility] Sent order update for #${orderNum ?? "1001"}`,
+      });
+      setUtilitySendOpen(false);
+      setUtilityVarNote("");
+      refreshAll();
+      say(
+        res.data?.delivered
+          ? "Messenger utility notification sent via Graph API."
+          : res.data?.reason || "Messenger utility notification logged.",
+      );
+    } finally {
+      setUtilitySending(false);
+    }
+  }
+
   const sellerIdentityLine = useMemo(() => {
     const biz = profile?.business_name || "Your shop";
     const parts: string[] = [];
@@ -1293,6 +1455,73 @@ function InboxPage() {
                       </button>
                     </div>
                   </div>
+
+                  {/* Meta Messaging Policy Window Strip (M02 & M05) */}
+                  {isMetaInboxChannel && metaPolicyData?.policy && (
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 py-2 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-2 text-[#28234A]">
+                        <span
+                          className={`font-bold ${
+                            metaPolicyData.policy.recommendedMode === "standard_reply"
+                              ? "text-[#065F46]"
+                              : metaPolicyData.policy.recommendedMode === "human_agent"
+                                ? "text-[#4C26DC]"
+                                : "text-[#B42318]"
+                          }`}
+                        >
+                          {metaPolicyData.policy.recommendedMode === "standard_reply"
+                            ? "24h Standard Window Open"
+                            : metaPolicyData.policy.recommendedMode === "human_agent"
+                              ? "7-Day Human Agent Window"
+                              : metaPolicyData.policy.optedOut
+                                ? "Customer Opted Out"
+                                : metaPolicyData.policy.recommendedMode === "utility_template"
+                                  ? "Utility Template Required"
+                                  : "Outside Messaging Window"}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {metaPolicyData.policy.blockedReason?.message ||
+                            (metaPolicyData.policy.recommendedMode === "standard_reply"
+                              ? "Standard 24-hour customer reply window active"
+                              : metaPolicyData.policy.recommendedMode === "human_agent"
+                                ? "Manual support reply allowed up to 7 days"
+                                : "Approved transactional utility template ready")}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(activeConvo.channel === "Facebook" ||
+                          activeConvo.channel === "Instagram") && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setHumanAgentMessage(draft);
+                              setHumanAgentModalOpen(true);
+                            }}
+                            className="rounded-md border border-[#C6C0DE] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#16132B] hover:bg-[#F2EEFE]"
+                          >
+                            Human Agent Reply
+                          </button>
+                        )}
+                        {activeConvo.channel === "Facebook" && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setUtilityOrderNum(
+                                activeOrders[0]?.order_number
+                                  ? String(activeOrders[0].order_number)
+                                  : "",
+                              );
+                              setUtilitySendOpen(true);
+                            }}
+                            className="rounded-md border border-[#C6C0DE] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#6039F5] hover:bg-[#F2EEFE]"
+                          >
+                            Send Utility Update
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Message Feed */}
@@ -2042,6 +2271,48 @@ function InboxPage() {
                       </button>
                     </div>
                   )}
+
+                  {/* Scoped Customer Profile Drawer Card (M02: Business Asset User Profile Access) */}
+                  {isMetaInboxChannel && scopedProfileData && (
+                    <div className="mt-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3 text-xs space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-[#16132B]">
+                          Scoped {activeConvo.channel} Profile
+                        </span>
+                        <button
+                          type="button"
+                          disabled={refreshingScopedProfile}
+                          onClick={async () => {
+                            const provider = activeConvo.channel.toLowerCase() as
+                              "facebook" | "instagram" | "whatsapp";
+                            await fetchScopedContactProfile({
+                              provider,
+                              customerName: activeConvo.customer_name,
+                              refresh: true,
+                            });
+                            void refetchScopedProfile();
+                          }}
+                          className="text-[11px] font-semibold text-[#6039F5] hover:underline"
+                        >
+                          {refreshingScopedProfile ? "Refreshing…" : "Refresh"}
+                        </button>
+                      </div>
+                      <p className="text-[#16132B]">
+                        <strong>{scopedProfileData.displayName}</strong>{" "}
+                        <span className="font-mono text-[10px] text-[#524E6E]">
+                          ({scopedProfileData.scopedUserId})
+                        </span>
+                      </p>
+                      <p className="text-[11px] text-[#524E6E]">
+                        Profile Access:{" "}
+                        <span className="font-semibold text-[#16132B]">
+                          {scopedProfileData.profileAccessAvailable
+                            ? "Live Business Asset User Profile Access"
+                            : "Standard Scoped Fallback (Pending Meta feature approval)"}
+                        </span>
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 {/* Internal Team Notes (Never sent to customer) */}
@@ -2263,6 +2534,185 @@ function InboxPage() {
                 <span>Add team member</span>
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Human Agent 7-Day Manual Support Reply Modal (M02) */}
+      {humanAgentModalOpen && activeConvo && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+          onClick={() => setHumanAgentModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Human Agent Manual Reply"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-[#E5E2F5] bg-white p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-lg font-bold text-[#16132B]">Human Agent Manual Reply</h2>
+                <p className="mt-0.5 text-xs text-[#524E6E]">
+                  Strict Meta policy: manual human support only (never AI/automated broadcasts)
+                  within 7 days of {activeConvo.customer_name}&apos;s message.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setHumanAgentModalOpen(false)}
+                className="rounded-lg p-1.5 text-[#524E6E] hover:bg-[#F7F6FC]"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <label className="block text-xs font-semibold text-[#16132B]">
+              Support reason (logged for Meta audit)
+              <input
+                type="text"
+                value={humanAgentReason}
+                onChange={(e) => setHumanAgentReason(e.target.value)}
+                placeholder="e.g. Order dispatch tracking inquiry"
+                className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 text-sm"
+              />
+            </label>
+
+            <label className="block text-xs font-semibold text-[#16132B]">
+              Manual support reply
+              <textarea
+                rows={4}
+                value={humanAgentMessage}
+                onChange={(e) => setHumanAgentMessage(e.target.value)}
+                placeholder="Write a helpful human reply resolving their order or support issue…"
+                className="mt-1 w-full rounded-lg border border-[#7A7499] p-3 text-sm"
+              />
+            </label>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setHumanAgentModalOpen(false)}
+                className="min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-4 text-xs font-semibold text-[#16132B]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={humanAgentSending}
+                onClick={() => void handleSendHumanAgentReply()}
+                className="min-h-[40px] rounded-lg bg-[#6039F5] px-4 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+              >
+                {humanAgentSending ? "Sending…" : "Send Human Agent Reply"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Messenger Utility Template Dispatch Modal (M05) */}
+      {utilitySendOpen && activeConvo && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+          onClick={() => setUtilitySendOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Send Messenger Utility Update"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-[#E5E2F5] bg-white p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-lg font-bold text-[#16132B]">Send Messenger Utility Update</h2>
+                <p className="mt-0.5 text-xs text-[#524E6E]">
+                  Dispatches a strictly non-promotional <code className="font-mono">UTILITY</code>{" "}
+                  template to {activeConvo.customer_name}.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setUtilitySendOpen(false)}
+                className="rounded-lg p-1.5 text-[#524E6E] hover:bg-[#F7F6FC]"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {!utilityWorkspace || utilityWorkspace.templates.length === 0 ? (
+              <p className="rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-3 text-xs text-[#524E6E]">
+                No Messenger utility templates saved yet. Visit{" "}
+                <Link
+                  to="/settings"
+                  search={{ tab: "templates" }}
+                  className="font-semibold text-[#6039F5] underline"
+                >
+                  Settings → Message templates
+                </Link>{" "}
+                to adopt a preset or create one.
+              </p>
+            ) : (
+              <>
+                <label className="block text-xs font-semibold text-[#16132B]">
+                  Select utility template
+                  <select
+                    value={utilityTemplateId || utilityWorkspace.templates[0]?.id || ""}
+                    onChange={(e) => setUtilityTemplateId(e.target.value)}
+                    className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] bg-white px-3 text-sm"
+                  >
+                    {utilityWorkspace.templates.map((tpl) => (
+                      <option key={tpl.id} value={tpl.id}>
+                        {tpl.name} ({tpl.status})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block text-xs font-semibold text-[#16132B]">
+                  Order Number
+                  <input
+                    type="number"
+                    value={utilityOrderNum}
+                    onChange={(e) => setUtilityOrderNum(e.target.value)}
+                    placeholder="1001"
+                    className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 font-mono text-sm"
+                  />
+                </label>
+
+                <label className="block text-xs font-semibold text-[#16132B]">
+                  Update detail / tracking note
+                  <input
+                    type="text"
+                    value={utilityVarNote}
+                    onChange={(e) => setUtilityVarNote(e.target.value)}
+                    placeholder="e.g. Rider dispatched from Lekki hub"
+                    className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 text-sm"
+                  />
+                </label>
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setUtilitySendOpen(false)}
+                    className="min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-4 text-xs font-semibold"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={utilitySending}
+                    onClick={() => void handleSendUtilityTemplateMessage()}
+                    className="min-h-[40px] rounded-lg bg-[#6039F5] px-4 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+                  >
+                    {utilitySending ? "Sending…" : "Send Utility Update"}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

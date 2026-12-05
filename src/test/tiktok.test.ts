@@ -1328,8 +1328,10 @@ describe("Meta OAuth deauthorize & data deletion callbacks", () => {
       );
       expect(delRes?.status).toBe(200);
       const delJson = (await delRes?.json()) as { url: string; confirmation_code: string };
-      expect(delJson.url).toBe("https://selliboo.com.ng/privacy#data-deletion-disconnection");
       expect(delJson.confirmation_code).toMatch(/^sb_del_/);
+      expect(delJson.url).toBe(
+        `https://selliboo.com.ng/data-deletion?code=${encodeURIComponent(delJson.confirmation_code)}`,
+      );
     } finally {
       if (prevSecret === undefined) delete process.env["META_APP_SECRET"];
       else process.env["META_APP_SECRET"] = prevSecret;

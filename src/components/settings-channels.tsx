@@ -33,6 +33,12 @@ import {
 } from "@/lib/storefront-sync";
 import { supabase } from "@/integrations/supabase/client";
 import { Link } from "@tanstack/react-router";
+import {
+  IgConversionsApiCard,
+  MetaAssetPickerModal,
+  MetaDiagnosticsDrawer,
+  WhatsAppEmbeddedSignupModal,
+} from "@/components/meta-workspace-panels";
 
 type SocialKey = "whatsapp" | "instagram" | "facebook";
 type DisconnectKey = SocialKey | "tiktok_business";
@@ -119,6 +125,9 @@ export function ChannelsSubPage({
   const [tiktokConfigNotice, setTiktokConfigNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [assetPickerOpen, setAssetPickerOpen] = useState(false);
+  const [embeddedSignupOpen, setEmbeddedSignupOpen] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
 
   // Easy-connect + optional developer override fields
   const [waPhone, setWaPhone] = useState("");
@@ -169,6 +178,9 @@ export function ChannelsSubPage({
         setTiktokBusy(false);
         setModalChannel(null);
         setTiktokModalOpen(false);
+        if (event.data?.requiresAssetConfirmation) {
+          setAssetPickerOpen(true);
+        }
         onToast(event.data?.message || "Channel connected automatically.");
         void onRefresh();
       } else if (event.data?.type === "OJA_META_OAUTH_ERROR") {
@@ -468,6 +480,20 @@ export function ChannelsSubPage({
             </button>
             <button
               type="button"
+              onClick={() => setAssetPickerOpen(true)}
+              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
+            >
+              <span>Meta Assets</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDiagnosticsOpen(true)}
+              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
+            >
+              <span>Diagnostics</span>
+            </button>
+            <button
+              type="button"
               onClick={() => void handleOneClickMeta("all")}
               disabled={oauthBusy !== null}
               className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60 whitespace-nowrap"
@@ -635,6 +661,13 @@ export function ChannelsSubPage({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setEmbeddedSignupOpen(true)}
+              className="min-h-[42px] rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
+            >
+              Embedded Signup / Coexistence
+            </button>
             <button
               type="button"
               onClick={() => openModal("whatsapp")}
@@ -1507,6 +1540,28 @@ export function ChannelsSubPage({
           </div>
         </div>
       )}
+
+      {/* Instagram Conversions API (M09) */}
+      <IgConversionsApiCard onToast={onToast} />
+
+      {/* Meta 29 Asset Picker, Embedded Signup & Diagnostics Modals */}
+      <MetaAssetPickerModal
+        open={assetPickerOpen}
+        onClose={() => setAssetPickerOpen(false)}
+        onConfirmed={onRefresh}
+        onToast={onToast}
+      />
+      <WhatsAppEmbeddedSignupModal
+        open={embeddedSignupOpen}
+        onClose={() => setEmbeddedSignupOpen(false)}
+        onCompleted={onRefresh}
+        onToast={onToast}
+      />
+      <MetaDiagnosticsDrawer
+        open={diagnosticsOpen}
+        onClose={() => setDiagnosticsOpen(false)}
+        onToast={onToast}
+      />
     </div>
   );
 }

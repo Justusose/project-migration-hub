@@ -176,6 +176,22 @@ import { handleInsightsRoute } from "./insights.server";
 import { handleSocialContentRoute } from "./social-content.server";
 import { handleSocialLeadsRoute, ingestSocialCommentWebhook } from "./social-leads.server";
 import {
+  disconnectTenantMetaAssets,
+  enqueueAndDispatchIgConversionEvent,
+  findLinkedIdentityByMetaUserId,
+  ingestPaidLeadRecord,
+  linkFacebookIdentityToUser,
+  recordMetaDeletionRequest,
+  recordMetaResponseRateHeaders,
+  setAssetSubscriptionHealth,
+  setMessagingConsentRecord,
+  unlinkFacebookIdentityForUser,
+  updateMessengerTemplateReviewStatus,
+  upsertDiscoveredMetaAssets,
+  upsertIncomingPageMention,
+} from "./meta-platform.server";
+import { completeMetaAssetDiscoveryFromOAuth, handleMetaPlatformRoute } from "./meta-routes.server";
+import {
   assertRegisteredTikTokRedirectUri,
   checkTikTokChannelHealth,
   exchangeTikTokOAuthCode,
@@ -2947,6 +2963,27 @@ async function processPaystackWebhookPayload(rawBody: string): Promise<{
         paymentRecord: outcome.paymentRecord,
         autoSendReceipt: outcome.autoSendReceipt,
       });
+      if (
+        (outcome.paymentRecord.status === "confirmed" ||
+          outcome.paymentRecord.status === "overpaid") &&
+        outcome.paymentRecord.channel.toLowerCase().includes("instagram")
+      ) {
+        const igSid = await getTenantExternalContact(
+          outcome.userId,
+          "Instagram",
+          outcome.paymentRecord.customerName,
+        );
+        await enqueueAndDispatchIgConversionEvent({
+          userId: outcome.userId,
+          eventName: "Purchase",
+          eventId: `sb_purchase_${outcome.paymentRecord.reference}`,
+          orderId: outcome.paymentRecord.orderId,
+          orderNumber: outcome.paymentRecord.orderNumber,
+          psidOrIgSid: igSid || undefined,
+          valueNgn: outcome.paymentRecord.amountPaid || outcome.paymentRecord.orderAmount,
+          currency: "NGN",
+        }).catch(() => undefined);
+      }
     } else {
       await markOrderPaidByReference(ref);
     }
@@ -3469,7 +3506,8 @@ async function handleMetaWebhookGet(request: Request, tenantSlug?: string): Prom
   const token = (url.searchParams.get("hub.verify_token") ?? "").trim();
   const challenge = url.searchParams.get("hub.challenge") ?? "";
 
-  let expectedToken = process.env["WHATSAPP_VERIFY_TOKEN"]?.trim() ?? "";
+  let expectedToken =
+    process.env["META_VERIFY_TOKEN"]?.trim() || process.env["WHATSAPP_VERIFY_TOKEN"]?.trim() || "";
   if (tenantSlug) {
     const tenant = await resolveTenantBySlug(tenantSlug.toLowerCase().trim());
     if (!tenant) return new Response("Unknown business webhook endpoint", { status: 404 });
@@ -3522,6 +3560,7 @@ async function handleMetaWebhookPost(request: Request, tenantSlug?: string): Pro
   const appSecret =
     scopedTenant?.channels?.instagram?.appSecret?.trim() ||
     scopedTenant?.channels?.facebook?.appSecret?.trim() ||
+    process.env["META_APP_SECRET"]?.trim() ||
     process.env["WHATSAPP_APP_SECRET"]?.trim();
 
   if (appSecret) {
@@ -3596,6 +3635,19 @@ async function handleMetaWebhookPost(request: Request, tenantSlug?: string): Pro
       if (!matched || (await isWorkspaceSuspended(matched.userId))) continue;
 
       for (const ev of entry.messaging ?? []) {
+        const optinPayload = (
+          ev as { optin?: { ref?: string; notification_messages_token?: string } }
+        ).optin;
+        if (optinPayload && ev.sender?.id) {
+          await setMessagingConsentRecord({
+            userId: matched.userId,
+            channel: storeChannelKey === "instagram" ? "instagram" : "messenger",
+            contactKey: ev.sender.id,
+            purpose: "transactional_utility",
+            source: "meta_webhook_optin",
+            granted: true,
+          }).catch(() => undefined);
+        }
         if (ev.message?.is_echo) continue;
         const senderId = ev.sender?.id ?? "";
         if (!senderId || senderId === targetId) continue;
@@ -3662,6 +3714,83 @@ async function handleMetaWebhookPost(request: Request, tenantSlug?: string): Pro
         const val = change.value;
         if (!val) continue;
 
+        // M05: Messenger template status updates
+        if (field === "message_template_status_update") {
+          const tplVal = val as unknown as {
+            event?: string;
+            message_template_id?: string | number;
+            message_template_name?: string;
+            reason?: string;
+          };
+          const status =
+            tplVal.event === "APPROVED"
+              ? "APPROVED"
+              : tplVal.event === "REJECTED"
+                ? "REJECTED"
+                : "PENDING";
+          await updateMessengerTemplateReviewStatus({
+            pageId: targetId || matched.channels?.facebook?.pageId || "",
+            templateName: tplVal.message_template_name,
+            metaTemplateId: tplVal.message_template_id
+              ? String(tplVal.message_template_id)
+              : undefined,
+            status,
+            rejectionReason: tplVal.reason,
+          }).catch(() => undefined);
+          continue;
+        }
+
+        // M04: Paid Instant Form leadgen webhook
+        if (field === "leadgen") {
+          const lgVal = val as unknown as {
+            leadgen_id?: string;
+            form_id?: string;
+            page_id?: string;
+            ad_id?: string;
+            adgroup_id?: string;
+          };
+          if (lgVal.leadgen_id) {
+            await ingestPaidLeadRecord({
+              userId: matched.userId,
+              pageId: lgVal.page_id || targetId,
+              formId: lgVal.form_id || "instant_form",
+              formName: `Instant Form ${lgVal.form_id || ""}`.trim(),
+              leadgenId: lgVal.leadgen_id,
+              adId: lgVal.ad_id,
+              fullName: `Meta Lead ${lgVal.leadgen_id.slice(-4)}`,
+              answers: [],
+              marketingConsentGranted: true,
+            }).catch(() => undefined);
+            ingested++;
+          }
+          continue;
+        }
+
+        // M03: Page Mentions incoming webhook
+        if (field === "mention") {
+          const mVal = val as unknown as {
+            post_id?: string;
+            sender_id?: string;
+            sender_name?: string;
+            message?: string;
+            permalink_url?: string;
+          };
+          if (mVal.post_id || mVal.message) {
+            await upsertIncomingPageMention({
+              userId: matched.userId,
+              pageId: targetId || matched.channels?.facebook?.pageId || "",
+              pageName: matched.channels?.facebook?.pageName || "Connected Page",
+              mentionPostId: mVal.post_id || `mention_${crypto.randomUUID().slice(0, 8)}`,
+              authorName: mVal.sender_name || mVal.sender_id || "Facebook Page",
+              message: mVal.message || "(Page mention)",
+              ...(mVal.permalink_url ? { permalinkUrl: mVal.permalink_url } : {}),
+              replied: false,
+            }).catch(() => undefined);
+            ingested++;
+          }
+          continue;
+        }
+
         const isIgComment = storeChannelKey === "instagram" && field === "comments";
         const isFbComment =
           storeChannelKey === "facebook" &&
@@ -3711,6 +3840,19 @@ async function handleMetaWebhookPost(request: Request, tenantSlug?: string): Pro
         if (leadResult.stored && leadResult.inserted) {
           ingested++;
         }
+      }
+
+      if (targetId) {
+        await setAssetSubscriptionHealth({
+          userId: matched.userId,
+          assetId: targetId,
+          assetType: storeChannelKey === "instagram" ? "instagram_account" : "facebook_page",
+          subscribedFields:
+            storeChannelKey === "instagram"
+              ? ["messages", "comments", "mentions"]
+              : ["messages", "feed", "leadgen", "mention"],
+          healthy: true,
+        }).catch(() => undefined);
       }
     }
 
@@ -3829,6 +3971,8 @@ async function buildPublicChannelsStatus(userId: string): Promise<TenantChannels
     slug,
     metaOAuthAvailable: isMetaOAuthConfigured(),
     metaRedirectUri: resolveMetaRedirectUri(),
+    metaUnifiedInstagramAvailable:
+      isMetaOAuthConfigured() && Boolean(resolveMetaLoginConfigId("instagram")),
     instagramOAuthAvailable: isInstagramOAuthConfigured(),
     instagramRedirectUri: resolveInstagramRedirectUri(),
     whatsapp: {
@@ -4158,7 +4302,13 @@ async function handleChannelReply(request: Request): Promise<Response> {
       channel === "Instagram"
         ? getInstagramGraphApiBase(tenantCh?.instagram)
         : "https://graph.facebook.com/v21.0";
-    const res = await fetch(`${apiBase}/me/messages`, {
+    const sendEndpoint =
+      channel === "Instagram" &&
+      tenantCh?.instagram?.authProvider === "meta" &&
+      tenantCh.instagram.accountId
+        ? `${apiBase}/${encodeURIComponent(tenantCh.instagram.accountId)}/messages`
+        : `${apiBase}/me/messages`;
+    const res = await fetch(sendEndpoint, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${token}`,
@@ -4169,6 +4319,7 @@ async function handleChannelReply(request: Request): Promise<Response> {
         message: { text: message },
       }),
     });
+    await recordMetaResponseRateHeaders(res.headers);
     const json = (await res.json()) as { error?: { message?: string } };
     if (res.ok) {
       return jsonResponse({ ok: true, delivered: true });
@@ -4839,8 +4990,20 @@ const DEFAULT_META_ALL_SCOPES =
 const DEFAULT_META_PAGE_SCOPES = "pages_show_list,pages_read_engagement,pages_messaging";
 const DEFAULT_META_WHATSAPP_SCOPES =
   "whatsapp_business_management,whatsapp_business_messaging,business_management";
+const DEFAULT_META_IDENTITY_SCOPES = "public_profile,email";
+const DEFAULT_META_ADS_SCOPES =
+  "ads_read,ads_management,pages_manage_ads,business_management,facebook_branded_content_ads_brand";
+const DEFAULT_META_LEADS_SCOPES =
+  "leads_retrieval,pages_show_list,pages_read_engagement,pages_read_user_content,pages_manage_engagement";
+const DEFAULT_META_FULL_29_SCOPES =
+  "public_profile,email,pages_show_list,pages_read_engagement,pages_messaging,pages_manage_posts,pages_read_user_content,pages_manage_engagement,pages_utility_messaging,pages_manage_ads,read_insights,leads_retrieval,instagram_basic,instagram_manage_messages,instagram_content_publish,instagram_manage_comments,instagram_manage_insights,instagram_manage_events,whatsapp_business_management,whatsapp_business_messaging,business_management,ads_read,ads_management,facebook_branded_content_ads_brand";
 
 export function resolveMetaOAuthScopes(channel: string = "all"): string {
+  if (channel === "identity") return DEFAULT_META_IDENTITY_SCOPES;
+  if (channel === "ads") return DEFAULT_META_ADS_SCOPES;
+  if (channel === "leads") return DEFAULT_META_LEADS_SCOPES;
+  if (channel === "full_29") return DEFAULT_META_FULL_29_SCOPES;
+
   const configured = process.env["META_SCOPES"]?.trim() || "";
   if (configured) {
     const clean = Array.from(
@@ -4856,6 +5019,47 @@ export function resolveMetaOAuthScopes(channel: string = "all"): string {
   if (channel === "whatsapp") return DEFAULT_META_WHATSAPP_SCOPES;
   if (channel === "facebook" || channel === "instagram") return DEFAULT_META_PAGE_SCOPES;
   return DEFAULT_META_ALL_SCOPES;
+}
+
+export function resolveMetaLoginConfigId(channel: string = "all"): string {
+  if (channel === "instagram") {
+    return (
+      process.env["META_INSTAGRAM_CONFIG_ID"]?.trim() || process.env["META_CONFIG_ID"]?.trim() || ""
+    );
+  }
+  return process.env["META_CONFIG_ID"]?.trim() || "";
+}
+
+function buildMetaUnifiedOAuthResponse(opts: {
+  userId: string;
+  channel: string;
+  returnOrigin: string;
+  redirectUri: string;
+  metaAppId: string;
+  configId: string;
+}): Response {
+  const state = signOAuthState({
+    userId: opts.userId,
+    channel: opts.channel,
+    returnOrigin: opts.returnOrigin,
+    redirectUri: opts.redirectUri,
+    exp: Date.now() + 15 * 60_000,
+  });
+  const params = new URLSearchParams({
+    client_id: opts.metaAppId,
+    config_id: opts.configId,
+    override_default_response_type: "true",
+    response_type: "code",
+    redirect_uri: opts.redirectUri,
+    state,
+    prompt: "login",
+  });
+  return jsonResponse({
+    configured: true,
+    mode: "unified_login",
+    callbackUrl: opts.redirectUri,
+    url: `https://www.facebook.com/dialog/oauth?${params.toString()}`,
+  });
 }
 
 async function handleMetaOAuthStart(request: Request): Promise<Response> {
@@ -4875,6 +5079,18 @@ async function handleMetaOAuthStart(request: Request): Promise<Response> {
       configured: false,
       callbackUrl: redirectUri,
       error: "One-click Meta login is waiting on META_APP_ID and META_APP_SECRET.",
+    });
+  }
+
+  const configId = resolveMetaLoginConfigId(channel);
+  if (configId) {
+    return buildMetaUnifiedOAuthResponse({
+      userId: user.id,
+      channel,
+      returnOrigin,
+      redirectUri,
+      metaAppId,
+      configId,
     });
   }
 
@@ -4909,12 +5125,18 @@ function oauthPopupHtml(opts: {
   message: string;
   targetOrigin: string;
   grantedScopes?: string[] | undefined;
+  requiresAssetConfirmation?: boolean | undefined;
+  discoveredAssetsCount?: number | undefined;
 }): Response {
   const payload = JSON.stringify({
     type: opts.ok ? "OJA_META_OAUTH_SUCCESS" : "OJA_META_OAUTH_ERROR",
     channel: opts.channel,
     message: opts.message,
     ...(opts.grantedScopes ? { scopes: opts.grantedScopes } : {}),
+    ...(opts.requiresAssetConfirmation ? { requiresAssetConfirmation: true } : {}),
+    ...(opts.discoveredAssetsCount !== undefined
+      ? { discoveredAssetsCount: opts.discoveredAssetsCount }
+      : {}),
   });
   const originLiteral = JSON.stringify(
     opts.targetOrigin && isAllowedOAuthOrigin(opts.targetOrigin) ? opts.targetOrigin : "*",
@@ -5072,18 +5294,79 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
     let connectedIgHandle = "";
     let connectedWaPhone = "";
 
-    // Resolve Meta user ID so Deauthorize / Data Deletion signed_request callbacks can match this workspace
+    // Resolve Meta user ID & granted/declined permissions
     let metaUserId = "";
+    let fbName = "";
+    let fbEmail = "";
     try {
-      const meRes = await fetch("https://graph.facebook.com/v21.0/me?fields=id", {
+      const meRes = await fetch("https://graph.facebook.com/v21.0/me?fields=id,name,email", {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
+      await recordMetaResponseRateHeaders(meRes.headers);
       if (meRes.ok) {
-        const meJson = (await meRes.json()) as { id?: string };
+        const meJson = (await meRes.json()) as { id?: string; name?: string; email?: string };
         metaUserId = (meJson.id || "").trim();
+        fbName = (meJson.name || "").trim();
+        fbEmail = (meJson.email || "").trim();
       }
     } catch {
       // Non-fatal
+    }
+
+    const grantedScopesList: string[] = [];
+    const declinedScopesList: string[] = [];
+    try {
+      const permRes = await fetch("https://graph.facebook.com/v21.0/me/permissions", {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      await recordMetaResponseRateHeaders(permRes.headers);
+      if (permRes.ok) {
+        const permJson = (await permRes.json()) as {
+          data?: Array<{ permission?: string; status?: string }>;
+        };
+        for (const row of permJson.data ?? []) {
+          if (!row.permission) continue;
+          if (row.status === "granted") grantedScopesList.push(row.permission);
+          else if (row.status === "declined") declinedScopesList.push(row.permission);
+        }
+      }
+    } catch {
+      // Tolerate when /me/permissions is unavailable
+    }
+
+    if (verifiedState.channel === "identity") {
+      if (!metaUserId) {
+        return oauthPopupHtml({
+          ok: false,
+          channel: "identity",
+          message: "Facebook did not return an identity profile ID.",
+          targetOrigin: verifiedState.returnOrigin,
+        });
+      }
+      const linked = await linkFacebookIdentityToUser({
+        userId: verifiedState.userId,
+        metaUserId,
+        displayName: fbName || "Facebook User",
+        email: fbEmail || undefined,
+        emailDeclined: !fbEmail || declinedScopesList.includes("email"),
+      });
+      if (!linked.ok) {
+        return oauthPopupHtml({
+          ok: false,
+          channel: "identity",
+          message: linked.conflictMessage || "Could not link Facebook identity.",
+          targetOrigin: verifiedState.returnOrigin,
+        });
+      }
+      return oauthPopupHtml({
+        ok: true,
+        channel: "identity",
+        grantedScopes: grantedScopesList,
+        message: fbEmail
+          ? `Linked Facebook account (${fbName || fbEmail}) to your Selliboo workspace.`
+          : `Linked Facebook account (${fbName || metaUserId}) without email permission — you can enter or confirm your workspace email anytime.`,
+        targetOrigin: verifiedState.returnOrigin,
+      });
     }
 
     if (metaUserId) {
@@ -5099,13 +5382,14 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       id?: string;
       name?: string;
       access_token?: string;
+      tasks?: string[];
       instagram_business_account?: MetaIgNode;
       connected_instagram_account?: MetaIgNode;
     };
 
     let pages: MetaPageNode[] = [];
     const pagesRes = await fetch(
-      "https://graph.facebook.com/v21.0/me/accounts?fields=id,name,access_token,instagram_business_account{id,username},connected_instagram_account{id,username}&limit=50",
+      "https://graph.facebook.com/v21.0/me/accounts?fields=id,name,access_token,tasks,instagram_business_account{id,username},connected_instagram_account{id,username}&limit=50",
       { headers: { Authorization: `Bearer ${accessToken}` } },
     );
     if (pagesRes.ok) {
@@ -5217,27 +5501,108 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       discoveredCount++;
     }
 
+    // Discover standalone SUAT assigned Instagram accounts (Meta Unified Login without Facebook Page)
+    const assignedIgList: MetaIgNode[] = [];
+    if (!connectedIgHandle) {
+      try {
+        const assignedRes = await fetch(
+          "https://graph.facebook.com/v21.0/me/assigned_instagram_accounts?fields=id,username",
+          { headers: { Authorization: `Bearer ${accessToken}` } },
+        );
+        if (assignedRes.ok) {
+          const assignedJson = (await assignedRes.json()) as { data?: MetaIgNode[] };
+          if (Array.isArray(assignedJson.data)) assignedIgList.push(...assignedJson.data);
+          const assignedIg = assignedIgList[0];
+          if (assignedIg?.id) {
+            let username = assignedIg.username || "";
+            if (!username) {
+              try {
+                const igProfileRes = await fetch(
+                  `https://graph.facebook.com/v21.0/${encodeURIComponent(assignedIg.id)}?fields=id,username`,
+                  { headers: { Authorization: `Bearer ${accessToken}` } },
+                );
+                if (igProfileRes.ok) {
+                  const igProfile = (await igProfileRes.json()) as MetaIgNode;
+                  if (igProfile.username) username = igProfile.username;
+                }
+              } catch {
+                // Keep ID fallback
+              }
+            }
+            const cleanHandle = (username || assignedIg.id).replace(/^@/, "");
+            connectedIgHandle = cleanHandle;
+            await upsertTenantChannels(verifiedState.userId, (cur) => ({
+              ...cur,
+              ...(metaUserId ? { metaUserId } : {}),
+              instagram: {
+                connected: true,
+                connectionMode: "oauth",
+                authProvider: "meta",
+                accountId: assignedIg.id!,
+                handle: (username || "").replace(/^@/, ""),
+                accessToken,
+                lastHealthCheck: {
+                  status: "healthy",
+                  detail: `Connected via Meta (@${cleanHandle})`,
+                  checkedAt: now,
+                },
+                updatedAt: now,
+              },
+            }));
+            discoveredCount++;
+          }
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
     // Discover WhatsApp Business Accounts & Phone Numbers
+    const discoveredWabas: Array<{
+      businessId?: string;
+      id?: string;
+      name?: string;
+      phone_numbers?: Array<{
+        id?: string;
+        display_phone_number?: string;
+        verified_name?: string;
+        quality_rating?: string;
+      }>;
+    }> = [];
     const bizRes = await fetch(
-      "https://graph.facebook.com/v21.0/me/businesses?fields=id,name,owned_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name}}",
+      "https://graph.facebook.com/v21.0/me/businesses?fields=id,name,owned_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating}}",
       { headers: { Authorization: `Bearer ${accessToken}` } },
     );
     if (bizRes.ok) {
       const bizJson = (await bizRes.json()) as {
         data?: Array<{
+          id?: string;
           owned_whatsapp_business_accounts?: {
             data?: Array<{
+              id?: string;
+              name?: string;
               phone_numbers?: {
                 data?: Array<{
                   id?: string;
                   display_phone_number?: string;
                   verified_name?: string;
+                  quality_rating?: string;
                 }>;
               };
             }>;
           };
         }>;
       };
+      for (const b of bizJson.data ?? []) {
+        for (const w of b.owned_whatsapp_business_accounts?.data ?? []) {
+          discoveredWabas.push({
+            ...(b.id ? { businessId: b.id } : {}),
+            ...(w.id ? { id: w.id } : {}),
+            ...(w.name ? { name: w.name } : {}),
+            ...(w.phone_numbers?.data ? { phone_numbers: w.phone_numbers.data } : {}),
+          });
+        }
+      }
       const firstPhone =
         bizJson.data?.[0]?.owned_whatsapp_business_accounts?.data?.[0]?.phone_numbers?.data?.[0];
       if (firstPhone?.id) {
@@ -5267,6 +5632,51 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       }
     }
 
+    // Discover Ad Accounts when ads_read/ads_management scope granted
+    const discoveredAdAccounts: Array<{
+      id?: string;
+      name?: string;
+      currency?: string;
+      timezone_name?: string;
+    }> = [];
+    try {
+      const adAccRes = await fetch(
+        "https://graph.facebook.com/v21.0/me/adaccounts?fields=id,name,currency,timezone_name&limit=25",
+        { headers: { Authorization: `Bearer ${accessToken}` } },
+      );
+      if (adAccRes.ok) {
+        const adAccJson = (await adAccRes.json()) as {
+          data?: Array<{
+            id?: string;
+            name?: string;
+            currency?: string;
+            timezone_name?: string;
+          }>;
+        };
+        if (Array.isArray(adAccJson.data)) discoveredAdAccounts.push(...adAccJson.data);
+      }
+    } catch {
+      // Non-fatal
+    }
+
+    const effectiveGranted =
+      grantedScopesList.length > 0
+        ? grantedScopesList
+        : resolveMetaOAuthScopes(verifiedState.channel).split(",");
+
+    const discoveryRes = await completeMetaAssetDiscoveryFromOAuth({
+      userId: verifiedState.userId,
+      provider: "meta",
+      metaUserId,
+      accessToken,
+      grantedScopes: effectiveGranted,
+      declinedScopes: declinedScopesList,
+      pages,
+      assignedInstagram: assignedIgList,
+      wabas: discoveredWabas,
+      adAccounts: discoveredAdAccounts,
+    }).catch(() => null);
+
     const connectedSummary: string[] = [];
     if (connectedFbName) connectedSummary.push(`Facebook (${connectedFbName})`);
     if (connectedIgHandle) connectedSummary.push(`Instagram (@${connectedIgHandle})`);
@@ -5286,6 +5696,10 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       channel: verifiedState.channel,
       message: finalMessage,
       targetOrigin: verifiedState.returnOrigin,
+      grantedScopes: effectiveGranted,
+      requiresAssetConfirmation:
+        pages.length > 1 || discoveredWabas.length > 1 || discoveredAdAccounts.length > 0,
+      discoveredAssetsCount: discoveryRes?.assets.length ?? discoveredCount,
     });
   } catch {
     return oauthPopupHtml({
@@ -5357,7 +5771,40 @@ async function handleInstagramOAuthStart(request: Request): Promise<Response> {
 
   const igAppId = process.env["INSTAGRAM_APP_ID"]?.trim() || "";
   const igAppSecret = process.env["INSTAGRAM_APP_SECRET"]?.trim() || "";
+  const metaAppId = process.env["META_APP_ID"]?.trim() || "";
+  const unifiedConfigId = resolveMetaLoginConfigId("instagram");
+
+  if (metaAppId && igAppId === metaAppId) {
+    if (isMetaOAuthConfigured() && unifiedConfigId) {
+      return buildMetaUnifiedOAuthResponse({
+        userId: user.id,
+        channel: "instagram",
+        returnOrigin,
+        redirectUri: resolveMetaRedirectUri(returnOrigin),
+        metaAppId,
+        configId: unifiedConfigId,
+      });
+    }
+    return jsonResponse({
+      configured: false,
+      provider: "instagram_login",
+      callbackUrl: redirectUri,
+      error:
+        "Invalid platform app: INSTAGRAM_APP_ID matches your Facebook/Meta App ID. Use your separate Instagram App ID from Instagram Login or configure META_INSTAGRAM_CONFIG_ID.",
+    });
+  }
+
   if (!igAppId || !igAppSecret) {
+    if (isMetaOAuthConfigured() && unifiedConfigId) {
+      return buildMetaUnifiedOAuthResponse({
+        userId: user.id,
+        channel: "instagram",
+        returnOrigin,
+        redirectUri: resolveMetaRedirectUri(returnOrigin),
+        metaAppId,
+        configId: unifiedConfigId,
+      });
+    }
     return jsonResponse({
       configured: false,
       provider: "instagram_login",
@@ -5541,6 +5988,28 @@ async function handleInstagramOAuthCallback(request: Request): Promise<Response>
       },
     }));
 
+    await upsertDiscoveredMetaAssets({
+      userId: verifiedState.userId,
+      provider: "instagram_direct",
+      grantedScopes: resolveInstagramOAuthScopes().split(","),
+      assets: [
+        {
+          id: `asset_ig_direct_${igUserId}`,
+          assetId: igUserId,
+          assetType: "instagram_account",
+          provider: "instagram_direct",
+          name: handle ? `@${handle}` : `Instagram ${igUserId}`,
+          handle,
+          tasks: ["MANAGE", "MESSAGING", "CREATE_CONTENT", "MODERATE"],
+          selected: true,
+          state: "subscribed_healthy",
+          apiVersion: "v21.0",
+          lastCheckedAt: now,
+          rawToken: accessToken,
+        },
+      ],
+    }).catch(() => undefined);
+
     return oauthPopupHtml({
       ok: true,
       channel: "instagram",
@@ -5642,7 +6111,14 @@ async function handleMetaDeauthorizeCallback(request: Request): Promise<Response
   }
 
   if (payload.user_id) {
-    await disconnectMetaOAuthByMetaUserId(payload.user_id);
+    const [channelUids, linkedIdent] = await Promise.all([
+      disconnectMetaOAuthByMetaUserId(payload.user_id),
+      findLinkedIdentityByMetaUserId(payload.user_id),
+    ]);
+    const allUids = Array.from(
+      new Set([...channelUids, ...(linkedIdent ? [linkedIdent.userId] : [])]),
+    );
+    await Promise.all(allUids.map((uid) => disconnectTenantMetaAssets({ userId: uid })));
   }
 
   return jsonResponse({ ok: true });
@@ -5671,13 +6147,42 @@ async function handleMetaDataDeletionCallback(request: Request): Promise<Respons
     return jsonResponse({ error: "Invalid Meta signed_request." }, 400);
   }
 
+  let affectedUsers: string[] = [];
   if (payload.user_id) {
-    await disconnectMetaOAuthByMetaUserId(payload.user_id);
+    const [channelUids, linkedIdent] = await Promise.all([
+      disconnectMetaOAuthByMetaUserId(payload.user_id),
+      findLinkedIdentityByMetaUserId(payload.user_id),
+    ]);
+    affectedUsers = Array.from(
+      new Set([...channelUids, ...(linkedIdent ? [linkedIdent.userId] : [])]),
+    );
+    await Promise.all(
+      affectedUsers.flatMap((uid) => [
+        disconnectTenantMetaAssets({ userId: uid }),
+        unlinkFacebookIdentityForUser(uid),
+      ]),
+    );
   }
 
   const confirmationCode = `sb_del_${crypto.randomBytes(6).toString("hex")}`;
+  await recordMetaDeletionRequest({
+    confirmationCode,
+    metaUserId: payload.user_id || "meta_callback",
+    userId: affectedUsers[0],
+    source: "meta_signed_callback",
+    purgedDomains: [
+      "meta_assets",
+      "meta_token_vault",
+      "meta_grants",
+      "meta_subscriptions",
+      "meta_linked_identities",
+      "meta_contact_identities",
+      "meta_paid_leads",
+    ],
+  }).catch(() => undefined);
+
   return jsonResponse({
-    url: statusUrl,
+    url: `${origin}/data-deletion?code=${encodeURIComponent(confirmationCode)}`,
     confirmation_code: confirmationCode,
   });
 }
@@ -5749,15 +6254,27 @@ async function runTenantChannelsHealthCheck(
         const targetUrl =
           cur.instagram.authProvider === "instagram_login"
             ? `${igBase}/me?fields=user_id,username,name`
-            : `${igBase}/${encodeURIComponent(accId)}?fields=username,name`;
+            : `${igBase}/${encodeURIComponent(accId)}?fields=id,username`;
         const r = await fetch(targetUrl, {
           headers: { Authorization: `Bearer ${token}` },
         });
         const j = (await r.json()) as { username?: string; error?: { message?: string } };
         if (r.ok) {
+          let webhookSuffix = "";
+          if (cur.instagram.authProvider !== "instagram_login") {
+            try {
+              const subRes = await fetch(
+                `https://graph.facebook.com/v21.0/${encodeURIComponent(accId)}/subscribed_apps?subscribed_fields=messages,comments`,
+                { method: "POST", headers: { Authorization: `Bearer ${token}` } },
+              );
+              if (subRes.ok) webhookSuffix = " · Live webhooks active";
+            } catch {
+              // Ignore webhook auto-subscribe network hiccup during health check
+            }
+          }
           igHealth = {
             status: "healthy",
-            detail: `Instagram DM API verified (@${j.username || cur.instagram.handle || accId})`,
+            detail: `Instagram DM API verified (@${j.username || cur.instagram.handle || accId})${webhookSuffix}`,
             checkedAt: now,
           };
         } else {
@@ -5791,9 +6308,19 @@ async function runTenantChannelsHealthCheck(
         );
         const j = (await r.json()) as { name?: string; error?: { message?: string } };
         if (r.ok) {
+          let fbWebhookSuffix = "";
+          try {
+            const subRes = await fetch(
+              `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/subscribed_apps?subscribed_fields=messages,feed`,
+              { method: "POST", headers: { Authorization: `Bearer ${token}` } },
+            );
+            if (subRes.ok) fbWebhookSuffix = " · Page webhooks active";
+          } catch {
+            // Ignore webhook auto-subscribe network hiccup
+          }
           fbHealth = {
             status: "healthy",
-            detail: `Messenger API verified (${j.name || cur.facebook.pageName || pageId})`,
+            detail: `Messenger API verified (${j.name || cur.facebook.pageName || pageId})${fbWebhookSuffix}`,
             checkedAt: now,
           };
         } else {
@@ -8429,6 +8956,23 @@ async function handleVerifyOrderPayment(request: Request): Promise<Response> {
       origin: new URL(request.url).origin,
     });
 
+    if (
+      (finalRec.status === "confirmed" || finalRec.status === "overpaid") &&
+      finalRec.channel.toLowerCase().includes("instagram")
+    ) {
+      const igSid = await getTenantExternalContact(user.id, "Instagram", finalRec.customerName);
+      await enqueueAndDispatchIgConversionEvent({
+        userId: user.id,
+        eventName: "Purchase",
+        eventId: `sb_purchase_${finalRec.reference}`,
+        orderId: finalRec.orderId,
+        orderNumber: finalRec.orderNumber,
+        psidOrIgSid: igSid || undefined,
+        valueNgn: finalRec.amountPaid || finalRec.orderAmount,
+        currency: "NGN",
+      }).catch(() => undefined);
+    }
+
     return jsonResponse({ record: finalRec, paystackStatus });
   } catch (err) {
     console.error("[payments/verify-order]", err);
@@ -10409,6 +10953,13 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
     jsonResponse,
   });
   if (socialContentResponse) return socialContentResponse;
+
+  const metaPlatformResponse = await handleMetaPlatformRoute(request, {
+    verifySupabaseUser,
+    getUserScopedSupabaseClient,
+    jsonResponse,
+  });
+  if (metaPlatformResponse) return metaPlatformResponse;
 
   return jsonResponse({ error: "API route not found." }, 404);
 }

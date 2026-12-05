@@ -1,6 +1,6 @@
 import { useEffect, useState, type ChangeEvent } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   Bell,
@@ -33,10 +33,20 @@ import {
   downloadBusinessExport,
   saveSettingsSection,
   startBillingCheckout,
+  startMetaOAuth,
   syncWhatsAppTemplates,
   uploadCatalogMedia,
   verifyBillingPayment,
 } from "@/lib/storefront-sync";
+import {
+  createUtilityTemplateClient,
+  fetchMetaOverview,
+  fetchUtilityTemplatesWorkspace,
+  saveUtilityRuleClient,
+  setConsentRecordClient,
+  triggerSelfServeMetaDeletionClient,
+  unlinkFacebookIdentityClient,
+} from "@/lib/meta-sync";
 import {
   formatNaira,
   type BillingInvoice,
@@ -105,6 +115,52 @@ export function BusinessProfileSubPage({
   const [newEta, setNewEta] = useState("Same day / 24h");
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [identityBusy, setIdentityBusy] = useState(false);
+  const { data: metaOverview } = useQuery({
+    queryKey: ["metaOverview"],
+    queryFn: fetchMetaOverview,
+  });
+
+  async function handleLinkFacebookIdentity() {
+    setIdentityBusy(true);
+    try {
+      const res = await startMetaOAuth("identity");
+      if (!res.configured || !res.url) {
+        onToast(res.error || "Facebook identity linking requires META_APP_ID on the server.");
+        return;
+      }
+      const popup = window.open(res.url, "selliboo_fb_identity", "width=600,height=720");
+      if (!popup && window.self === window.top) {
+        window.location.assign(res.url);
+        return;
+      }
+      const watch = window.setInterval(() => {
+        if (!popup || popup.closed) {
+          window.clearInterval(watch);
+          setIdentityBusy(false);
+          void qc.invalidateQueries({ queryKey: ["metaOverview"] });
+        }
+      }, 600);
+    } catch {
+      setIdentityBusy(false);
+      onToast("Could not start Facebook identity linking.");
+    }
+  }
+
+  async function handleUnlinkFacebookIdentity() {
+    setIdentityBusy(true);
+    try {
+      const res = await unlinkFacebookIdentityClient();
+      if (!res.ok) {
+        onToast(res.error || "Could not unlink Facebook identity.");
+        return;
+      }
+      await qc.invalidateQueries({ queryKey: ["metaOverview"] });
+      onToast("Facebook account unlinked from your Selliboo profile.");
+    } finally {
+      setIdentityBusy(false);
+    }
+  }
 
   useEffect(() => {
     setBizName(initialBizName);
@@ -489,6 +545,53 @@ export function BusinessProfileSubPage({
         </div>
       </div>
 
+      {/* Linked Facebook Identity (M10) */}
+      <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-lg font-bold text-[#16132B]">Linked Facebook Identity</h2>
+            <p className="mt-1 text-sm text-[#524E6E]">
+              Optional <code className="font-mono text-xs">public_profile</code> &amp;{" "}
+              <code className="font-mono text-xs">email</code> login association. Works cleanly even
+              if email sharing is declined in Facebook Login.
+            </p>
+          </div>
+          {metaOverview?.linkedIdentity ? (
+            <button
+              type="button"
+              disabled={identityBusy}
+              onClick={() => void handleUnlinkFacebookIdentity()}
+              className="min-h-[40px] shrink-0 rounded-lg border border-[#E5B8B2] bg-white px-4 text-sm font-semibold text-[#B42318] hover:bg-[#FEF3F2] disabled:opacity-60"
+            >
+              {identityBusy ? "Updating…" : "Unlink Facebook"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={identityBusy}
+              onClick={() => void handleLinkFacebookIdentity()}
+              className="min-h-[40px] shrink-0 rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60"
+            >
+              {identityBusy ? "Connecting…" : "Link Facebook Account"}
+            </button>
+          )}
+        </div>
+
+        {metaOverview?.linkedIdentity && (
+          <div className="mt-4 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3.5 text-xs space-y-1">
+            <p className="font-semibold text-[#16132B]">
+              Connected as {metaOverview.linkedIdentity.displayName} (FB ID:{" "}
+              <span className="font-mono">{metaOverview.linkedIdentity.metaUserId}</span>)
+            </p>
+            <p className="text-[#524E6E]">
+              {metaOverview.linkedIdentity.emailDeclined
+                ? "Email permission was declined during login — Selliboo safely keeps your primary workspace email without prompting repeatedly."
+                : `Verified email: ${metaOverview.linkedIdentity.email || "—"}`}
+            </p>
+          </div>
+        )}
+      </div>
+
       <div className="flex justify-end">
         <button
           type="button"
@@ -748,15 +851,110 @@ export function TemplatesSubPage({
   onSaved: (next: TenantSettingsWorkspace) => void;
   onToast: (msg: string) => void;
 }) {
+  const qc = useQueryClient();
   const [templates, setTemplates] = useState<WhatsAppTemplateItem[]>(initialTemplates);
   const [filterStatus, setFilterStatus] = useState<"all" | WhatsAppTemplateItem["status"]>("all");
   const [syncing, setSyncing] = useState(false);
   const [editing, setEditing] = useState<WhatsAppTemplateItem | null>(null);
   const [saving, setSaving] = useState(false);
 
+  // M05 Messenger Utility Templates & Consent Ledger
+  const { data: utilityData } = useQuery({
+    queryKey: ["metaUtilityWorkspace"],
+    queryFn: async () => {
+      const res = await fetchUtilityTemplatesWorkspace();
+      return res.ok ? res.data : null;
+    },
+  });
+  const [utilName, setUtilName] = useState("");
+  const [utilBody, setUtilBody] = useState("");
+  const [utilSaving, setUtilSaving] = useState(false);
+  const [consentContact, setConsentContact] = useState("");
+  const [consentChannel, setConsentChannel] = useState<"messenger" | "whatsapp" | "instagram">(
+    "messenger",
+  );
+  const [consentGranted, setConsentGranted] = useState(true);
+
   useEffect(() => {
     setTemplates(initialTemplates);
   }, [initialTemplates]);
+
+  async function handleCreateUtilityTemplate(sample?: {
+    name: string;
+    bodyText: string;
+    exampleValues: string[];
+    buttonLabel?: string;
+    buttonUrlPattern?: string;
+  }) {
+    const name = sample ? sample.name : utilName.trim();
+    const bodyText = sample ? sample.bodyText : utilBody.trim();
+    if (!name || !bodyText) {
+      onToast("Enter a Messenger utility template name and non-promotional message body.");
+      return;
+    }
+    setUtilSaving(true);
+    try {
+      const res = await createUtilityTemplateClient({
+        name,
+        bodyText,
+        exampleValues: sample?.exampleValues ?? ["Sample Value"],
+        ...(sample?.buttonLabel ? { buttonLabel: sample.buttonLabel } : {}),
+        ...(sample?.buttonUrlPattern ? { buttonUrlPattern: sample.buttonUrlPattern } : {}),
+        source: sample ? "library" : "custom",
+      });
+      if (!res.ok) {
+        onToast(res.error || "Utility template rejected — keep copy strictly non-promotional.");
+        return;
+      }
+      if (!sample) {
+        setUtilName("");
+        setUtilBody("");
+      }
+      await qc.invalidateQueries({ queryKey: ["metaUtilityWorkspace"] });
+      onToast(`Messenger utility template "${res.data?.template.name}" saved.`);
+    } finally {
+      setUtilSaving(false);
+    }
+  }
+
+  async function handleToggleUtilityRule(
+    trigger: "order_confirmed" | "payment_confirmed" | "dispatch_started" | "delivered",
+    enabled: boolean,
+    templateName: string,
+  ) {
+    const res = await saveUtilityRuleClient({
+      trigger,
+      provider: "messenger",
+      templateName,
+      enabled,
+    });
+    if (!res.ok) {
+      onToast(res.error || "Could not save lifecycle notification rule.");
+      return;
+    }
+    await qc.invalidateQueries({ queryKey: ["metaUtilityWorkspace"] });
+    onToast(`Lifecycle rule updated (${trigger.replace(/_/g, " ")}).`);
+  }
+
+  async function handleSaveConsent() {
+    if (!consentContact.trim()) {
+      onToast("Enter a customer phone, PSID, or @handle.");
+      return;
+    }
+    const res = await setConsentRecordClient({
+      channel: consentChannel,
+      contactKey: consentContact.trim(),
+      purpose: "transactional_utility",
+      granted: consentGranted,
+    });
+    if (!res.ok) {
+      onToast(res.error || "Could not record consent preference.");
+      return;
+    }
+    setConsentContact("");
+    await qc.invalidateQueries({ queryKey: ["metaUtilityWorkspace"] });
+    onToast("Messaging consent ledger updated.");
+  }
 
   async function handleSyncFromMeta() {
     setSyncing(true);
@@ -938,6 +1136,166 @@ export function TemplatesSubPage({
               </p>
             </div>
           ))}
+        </div>
+      </div>
+
+      {/* M05: Messenger Utility Templates, Lifecycle Triggers & Consent Ledger */}
+      <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6 space-y-5">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-lg font-bold text-[#16132B]">
+              Messenger Utility Templates &amp; Order Triggers
+            </h2>
+            <span className="rounded bg-[#F2EEFE] px-1.5 py-0.5 text-[10px] font-semibold text-[#4C26DC]">
+              pages_utility_messaging
+            </span>
+          </div>
+          <p className="mt-1 text-sm text-[#524E6E]">
+            Send strictly non-promotional order confirmations, Paystack receipts, and dispatch
+            alerts even outside the 24-hour Messenger window. Promotional discount words are
+            automatically blocked.
+          </p>
+        </div>
+
+        {/* Meta Library Presets */}
+        {utilityData && utilityData.librarySamples.length > 0 && (
+          <div className="space-y-2 border-t border-[#F2EEFE] pt-4">
+            <p className="text-xs font-bold uppercase tracking-wider text-[#524E6E]">
+              Adopt Meta Utility Library Preset
+            </p>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {utilityData.librarySamples.map((sample) => (
+                <div
+                  key={sample.name}
+                  className="flex flex-col justify-between rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3 text-xs space-y-2"
+                >
+                  <div>
+                    <p className="font-bold text-[#16132B]">{sample.label}</p>
+                    <p className="mt-1 text-[#28234A] leading-relaxed">{sample.bodyText}</p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={utilSaving}
+                    onClick={() => void handleCreateUtilityTemplate(sample)}
+                    className="self-start rounded-lg border border-[#C6C0DE] bg-white px-3 py-1.5 text-xs font-semibold text-[#6039F5] hover:bg-[#F2EEFE]"
+                  >
+                    + Adopt template
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Custom Non-Promotional Utility Template */}
+        <div className="space-y-3 border-t border-[#F2EEFE] pt-4">
+          <p className="text-xs font-bold uppercase tracking-wider text-[#524E6E]">
+            Create Custom Messenger Utility Template ({utilityData?.templates.length ?? 0} saved)
+          </p>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            <input
+              type="text"
+              placeholder="template_key (e.g. dispatch_eta)"
+              value={utilName}
+              onChange={(e) => setUtilName(e.target.value)}
+              className="min-h-[40px] rounded-lg border border-[#7A7499] px-3 font-mono text-xs"
+            />
+            <input
+              type="text"
+              placeholder="Hi {{1}}, order #{{2}} is now out for delivery."
+              value={utilBody}
+              onChange={(e) => setUtilBody(e.target.value)}
+              className="sm:col-span-2 min-h-[40px] rounded-lg border border-[#7A7499] px-3 text-xs"
+            />
+          </div>
+          <div className="flex justify-end">
+            <button
+              type="button"
+              disabled={utilSaving}
+              onClick={() => void handleCreateUtilityTemplate()}
+              className="min-h-[38px] rounded-lg bg-[#6039F5] px-4 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+            >
+              {utilSaving ? "Saving…" : "Save Utility Template"}
+            </button>
+          </div>
+        </div>
+
+        {/* Lifecycle Triggers */}
+        {utilityData && utilityData.rules.length > 0 && (
+          <div className="space-y-2 border-t border-[#F2EEFE] pt-4">
+            <p className="text-xs font-bold uppercase tracking-wider text-[#524E6E]">
+              Automated Transactional Triggers
+            </p>
+            <div className="divide-y divide-[#F2EEFE] rounded-xl border border-[#E5E2F5]">
+              {utilityData.rules.map((rule) => (
+                <label
+                  key={rule.trigger}
+                  className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 text-xs"
+                >
+                  <div>
+                    <span className="font-semibold text-[#16132B] capitalize">
+                      {rule.trigger.replace(/_/g, " ")}
+                    </span>
+                    <span className="ml-2 font-mono text-[#524E6E]">→ {rule.templateName}</span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={rule.enabled}
+                    onChange={(e) =>
+                      void handleToggleUtilityRule(
+                        rule.trigger,
+                        e.target.checked,
+                        rule.templateName,
+                      )
+                    }
+                    className="h-4 w-4 accent-[#6039F5]"
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Consent & Opt-Out Ledger */}
+        <div className="space-y-2.5 border-t border-[#F2EEFE] pt-4">
+          <p className="text-xs font-bold uppercase tracking-wider text-[#524E6E]">
+            Customer Utility Opt-In / Opt-Out Ledger ({utilityData?.consents.length ?? 0})
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <select
+              value={consentChannel}
+              onChange={(e) =>
+                setConsentChannel(e.target.value as "messenger" | "whatsapp" | "instagram")
+              }
+              className="min-h-[38px] rounded-lg border border-[#7A7499] bg-white px-2.5 text-xs"
+            >
+              <option value="messenger">Messenger</option>
+              <option value="whatsapp">WhatsApp</option>
+              <option value="instagram">Instagram</option>
+            </select>
+            <input
+              type="text"
+              placeholder="Customer name, @handle, or phone"
+              value={consentContact}
+              onChange={(e) => setConsentContact(e.target.value)}
+              className="flex-1 min-w-[160px] min-h-[38px] rounded-lg border border-[#7A7499] px-3 text-xs"
+            />
+            <select
+              value={consentGranted ? "granted" : "revoked"}
+              onChange={(e) => setConsentGranted(e.target.value === "granted")}
+              className="min-h-[38px] rounded-lg border border-[#7A7499] bg-white px-2.5 text-xs"
+            >
+              <option value="granted">Opted In (Utility OK)</option>
+              <option value="revoked">Opted Out (Blocked)</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => void handleSaveConsent()}
+              className="min-h-[38px] rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
+            >
+              Record
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1883,6 +2241,8 @@ export function PrivacySubPage({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState("");
   const [deleting, setDeleting] = useState(false);
+  const [metaDelBusy, setMetaDelBusy] = useState(false);
+  const [metaDelRef, setMetaDelRef] = useState<string | null>(null);
 
   useEffect(() => {
     setDraft(initialPrivacy);
@@ -1957,6 +2317,21 @@ export function PrivacySubPage({
       void navigate({ to: "/signin", replace: true });
     } finally {
       setDeleting(false);
+    }
+  }
+
+  async function handleRequestMetaDataDeletion() {
+    setMetaDelBusy(true);
+    try {
+      const res = await triggerSelfServeMetaDeletionClient();
+      if (!res.ok || !res.data) {
+        onToast(res.error || "Could not record Meta data deletion request.");
+        return;
+      }
+      setMetaDelRef(res.data.confirmationCode);
+      onToast(`Meta data deletion logged (${res.data.confirmationCode}).`);
+    } finally {
+      setMetaDelBusy(false);
     }
   }
 
@@ -2124,6 +2499,36 @@ export function PrivacySubPage({
           >
             <Download size={15} />
             <span>{exporting ? "Preparing export…" : "Download JSON export"}</span>
+          </button>
+        </div>
+
+        <div className="flex flex-col gap-3 border-t border-[#F2EEFE] pt-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h3 className="text-base font-bold text-[#16132B]">Meta App Data Deletion</h3>
+            <p className="mt-0.5 text-sm text-[#524E6E]">
+              Purge your linked Facebook identity, OAuth grants, and scoped Meta token vault entries
+              with a public status confirmation code at{" "}
+              <Link to="/data-deletion" className="font-semibold text-[#6039F5] hover:underline">
+                /data-deletion
+              </Link>
+              .
+            </p>
+            {metaDelRef && (
+              <p className="mt-1.5 font-mono text-xs font-semibold text-[#4C26DC]">
+                Confirmation code: {metaDelRef} ·{" "}
+                <Link to="/data-deletion" search={{ code: metaDelRef }} className="underline">
+                  Check status
+                </Link>
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            disabled={metaDelBusy}
+            onClick={() => void handleRequestMetaDataDeletion()}
+            className="min-h-[42px] shrink-0 rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60"
+          >
+            {metaDelBusy ? "Logging…" : "Request Meta Data Deletion"}
           </button>
         </div>
 

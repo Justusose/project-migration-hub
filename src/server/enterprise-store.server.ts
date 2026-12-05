@@ -354,13 +354,26 @@ function getImpersonationSigningSecret(): string {
   return runtimeSigningKey;
 }
 
+function getResolvedSupabaseUrl(): string {
+  return (
+    process.env["SUPABASE_URL"]?.trim() ||
+    process.env["VITE_SUPABASE_URL"]?.trim() ||
+    DEFAULT_SUPABASE_URL
+  );
+}
+
+function getResolvedSupabaseHost(): string {
+  try {
+    return new URL(getResolvedSupabaseUrl()).hostname;
+  } catch {
+    return getResolvedSupabaseUrl();
+  }
+}
+
 function getRawSupabaseServiceClient() {
   const serviceKey = process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
   if (!serviceKey) return null;
-  const url =
-    process.env["SUPABASE_URL"]?.trim() ||
-    process.env["VITE_SUPABASE_URL"]?.trim() ||
-    DEFAULT_SUPABASE_URL;
+  const url = getResolvedSupabaseUrl();
   return createClient(url, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
     global: { fetch: (input, init) => fetch(input, { ...init, cache: "no-store" }) },
@@ -510,7 +523,7 @@ const missingPgTableCache = new Map<string, number>();
 async function probePgTable(
   tableName: string,
   bypassCache = false,
-): Promise<{ ok: boolean; errorCode?: string; errorMessage?: string }> {
+): Promise<{ ok: boolean; errorCode?: string; errorMessage?: string; httpStatus?: number }> {
   const admin = getRawSupabaseServiceClient();
   if (!admin) {
     return {
@@ -521,17 +534,28 @@ async function probePgTable(
   }
   if (!bypassCache) {
     const missedAt = missingPgTableCache.get(tableName);
-    if (missedAt && Date.now() - missedAt < 60_000) {
-      return { ok: false, errorCode: "CACHED_MISSING" };
+    if (missedAt && Date.now() - missedAt < 15_000) {
+      return {
+        ok: false,
+        errorCode: "CACHED_MISSING",
+        errorMessage: `Table ${tableName} recently failed check; retrying shortly.`,
+      };
     }
   }
-  const { error } = await admin.from(tableName).select("*", { count: "exact", head: true });
+  // Use HTTP GET (.limit(1)) instead of HEAD (head: true) because HTTP HEAD responses strip
+  // PostgREST JSON error bodies (such as PGRST205 schema cache or 42501 permission errors).
+  const { error, status } = await admin.from(tableName).select("*").limit(1);
   if (error) {
     missingPgTableCache.set(tableName, Date.now());
+    const detailParts = [error.message, error.details, error.hint]
+      .map((s) => (typeof s === "string" ? s.trim() : ""))
+      .filter(Boolean);
+    const errorMessage = detailParts.join(" — ") || `PostgREST HTTP ${status || "error"}`;
     return {
       ok: false,
       ...(error.code ? { errorCode: error.code } : {}),
-      ...(error.message ? { errorMessage: error.message } : {}),
+      ...(status ? { httpStatus: status } : {}),
+      errorMessage,
     };
   }
   missingPgTableCache.delete(tableName);
@@ -545,6 +569,7 @@ async function isPgTableAvailable(tableName: string, bypassCache = false): Promi
 
 export async function getEnterpriseDatabaseStatus(): Promise<{
   postgresConfigured: boolean;
+  supabaseHost: string;
   tables: Record<string, boolean>;
   tableErrors: Record<string, string>;
 }> {
@@ -564,24 +589,24 @@ export async function getEnterpriseDatabaseStatus(): Promise<{
     "storefront_governance",
   ];
   const admin = getRawSupabaseServiceClient();
+  const supabaseHost = getResolvedSupabaseHost();
   const tables: Record<string, boolean> = {};
   const tableErrors: Record<string, string> = {};
   if (!admin) {
     for (const t of tableNames) tables[t] = false;
-    return { postgresConfigured: false, tables, tableErrors };
+    return { postgresConfigured: false, supabaseHost, tables, tableErrors };
   }
   await Promise.all(
     tableNames.map(async (t) => {
       const probe = await probePgTable(t, true);
       tables[t] = probe.ok;
-      if (!probe.ok && probe.errorMessage) {
-        tableErrors[t] = probe.errorCode
-          ? `${probe.errorCode}: ${probe.errorMessage}`
-          : probe.errorMessage;
+      if (!probe.ok) {
+        const msg = probe.errorMessage || `HTTP ${probe.httpStatus || "error"}`;
+        tableErrors[t] = probe.errorCode ? `${probe.errorCode}: ${msg}` : msg;
       }
     }),
   );
-  return { postgresConfigured: true, tables, tableErrors };
+  return { postgresConfigured: true, supabaseHost, tables, tableErrors };
 }
 
 // ── Live Plan Catalog & Promos ───────────────────────────────────────────────
@@ -1531,6 +1556,8 @@ export async function getEnterpriseAuditDiffs(): Promise<EnterpriseAuditDiffEntr
 
 // ── Storage-to-PostgreSQL Backfill Importer ──────────────────────────────────
 
+const BACKFILL_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function backfillTenantsToPostgres(snapshot: {
   storefronts: Array<{ userId: string } & Record<string, unknown>>;
   settingsWorkspaces: Record<string, unknown>;
@@ -1544,11 +1571,12 @@ export async function backfillTenantsToPostgres(snapshot: {
     const isSchemaCacheStale =
       probe.errorCode === "PGRST205" ||
       (probe.errorMessage || "").toLowerCase().includes("schema cache");
+    const host = getResolvedSupabaseHost();
     const skippedReason = isSchemaCacheStale
-      ? "Supabase PostgREST schema cache has not reloaded yet for tenant_workspaces. Run `NOTIFY pgrst, 'reload schema';` in Supabase SQL Editor, wait 5 seconds, and try again."
+      ? `Supabase PostgREST schema cache on ${host} has not reloaded yet for tenant_workspaces (${probe.errorCode || "PGRST205"}). Run \`NOTIFY pgrst, 'reload schema';\` in Supabase SQL Editor, wait 5 seconds, and try again.`
       : probe.errorMessage
-        ? `PostgreSQL table tenant_workspaces unavailable (${probe.errorCode || "error"}: ${probe.errorMessage}).`
-        : "PostgreSQL table tenant_workspaces has not been created yet. Apply the Enterprise Schema SQL first.";
+        ? `PostgreSQL table tenant_workspaces on ${host} unavailable (${probe.errorCode || `HTTP ${probe.httpStatus || "error"}`}: ${probe.errorMessage}).`
+        : `PostgreSQL table tenant_workspaces has not been created yet on ${host}. Apply the Enterprise Schema SQL first.`;
     return {
       available: false,
       syncedRows: 0,
@@ -1558,26 +1586,49 @@ export async function backfillTenantsToPostgres(snapshot: {
   missingPgTableCache.clear();
   const admin = getRawSupabaseServiceClient()!;
   const now = new Date().toISOString();
-  const rows: Array<{ user_id: string; domain: string; payload: unknown; updated_at: string }> = [];
+  const deduped = new Map<
+    string,
+    { user_id: string; domain: string; payload: unknown; updated_at: string }
+  >();
+
+  const putRow = (uid: string, domain: string, payload: unknown) => {
+    if (!uid || !BACKFILL_UUID_RE.test(uid)) return;
+    deduped.set(`${uid}:${domain}`, {
+      user_id: uid,
+      domain,
+      payload,
+      updated_at: now,
+    });
+  };
 
   for (const sf of snapshot.storefronts) {
-    rows.push({ user_id: sf.userId, domain: "storefront", payload: sf, updated_at: now });
+    putRow(sf.userId, "storefront", sf);
   }
   for (const [uid, val] of Object.entries(snapshot.settingsWorkspaces)) {
-    rows.push({ user_id: uid, domain: "settings", payload: val, updated_at: now });
+    putRow(uid, "settings", val);
   }
   for (const [uid, val] of Object.entries(snapshot.ordersWorkspaces)) {
-    rows.push({ user_id: uid, domain: "orders", payload: val, updated_at: now });
+    putRow(uid, "orders", val);
   }
   for (const [uid, val] of Object.entries(snapshot.paymentWorkspaces)) {
-    rows.push({ user_id: uid, domain: "payments", payload: val, updated_at: now });
+    putRow(uid, "payments", val);
   }
   for (const [uid, val] of Object.entries(snapshot.catalogWorkspaces)) {
-    rows.push({ user_id: uid, domain: "catalog", payload: val, updated_at: now });
+    putRow(uid, "catalog", val);
   }
+  // Group multi-platform channels per merchant so (user_id, domain) is unique per upsert batch
+  const channelsByUser = new Map<string, Array<{ userId: string } & Record<string, unknown>>>();
   for (const ch of snapshot.channels) {
-    rows.push({ user_id: ch.userId, domain: "channels", payload: ch, updated_at: now });
+    if (!ch.userId || !BACKFILL_UUID_RE.test(ch.userId)) continue;
+    const list = channelsByUser.get(ch.userId) ?? [];
+    list.push(ch);
+    channelsByUser.set(ch.userId, list);
   }
+  for (const [uid, items] of channelsByUser.entries()) {
+    putRow(uid, "channels", { userId: uid, items });
+  }
+
+  const rows = [...deduped.values()];
 
   // Upsert in batches of 100
   let syncedRows = 0;
@@ -1590,7 +1641,7 @@ export async function backfillTenantsToPostgres(snapshot: {
     if (!error) {
       syncedRows += batch.length;
     } else if (!lastBatchError) {
-      lastBatchError = error.message;
+      lastBatchError = error.message || error.details || error.code || "Batch upsert error";
     }
   }
 

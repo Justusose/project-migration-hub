@@ -85,9 +85,11 @@ function SystemConsole() {
       } else {
         toast.error(res.skippedReason || "Apply the PostgreSQL schema first.");
       }
-      void qc.invalidateQueries({ queryKey: ["admin", "system"] });
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "PostgreSQL backfill failed"),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ["admin", "system"] });
+    },
   });
 
   const replayWh = useMutation({
@@ -435,6 +437,15 @@ function SystemConsole() {
                   <p className="text-xs text-[#524E6E]">
                     Enterprise data uses Postgres-first writes with durable Storage fallback until
                     these SQL tables are provisioned.
+                    {dbStatus?.supabaseHost ? (
+                      <>
+                        {" "}
+                        Connected project:{" "}
+                        <span className="font-mono font-semibold text-[#16132B]">
+                          {dbStatus.supabaseHost}
+                        </span>
+                      </>
+                    ) : null}
                   </p>
                 </div>
               </div>
@@ -472,19 +483,28 @@ function SystemConsole() {
               const isSchemaCacheStale =
                 sampleError.includes("PGRST205") ||
                 sampleError.toLowerCase().includes("schema cache");
+              const isPermissionError =
+                sampleError.includes("42501") ||
+                sampleError.toLowerCase().includes("permission denied");
               return (
                 <div className="mt-4 rounded-xl border border-[#F59E0B] bg-[#FEF3C7] p-4 text-xs text-[#92400E]">
                   <p className="font-bold">
                     {isSchemaCacheStale
                       ? "PostgREST schema cache needs a reload"
-                      : "PostgreSQL diagnostic message"}
+                      : isPermissionError
+                        ? "Supabase service_role table permissions needed"
+                        : `PostgreSQL probe error (${errEntries[0]?.[0]})`}
                   </p>
                   <p className="mt-1 leading-relaxed">
                     {isSchemaCacheStale
-                      ? "Even after creating the tables in Supabase SQL Editor, PostgREST caches table schemas briefly. Run the command below in Supabase SQL Editor and click Re-check status."
-                      : `First reported table probe error (${errEntries[0]?.[0]}): ${sampleError}`}
+                      ? `Tables exist or were just created on ${dbStatus?.supabaseHost || "Supabase"}, but PostgREST has not reloaded its schema cache yet. Run the SQL snippet below in that project's SQL Editor and click Re-check status.`
+                      : `${sampleError}${
+                          dbStatus?.supabaseHost
+                            ? ` (Verify you applied the Enterprise Schema SQL on ${dbStatus.supabaseHost}.)`
+                            : ""
+                        }`}
                   </p>
-                  {isSchemaCacheStale && (
+                  {(isSchemaCacheStale || isPermissionError) && (
                     <div className="mt-2.5 flex flex-wrap items-center gap-2">
                       <code className="rounded bg-[#16132B] px-2.5 py-1.5 font-mono text-[11px] text-[#D8FA78]">
                         GRANT USAGE ON SCHEMA public TO service_role; GRANT ALL ON ALL TABLES IN
@@ -509,19 +529,27 @@ function SystemConsole() {
             })()}
 
             <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {Object.entries(dbStatus?.tables ?? {}).map(([tbl, ready]) => (
-                <div
-                  key={tbl}
-                  title={dbStatus?.tableErrors?.[tbl] || undefined}
-                  className="flex items-center justify-between rounded-lg border border-[#ECE9F8] px-3 py-2 text-xs"
-                >
-                  <span className="font-mono font-semibold text-[#16132B]">{tbl}</span>
-                  <AdminStatusBadge
-                    status={ready ? "ok" : "warn"}
-                    label={ready ? "Ready" : "Fallback"}
-                  />
-                </div>
-              ))}
+              {Object.entries(dbStatus?.tables ?? {}).map(([tbl, ready]) => {
+                const tblErr = dbStatus?.tableErrors?.[tbl];
+                return (
+                  <div
+                    key={tbl}
+                    title={tblErr || undefined}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-[#ECE9F8] px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-mono font-semibold text-[#16132B]">{tbl}</p>
+                      {!ready && tblErr && (
+                        <p className="truncate font-mono text-[10px] text-[#92400E]">{tblErr}</p>
+                      )}
+                    </div>
+                    <AdminStatusBadge
+                      status={ready ? "ok" : "warn"}
+                      label={ready ? "Ready" : "Fallback"}
+                    />
+                  </div>
+                );
+              })}
             </div>
           </section>
 

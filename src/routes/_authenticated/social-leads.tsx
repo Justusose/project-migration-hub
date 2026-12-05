@@ -6,13 +6,18 @@ import {
   CheckCircle2,
   Copy,
   ExternalLink,
+  Eye,
+  EyeOff,
+  FileSpreadsheet,
   Image as ImageIcon,
   Instagram,
+  Lock,
   MessageCircle,
   MessageSquarePlus,
   RefreshCw,
   Search,
   Send,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Tag,
@@ -21,6 +26,17 @@ import {
   X,
 } from "lucide-react";
 import { AppShell, naira } from "@/components/app-shell";
+import type { MetaLeadFormRecord, PaidLeadRecord } from "@/lib/meta-capabilities";
+import {
+  backfillPaidLeadsClient,
+  convertPaidLeadClient,
+  fetchMetaLeadFormsAndLeads,
+  ingestManualPaidLeadClient,
+  moderateSocialCommentClient,
+  revealPaidLeadContactClient,
+  saveLeadFormMappingClient,
+  syncMetaLeadFormsClient,
+} from "@/lib/meta-sync";
 import {
   buildSocialLeadDmDraft,
   buildSocialLeadPublicReplyDraft,
@@ -162,6 +178,7 @@ function HighlightedComment({
 
 function SocialLeadsPage() {
   const qc = useQueryClient();
+  const [activeSurface, setActiveSurface] = useState<"organic" | "paid_forms">("organic");
   const [channelFilter, setChannelFilter] = useState<ChannelFilter>("all");
   const [queueView, setQueueView] = useState<QueueView>("action");
   const [intentFilter, setIntentFilter] = useState<IntentFilter>("all");
@@ -169,11 +186,34 @@ function SocialLeadsPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
   const [busyLeadId, setBusyLeadId] = useState<string | null>(null);
+  const [hiddenLeadMap, setHiddenLeadMap] = useState<Record<string, boolean>>({});
   const [toast, setToast] = useState("");
 
   const [dmModalLead, setDmModalLead] = useState<SocialLeadRecord | null>(null);
   const [publicModalLead, setPublicModalLead] = useState<SocialLeadRecord | null>(null);
   const [logModalOpen, setLogModalOpen] = useState(false);
+
+  // M04 Paid Lead Ads state
+  const [syncingForms, setSyncingForms] = useState(false);
+  const [backfillingFormId, setBackfillingFormId] = useState<string | null>(null);
+  const [mappingForm, setMappingForm] = useState<MetaLeadFormRecord | null>(null);
+  const [sandboxLeadModalOpen, setSandboxLeadModalOpen] = useState(false);
+  const [revealedContacts, setRevealedContacts] = useState<
+    Record<string, { phone: string; email: string; city: string }>
+  >({});
+  const [paidLeadBusyId, setPaidLeadBusyId] = useState<string | null>(null);
+
+  const {
+    data: paidFormsWorkspace,
+    isLoading: loadingPaidForms,
+    refetch: refetchPaidForms,
+  } = useQuery({
+    queryKey: ["metaLeadFormsWorkspace"],
+    queryFn: async () => {
+      const res = await fetchMetaLeadFormsAndLeads();
+      return res.ok && res.data ? res.data : { forms: [], paidLeads: [] };
+    },
+  });
 
   useEffect(() => {
     if (!filterDrawerOpen) return;
@@ -411,6 +451,106 @@ function SocialLeadsPage() {
     showToast(productId ? "Linked catalog product to lead." : "Cleared product link.");
   }
 
+  async function handleModerateComment(lead: SocialLeadRecord) {
+    const currentlyHidden = Boolean(hiddenLeadMap[lead.id]);
+    const action = currentlyHidden ? "unhide" : "hide";
+    setBusyLeadId(lead.id);
+    try {
+      const res = await moderateSocialCommentClient(lead.id, action);
+      if (!res.ok) {
+        showToast(res.structuredError?.remediation || res.error || "Could not moderate comment.");
+        return;
+      }
+      setHiddenLeadMap((prev) => ({ ...prev, [lead.id]: action === "hide" }));
+      showToast(
+        res.data?.delivered
+          ? `Comment ${action === "hide" ? "hidden" : "restored"} on ${lead.platform}.`
+          : `Comment ${action === "hide" ? "marked hidden" : "restored"} (${res.data?.reason || "live remote delivery pending"} ).`,
+      );
+    } finally {
+      setBusyLeadId(null);
+    }
+  }
+
+  async function handleSyncLeadForms() {
+    setSyncingForms(true);
+    try {
+      const res = await syncMetaLeadFormsClient();
+      if (!res.ok) {
+        showToast(res.structuredError?.remediation || res.error || "Could not sync Instant Forms.");
+        return;
+      }
+      await refetchPaidForms();
+      showToast(`Synced ${res.data?.forms?.length ?? 0} Facebook Instant Form(s).`);
+    } finally {
+      setSyncingForms(false);
+    }
+  }
+
+  async function handleBackfillForm(formId: string) {
+    setBackfillingFormId(formId);
+    try {
+      const res = await backfillPaidLeadsClient(formId);
+      if (!res.ok) {
+        showToast(
+          res.structuredError?.remediation || res.error || "Could not backfill paid leads.",
+        );
+        return;
+      }
+      await refetchPaidForms();
+      showToast(
+        `Backfilled ${res.data?.insertedCount ?? 0} paid lead(s) with AES-256-GCM encryption.`,
+      );
+    } finally {
+      setBackfillingFormId(null);
+    }
+  }
+
+  async function handleRevealPaidLead(leadId: string) {
+    if (revealedContacts[leadId]) {
+      setRevealedContacts((prev) => {
+        const next = { ...prev };
+        delete next[leadId];
+        return next;
+      });
+      return;
+    }
+    setPaidLeadBusyId(leadId);
+    try {
+      const res = await revealPaidLeadContactClient(leadId);
+      if (!res.ok || !res.data?.contact) {
+        showToast(res.error || "Could not decrypt lead contact.");
+        return;
+      }
+      setRevealedContacts((prev) => ({ ...prev, [leadId]: res.data!.contact }));
+    } finally {
+      setPaidLeadBusyId(null);
+    }
+  }
+
+  async function handleConvertPaidLead(leadId: string, createOrder: boolean) {
+    setPaidLeadBusyId(leadId);
+    try {
+      const res = await convertPaidLeadClient(leadId, createOrder);
+      if (!res.ok) {
+        showToast(res.error || "Could not convert paid lead.");
+        return;
+      }
+      await Promise.all([
+        refetchPaidForms(),
+        qc.invalidateQueries({ queryKey: ["customersWorkspace"] }),
+        qc.invalidateQueries({ queryKey: ["ordersWorkspace"] }),
+      ]);
+      showToast(
+        createOrder && res.data?.orderNumber
+          ? `Converted lead to Customer & created Order #${res.data.orderNumber}.`
+          : "Converted paid lead to Customer.",
+      );
+    } finally {
+      setPaidLeadBusyId(null);
+    }
+  }
+
   const anySocialConnected =
     connectedChannels.instagram || connectedChannels.tiktok || connectedChannels.facebook;
 
@@ -481,678 +621,954 @@ function SocialLeadsPage() {
         </div>
       )}
 
-      {/* A. Top Stat Bar — 2 columns x 2 rows on mobile/tablet, 4 columns on xl */}
-      <section
-        aria-label="Social Leads performance summary"
-        className="mb-4 grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4"
-      >
-        <div className="rounded-xl border border-[#E5E2F5] bg-white p-3 sm:p-4">
-          <div className="flex items-center justify-between gap-1.5">
-            <span className="truncate text-[11px] font-semibold uppercase tracking-wide text-[#524E6E]">
-              Active Leads
-            </span>
-            <span
-              aria-hidden="true"
-              className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#16A34A]"
-              title="Live queue"
-            />
-          </div>
-          <p className="mt-1.5 text-xl font-bold text-[#16132B] tabular-nums sm:text-2xl">
-            {isLoading ? "—" : metrics.activeLeadsCount}
-          </p>
-          <p className="mt-0.5 truncate text-[11px] text-[#524E6E] tabular-nums">
-            {metrics.suppressedNoiseCount > 0
-              ? `${metrics.suppressedNoiseCount} noise filtered`
-              : `${metrics.handledCount} handled`}
-          </p>
-        </div>
-
-        <div className="rounded-xl border border-[#E5E2F5] bg-white p-3 sm:p-4">
-          <span className="block truncate text-[11px] font-semibold uppercase tracking-wide text-[#524E6E]">
-            Top Intents
-          </span>
-          <div className="mt-1.5 grid grid-cols-2 gap-x-2 gap-y-1 text-[11px]">
-            {(["price", "purchase", "stock_size", "delivery"] as SocialLeadIntentCategory[]).map(
-              (cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setIntentFilter((cur) => (cur === cat ? "all" : cat))}
-                  className={`flex items-center justify-between gap-1 rounded px-1 py-0.5 text-left transition-colors ${
-                    intentFilter === cat
-                      ? "bg-[#F2EEFE] font-semibold text-[#4C26DC]"
-                      : "text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B]"
-                  }`}
-                >
-                  <span className="truncate">{INTENT_CATEGORY_META[cat].shortLabel}</span>
-                  <span className="font-bold text-[#16132B] tabular-nums">
-                    {metrics.categoryBreakdown[cat]}
-                  </span>
-                </button>
-              ),
-            )}
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-[#E5E2F5] bg-white p-3 sm:p-4">
-          <span className="block truncate text-[11px] font-semibold uppercase tracking-wide text-[#524E6E]">
-            Pipeline Value
-          </span>
-          <p className="mt-1.5 truncate text-xl font-bold text-[#16132B] tabular-nums sm:text-2xl">
-            {isLoading ? "—" : naira(metrics.potentialPipelineValue)}
-          </p>
-          <p className="mt-0.5 truncate text-[11px] text-[#524E6E] tabular-nums">
-            {metrics.pricedLeadCount > 0
-              ? `${metrics.pricedLeadCount} linked ${metrics.pricedLeadCount === 1 ? "item" : "items"}`
-              : "Tag products to price"}
-          </p>
-        </div>
-
-        <div className="rounded-xl border border-[#E5E2F5] bg-white p-3 sm:p-4">
-          <span className="block truncate text-[11px] font-semibold uppercase tracking-wide text-[#524E6E]">
-            Avg. Response
-          </span>
-          <p className="mt-1.5 text-xl font-bold text-[#16132B] tabular-nums sm:text-2xl">
-            {isLoading ? "—" : formatAverageResponseTime(metrics.avgResponseMinutes)}
-          </p>
-          <p className="mt-0.5 truncate text-[11px] text-[#524E6E]">Goal: under 1h</p>
-        </div>
-      </section>
-
-      {/* B. Compact Search + Filter Drawer Trigger Bar */}
-      <div className="mb-4 flex items-center gap-2">
-        <div className="relative flex-1 min-w-0">
-          <Search
-            size={15}
-            aria-hidden="true"
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#7B7699]"
-          />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search @handle or comment..."
-            aria-label="Search social leads"
-            className="field !pl-9 !min-h-[40px] !text-sm"
-          />
-        </div>
-
-        <button
-          type="button"
-          onClick={() => setFilterDrawerOpen(true)}
-          aria-expanded={filterDrawerOpen}
-          aria-controls="social-leads-filter-drawer"
-          className={`btn btn-sm gap-1.5 whitespace-nowrap shrink-0 !min-h-[40px] ${
-            activeFilterCount > 0 ? "btn-primary" : "btn-ghost"
-          }`}
-        >
-          <SlidersHorizontal size={14} aria-hidden="true" />
-          <span>Filters</span>
-          {activeFilterCount > 0 && (
-            <span className="rounded-full bg-white/20 px-1.5 py-0.5 text-[11px] font-bold leading-none tabular-nums">
-              {activeFilterCount}
-            </span>
-          )}
-        </button>
-
-        {activeFilterCount > 0 && (
+      {/* Top 2-Tab Surface Switcher: Organic Comments vs Paid Lead Ads */}
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E5E2F5] bg-white p-1.5">
+        <div className="flex items-center gap-1" role="tablist" aria-label="Lead source view">
           <button
             type="button"
-            onClick={resetAllFilters}
-            className="btn btn-ghost btn-sm whitespace-nowrap shrink-0 !min-h-[40px] !px-3 text-xs"
+            role="tab"
+            aria-selected={activeSurface === "organic"}
+            onClick={() => setActiveSurface("organic")}
+            className={`min-h-[36px] rounded-lg px-3.5 text-xs font-semibold transition-colors ${
+              activeSurface === "organic"
+                ? "bg-[#16132B] text-white"
+                : "text-[#524E6E] hover:text-[#16132B]"
+            }`}
           >
-            Reset
+            Organic Comments ({leads.length})
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSurface === "paid_forms"}
+            onClick={() => setActiveSurface("paid_forms")}
+            className={`min-h-[36px] rounded-lg px-3.5 text-xs font-semibold transition-colors ${
+              activeSurface === "paid_forms"
+                ? "bg-[#16132B] text-white"
+                : "text-[#524E6E] hover:text-[#16132B]"
+            }`}
+          >
+            Paid Lead Ads ({paidFormsWorkspace?.paidLeads?.length ?? 0})
+          </button>
+        </div>
+
+        {activeSurface === "paid_forms" && (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={syncingForms}
+              onClick={() => void handleSyncLeadForms()}
+              className="btn btn-ghost btn-sm gap-1.5 text-xs"
+            >
+              <RefreshCw
+                size={13}
+                className={syncingForms ? "animate-spin" : ""}
+                aria-hidden="true"
+              />
+              <span>{syncingForms ? "Syncing Forms…" : "Sync Forms"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSandboxLeadModalOpen(true)}
+              className="btn btn-primary btn-sm gap-1.5 text-xs"
+            >
+              <FileSpreadsheet size={13} aria-hidden="true" />
+              <span>Add Sandbox Paid Lead</span>
+            </button>
+          </div>
         )}
       </div>
 
-      {/* Selected post context pill only when filtered to a specific post */}
-      {selectedPostSummary && (
-        <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-[#E5E2F5] bg-white px-3 py-2 text-xs">
-          <p className="min-w-0 truncate text-[#524E6E]">
-            Post:{" "}
-            <span className="font-semibold text-[#16132B]">{selectedPostSummary.caption}</span>
-          </p>
-          <button
-            type="button"
-            onClick={() => setPostFilter("all")}
-            className="font-semibold text-[#6039F5] hover:underline whitespace-nowrap shrink-0"
-          >
-            Clear
-          </button>
-        </div>
-      )}
-
-      {/* Filter Slide-Over Side Drawer (All Devices) */}
-      {filterDrawerOpen && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end bg-[#16132B]/45 backdrop-blur-[2px]"
-          onClick={() => setFilterDrawerOpen(false)}
-        >
-          <aside
-            id="social-leads-filter-drawer"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="filter-drawer-title"
-            className="flex h-full w-full max-w-sm flex-col border-l border-[#E5E2F5] bg-white shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-[#E5E2F5] px-5 py-4">
+      {activeSurface === "paid_forms" ? (
+        <div className="space-y-4">
+          <section className="rounded-2xl border border-[#E5E2F5] bg-white p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 id="filter-drawer-title" className="text-base font-bold text-[#16132B]">
-                  Filter Leads
+                <h2 className="text-sm font-bold text-[#16132B]">
+                  Facebook Instant Forms &amp; Retention Mapping
                 </h2>
-                <p className="text-xs text-[#524E6E] tabular-nums">
-                  {filteredLeads.length} matching {filteredLeads.length === 1 ? "lead" : "leads"}
+                <p className="text-xs text-[#524E6E]">
+                  Confirm field mappings and Meta Leads privacy notice before backfilling or
+                  converting leads. All PII is encrypted at rest with AES-256-GCM.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setFilterDrawerOpen(false)}
-                aria-label="Close filters"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] text-[#524E6E] hover:text-[#16132B]"
-              >
-                <X size={16} />
-              </button>
+              <span className="inline-flex items-center gap-1 rounded-md bg-[#ECFDF5] px-2.5 py-1 text-[11px] font-semibold text-[#065F46]">
+                <Lock size={12} aria-hidden="true" />
+                AES-256-GCM Encrypted
+              </span>
             </div>
 
-            <div className="flex-1 overflow-y-auto px-5 py-5 space-y-6">
-              {/* Queue Status */}
-              <div>
-                <p className="mb-2.5 text-xs font-bold uppercase tracking-wider text-[#524E6E]">
-                  Queue Status
-                </p>
-                <div className="grid grid-cols-1 gap-1.5" role="group" aria-label="Queue status">
-                  {(
-                    [
-                      { id: "action", label: "Action Needed" },
-                      { id: "handled", label: "Handled & Converted" },
-                      { id: "all", label: "All Leads" },
-                    ] as Array<{ id: QueueView; label: string }>
-                  ).map((item) => {
-                    const active = queueView === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => setQueueView(item.id)}
-                        className={`flex min-h-[40px] items-center justify-between rounded-xl px-3.5 text-xs font-semibold transition-colors ${
-                          active
-                            ? "bg-[#16132B] text-white"
-                            : "border border-[#E5E2F5] bg-[#F7F6FC] text-[#524E6E] hover:border-[#C6C0DE] hover:text-[#16132B]"
-                        }`}
-                      >
-                        <span>{item.label}</span>
-                        {active && <Check size={14} aria-hidden="true" />}
-                      </button>
-                    );
-                  })}
-                </div>
+            {loadingPaidForms ? (
+              <p className="mt-3 text-xs text-[#524E6E]">Loading Instant Forms…</p>
+            ) : !(paidFormsWorkspace?.forms?.length ?? 0) ? (
+              <div className="mt-3 rounded-xl border border-dashed border-[#D9D3F5] bg-[#FAF9FE] p-4 text-xs text-[#524E6E]">
+                No Facebook Instant Forms synced yet. Connect your Facebook Page with{" "}
+                <code>leads_retrieval</code> and click <strong>Sync Forms</strong>, or log a sandbox
+                lead.
               </div>
-
-              {/* Channel */}
-              <div>
-                <p className="mb-2.5 text-xs font-bold uppercase tracking-wider text-[#524E6E]">
-                  Channel
-                </p>
-                <div className="grid grid-cols-2 gap-2" role="group" aria-label="Channel filter">
-                  {(
-                    [
-                      { id: "all", label: "All Channels" },
-                      { id: "instagram", label: "Instagram" },
-                      { id: "tiktok", label: "TikTok" },
-                      { id: "facebook", label: "Facebook" },
-                    ] as Array<{ id: ChannelFilter; label: string }>
-                  ).map((tab) => {
-                    const active = channelFilter === tab.id;
-                    return (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => setChannelFilter(tab.id)}
-                        className={`flex min-h-[40px] items-center justify-between gap-2 rounded-xl px-3 text-xs font-semibold transition-colors ${
-                          active
-                            ? "bg-[#6039F5] text-white"
-                            : "border border-[#E5E2F5] bg-[#F7F6FC] text-[#524E6E] hover:border-[#C6C0DE] hover:text-[#16132B]"
-                        }`}
-                      >
-                        <span className="truncate">{tab.label}</span>
+            ) : (
+              <div className="mt-3 divide-y divide-[#F1EFF9] rounded-xl border border-[#E5E2F5]">
+                {paidFormsWorkspace!.forms.map((form) => (
+                  <div
+                    key={form.id}
+                    className="flex flex-wrap items-center justify-between gap-3 p-3.5 text-xs"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-[#16132B]">{form.formName}</span>
                         <span
-                          className={`rounded px-1.5 py-0.5 text-[11px] tabular-nums ${
-                            active ? "bg-white/20 text-white" : "bg-white text-[#16132B]"
+                          className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
+                            form.retentionNoticeConfirmed
+                              ? "bg-[#ECFDF5] text-[#065F46]"
+                              : "bg-[#FFFBEB] text-[#8A5300]"
                           }`}
                         >
-                          {channelCounts[tab.id]}
+                          {form.retentionNoticeConfirmed
+                            ? "Retention Notice Confirmed"
+                            : "Retention Confirmation Needed"}
                         </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Buying Intent */}
-              <div>
-                <p className="mb-2.5 text-xs font-bold uppercase tracking-wider text-[#524E6E]">
-                  Buying Intent
-                </p>
-                <div
-                  className="flex flex-wrap gap-1.5"
-                  role="group"
-                  aria-label="Buying intent filter"
-                >
-                  {INTENT_FILTER_OPTIONS.map((opt) => {
-                    const active = intentFilter === opt.id;
-                    return (
+                      </div>
+                      <p className="text-[11px] text-[#524E6E]">
+                        Form ID: {form.formId} · {form.leadsCount} lead(s) · Webhook:{" "}
+                        {form.subscribed ? "Subscribed" : "Manual"}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
-                        key={opt.id}
                         type="button"
-                        aria-pressed={active}
-                        onClick={() => setIntentFilter(opt.id)}
-                        className={`min-h-[36px] rounded-lg px-3 text-xs font-medium transition-colors whitespace-nowrap ${
-                          active
-                            ? "bg-[#F2EEFE] font-semibold text-[#4C26DC] ring-1 ring-[#6039F5]/40"
-                            : "border border-[#E5E2F5] bg-[#F7F6FC] text-[#524E6E] hover:text-[#16132B]"
+                        onClick={() => setMappingForm(form)}
+                        className="btn btn-ghost btn-sm text-xs"
+                      >
+                        Configure Mapping &amp; Retention
+                      </button>
+                      <button
+                        type="button"
+                        disabled={backfillingFormId === form.formId}
+                        onClick={() => void handleBackfillForm(form.formId)}
+                        className="btn btn-primary btn-sm text-xs"
+                      >
+                        {backfillingFormId === form.formId ? "Backfilling…" : "Backfill Leads"}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="space-y-3">
+            <h2 className="text-sm font-bold text-[#16132B]">
+              Captured Paid Leads ({paidFormsWorkspace?.paidLeads?.length ?? 0})
+            </h2>
+            {!(paidFormsWorkspace?.paidLeads?.length ?? 0) ? (
+              <div className="rounded-2xl border border-[#E5E2F5] bg-white p-6 text-center text-xs text-[#524E6E]">
+                No paid leads captured yet.
+              </div>
+            ) : (
+              paidFormsWorkspace!.paidLeads.map((pl) => {
+                const revealed = revealedContacts[pl.id];
+                const isBusy = paidLeadBusyId === pl.id;
+                return (
+                  <article
+                    key={pl.id}
+                    className="rounded-2xl border border-[#E5E2F5] bg-white p-4 space-y-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-bold text-[#16132B]">{pl.fullName}</p>
+                        <p className="text-xs text-[#524E6E]">
+                          {pl.formName}
+                          {pl.campaignName ? ` · ${pl.campaignName}` : ""} ·{" "}
+                          {formatRelativeLeadAge(pl.createdAt)}
+                        </p>
+                      </div>
+                      <span
+                        className={`rounded-md px-2.5 py-0.5 text-xs font-semibold ${
+                          pl.status === "converted"
+                            ? "bg-[#ECFDF5] text-[#065F46]"
+                            : "bg-[#F2EEFE] text-[#4C26DC]"
                         }`}
                       >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+                        {pl.status === "converted" ? "Converted" : "New Paid Lead"}
+                      </span>
+                    </div>
 
-              {/* Post or Reel */}
-              <div>
-                <label
-                  htmlFor="drawer-post-filter"
-                  className="mb-2 block text-xs font-bold uppercase tracking-wider text-[#524E6E]"
-                >
-                  Post or Reel
-                </label>
-                <select
-                  id="drawer-post-filter"
-                  value={postFilter}
-                  onChange={(e) => setPostFilter(e.target.value)}
-                  className="field !min-h-[42px] !text-sm"
-                >
-                  <option value="all">All Posts &amp; Reels ({posts.length})</option>
-                  {posts.map((post) => {
-                    const key = `${post.platform}:${post.postId}`;
-                    return (
-                      <option key={key} value={key}>
-                        [{post.platform.toUpperCase()}] {post.caption.slice(0, 40)} (
-                        {post.leadCount})
-                      </option>
-                    );
-                  })}
-                </select>
+                    <div className="grid grid-cols-1 gap-2 rounded-xl bg-[#F7F6FC] p-3 text-xs sm:grid-cols-3">
+                      <div>
+                        <span className="text-[11px] font-semibold text-[#524E6E]">Phone</span>
+                        <p className="font-mono font-semibold text-[#16132B]">
+                          {revealed ? revealed.phone || "—" : pl.contactPreview.phoneMasked || "—"}
+                        </p>
+                      </div>
+                      <div>
+                        <span className="text-[11px] font-semibold text-[#524E6E]">Email</span>
+                        <p className="font-mono font-semibold text-[#16132B]">
+                          {revealed ? revealed.email || "—" : pl.contactPreview.emailMasked || "—"}
+                        </p>
+                      </div>
+                      <div>
+                        <span className="text-[11px] font-semibold text-[#524E6E]">City</span>
+                        <p className="font-semibold text-[#16132B]">
+                          {revealed ? revealed.city || "—" : pl.contactPreview.city || "—"}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 border-t border-[#F1EFF9] pt-2.5">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleRevealPaidLead(pl.id)}
+                        className="btn btn-ghost btn-sm gap-1.5 text-xs"
+                      >
+                        {revealed ? <EyeOff size={13} /> : <Eye size={13} />}
+                        <span>{revealed ? "Mask Contact" : "Reveal Contact"}</span>
+                      </button>
+
+                      {pl.status !== "converted" ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleConvertPaidLead(pl.id, false)}
+                            className="btn btn-ghost btn-sm gap-1.5 text-xs"
+                          >
+                            <UserPlus size={13} />
+                            <span>Convert to Customer</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleConvertPaidLead(pl.id, true)}
+                            className="btn btn-primary btn-sm gap-1.5 text-xs"
+                          >
+                            <ShieldCheck size={13} />
+                            <span>Convert &amp; Create Order</span>
+                          </button>
+                        </>
+                      ) : (
+                        <Link
+                          to="/customers"
+                          search={{ q: pl.fullName }}
+                          className="btn btn-ghost btn-sm gap-1.5 text-xs !text-[#065F46]"
+                        >
+                          <UserCheck size={13} />
+                          <span>View Customer</span>
+                        </Link>
+                      )}
+                    </div>
+                  </article>
+                );
+              })
+            )}
+          </section>
+        </div>
+      ) : (
+        <>
+          {/* A. Top Stat Bar — 2 columns x 2 rows on mobile/tablet, 4 columns on xl */}
+          <section
+            aria-label="Social Leads performance summary"
+            className="mb-4 grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4"
+          >
+            <div className="rounded-xl border border-[#E5E2F5] bg-white p-3 sm:p-4">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="truncate text-[11px] font-semibold uppercase tracking-wide text-[#524E6E]">
+                  Active Leads
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#16A34A]"
+                  title="Live queue"
+                />
+              </div>
+              <p className="mt-1.5 text-xl font-bold text-[#16132B] tabular-nums sm:text-2xl">
+                {isLoading ? "—" : metrics.activeLeadsCount}
+              </p>
+              <p className="mt-0.5 truncate text-[11px] text-[#524E6E] tabular-nums">
+                {metrics.suppressedNoiseCount > 0
+                  ? `${metrics.suppressedNoiseCount} noise filtered`
+                  : `${metrics.handledCount} handled`}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-[#E5E2F5] bg-white p-3 sm:p-4">
+              <span className="block truncate text-[11px] font-semibold uppercase tracking-wide text-[#524E6E]">
+                Top Intents
+              </span>
+              <div className="mt-1.5 grid grid-cols-2 gap-x-2 gap-y-1 text-[11px]">
+                {(
+                  ["price", "purchase", "stock_size", "delivery"] as SocialLeadIntentCategory[]
+                ).map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setIntentFilter((cur) => (cur === cat ? "all" : cat))}
+                    className={`flex items-center justify-between gap-1 rounded px-1 py-0.5 text-left transition-colors ${
+                      intentFilter === cat
+                        ? "bg-[#F2EEFE] font-semibold text-[#4C26DC]"
+                        : "text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B]"
+                    }`}
+                  >
+                    <span className="truncate">{INTENT_CATEGORY_META[cat].shortLabel}</span>
+                    <span className="font-bold text-[#16132B] tabular-nums">
+                      {metrics.categoryBreakdown[cat]}
+                    </span>
+                  </button>
+                ))}
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-2 border-t border-[#E5E2F5] px-5 py-4">
+            <div className="rounded-xl border border-[#E5E2F5] bg-white p-3 sm:p-4">
+              <span className="block truncate text-[11px] font-semibold uppercase tracking-wide text-[#524E6E]">
+                Pipeline Value
+              </span>
+              <p className="mt-1.5 truncate text-xl font-bold text-[#16132B] tabular-nums sm:text-2xl">
+                {isLoading ? "—" : naira(metrics.potentialPipelineValue)}
+              </p>
+              <p className="mt-0.5 truncate text-[11px] text-[#524E6E] tabular-nums">
+                {metrics.pricedLeadCount > 0
+                  ? `${metrics.pricedLeadCount} linked ${metrics.pricedLeadCount === 1 ? "item" : "items"}`
+                  : "Tag products to price"}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-[#E5E2F5] bg-white p-3 sm:p-4">
+              <span className="block truncate text-[11px] font-semibold uppercase tracking-wide text-[#524E6E]">
+                Avg. Response
+              </span>
+              <p className="mt-1.5 text-xl font-bold text-[#16132B] tabular-nums sm:text-2xl">
+                {isLoading ? "—" : formatAverageResponseTime(metrics.avgResponseMinutes)}
+              </p>
+              <p className="mt-0.5 truncate text-[11px] text-[#524E6E]">Goal: under 1h</p>
+            </div>
+          </section>
+
+          {/* B. Compact Search + Filter Drawer Trigger Bar */}
+          <div className="mb-4 flex items-center gap-2">
+            <div className="relative flex-1 min-w-0">
+              <Search
+                size={15}
+                aria-hidden="true"
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#7B7699]"
+              />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search @handle or comment..."
+                aria-label="Search social leads"
+                className="field !pl-9 !min-h-[40px] !text-sm"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setFilterDrawerOpen(true)}
+              aria-expanded={filterDrawerOpen}
+              aria-controls="social-leads-filter-drawer"
+              className={`btn btn-sm gap-1.5 whitespace-nowrap shrink-0 !min-h-[40px] ${
+                activeFilterCount > 0 ? "btn-primary" : "btn-ghost"
+              }`}
+            >
+              <SlidersHorizontal size={14} aria-hidden="true" />
+              <span>Filters</span>
+              {activeFilterCount > 0 && (
+                <span className="rounded-full bg-white/20 px-1.5 py-0.5 text-[11px] font-bold leading-none tabular-nums">
+                  {activeFilterCount}
+                </span>
+              )}
+            </button>
+
+            {activeFilterCount > 0 && (
               <button
                 type="button"
                 onClick={resetAllFilters}
-                className="btn btn-ghost btn-sm whitespace-nowrap"
+                className="btn btn-ghost btn-sm whitespace-nowrap shrink-0 !min-h-[40px] !px-3 text-xs"
               >
-                Reset all
+                Reset
               </button>
+            )}
+          </div>
+
+          {/* Selected post context pill only when filtered to a specific post */}
+          {selectedPostSummary && (
+            <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-[#E5E2F5] bg-white px-3 py-2 text-xs">
+              <p className="min-w-0 truncate text-[#524E6E]">
+                Post:{" "}
+                <span className="font-semibold text-[#16132B]">{selectedPostSummary.caption}</span>
+              </p>
               <button
                 type="button"
-                onClick={() => setFilterDrawerOpen(false)}
-                className="btn btn-primary btn-sm whitespace-nowrap"
+                onClick={() => setPostFilter("all")}
+                className="font-semibold text-[#6039F5] hover:underline whitespace-nowrap shrink-0"
               >
-                Show {filteredLeads.length} {filteredLeads.length === 1 ? "lead" : "leads"}
+                Clear
               </button>
             </div>
-          </aside>
-        </div>
-      )}
+          )}
 
-      {/* TikTok Business Account Required Prompt when viewing TikTok tab without Business connection */}
-      {!isLoading && !error && channelFilter === "tiktok" && !connectedChannels.tiktok && (
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#C6C0DE] bg-[#F7F6FC] px-4 py-3.5 text-xs sm:text-sm">
-          <div className="min-w-0 flex-1">
-            <p className="font-bold text-[#16132B]">
-              TikTok requires a free Business Account for automatic comments &amp; DMs
-            </p>
-            <p className="mt-0.5 text-xs leading-relaxed text-[#524E6E]">
-              Personal TikTok accounts cannot sync comments or DMs into Selliboo. In TikTok, go to{" "}
-              <strong className="text-[#16132B]">
-                Settings and privacy → Account → Switch to Business Account
-              </strong>{" "}
-              (free), then connect it in Selliboo Settings.
-            </p>
-          </div>
-          <Link
-            to="/settings"
-            search={{ tab: "channels" }}
-            className="btn btn-primary btn-sm shrink-0 gap-1.5 whitespace-nowrap"
-          >
-            <span>Connect TikTok Business</span>
-            <ExternalLink size={14} aria-hidden="true" />
-          </Link>
-        </div>
-      )}
-
-      {/* Error State */}
-      {error && (
-        <div className="rounded-2xl border border-[#FECACA] bg-[#FEF2F2] p-4 text-sm text-[#991B1B]">
-          <p className="font-semibold">Could not load Social Leads</p>
-          <p className="mt-1">{error instanceof Error ? error.message : "Unexpected error."}</p>
-          <button
-            type="button"
-            onClick={() => void refetch()}
-            className="btn btn-ghost btn-sm mt-3"
-          >
-            Try again
-          </button>
-        </div>
-      )}
-
-      {/* Loading Skeleton */}
-      {isLoading && (
-        <div className="space-y-3" aria-busy="true" aria-label="Loading social leads">
-          {[1, 2, 3].map((idx) => (
+          {/* Filter Slide-Over Side Drawer (All Devices) */}
+          {filterDrawerOpen && (
             <div
-              key={idx}
-              className="animate-pulse rounded-2xl border border-[#E5E2F5] bg-white p-4 space-y-3"
+              className="fixed inset-0 z-50 flex justify-end bg-[#16132B]/45 backdrop-blur-[2px]"
+              onClick={() => setFilterDrawerOpen(false)}
             >
-              <div className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-2.5">
-                  <div className="h-9 w-9 rounded-full bg-[#F1EFF9]" />
-                  <div className="h-4 w-36 rounded bg-[#F1EFF9]" />
+              <aside
+                id="social-leads-filter-drawer"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="filter-drawer-title"
+                className="flex h-full w-full max-w-sm flex-col border-l border-[#E5E2F5] bg-white shadow-2xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between border-b border-[#E5E2F5] px-5 py-4">
+                  <div>
+                    <h2 id="filter-drawer-title" className="text-base font-bold text-[#16132B]">
+                      Filter Leads
+                    </h2>
+                    <p className="text-xs text-[#524E6E] tabular-nums">
+                      {filteredLeads.length} matching{" "}
+                      {filteredLeads.length === 1 ? "lead" : "leads"}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setFilterDrawerOpen(false)}
+                    aria-label="Close filters"
+                    className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] text-[#524E6E] hover:text-[#16132B]"
+                  >
+                    <X size={16} />
+                  </button>
                 </div>
-                <div className="h-6 w-24 rounded-md bg-[#F2EEFE]" />
-              </div>
-              <div className="h-5 w-4/5 rounded bg-[#F1EFF9]" />
-              <div className="flex gap-2 pt-1">
-                <div className="h-8 w-28 rounded-lg bg-[#F2EEFE]" />
-                <div className="h-8 w-24 rounded-lg bg-[#F7F6FC]" />
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
 
-      {/* Empty State: No Leads Yet */}
-      {!isLoading && !error && leads.length === 0 && (
-        <div className="rounded-2xl border border-[#E5E2F5] bg-white p-5 sm:p-7">
-          <div className="max-w-xl">
-            <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#F2EEFE] px-2.5 py-1 text-xs font-semibold text-[#4C26DC]">
-              <Sparkles size={13} aria-hidden="true" />
-              Noise Filter Active
-            </span>
-            <h2 className="mt-3 text-lg font-bold text-[#16132B]">
-              No commercial comments captured yet
-            </h2>
-            <p className="mt-1.5 text-sm text-[#524E6E]">
-              Questions asking for price, sizes, delivery, or account details on your posts appear
-              here automatically while emoji tags and praise are filtered out.
-            </p>
-            {workspace?.metaSyncStatus?.note && (
-              <p className="mt-2.5 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 py-2 text-xs text-[#524E6E]">
-                {workspace.metaSyncStatus.note}
-              </p>
-            )}
-            {workspace?.tiktokSyncStatus?.connected && workspace.tiktokSyncStatus.note && (
-              <p className="mt-2.5 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 py-2 text-xs text-[#524E6E]">
-                {workspace.tiktokSyncStatus.note}
-              </p>
-            )}
-            <div className="mt-4 flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => setLogModalOpen(true)}
-                className="btn btn-primary btn-sm gap-1.5 whitespace-nowrap"
-              >
-                <MessageSquarePlus size={15} aria-hidden="true" />
-                <span>Log a comment</span>
-              </button>
-              {connectedChannels.tiktok && (
-                <Link
-                  to="/settings"
-                  search={{ tab: "channels" }}
-                  className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap"
-                >
-                  <span>Check TikTok channel</span>
-                  <ExternalLink size={14} aria-hidden="true" />
-                </Link>
-              )}
-              {!anySocialConnected && (
-                <Link
-                  to="/settings"
-                  search={{ tab: "channels" }}
-                  className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap"
-                >
-                  <span>Connect social channels (TikTok Business, IG, FB)</span>
-                  <ExternalLink size={14} aria-hidden="true" />
-                </Link>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Filtered Empty State */}
-      {!isLoading && !error && leads.length > 0 && filteredLeads.length === 0 && (
-        <div className="rounded-2xl border border-[#E5E2F5] bg-white p-6 text-center">
-          <p className="text-sm font-semibold text-[#16132B]">
-            No leads match your current filters
-          </p>
-          <button
-            type="button"
-            onClick={() => {
-              resetAllFilters();
-              setQueueView("all");
-            }}
-            className="btn btn-ghost btn-sm mt-3 whitespace-nowrap"
-          >
-            Show all leads
-          </button>
-        </div>
-      )}
-
-      {/* C. Lead Feed Cards */}
-      {!isLoading && !error && filteredLeads.length > 0 && (
-        <div className="space-y-3">
-          {filteredLeads.map((lead) => {
-            const meta = INTENT_CATEGORY_META[lead.intentCategory];
-            const avatarUrl = sanitizeLeadAvatarUrl(lead.commenterAvatar);
-            const postImg =
-              lead.postMediaUrl && isSafeHttpOrLocalUrl(lead.postMediaUrl)
-                ? lead.postMediaUrl
-                : undefined;
-            const initials =
-              lead.commenterHandle.replace(/^@/, "").slice(0, 2).toUpperCase() || "SL";
-            const isBusy = busyLeadId === lead.id;
-
-            return (
-              <article
-                key={lead.id}
-                className="rounded-2xl border border-[#E5E2F5] bg-white p-4 transition-colors hover:border-[#C6C0DE]"
-              >
-                {/* Card Header */}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    {avatarUrl ? (
-                      <img
-                        src={avatarUrl}
-                        alt={lead.commenterHandle}
-                        referrerPolicy="no-referrer"
-                        className="h-9 w-9 shrink-0 rounded-full object-cover border border-[#E5E2F5]"
-                      />
-                    ) : (
-                      <div
-                        aria-hidden="true"
-                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#F2EEFE] text-xs font-bold text-[#4C26DC]"
-                      >
-                        {initials}
-                      </div>
-                    )}
-                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
-                      <span className="truncate text-sm font-bold text-[#16132B]">
-                        {lead.commenterHandle}
-                      </span>
-                      <span aria-hidden="true" className="text-[#C6C0DE]">
-                        ·
-                      </span>
-                      <PlatformBadge platform={lead.platform} />
-                      <span aria-hidden="true" className="text-[#C6C0DE]">
-                        ·
-                      </span>
-                      <span className="text-xs text-[#524E6E] tabular-nums">
-                        {formatRelativeLeadAge(lead.createdAt)}
-                      </span>
+                <div className="flex-1 overflow-y-auto px-5 py-5 space-y-6">
+                  {/* Queue Status */}
+                  <div>
+                    <p className="mb-2.5 text-xs font-bold uppercase tracking-wider text-[#524E6E]">
+                      Queue Status
+                    </p>
+                    <div
+                      className="grid grid-cols-1 gap-1.5"
+                      role="group"
+                      aria-label="Queue status"
+                    >
+                      {(
+                        [
+                          { id: "action", label: "Action Needed" },
+                          { id: "handled", label: "Handled & Converted" },
+                          { id: "all", label: "All Leads" },
+                        ] as Array<{ id: QueueView; label: string }>
+                      ).map((item) => {
+                        const active = queueView === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setQueueView(item.id)}
+                            className={`flex min-h-[40px] items-center justify-between rounded-xl px-3.5 text-xs font-semibold transition-colors ${
+                              active
+                                ? "bg-[#16132B] text-white"
+                                : "border border-[#E5E2F5] bg-[#F7F6FC] text-[#524E6E] hover:border-[#C6C0DE] hover:text-[#16132B]"
+                            }`}
+                          >
+                            <span>{item.label}</span>
+                            {active && <Check size={14} aria-hidden="true" />}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span
-                      className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-semibold ${meta.accentBg} ${meta.accentText}`}
-                    >
-                      {meta.label}
-                    </span>
-                    {lead.status !== "pending" && (
-                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#16A34A]">
-                        <CheckCircle2 size={13} aria-hidden="true" />
-                        {statusLabel(lead.status)}
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {/* Comment Text with Highlighted Intent Signals */}
-                <div className="mt-3">
-                  <HighlightedComment
-                    commentText={lead.commentText}
-                    matchedKeywords={lead.matchedKeywords}
-                  />
-                </div>
-
-                {/* Compact Post & Product Link Row */}
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-xl bg-[#F7F6FC] px-3 py-2">
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
-                    {postImg ? (
-                      <img
-                        src={postImg}
-                        alt={lead.postCaption || "Post thumbnail"}
-                        referrerPolicy="no-referrer"
-                        className="h-8 w-8 shrink-0 rounded-md object-cover border border-[#E5E2F5]"
-                      />
-                    ) : (
-                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[#E5E2F5] bg-white text-[#7B7699]">
-                        <ImageIcon size={14} aria-hidden="true" />
-                      </div>
-                    )}
-                    <p className="min-w-0 truncate text-xs font-medium text-[#524E6E]">
-                      {lead.postCaption || "Social post"}
+                  {/* Channel */}
+                  <div>
+                    <p className="mb-2.5 text-xs font-bold uppercase tracking-wider text-[#524E6E]">
+                      Channel
                     </p>
+                    <div
+                      className="grid grid-cols-2 gap-2"
+                      role="group"
+                      aria-label="Channel filter"
+                    >
+                      {(
+                        [
+                          { id: "all", label: "All Channels" },
+                          { id: "instagram", label: "Instagram" },
+                          { id: "tiktok", label: "TikTok" },
+                          { id: "facebook", label: "Facebook" },
+                        ] as Array<{ id: ChannelFilter; label: string }>
+                      ).map((tab) => {
+                        const active = channelFilter === tab.id;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setChannelFilter(tab.id)}
+                            className={`flex min-h-[40px] items-center justify-between gap-2 rounded-xl px-3 text-xs font-semibold transition-colors ${
+                              active
+                                ? "bg-[#6039F5] text-white"
+                                : "border border-[#E5E2F5] bg-[#F7F6FC] text-[#524E6E] hover:border-[#C6C0DE] hover:text-[#16132B]"
+                            }`}
+                          >
+                            <span className="truncate">{tab.label}</span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[11px] tabular-nums ${
+                                active ? "bg-white/20 text-white" : "bg-white text-[#16132B]"
+                              }`}
+                            >
+                              {channelCounts[tab.id]}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5 w-full sm:w-auto">
-                    <Tag size={12} aria-hidden="true" className="shrink-0 text-[#7B7699]" />
-                    <select
-                      aria-label={`Link product to ${lead.commenterHandle}'s comment`}
-                      value={lead.productId ?? ""}
-                      disabled={isBusy}
-                      onChange={(e) => void handleLinkProduct(lead, e.target.value)}
-                      className="min-h-[32px] w-full sm:w-48 rounded-lg border border-[#E5E2F5] bg-white px-2 text-xs font-medium text-[#16132B] focus:border-[#6039F5]"
+                  {/* Buying Intent */}
+                  <div>
+                    <p className="mb-2.5 text-xs font-bold uppercase tracking-wider text-[#524E6E]">
+                      Buying Intent
+                    </p>
+                    <div
+                      className="flex flex-wrap gap-1.5"
+                      role="group"
+                      aria-label="Buying intent filter"
                     >
-                      <option value="">Tag product...</option>
-                      {catalogProducts.map((prod) => (
-                        <option key={prod.id} value={prod.id}>
-                          {prod.name} ({naira(prod.price)})
-                        </option>
-                      ))}
+                      {INTENT_FILTER_OPTIONS.map((opt) => {
+                        const active = intentFilter === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setIntentFilter(opt.id)}
+                            className={`min-h-[36px] rounded-lg px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                              active
+                                ? "bg-[#F2EEFE] font-semibold text-[#4C26DC] ring-1 ring-[#6039F5]/40"
+                                : "border border-[#E5E2F5] bg-[#F7F6FC] text-[#524E6E] hover:text-[#16132B]"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Post or Reel */}
+                  <div>
+                    <label
+                      htmlFor="drawer-post-filter"
+                      className="mb-2 block text-xs font-bold uppercase tracking-wider text-[#524E6E]"
+                    >
+                      Post or Reel
+                    </label>
+                    <select
+                      id="drawer-post-filter"
+                      value={postFilter}
+                      onChange={(e) => setPostFilter(e.target.value)}
+                      className="field !min-h-[42px] !text-sm"
+                    >
+                      <option value="all">All Posts &amp; Reels ({posts.length})</option>
+                      {posts.map((post) => {
+                        const key = `${post.platform}:${post.postId}`;
+                        return (
+                          <option key={key} value={key}>
+                            [{post.platform.toUpperCase()}] {post.caption.slice(0, 40)} (
+                            {post.leadCount})
+                          </option>
+                        );
+                      })}
                     </select>
                   </div>
                 </div>
 
-                {/* Sent Reply Log Preview (compact 1-line) */}
-                {(lead.dmReplyText || lead.publicReplyText) && (
-                  <p className="mt-2.5 truncate text-xs text-[#524E6E]">
-                    <span className="font-semibold text-[#16132B]">
-                      {lead.dmReplyText ? "DM sent:" : "Reply:"}
-                    </span>{" "}
-                    {lead.dmReplyText || lead.publicReplyText}
+                <div className="flex items-center justify-between gap-2 border-t border-[#E5E2F5] px-5 py-4">
+                  <button
+                    type="button"
+                    onClick={resetAllFilters}
+                    className="btn btn-ghost btn-sm whitespace-nowrap"
+                  >
+                    Reset all
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFilterDrawerOpen(false)}
+                    className="btn btn-primary btn-sm whitespace-nowrap"
+                  >
+                    Show {filteredLeads.length} {filteredLeads.length === 1 ? "lead" : "leads"}
+                  </button>
+                </div>
+              </aside>
+            </div>
+          )}
+
+          {/* TikTok Business Account Required Prompt when viewing TikTok tab without Business connection */}
+          {!isLoading && !error && channelFilter === "tiktok" && !connectedChannels.tiktok && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#C6C0DE] bg-[#F7F6FC] px-4 py-3.5 text-xs sm:text-sm">
+              <div className="min-w-0 flex-1">
+                <p className="font-bold text-[#16132B]">
+                  TikTok requires a free Business Account for automatic comments &amp; DMs
+                </p>
+                <p className="mt-0.5 text-xs leading-relaxed text-[#524E6E]">
+                  Personal TikTok accounts cannot sync comments or DMs into Selliboo. In TikTok, go
+                  to{" "}
+                  <strong className="text-[#16132B]">
+                    Settings and privacy → Account → Switch to Business Account
+                  </strong>{" "}
+                  (free), then connect it in Selliboo Settings.
+                </p>
+              </div>
+              <Link
+                to="/settings"
+                search={{ tab: "channels" }}
+                className="btn btn-primary btn-sm shrink-0 gap-1.5 whitespace-nowrap"
+              >
+                <span>Connect TikTok Business</span>
+                <ExternalLink size={14} aria-hidden="true" />
+              </Link>
+            </div>
+          )}
+
+          {/* Error State */}
+          {error && (
+            <div className="rounded-2xl border border-[#FECACA] bg-[#FEF2F2] p-4 text-sm text-[#991B1B]">
+              <p className="font-semibold">Could not load Social Leads</p>
+              <p className="mt-1">{error instanceof Error ? error.message : "Unexpected error."}</p>
+              <button
+                type="button"
+                onClick={() => void refetch()}
+                className="btn btn-ghost btn-sm mt-3"
+              >
+                Try again
+              </button>
+            </div>
+          )}
+
+          {/* Loading Skeleton */}
+          {isLoading && (
+            <div className="space-y-3" aria-busy="true" aria-label="Loading social leads">
+              {[1, 2, 3].map((idx) => (
+                <div
+                  key={idx}
+                  className="animate-pulse rounded-2xl border border-[#E5E2F5] bg-white p-4 space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="flex items-center gap-2.5">
+                      <div className="h-9 w-9 rounded-full bg-[#F1EFF9]" />
+                      <div className="h-4 w-36 rounded bg-[#F1EFF9]" />
+                    </div>
+                    <div className="h-6 w-24 rounded-md bg-[#F2EEFE]" />
+                  </div>
+                  <div className="h-5 w-4/5 rounded bg-[#F1EFF9]" />
+                  <div className="flex gap-2 pt-1">
+                    <div className="h-8 w-28 rounded-lg bg-[#F2EEFE]" />
+                    <div className="h-8 w-24 rounded-lg bg-[#F7F6FC]" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Empty State: No Leads Yet */}
+          {!isLoading && !error && leads.length === 0 && (
+            <div className="rounded-2xl border border-[#E5E2F5] bg-white p-5 sm:p-7">
+              <div className="max-w-xl">
+                <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#F2EEFE] px-2.5 py-1 text-xs font-semibold text-[#4C26DC]">
+                  <Sparkles size={13} aria-hidden="true" />
+                  Noise Filter Active
+                </span>
+                <h2 className="mt-3 text-lg font-bold text-[#16132B]">
+                  No commercial comments captured yet
+                </h2>
+                <p className="mt-1.5 text-sm text-[#524E6E]">
+                  Questions asking for price, sizes, delivery, or account details on your posts
+                  appear here automatically while emoji tags and praise are filtered out.
+                </p>
+                {workspace?.metaSyncStatus?.note && (
+                  <p className="mt-2.5 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 py-2 text-xs text-[#524E6E]">
+                    {workspace.metaSyncStatus.note}
                   </p>
                 )}
-
-                {/* D. One-Click Response Bar */}
-                <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[#F1EFF9] pt-3">
+                {workspace?.tiktokSyncStatus?.connected && workspace.tiktokSyncStatus.note && (
+                  <p className="mt-2.5 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 py-2 text-xs text-[#524E6E]">
+                    {workspace.tiktokSyncStatus.note}
+                  </p>
+                )}
+                <div className="mt-4 flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
-                    disabled={isBusy}
-                    onClick={() => setDmModalLead(lead)}
+                    onClick={() => setLogModalOpen(true)}
                     className="btn btn-primary btn-sm gap-1.5 whitespace-nowrap"
                   >
-                    <Send size={13} aria-hidden="true" />
-                    <span>{lead.dmReplyText ? "Follow-up DM" : "Send Private DM"}</span>
+                    <MessageSquarePlus size={15} aria-hidden="true" />
+                    <span>Log a comment</span>
                   </button>
-
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => setPublicModalLead(lead)}
-                    className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap"
-                  >
-                    <MessageCircle size={13} aria-hidden="true" />
-                    <span>Public Reply</span>
-                  </button>
-
-                  {lead.customerId ? (
+                  {connectedChannels.tiktok && (
                     <Link
-                      to="/customers"
-                      search={{ q: lead.commenterHandle.replace(/^@/, "") }}
-                      className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap !text-[#065F46]"
-                    >
-                      <UserCheck size={13} aria-hidden="true" />
-                      <span>Customer</span>
-                    </Link>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleConvertToCustomer(lead)}
+                      to="/settings"
+                      search={{ tab: "channels" }}
                       className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap"
                     >
-                      <UserPlus size={13} aria-hidden="true" />
-                      <span>Add to Customers</span>
-                    </button>
+                      <span>Check TikTok channel</span>
+                      <ExternalLink size={14} aria-hidden="true" />
+                    </Link>
                   )}
-
-                  {lead.status === "pending" ? (
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() =>
-                        void handleStatusUpdate(lead.id, "dismissed", "Lead dismissed.")
-                      }
-                      className="ml-auto inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B] whitespace-nowrap"
+                  {!anySocialConnected && (
+                    <Link
+                      to="/settings"
+                      search={{ tab: "channels" }}
+                      className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap"
                     >
-                      <Check size={13} aria-hidden="true" />
-                      <span>Dismiss</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() =>
-                        void handleStatusUpdate(lead.id, "pending", "Moved back to Action Queue.")
-                      }
-                      className="ml-auto inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B] whitespace-nowrap"
-                    >
-                      <span>Reopen</span>
-                    </button>
+                      <span>Connect social channels (TikTok Business, IG, FB)</span>
+                      <ExternalLink size={14} aria-hidden="true" />
+                    </Link>
                   )}
                 </div>
-              </article>
-            );
-          })}
-        </div>
+              </div>
+            </div>
+          )}
+
+          {/* Filtered Empty State */}
+          {!isLoading && !error && leads.length > 0 && filteredLeads.length === 0 && (
+            <div className="rounded-2xl border border-[#E5E2F5] bg-white p-6 text-center">
+              <p className="text-sm font-semibold text-[#16132B]">
+                No leads match your current filters
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  resetAllFilters();
+                  setQueueView("all");
+                }}
+                className="btn btn-ghost btn-sm mt-3 whitespace-nowrap"
+              >
+                Show all leads
+              </button>
+            </div>
+          )}
+
+          {/* C. Lead Feed Cards */}
+          {!isLoading && !error && filteredLeads.length > 0 && (
+            <div className="space-y-3">
+              {filteredLeads.map((lead) => {
+                const meta = INTENT_CATEGORY_META[lead.intentCategory];
+                const avatarUrl = sanitizeLeadAvatarUrl(lead.commenterAvatar);
+                const postImg =
+                  lead.postMediaUrl && isSafeHttpOrLocalUrl(lead.postMediaUrl)
+                    ? lead.postMediaUrl
+                    : undefined;
+                const initials =
+                  lead.commenterHandle.replace(/^@/, "").slice(0, 2).toUpperCase() || "SL";
+                const isBusy = busyLeadId === lead.id;
+
+                return (
+                  <article
+                    key={lead.id}
+                    className="rounded-2xl border border-[#E5E2F5] bg-white p-4 transition-colors hover:border-[#C6C0DE]"
+                  >
+                    {/* Card Header */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        {avatarUrl ? (
+                          <img
+                            src={avatarUrl}
+                            alt={lead.commenterHandle}
+                            referrerPolicy="no-referrer"
+                            className="h-9 w-9 shrink-0 rounded-full object-cover border border-[#E5E2F5]"
+                          />
+                        ) : (
+                          <div
+                            aria-hidden="true"
+                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#F2EEFE] text-xs font-bold text-[#4C26DC]"
+                          >
+                            {initials}
+                          </div>
+                        )}
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
+                          <span className="truncate text-sm font-bold text-[#16132B]">
+                            {lead.commenterHandle}
+                          </span>
+                          <span aria-hidden="true" className="text-[#C6C0DE]">
+                            ·
+                          </span>
+                          <PlatformBadge platform={lead.platform} />
+                          <span aria-hidden="true" className="text-[#C6C0DE]">
+                            ·
+                          </span>
+                          <span className="text-xs text-[#524E6E] tabular-nums">
+                            {formatRelativeLeadAge(lead.createdAt)}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-semibold ${meta.accentBg} ${meta.accentText}`}
+                        >
+                          {meta.label}
+                        </span>
+                        {lead.status !== "pending" && (
+                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#16A34A]">
+                            <CheckCircle2 size={13} aria-hidden="true" />
+                            {statusLabel(lead.status)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Comment Text with Highlighted Intent Signals */}
+                    <div className="mt-3">
+                      <HighlightedComment
+                        commentText={lead.commentText}
+                        matchedKeywords={lead.matchedKeywords}
+                      />
+                    </div>
+
+                    {/* Compact Post & Product Link Row */}
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-xl bg-[#F7F6FC] px-3 py-2">
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
+                        {postImg ? (
+                          <img
+                            src={postImg}
+                            alt={lead.postCaption || "Post thumbnail"}
+                            referrerPolicy="no-referrer"
+                            className="h-8 w-8 shrink-0 rounded-md object-cover border border-[#E5E2F5]"
+                          />
+                        ) : (
+                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[#E5E2F5] bg-white text-[#7B7699]">
+                            <ImageIcon size={14} aria-hidden="true" />
+                          </div>
+                        )}
+                        <p className="min-w-0 truncate text-xs font-medium text-[#524E6E]">
+                          {lead.postCaption || "Social post"}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 w-full sm:w-auto">
+                        <Tag size={12} aria-hidden="true" className="shrink-0 text-[#7B7699]" />
+                        <select
+                          aria-label={`Link product to ${lead.commenterHandle}'s comment`}
+                          value={lead.productId ?? ""}
+                          disabled={isBusy}
+                          onChange={(e) => void handleLinkProduct(lead, e.target.value)}
+                          className="min-h-[32px] w-full sm:w-48 rounded-lg border border-[#E5E2F5] bg-white px-2 text-xs font-medium text-[#16132B] focus:border-[#6039F5]"
+                        >
+                          <option value="">Tag product...</option>
+                          {catalogProducts.map((prod) => (
+                            <option key={prod.id} value={prod.id}>
+                              {prod.name} ({naira(prod.price)})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* Sent Reply Log Preview (compact 1-line) */}
+                    {(lead.dmReplyText || lead.publicReplyText) && (
+                      <p className="mt-2.5 truncate text-xs text-[#524E6E]">
+                        <span className="font-semibold text-[#16132B]">
+                          {lead.dmReplyText ? "DM sent:" : "Reply:"}
+                        </span>{" "}
+                        {lead.dmReplyText || lead.publicReplyText}
+                      </p>
+                    )}
+
+                    {/* D. One-Click Response Bar */}
+                    <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[#F1EFF9] pt-3">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => setDmModalLead(lead)}
+                        className="btn btn-primary btn-sm gap-1.5 whitespace-nowrap"
+                      >
+                        <Send size={13} aria-hidden="true" />
+                        <span>{lead.dmReplyText ? "Follow-up DM" : "Send Private DM"}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => setPublicModalLead(lead)}
+                        className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap"
+                      >
+                        <MessageCircle size={13} aria-hidden="true" />
+                        <span>Public Reply</span>
+                      </button>
+
+                      {lead.customerId ? (
+                        <Link
+                          to="/customers"
+                          search={{ q: lead.commenterHandle.replace(/^@/, "") }}
+                          className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap !text-[#065F46]"
+                        >
+                          <UserCheck size={13} aria-hidden="true" />
+                          <span>Customer</span>
+                        </Link>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleConvertToCustomer(lead)}
+                          className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap"
+                        >
+                          <UserPlus size={13} aria-hidden="true" />
+                          <span>Add to Customers</span>
+                        </button>
+                      )}
+
+                      {(lead.platform === "facebook" || lead.platform === "instagram") && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleModerateComment(lead)}
+                          className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap"
+                        >
+                          {hiddenLeadMap[lead.id] ? (
+                            <Eye size={13} aria-hidden="true" />
+                          ) : (
+                            <EyeOff size={13} aria-hidden="true" />
+                          )}
+                          <span>{hiddenLeadMap[lead.id] ? "Unhide" : "Hide"}</span>
+                        </button>
+                      )}
+
+                      {lead.status === "pending" ? (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() =>
+                            void handleStatusUpdate(lead.id, "dismissed", "Lead dismissed.")
+                          }
+                          className="ml-auto inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B] whitespace-nowrap"
+                        >
+                          <Check size={13} aria-hidden="true" />
+                          <span>Dismiss</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() =>
+                            void handleStatusUpdate(
+                              lead.id,
+                              "pending",
+                              "Moved back to Action Queue.",
+                            )
+                          }
+                          className="ml-auto inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B] whitespace-nowrap"
+                        >
+                          <span>Reopen</span>
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
 
       {/* Modal 1: Send Private DM */}
@@ -1195,6 +1611,32 @@ function SocialLeadsPage() {
           onSaved={async (msg) => {
             await invalidateLeads();
             setLogModalOpen(false);
+            showToast(msg);
+          }}
+        />
+      )}
+
+      {/* Modal 4: Configure Instant Form Mapping & Retention */}
+      {mappingForm && (
+        <LeadFormMappingModal
+          form={mappingForm}
+          onClose={() => setMappingForm(null)}
+          onSaved={async (msg) => {
+            await refetchPaidForms();
+            setMappingForm(null);
+            showToast(msg);
+          }}
+        />
+      )}
+
+      {/* Modal 5: Add Sandbox Paid Lead */}
+      {sandboxLeadModalOpen && (
+        <SandboxPaidLeadModal
+          forms={paidFormsWorkspace?.forms ?? []}
+          onClose={() => setSandboxLeadModalOpen(false)}
+          onSaved={async (msg) => {
+            await refetchPaidForms();
+            setSandboxLeadModalOpen(false);
             showToast(msg);
           }}
         />
@@ -1760,6 +2202,304 @@ function LogCommentModal({
               className="btn btn-primary btn-sm whitespace-nowrap"
             >
               {submitting ? "Classifying..." : "Classify & Save"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function LeadFormMappingModal({
+  form,
+  onClose,
+  onSaved,
+}: {
+  form: MetaLeadFormRecord;
+  onClose: () => void;
+  onSaved: (msg: string) => Promise<void>;
+}) {
+  const findKey = (
+    target: MetaLeadFormRecord["fieldMappings"][number]["crmField"],
+    fallback: string,
+  ) => form.fieldMappings.find((m) => m.crmField === target)?.formKey || fallback;
+  const [fullNameKey, setFullNameKey] = useState(findKey("name", "full_name"));
+  const [phoneKey, setPhoneKey] = useState(findKey("phone", "phone_number"));
+  const [emailKey, setEmailKey] = useState(findKey("email", "email"));
+  const [cityKey, setCityKey] = useState(findKey("city", "city"));
+  const [retentionConfirmed, setRetentionConfirmed] = useState(form.retentionNoticeConfirmed);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState("");
+
+  async function handleSave(e: FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    setErr("");
+    try {
+      const res = await saveLeadFormMappingClient({
+        formId: form.formId,
+        fieldMappings: [
+          { formKey: fullNameKey.trim() || "full_name", crmField: "name" },
+          { formKey: phoneKey.trim() || "phone_number", crmField: "phone" },
+          { formKey: emailKey.trim() || "email", crmField: "email" },
+          { formKey: cityKey.trim() || "city", crmField: "city" },
+        ],
+        retentionNoticeConfirmed: retentionConfirmed,
+      });
+      if (!res.ok) {
+        setErr(res.error || "Could not save form mapping.");
+        return;
+      }
+      await onSaved(`Updated field mappings for ${form.formName}.`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#16132B]/50 p-4 backdrop-blur-[2px]"
+      role="dialog"
+      aria-modal="true"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md rounded-2xl border border-[#E5E2F5] bg-white p-5 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold text-[#16132B]">
+              Instant Form Mapping &amp; Privacy
+            </h2>
+            <p className="text-xs text-[#524E6E]">{form.formName}</p>
+          </div>
+          <button type="button" onClick={onClose} className="text-[#524E6E] hover:text-[#16132B]">
+            <X size={16} />
+          </button>
+        </div>
+
+        <form onSubmit={(e) => void handleSave(e)} className="mt-4 space-y-3 text-xs">
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className="block font-semibold text-[#16132B]">Full Name Field</label>
+              <input
+                type="text"
+                value={fullNameKey}
+                onChange={(e) => setFullNameKey(e.target.value)}
+                className="field mt-1 min-h-[36px] text-xs"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-[#16132B]">Phone Field</label>
+              <input
+                type="text"
+                value={phoneKey}
+                onChange={(e) => setPhoneKey(e.target.value)}
+                className="field mt-1 min-h-[36px] text-xs"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-[#16132B]">Email Field</label>
+              <input
+                type="text"
+                value={emailKey}
+                onChange={(e) => setEmailKey(e.target.value)}
+                className="field mt-1 min-h-[36px] text-xs"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-[#16132B]">City Field</label>
+              <input
+                type="text"
+                value={cityKey}
+                onChange={(e) => setCityKey(e.target.value)}
+                className="field mt-1 min-h-[36px] text-xs"
+              />
+            </div>
+          </div>
+
+          <label className="flex items-start gap-2 rounded-xl border border-[#E5E2F5] bg-[#FAF9FE] p-3">
+            <input
+              type="checkbox"
+              checked={retentionConfirmed}
+              onChange={(e) => setRetentionConfirmed(e.target.checked)}
+              className="mt-0.5"
+            />
+            <span className="text-[11px] leading-relaxed text-[#28234A]">
+              I confirm this business has a valid privacy notice on the Instant Form and authorizes
+              AES-256-GCM storage for fulfillment follow-up.
+            </span>
+          </label>
+
+          {err && <p className="font-semibold text-[#DC2626]">{err}</p>}
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={onClose} className="btn btn-ghost btn-sm">
+              Cancel
+            </button>
+            <button type="submit" disabled={saving} className="btn btn-primary btn-sm">
+              {saving ? "Saving…" : "Save Mapping"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function SandboxPaidLeadModal({
+  forms,
+  onClose,
+  onSaved,
+}: {
+  forms: MetaLeadFormRecord[];
+  onClose: () => void;
+  onSaved: (msg: string) => Promise<void>;
+}) {
+  const [formId, setFormId] = useState(forms[0]?.formId || "sandbox_form_01");
+  const [formName, setFormName] = useState(forms[0]?.formName || "Weekend Lagos Buyer Form");
+  const [fullName, setFullName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
+  const [city, setCity] = useState("Lagos");
+  const [campaignName, setCampaignName] = useState("Lagos Silk Collection Ad");
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState("");
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!fullName.trim()) {
+      setErr("Full name is required.");
+      return;
+    }
+    setSaving(true);
+    setErr("");
+    try {
+      const res = await ingestManualPaidLeadClient({
+        formId: formId.trim() || "sandbox_form_01",
+        formName: formName.trim() || "Sandbox Instant Form",
+        fullName: fullName.trim(),
+        ...(phone.trim() ? { phone: phone.trim() } : {}),
+        ...(email.trim() ? { email: email.trim() } : {}),
+        ...(city.trim() ? { city: city.trim() } : {}),
+        ...(campaignName.trim() ? { campaignName: campaignName.trim() } : {}),
+      });
+      if (!res.ok) {
+        setErr(res.error || "Could not ingest paid lead.");
+        return;
+      }
+      await onSaved(`Captured encrypted paid lead for ${fullName.trim()}.`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#16132B]/50 p-4 backdrop-blur-[2px]"
+      role="dialog"
+      aria-modal="true"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md rounded-2xl border border-[#E5E2F5] bg-white p-5 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold text-[#16132B]">Add Sandbox Paid Lead</h2>
+            <p className="text-xs text-[#524E6E]">
+              Simulate a Meta Lead Ads submission with AES-256-GCM encryption at rest.
+            </p>
+          </div>
+          <button type="button" onClick={onClose} className="text-[#524E6E] hover:text-[#16132B]">
+            <X size={16} />
+          </button>
+        </div>
+
+        <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 space-y-3 text-xs">
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className="block font-semibold text-[#16132B]">Form ID</label>
+              <input
+                type="text"
+                value={formId}
+                onChange={(e) => setFormId(e.target.value)}
+                className="field mt-1 min-h-[36px] text-xs"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-[#16132B]">Form Name</label>
+              <input
+                type="text"
+                value={formName}
+                onChange={(e) => setFormName(e.target.value)}
+                className="field mt-1 min-h-[36px] text-xs"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block font-semibold text-[#16132B]">Lead Full Name</label>
+            <input
+              type="text"
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              placeholder="Amaka Nwosu"
+              className="field mt-1 min-h-[36px] text-xs"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className="block font-semibold text-[#16132B]">Phone</label>
+              <input
+                type="text"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="+2348012345678"
+                className="field mt-1 min-h-[36px] text-xs"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-[#16132B]">Email</label>
+              <input
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="amaka@example.com"
+                className="field mt-1 min-h-[36px] text-xs"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className="block font-semibold text-[#16132B]">City</label>
+              <input
+                type="text"
+                value={city}
+                onChange={(e) => setCity(e.target.value)}
+                className="field mt-1 min-h-[36px] text-xs"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-[#16132B]">Campaign Name</label>
+              <input
+                type="text"
+                value={campaignName}
+                onChange={(e) => setCampaignName(e.target.value)}
+                className="field mt-1 min-h-[36px] text-xs"
+              />
+            </div>
+          </div>
+
+          {err && <p className="font-semibold text-[#DC2626]">{err}</p>}
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={onClose} className="btn btn-ghost btn-sm">
+              Cancel
+            </button>
+            <button type="submit" disabled={saving} className="btn btn-primary btn-sm">
+              {saving ? "Encrypting & Saving…" : "Save Encrypted Lead"}
             </button>
           </div>
         </form>

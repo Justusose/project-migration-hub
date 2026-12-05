@@ -730,6 +730,37 @@ describe("Super Admin API, RBAC, Paystack ledger & suspension enforcement", () =
         }),
       );
 
+      // Verify /api/admin/system databaseStatus diagnostics and /api/admin/system/migrate payload
+      const sysRes = await handleApiRequest(
+        new Request("https://selliboo.com.ng/api/admin/system", {
+          headers: { Authorization: "Bearer tok_super" },
+        }),
+      );
+      expect(sysRes?.status).toBe(200);
+      const sysJson = (await sysRes?.json()) as {
+        databaseStatus: {
+          postgresConfigured: boolean;
+          supabaseHost?: string;
+          tables: Record<string, boolean>;
+          tableErrors?: Record<string, string>;
+        };
+      };
+      expect(sysJson.databaseStatus.supabaseHost).toBeTruthy();
+      expect(sysJson.databaseStatus.tableErrors).toBeDefined();
+
+      const migrateRes = await handleApiRequest(
+        new Request("https://selliboo.com.ng/api/admin/system/migrate", {
+          method: "POST",
+          headers: { Authorization: "Bearer tok_super" },
+        }),
+      );
+      expect([200, 412]).toContain(migrateRes?.status);
+      if (migrateRes?.status === 412) {
+        const errJson = (await migrateRes.json()) as { error?: string; skippedReason?: string };
+        expect(errJson.error).toBeTruthy();
+        expect(errJson.error).toBe(errJson.skippedReason);
+      }
+
       // 7. Broadcasts + Suspension Appeals lifecycle
       const bcastRes = await handleApiRequest(
         new Request("https://selliboo.com.ng/api/admin/broadcasts", {

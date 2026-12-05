@@ -27,6 +27,8 @@ import {
   upsertTenantChannels,
   type TenantSocialChannels,
 } from "./storefront-store.server";
+import { extractPageMentionIds } from "../lib/meta-capabilities";
+import { isAppFeatureApproved, recordMetaResponseRateHeaders } from "./meta-platform.server";
 import {
   fetchTikTokBusinessVideos,
   publishTikTokBusinessPhoto,
@@ -363,6 +365,15 @@ async function publishToFacebookPage(params: {
 
   const pageId = fb.pageId.trim();
   const token = fb.accessToken.trim();
+  const mentionIds = extractPageMentionIds(params.caption);
+  if (mentionIds.length > 0 && !isAppFeatureApproved("pageMentions")) {
+    return {
+      platform: "facebook",
+      status: "failed",
+      error:
+        "Verified @[PAGE_ID] Page Mentions require Meta Page Mentions feature approval. Remove @[PAGE_ID] tags or enable Page Mentions approval.",
+    };
+  }
   const mediaList =
     params.resolvedMediaUrls && params.resolvedMediaUrls.length > 0
       ? params.resolvedMediaUrls
@@ -450,6 +461,7 @@ async function publishToFacebookPage(params: {
       },
       body: JSON.stringify(payload),
     });
+    await recordMetaResponseRateHeaders(res.headers);
     const json = (await res.json()) as {
       id?: string;
       post_id?: string;
@@ -613,6 +625,41 @@ async function publishToInstagramBusiness(params: {
       creationId = createJson.id;
     }
 
+    // Poll Instagram container status before calling media_publish so Reels/Carousels don't double-publish or fail while IN_PROGRESS
+    const maxPolls = params.mediaType === "video" || mediaList.length > 1 ? 4 : 2;
+    for (let attempt = 0; attempt < maxPolls; attempt++) {
+      try {
+        const statusRes = await fetch(
+          `${igApiBase}/${encodeURIComponent(creationId)}?fields=status_code,status`,
+          { headers: { Authorization: `Bearer ${token}` } },
+        );
+        await recordMetaResponseRateHeaders(statusRes.headers);
+        if (statusRes.ok) {
+          const statusJson = (await statusRes.json()) as {
+            status_code?: string;
+            status?: string;
+          };
+          const code = (statusJson.status_code || statusJson.status || "").toUpperCase();
+          if (code === "FINISHED" || code === "PUBLISHED") {
+            break;
+          }
+          if (code === "ERROR" || code === "EXPIRED") {
+            return {
+              platform: "instagram",
+              status: "failed",
+              error: `Instagram media container failed with status ${code}. Check media aspect ratio and codec.`,
+            };
+          }
+        }
+      } catch {
+        // Proceed to publish check if status endpoint is unavailable
+        break;
+      }
+      if (attempt < maxPolls - 1) {
+        await new Promise((r) => setTimeout(r, 900));
+      }
+    }
+
     let publishRes = await fetch(`${igApiBase}/${encodeURIComponent(accountId)}/media_publish`, {
       method: "POST",
       headers: {
@@ -621,6 +668,7 @@ async function publishToInstagramBusiness(params: {
       },
       body: JSON.stringify({ creation_id: creationId }),
     });
+    await recordMetaResponseRateHeaders(publishRes.headers);
     let publishJson = (await publishRes.json()) as {
       id?: string;
       error?: { message?: string; code?: number; error_subcode?: number };
@@ -644,6 +692,7 @@ async function publishToInstagramBusiness(params: {
         },
         body: JSON.stringify({ creation_id: creationId }),
       });
+      await recordMetaResponseRateHeaders(publishRes.headers);
       publishJson = (await publishRes.json()) as {
         id?: string;
         error?: { message?: string; code?: number; error_subcode?: number };
@@ -1036,7 +1085,7 @@ function mergeWorkspaceItems(ws: TenantSocialContentWorkspace): SocialContentIte
   );
 }
 
-async function publishAcrossTargets(params: {
+export async function publishAcrossTargets(params: {
   userId: string;
   channels: TenantSocialChannels | null | undefined;
   targets: SocialPublishPlatform[];

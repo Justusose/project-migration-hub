@@ -1,0 +1,1572 @@
+import { z } from "zod";
+
+export const MetaCapabilityStateSchema = z.enum([
+  "not_connected",
+  "discovered",
+  "grants_incomplete",
+  "subscribed_healthy",
+  "degraded_reconnect",
+  "disconnected",
+]);
+export type MetaCapabilityState = z.infer<typeof MetaCapabilityStateSchema>;
+
+export const MetaErrorCodeSchema = z.enum([
+  "MISSING_SCOPE",
+  "ASSET_NOT_AUTHORIZED",
+  "FEATURE_NOT_APPROVED",
+  "POLICY_BLOCKED",
+  "RATE_LIMIT",
+  "PROVIDER_UNAVAILABLE",
+  "VALIDATION_FAILED",
+]);
+export type MetaErrorCode = z.infer<typeof MetaErrorCodeSchema>;
+
+export interface MetaCapabilityStructuredError {
+  code: MetaErrorCode;
+  message: string;
+  remediation: string;
+  capabilityId?: string | undefined;
+  requiredScopes?: string[] | undefined;
+  requiredTasks?: string[] | undefined;
+  requiredFeature?: string | undefined;
+  retryAfterSeconds?: number | undefined;
+}
+
+export type MetaDashboardKind = "permission" | "feature" | "access_tier";
+export type MetaWaveId = "Wave 1" | "Wave 2" | "Wave 3" | "Wave 4";
+export type MetaModuleId =
+  "M01" | "M02" | "M03" | "M04" | "M05" | "M06" | "M07" | "M08" | "M09" | "M10";
+
+export interface Meta29CapabilitySpec {
+  index: number;
+  code: string;
+  label: string;
+  kind: MetaDashboardKind;
+  wave: MetaWaveId;
+  module: MetaModuleId;
+  dependsOn: string[];
+  requiredTasks: string[];
+  surfaceRoute: string;
+  businessPurpose: string;
+  dataAndPolicySummary: string;
+  reviewerSteps: string[];
+}
+
+export const META_29_CAPABILITIES: readonly Meta29CapabilitySpec[] = [
+  {
+    index: 1,
+    code: "pages_show_list",
+    label: "Pages Show List",
+    kind: "permission",
+    wave: "Wave 1",
+    module: "M01",
+    dependsOn: [],
+    requiredTasks: ["MANAGE", "CREATE_CONTENT", "MODERATE"],
+    surfaceRoute: "/settings",
+    businessPurpose:
+      "Lists Facebook Pages managed by the merchant so the owner can explicitly pick the storefront Page to connect.",
+    dataAndPolicySummary:
+      "Reads Page ID, name, category, and permitted tasks solely during discovery and picker selection.",
+    reviewerSteps: [
+      "Open Settings → Channels → Connect Meta.",
+      "Complete Facebook Login and inspect the Business & Asset Picker modal.",
+      "Verify multiple Pages appear with explicit selection required rather than auto-binding.",
+    ],
+  },
+  {
+    index: 2,
+    code: "pages_manage_metadata",
+    label: "Pages Manage Metadata",
+    kind: "permission",
+    wave: "Wave 1",
+    module: "M01",
+    dependsOn: ["pages_show_list"],
+    requiredTasks: ["MANAGE"],
+    surfaceRoute: "/settings",
+    businessPurpose:
+      "Subscribes the selected Facebook Page to real-time Messenger, comments, mentions, and leadgen webhooks.",
+    dataAndPolicySummary:
+      "Calls /{page-id}/subscribed_apps only for explicitly confirmed Pages and logs subscription health.",
+    reviewerSteps: [
+      "Select a Page in the Asset Picker and confirm connection.",
+      "Open Permissions & Diagnostics drawer to inspect active webhook subscription fields.",
+    ],
+  },
+  {
+    index: 3,
+    code: "pages_utility_messaging",
+    label: "Pages Utility Messaging",
+    kind: "permission",
+    wave: "Wave 2",
+    module: "M05",
+    dependsOn: ["pages_messaging", "pages_manage_metadata"],
+    requiredTasks: ["MESSAGING"],
+    surfaceRoute: "/settings",
+    businessPurpose:
+      "Lets merchants create, sync, and send strictly non-promotional order and payment updates on Messenger via Meta utility templates.",
+    dataAndPolicySummary:
+      "Enforces category=UTILITY, transactional triggers, and per-customer opt-out checks before dispatch.",
+    reviewerSteps: [
+      "Open Settings → Templates → Messenger tab to browse or submit a utility template.",
+      "Open an order drawer and dispatch an order status utility notification.",
+    ],
+  },
+  {
+    index: 4,
+    code: "pages_messaging",
+    label: "Pages Messaging",
+    kind: "permission",
+    wave: "Wave 1",
+    module: "M02",
+    dependsOn: ["pages_show_list", "pages_manage_metadata"],
+    requiredTasks: ["MESSAGING"],
+    surfaceRoute: "/inbox",
+    businessPurpose:
+      "Receives customer Messenger conversations in Selliboo Inbox and lets agents send direct order & support replies.",
+    dataAndPolicySummary:
+      "Stores messages scoped by tenant and Page ID; enforces 24-hour standard messaging window.",
+    reviewerSteps: [
+      "Open Inbox and filter to Facebook conversations.",
+      "Send a reply within an active 24h customer window and verify Graph API delivery state.",
+    ],
+  },
+  {
+    index: 5,
+    code: "business_management",
+    label: "Business Management",
+    kind: "permission",
+    wave: "Wave 1",
+    module: "M01",
+    dependsOn: [],
+    requiredTasks: [],
+    surfaceRoute: "/settings",
+    businessPurpose:
+      "Discovers Meta Business Portfolios, owned Pages, IG accounts, WABAs, and Ad Accounts under one unified picker.",
+    dataAndPolicySummary:
+      "Reads Business Portfolio IDs and asset links strictly to populate tenant asset pickers and verification status.",
+    reviewerSteps: [
+      "Launch Connect Meta in Settings → Channels.",
+      "Verify Business Portfolio hierarchy appears in the Asset Picker modal.",
+    ],
+  },
+  {
+    index: 6,
+    code: "pages_read_engagement",
+    label: "Pages Read Engagement",
+    kind: "permission",
+    wave: "Wave 1",
+    module: "M03",
+    dependsOn: ["pages_show_list"],
+    requiredTasks: ["MODERATE", "ANALYZE"],
+    surfaceRoute: "/manage-accounts",
+    businessPurpose:
+      "Syncs published Facebook Page posts, engagement metrics, and Branded Content allowlist eligibility.",
+    dataAndPolicySummary:
+      "Fetches Page posts and aggregate counts scoped strictly to the tenant's selected Page.",
+    reviewerSteps: [
+      "Open Social Studio (/manage-accounts) and sync Page posts.",
+      "Inspect synced engagement totals without cross-tenant data leakage.",
+    ],
+  },
+  {
+    index: 7,
+    code: "instagram_manage_events",
+    label: "Instagram Manage Events",
+    kind: "permission",
+    wave: "Wave 2",
+    module: "M09",
+    dependsOn: ["instagram_basic", "instagram_manage_messages"],
+    requiredTasks: ["MANAGE"],
+    surfaceRoute: "/settings",
+    businessPurpose:
+      "Sends verified Paystack purchase and lead conversion events for Instagram business messaging attribution.",
+    dataAndPolicySummary:
+      "Uses action_source=business_messaging with explicit dataset linkage, deterministic event_id idempotency, and lawful consent toggle.",
+    reviewerSteps: [
+      "Open Settings → Integrations → Meta Events and link an IG dataset.",
+      "Send a test event or inspect an IG-attributed paid order receipt in Order Detail Drawer.",
+    ],
+  },
+  {
+    index: 8,
+    code: "instagram_manage_comments",
+    label: "Instagram Manage Comments",
+    kind: "permission",
+    wave: "Wave 1",
+    module: "M04",
+    dependsOn: ["instagram_basic"],
+    requiredTasks: ["MODERATE"],
+    surfaceRoute: "/social-leads",
+    businessPurpose:
+      "Ingests buyer intent comments on Instagram posts/Reels and supports public replies, private replies, and comment moderation.",
+    dataAndPolicySummary:
+      "Filters out the merchant's own replies and separates organic comments from paid Lead Ads.",
+    reviewerSteps: [
+      "Open Social Leads → Organic Comments tab.",
+      "Reply publicly or moderate (hide/unhide) an Instagram comment.",
+    ],
+  },
+  {
+    index: 9,
+    code: "instagram_content_publish",
+    label: "Instagram Content Publish",
+    kind: "permission",
+    wave: "Wave 1",
+    module: "M03",
+    dependsOn: ["instagram_basic"],
+    requiredTasks: ["CREATE_CONTENT"],
+    surfaceRoute: "/manage-accounts",
+    businessPurpose:
+      "Creates Instagram feed photo, carousel, and Reel containers from SSRF-checked media and publishes them cleanly.",
+    dataAndPolicySummary:
+      "Polls media container status with timeout reconciliation so double-publish never occurs on slow processing.",
+    reviewerSteps: [
+      "Open Social Studio → Compose Post.",
+      "Select Instagram with valid image/video media, publish, and verify permalink + container log.",
+    ],
+  },
+  {
+    index: 10,
+    code: "instagram_manage_messages",
+    label: "Instagram Manage Messages",
+    kind: "permission",
+    wave: "Wave 1",
+    module: "M02",
+    dependsOn: ["instagram_basic"],
+    requiredTasks: ["MESSAGING"],
+    surfaceRoute: "/inbox",
+    businessPurpose:
+      "Handles incoming Instagram Direct Messages in Inbox and sends customer replies within Meta's policy window.",
+    dataAndPolicySummary:
+      "Enforces 24h standard DM window and Human Agent gating; keeps Facebook Login and Direct IG Login endpoints isolated.",
+    reviewerSteps: [
+      "Open Inbox → Instagram filter.",
+      "Reply to an active Instagram thread and confirm exact Graph endpoint routing.",
+    ],
+  },
+  {
+    index: 11,
+    code: "ads_read",
+    label: "Ads Read",
+    kind: "permission",
+    wave: "Wave 3",
+    module: "M07",
+    dependsOn: ["business_management"],
+    requiredTasks: ["ADVERTISE", "ANALYZE"],
+    surfaceRoute: "/ads-manager",
+    businessPurpose:
+      "Reads merchant Ad Accounts, campaigns, ad sets, ads, spend caps, and aggregate performance reporting in Ads Manager.",
+    dataAndPolicySummary:
+      "Separates paid ad reporting strictly from organic Page/IG insights and tracks Marketing API quota headers.",
+    reviewerSteps: [
+      "Open Ads Manager → Ad Accounts & Overview.",
+      "Inspect campaign hierarchy metrics and Marketing API rate-limit status.",
+    ],
+  },
+  {
+    index: 12,
+    code: "instagram_manage_insights",
+    label: "Instagram Manage Insights",
+    kind: "permission",
+    wave: "Wave 2",
+    module: "M06",
+    dependsOn: ["instagram_basic"],
+    requiredTasks: ["ANALYZE"],
+    surfaceRoute: "/insights",
+    businessPurpose:
+      "Displays supported Instagram reach, impressions, profile views, and Reel insights alongside freshness metadata.",
+    dataAndPolicySummary:
+      "Versioned catalog suppresses deprecated metrics and keeps real zero distinct from unavailable/privacy-suppressed rows.",
+    reviewerSteps: [
+      "Open Insights → Instagram tab.",
+      "Inspect metric definitions drawer and export non-PII CSV.",
+    ],
+  },
+  {
+    index: 13,
+    code: "ads_management",
+    label: "Ads Management",
+    kind: "permission",
+    wave: "Wave 3",
+    module: "M07",
+    dependsOn: ["ads_read", "pages_manage_ads"],
+    requiredTasks: ["ADVERTISE"],
+    surfaceRoute: "/ads-manager",
+    businessPurpose:
+      "Lets merchant owners create PAUSED Meta campaigns, ad sets, creatives, and ads with explicit budget confirmation.",
+    dataAndPolicySummary:
+      "Defaults every newly created campaign/ad set/ad to PAUSED and records an immutable owner-approval audit trail on activation.",
+    reviewerSteps: [
+      "Open Ads Manager → Create Campaign Wizard.",
+      "Create a campaign and verify it lands in PAUSED state; confirm owner budget modal gates activation.",
+    ],
+  },
+  {
+    index: 14,
+    code: "instagram_basic",
+    label: "Instagram Basic",
+    kind: "permission",
+    wave: "Wave 1",
+    module: "M01",
+    dependsOn: ["pages_show_list"],
+    requiredTasks: ["MANAGE"],
+    surfaceRoute: "/settings",
+    businessPurpose:
+      "Reads Instagram Professional account profile identity (@handle, account ID, connected Page link) during asset onboarding.",
+    dataAndPolicySummary:
+      "Reads only connected Business/Creator account profile fields selected in the Asset Picker.",
+    reviewerSteps: [
+      "Connect an Instagram Business account via Meta or Direct IG Login.",
+      "Confirm account handle and ID appear in Settings → Channels.",
+    ],
+  },
+  {
+    index: 15,
+    code: "read_insights",
+    label: "Read Insights",
+    kind: "permission",
+    wave: "Wave 2",
+    module: "M06",
+    dependsOn: ["pages_show_list", "pages_read_engagement"],
+    requiredTasks: ["ANALYZE"],
+    surfaceRoute: "/insights",
+    businessPurpose:
+      "Fetches authorized Facebook Page reach, engagement, and follower trends inside Social Insights.",
+    dataAndPolicySummary:
+      "Uses versioned Graph metrics and never mixes Page Insights totals with internal Paystack sales totals.",
+    reviewerSteps: [
+      "Open Insights → Facebook tab.",
+      "Check Metric Detail & Sync Status drawers and CSV export.",
+    ],
+  },
+  {
+    index: 16,
+    code: "pages_read_user_content",
+    label: "Pages Read User Content",
+    kind: "permission",
+    wave: "Wave 1",
+    module: "M04",
+    dependsOn: ["pages_show_list", "pages_read_engagement"],
+    requiredTasks: ["MODERATE"],
+    surfaceRoute: "/social-leads",
+    businessPurpose:
+      "Reads visitor comments and supported public @mentions on the merchant's connected Facebook Page.",
+    dataAndPolicySummary:
+      "Excludes the Page's own replies and stores only buyer-intent or moderation-relevant items.",
+    reviewerSteps: [
+      "Open Social Leads → Organic Comments (Facebook filter) or Social Studio → Mentions.",
+      "Verify visitor comments sync cleanly with merchant replies excluded.",
+    ],
+  },
+  {
+    index: 17,
+    code: "facebook_branded_content_ads_brand",
+    label: "Branded Content Ads (Brand)",
+    kind: "permission",
+    wave: "Wave 3",
+    module: "M08",
+    dependsOn: ["pages_show_list", "pages_read_engagement", "ads_management"],
+    requiredTasks: ["ADVERTISE", "MODERATE"],
+    surfaceRoute: "/ads-manager",
+    businessPurpose:
+      "Lets brand Pages manage creator partnership permissions, verify allowlist status, and launch paused Partnership Ads.",
+    dataAndPolicySummary:
+      "Blocks partnership ad boosting unless an active creator grant & brand allowlist eligibility check pass.",
+    reviewerSteps: [
+      "Open Ads Manager → Partnerships tab.",
+      "Inspect tagged partner posts, request/revoke permission, and test paused Partnership Ad wizard.",
+    ],
+  },
+  {
+    index: 18,
+    code: "email",
+    label: "Email (Optional Sign-In)",
+    kind: "permission",
+    wave: "Wave 2",
+    module: "M10",
+    dependsOn: ["public_profile"],
+    requiredTasks: [],
+    surfaceRoute: "/signin",
+    businessPurpose:
+      "Allows optional pre-filling or conflict-checked identity linking during 'Continue with Facebook' sign-in.",
+    dataAndPolicySummary:
+      "Never requested during business asset OAuth; declined email gracefully falls back without blocking login.",
+    reviewerSteps: [
+      "Open Sign In or Settings → Profile → Linked Identity.",
+      "Test Facebook Identity linking including conflict re-auth and declined-email fallback.",
+    ],
+  },
+  {
+    index: 19,
+    code: "pages_manage_engagement",
+    label: "Pages Manage Engagement",
+    kind: "permission",
+    wave: "Wave 1",
+    module: "M04",
+    dependsOn: ["pages_read_user_content"],
+    requiredTasks: ["MODERATE"],
+    surfaceRoute: "/social-leads",
+    businessPurpose:
+      "Enables replying publicly to Facebook Page comments, hiding/unhiding spam, and replying to supported Page mentions.",
+    dataAndPolicySummary:
+      "Enforces Page MODERATE task and asset ownership before issuing Graph API comment mutations.",
+    reviewerSteps: [
+      "Open Social Leads → Facebook lead row.",
+      "Submit a public comment reply or hide/unhide a comment.",
+    ],
+  },
+  {
+    index: 20,
+    code: "pages_manage_posts",
+    label: "Pages Manage Posts",
+    kind: "permission",
+    wave: "Wave 1",
+    module: "M03",
+    dependsOn: ["pages_show_list"],
+    requiredTasks: ["CREATE_CONTENT"],
+    surfaceRoute: "/manage-accounts",
+    businessPurpose:
+      "Publishes scheduled text, image, carousel, video posts, and verified Page Mentions to connected Facebook Pages.",
+    dataAndPolicySummary:
+      "Verifies Page CREATE_CONTENT task, SSRF-safe media URLs, and timezone-aware scheduled queue execution.",
+    reviewerSteps: [
+      "Open Social Studio (/manage-accounts) and publish or schedule a Facebook Page post.",
+      "Edit or delete a Selliboo-created Facebook Page post.",
+    ],
+  },
+  {
+    index: 21,
+    code: "pages_manage_ads",
+    label: "Pages Manage Ads",
+    kind: "permission",
+    wave: "Wave 3",
+    module: "M07",
+    dependsOn: ["pages_show_list", "ads_management"],
+    requiredTasks: ["ADVERTISE"],
+    surfaceRoute: "/ads-manager",
+    businessPurpose:
+      "Authorizes the merchant's Facebook Page identity as the creative actor when assembling paused Meta ads.",
+    dataAndPolicySummary:
+      "Checks that the selected Ad Account and Facebook Page both carry verified ADVERTISE authorization for the tenant.",
+    reviewerSteps: [
+      "Open Ads Manager → Create Campaign Wizard.",
+      "Verify only authorized Pages with ADVERTISE task appear in Creative Identity selector.",
+    ],
+  },
+  {
+    index: 22,
+    code: "leads_retrieval",
+    label: "Leads Retrieval",
+    kind: "permission",
+    wave: "Wave 2",
+    module: "M04",
+    dependsOn: ["pages_show_list", "pages_manage_metadata"],
+    requiredTasks: ["MANAGE", "MODERATE"],
+    surfaceRoute: "/social-leads",
+    businessPurpose:
+      "Connects Facebook Instant Forms, maps form questions to Selliboo CRM fields, and ingests paid leads via leadgen webhooks.",
+    dataAndPolicySummary:
+      "Encrypts sensitive contact fields at rest, uses bounded cursor backfills, and isolates Paid Leads from organic comments.",
+    reviewerSteps: [
+      "Open Social Leads → Instant Forms tab and open Connect Forms & Field Mapping modal.",
+      "Inspect synced lead attribution, consent state, and one-click customer/order conversion.",
+    ],
+  },
+  {
+    index: 23,
+    code: "whatsapp_business_messaging",
+    label: "WhatsApp Business Messaging",
+    kind: "permission",
+    wave: "Wave 1",
+    module: "M02",
+    dependsOn: ["whatsapp_business_management"],
+    requiredTasks: ["MESSAGING"],
+    surfaceRoute: "/inbox",
+    businessPurpose:
+      "Receives customer WhatsApp messages and sends free-form 24h replies plus approved WhatsApp Utility templates.",
+    dataAndPolicySummary:
+      "Validates phone number ownership, 24h customer care window, and approved template variables before sending.",
+    reviewerSteps: [
+      "Open Inbox → WhatsApp thread and send a reply inside 24h.",
+      "Switch to an expired conversation or Order Drawer to send an approved WhatsApp template.",
+    ],
+  },
+  {
+    index: 24,
+    code: "public_profile",
+    label: "Public Profile (Optional Sign-In)",
+    kind: "permission",
+    wave: "Wave 2",
+    module: "M10",
+    dependsOn: [],
+    requiredTasks: [],
+    surfaceRoute: "/signin",
+    businessPurpose:
+      "Supports optional 'Continue with Facebook' sign-in and account linking without touching business asset permissions.",
+    dataAndPolicySummary:
+      "Stores only OAuth subject ID, display name, and optional avatar in linked_identity; safely unlinkable.",
+    reviewerSteps: [
+      "Open Sign In (/signin) or Settings → Profile.",
+      "Link and unlink a Facebook identity cleanly while retaining primary email access.",
+    ],
+  },
+  {
+    index: 25,
+    code: "whatsapp_business_management",
+    label: "WhatsApp Business Management",
+    kind: "permission",
+    wave: "Wave 1",
+    module: "M01",
+    dependsOn: ["business_management"],
+    requiredTasks: ["MANAGE"],
+    surfaceRoute: "/settings",
+    businessPurpose:
+      "Discovers WABAs & phone numbers via Embedded Signup, detects coexistence mode, and syncs/creates WhatsApp message templates.",
+    dataAndPolicySummary:
+      "Separates WABA metadata, template review statuses, and webhook health diagnostics cleanly per tenant.",
+    reviewerSteps: [
+      "Open Settings → Channels → WhatsApp Embedded Signup & Diagnostics.",
+      "Open Settings → Templates → WhatsApp tab to sync or create a template.",
+    ],
+  },
+  {
+    index: 26,
+    code: "Human Agent",
+    label: "Human Agent Window Extension",
+    kind: "feature",
+    wave: "Wave 1",
+    module: "M02",
+    dependsOn: ["pages_messaging", "instagram_manage_messages"],
+    requiredTasks: ["MESSAGING"],
+    surfaceRoute: "/inbox",
+    businessPurpose:
+      "Allows assigned human support agents to reply to unresolved Messenger/IG customer inquiries up to 7 days with explicit reason.",
+    dataAndPolicySummary:
+      "Strictly blocks AI auto-replies, bulk blasts, promotional tags, or opted-out contacts; disabled cleanly unless feature approved.",
+    reviewerSteps: [
+      "Open Inbox on a conversation past 24h and under 7 days.",
+      "Use the manual Human Agent reply modal (entering support reason) or verify clean block if feature unapproved.",
+    ],
+  },
+  {
+    index: 27,
+    code: "Page Mentions",
+    label: "Page Mentions",
+    kind: "feature",
+    wave: "Wave 1",
+    module: "M03",
+    dependsOn: ["pages_manage_posts", "pages_read_engagement"],
+    requiredTasks: ["CREATE_CONTENT", "MODERATE"],
+    surfaceRoute: "/manage-accounts",
+    businessPurpose:
+      "Enables verified @[PAGE_ID] partner Page mentions in composer posts and surfaces incoming Page mentions for reply.",
+    dataAndPolicySummary:
+      "Verifies mentionable Page lookup and blocks tagging cleanly if Page Mentions feature approval is absent.",
+    reviewerSteps: [
+      "Open Social Studio → Compose Post → Page Mention Selector modal.",
+      "Inspect Mentions subpage for incoming mentions on owned Pages.",
+    ],
+  },
+  {
+    index: 28,
+    code: "Business Asset User Profile Access",
+    label: "Business Asset User Profile Access",
+    kind: "feature",
+    wave: "Wave 1",
+    module: "M02",
+    dependsOn: ["pages_messaging", "instagram_manage_messages"],
+    requiredTasks: ["MESSAGING"],
+    surfaceRoute: "/inbox",
+    businessPurpose:
+      "Populates the Inbox Customer Profile Drawer with minimal scoped sender name & avatar for active conversations.",
+    dataAndPolicySummary:
+      "Caches minimal fields with TTL strictly keyed by tenant + asset + provider ID; degrades to placeholder if unapproved.",
+    reviewerSteps: [
+      "Open Inbox → select conversation → open Customer Profile Drawer.",
+      "Verify scoped ID, cache timestamp, and clean fallback placeholder when feature unavailable.",
+    ],
+  },
+  {
+    index: 29,
+    code: "Marketing API Access Tier",
+    label: "Marketing API Access Tier",
+    kind: "access_tier",
+    wave: "Wave 3",
+    module: "M07",
+    dependsOn: ["ads_read", "ads_management"],
+    requiredTasks: ["ADVERTISE"],
+    surfaceRoute: "/ads-manager",
+    businessPurpose:
+      "Enforces Development vs. Standard Marketing API tier limits, active ad account quotas, and rate-limit throttling.",
+    dataAndPolicySummary:
+      "Reads X-Business-Use-Case-Usage / X-Ad-Account-Usage headers and blocks non-sandbox writes when tier is insufficient.",
+    reviewerSteps: [
+      "Open Ads Manager → Ad Accounts & Change History / API Limits.",
+      "Verify live tier badge, usage percentages, and Development-tier safeguard notice.",
+    ],
+  },
+] as const;
+
+export const MetaProviderSchema = z.enum([
+  "facebook_business",
+  "instagram_via_meta",
+  "instagram_direct",
+  "whatsapp_embedded",
+  "facebook_identity",
+]);
+export type MetaProviderKind = z.infer<typeof MetaProviderSchema>;
+
+export const MetaAssetTypeSchema = z.enum([
+  "business_portfolio",
+  "facebook_page",
+  "instagram_account",
+  "whatsapp_waba",
+  "whatsapp_phone",
+  "ad_account",
+]);
+export type MetaAssetType = z.infer<typeof MetaAssetTypeSchema>;
+
+export interface MetaAssetRecord {
+  id: string;
+  userId: string;
+  assetId: string;
+  assetType: MetaAssetType;
+  provider: MetaProviderKind;
+  name: string;
+  handle?: string | undefined;
+  parentBusinessId?: string | undefined;
+  linkedPageId?: string | undefined;
+  tasks: string[];
+  grantedScopes: string[];
+  declinedScopes: string[];
+  selected: boolean;
+  state: MetaCapabilityState;
+  coexistenceMode?: boolean | undefined;
+  verifiedName?: string | undefined;
+  qualityRating?: string | undefined;
+  currency?: string | undefined;
+  timezoneName?: string | undefined;
+  apiVersion: string;
+  lastErrorCode?: MetaErrorCode | undefined;
+  lastErrorMessage?: string | undefined;
+  tokenExpiresAt?: string | undefined;
+  lastCheckedAt?: string | undefined;
+  updatedAt: string;
+}
+
+export interface MetaGrantRecord {
+  id: string;
+  userId: string;
+  provider: MetaProviderKind;
+  assetId: string;
+  grantedScopes: string[];
+  declinedScopes: string[];
+  missingTasks: string[];
+  featureApprovals: {
+    humanAgent: boolean;
+    pageMentions: boolean;
+    businessAssetUserProfileAccess: boolean;
+    marketingApiTier: "development" | "standard" | "unknown";
+  };
+  updatedAt: string;
+}
+
+export interface MetaSubscriptionRecord {
+  id: string;
+  userId: string;
+  assetId: string;
+  assetType: MetaAssetType;
+  subscribedFields: string[];
+  healthy: boolean;
+  lastWebhookAt?: string | undefined;
+  lastError?: string | undefined;
+  updatedAt: string;
+}
+
+export interface ScopedContactProfile {
+  id: string;
+  userId: string;
+  provider: "facebook" | "instagram" | "whatsapp";
+  assetId: string;
+  scopedUserId: string;
+  displayName: string;
+  username?: string | undefined;
+  avatarUrl?: string | undefined;
+  profileAccessAvailable: boolean;
+  cachedAt: string;
+  expiresAt: string;
+}
+
+export interface MessagingPolicyWindow {
+  channel: "Facebook" | "Instagram" | "WhatsApp";
+  lastCustomerMessageAt?: string | undefined;
+  standardWindowOpen: boolean;
+  standardExpiresAt?: string | undefined;
+  humanAgentWindowOpen: boolean;
+  humanAgentExpiresAt?: string | undefined;
+  humanAgentFeatureApproved: boolean;
+  optedOut: boolean;
+  approvedTemplateAvailable: boolean;
+  recommendedMode: "standard_reply" | "human_agent" | "utility_template" | "blocked";
+  blockedReason?: MetaCapabilityStructuredError | undefined;
+}
+
+export interface HumanAgentReplyRecord {
+  id: string;
+  userId: string;
+  conversationId: string;
+  assetId: string;
+  provider: "facebook" | "instagram";
+  agentUserId: string;
+  agentLabel: string;
+  supportReason: string;
+  messagePreview: string;
+  deliveryStatus: "sent" | "failed" | "blocked";
+  remoteMessageId?: string | undefined;
+  createdAt: string;
+}
+
+export interface ScheduledSocialPost {
+  id: string;
+  userId: string;
+  postId: string;
+  caption: string;
+  mediaType: "text" | "image" | "video";
+  mediaUrls: string[];
+  targets: Array<"facebook" | "instagram" | "tiktok">;
+  mentionPageIds: string[];
+  scheduledFor: string;
+  timezone: string;
+  status: "scheduled" | "processing" | "published" | "partial" | "failed" | "cancelled";
+  attemptCount: number;
+  idempotencyKey: string;
+  lastError?: string | undefined;
+  channelResults?:
+    Record<string, { status: string; remotePostId?: string; error?: string }> | undefined;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IncomingPageMentionRecord {
+  id: string;
+  userId: string;
+  pageId: string;
+  pageName: string;
+  mentionPostId: string;
+  authorName: string;
+  authorId?: string | undefined;
+  message: string;
+  permalinkUrl?: string | undefined;
+  replied: boolean;
+  replyMessage?: string | undefined;
+  createdAt: string;
+}
+
+export interface MetaLeadFormRecord {
+  id: string;
+  userId: string;
+  pageId: string;
+  pageName: string;
+  formId: string;
+  formName: string;
+  status: string;
+  leadsCount: number;
+  subscribed: boolean;
+  retentionNoticeConfirmed: boolean;
+  fieldMappings: Array<{
+    formKey: string;
+    crmField: "name" | "phone" | "email" | "city" | "notes" | "ignore";
+  }>;
+  syncCursor?: string | undefined;
+  lastSyncedAt?: string | undefined;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PaidLeadRecord {
+  id: string;
+  userId: string;
+  source: "instant_form";
+  pageId: string;
+  formId: string;
+  formName: string;
+  leadgenId: string;
+  adId?: string | undefined;
+  adName?: string | undefined;
+  campaignId?: string | undefined;
+  campaignName?: string | undefined;
+  fullName: string;
+  encryptedContactPayload: string;
+  contactPreview: {
+    phoneMasked?: string | undefined;
+    emailMasked?: string | undefined;
+    city?: string | undefined;
+  };
+  answers: Array<{ question: string; answer: string }>;
+  marketingConsentGranted: boolean;
+  status: "new" | "contacted" | "converted" | "archived";
+  customerId?: string | undefined;
+  orderNumber?: number | undefined;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MessengerUtilityTemplateRecord {
+  id: string;
+  userId: string;
+  pageId: string;
+  name: string;
+  language: string;
+  category: "UTILITY";
+  status: "APPROVED" | "PENDING" | "REJECTED" | "PAUSED";
+  bodyText: string;
+  exampleValues: string[];
+  buttonLabel?: string | undefined;
+  buttonUrlPattern?: string | undefined;
+  metaTemplateId?: string | undefined;
+  rejectionReason?: string | undefined;
+  source: "library" | "custom" | "synced";
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UtilityNotificationRule {
+  id: string;
+  userId: string;
+  trigger: "order_confirmed" | "payment_confirmed" | "dispatch_started" | "delivered";
+  provider: "messenger" | "whatsapp";
+  templateName: string;
+  enabled: boolean;
+  requireExplicitConsent: boolean;
+  updatedAt: string;
+}
+
+export interface MessagingConsentRecord {
+  id: string;
+  userId: string;
+  channel: "messenger" | "whatsapp" | "instagram";
+  contactKey: string;
+  purpose: "transactional_utility" | "conversions_api" | "marketing";
+  source: string;
+  granted: boolean;
+  optedOutAt?: string | undefined;
+  updatedAt: string;
+}
+
+export interface MetaMetricCatalogItem {
+  key: string;
+  platform: "facebook" | "instagram";
+  label: string;
+  unit: "count" | "percentage" | "seconds";
+  apiVersion: string;
+  period: "day" | "week" | "days_28" | "lifetime";
+  status: "supported" | "deprecated" | "restricted";
+  description: string;
+  replacementKey?: string | undefined;
+}
+
+export interface MetaSocialInsightRow {
+  metricKey: string;
+  label: string;
+  platform: "facebook" | "instagram";
+  assetId: string;
+  value: number | null;
+  availability: "available" | "zero" | "unavailable" | "privacy_suppressed" | "deprecated";
+  reason?: string | undefined;
+  points: Array<{ date: string; value: number }>;
+  fetchedAt: string;
+}
+
+export interface MetaAdAccountRecord {
+  id: string;
+  userId: string;
+  adAccountId: string;
+  name: string;
+  businessId?: string | undefined;
+  currency: string;
+  timezoneName: string;
+  accountStatus: number;
+  spendCapNairaOrMinor?: number | undefined;
+  accessTier: "development" | "standard";
+  selected: boolean;
+  updatedAt: string;
+}
+
+export interface MetaCampaignEntity {
+  id: string;
+  userId: string;
+  adAccountId: string;
+  pageId: string;
+  metaCampaignId?: string | undefined;
+  name: string;
+  objective: "OUTCOME_SALES" | "OUTCOME_LEADS" | "OUTCOME_ENGAGEMENT" | "OUTCOME_TRAFFIC";
+  specialAdCategories: string[];
+  dailyBudgetMinor: number;
+  currency: string;
+  status: "PAUSED" | "ACTIVE" | "ARCHIVED";
+  spendMinor: number;
+  impressions: number;
+  clicks: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MetaAdSetEntity {
+  id: string;
+  userId: string;
+  campaignId: string;
+  adAccountId: string;
+  metaAdSetId?: string | undefined;
+  name: string;
+  dailyBudgetMinor: number;
+  optimizationGoal: string;
+  billingEvent: "IMPRESSIONS" | "LINK_CLICKS";
+  targetingSummary: string;
+  status: "PAUSED" | "ACTIVE" | "ARCHIVED";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MetaAdEntity {
+  id: string;
+  userId: string;
+  adSetId: string;
+  campaignId: string;
+  adAccountId: string;
+  pageId: string;
+  instagramActorId?: string | undefined;
+  metaAdId?: string | undefined;
+  name: string;
+  headline: string;
+  primaryText: string;
+  destinationUrl: string;
+  mediaUrl?: string | undefined;
+  partnershipContentId?: string | undefined;
+  status: "PAUSED" | "ACTIVE" | "ARCHIVED";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MetaAdAuditAction {
+  id: string;
+  userId: string;
+  actorId: string;
+  actorEmail: string;
+  adAccountId: string;
+  entityType: "campaign" | "adset" | "ad";
+  entityId: string;
+  action: "create_paused" | "activate" | "pause" | "update_budget" | "partnership_create";
+  beforeState: Record<string, unknown>;
+  afterState: Record<string, unknown>;
+  confirmedSpendModal: boolean;
+  createdAt: string;
+}
+
+export interface BrandedContentGrantRecord {
+  id: string;
+  userId: string;
+  brandPageId: string;
+  brandPageName: string;
+  creatorHandle: string;
+  creatorId: string;
+  contentId: string;
+  permalinkUrl?: string | undefined;
+  captionPreview: string;
+  allowlistStatus: "eligible" | "not_allowlisted" | "pending";
+  grantStatus: "active" | "pending" | "revoked" | "expired";
+  requestedAt: string;
+  updatedAt: string;
+}
+
+export interface IgConversionConfig {
+  id: string;
+  userId: string;
+  pageId: string;
+  instagramAccountId: string;
+  datasetId: string;
+  testEventCode?: string | undefined;
+  testMode: boolean;
+  enabled: boolean;
+  lawfulConsentBasisConfirmed: boolean;
+  mappings: {
+    paystackPaidEvent: "Purchase";
+    leadQualifiedEvent: "LeadSubmitted";
+    cartStartEvent: "AddToCart";
+  };
+  updatedAt: string;
+}
+
+export interface IgConversionEventOutboxItem {
+  id: string;
+  userId: string;
+  eventId: string;
+  eventName: "Purchase" | "LeadSubmitted" | "AddToCart" | "ViewContent" | "AppointmentBooked";
+  orderId?: string | undefined;
+  orderNumber?: number | undefined;
+  datasetId: string;
+  pageId: string;
+  psidOrIgSidMasked: string;
+  valueNgn?: number | undefined;
+  currency: string;
+  testMode: boolean;
+  status: "queued" | "accepted" | "failed" | "not_eligible";
+  attempts: number;
+  lastError?: string | undefined;
+  fbtraceId?: string | undefined;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FacebookLinkedIdentity {
+  id: string;
+  userId: string;
+  metaUserId: string;
+  displayName: string;
+  email?: string | undefined;
+  emailDeclined: boolean;
+  avatarUrl?: string | undefined;
+  linkedAt: string;
+  updatedAt: string;
+}
+
+export interface MetaDeletionRequestRecord {
+  id: string;
+  confirmationCode: string;
+  metaUserId: string;
+  userId?: string | undefined;
+  source: "meta_signed_callback" | "self_serve";
+  status: "pending" | "completed" | "failed";
+  purgedDomains: string[];
+  createdAt: string;
+  completedAt?: string | undefined;
+}
+
+export interface Meta29ApprovalEntry {
+  capabilityCode: string;
+  index: number;
+  codeReviewStatus: "verified" | "pending";
+  externalMetaStatus: "approved_live" | "dev_only" | "pending_review" | "not_submitted";
+  sanitizedTestAssetAlias: string;
+  buildSha: string;
+  uiVerified: boolean;
+  serverGateVerified: boolean;
+  positiveTestPassed: boolean;
+  negativeTestPassed: boolean;
+  evidenceReady: boolean;
+  reviewerNotes: string;
+  updatedAt: string;
+}
+
+export interface MetaRateLimitSnapshot {
+  callCountPct: number;
+  totalCpuTimePct: number;
+  totalTimePct: number;
+  adAccountUtilPct: number;
+  throttledUntil?: string | undefined;
+  updatedAt: string;
+}
+
+export const META_INSIGHTS_METRIC_CATALOG: readonly MetaMetricCatalogItem[] = [
+  {
+    key: "page_impressions_unique",
+    platform: "facebook",
+    label: "Page Reach",
+    unit: "count",
+    apiVersion: "v21.0",
+    period: "day",
+    status: "supported",
+    description:
+      "Number of people who had any content from your Page or about your Page enter their screen.",
+  },
+  {
+    key: "page_post_engagements",
+    platform: "facebook",
+    label: "Post Engagements",
+    unit: "count",
+    apiVersion: "v21.0",
+    period: "day",
+    status: "supported",
+    description: "Total reactions, comments, shares, and clicks on your Page posts.",
+  },
+  {
+    key: "page_views_total",
+    platform: "facebook",
+    label: "Page Views",
+    unit: "count",
+    apiVersion: "v21.0",
+    period: "day",
+    status: "supported",
+    description:
+      "Number of times a Facebook Page profile was viewed by logged-in and logged-out people.",
+  },
+  {
+    key: "page_impressions",
+    platform: "facebook",
+    label: "Page Impressions (Legacy)",
+    unit: "count",
+    apiVersion: "v21.0",
+    period: "day",
+    status: "deprecated",
+    replacementKey: "page_views_total",
+    description: "Deprecated in recent Graph versions; replaced with unique reach and page views.",
+  },
+  {
+    key: "reach",
+    platform: "instagram",
+    label: "Instagram Reach",
+    unit: "count",
+    apiVersion: "v21.0",
+    period: "day",
+    status: "supported",
+    description: "Unique Instagram accounts that saw at least one post, story, or Reel.",
+  },
+  {
+    key: "profile_views",
+    platform: "instagram",
+    label: "Profile Views",
+    unit: "count",
+    apiVersion: "v21.0",
+    period: "day",
+    status: "supported",
+    description: "Number of times your Instagram Business profile was visited.",
+  },
+  {
+    key: "accounts_engaged",
+    platform: "instagram",
+    label: "Accounts Engaged",
+    unit: "count",
+    apiVersion: "v21.0",
+    period: "day",
+    status: "supported",
+    description: "Unique accounts that interacted with your Instagram posts, Reels, or stories.",
+  },
+  {
+    key: "follower_demographics",
+    platform: "instagram",
+    label: "Audience Demographics",
+    unit: "count",
+    apiVersion: "v21.0",
+    period: "lifetime",
+    status: "restricted",
+    description: "Requires 100+ followers under Meta privacy thresholds.",
+  },
+] as const;
+
+export const MESSENGER_UTILITY_LIBRARY_SAMPLES: ReadonlyArray<{
+  key: string;
+  name: string;
+  language: string;
+  bodyText: string;
+  exampleValues: string[];
+  buttonLabel: string;
+}> = [
+  {
+    key: "order_confirmation_update",
+    name: "selliboo_order_confirmed_v1",
+    language: "en_US",
+    bodyText: "Hello {{1}}, your order #{{2}} for {{3}} has been confirmed. Total: {{4}}.",
+    exampleValues: ["Adaeze", "1048", "Silk Gown", "₦28,500"],
+    buttonLabel: "View Order Receipt",
+  },
+  {
+    key: "payment_receipt_update",
+    name: "selliboo_payment_verified_v1",
+    language: "en_US",
+    bodyText:
+      "Hi {{1}}, we verified your Paystack payment of {{2}} for order #{{3}}. Your receipt is ready.",
+    exampleValues: ["Chidi", "₦42,000", "1052"],
+    buttonLabel: "Open Receipt",
+  },
+  {
+    key: "dispatch_out_for_delivery",
+    name: "selliboo_dispatch_update_v1",
+    language: "en_US",
+    bodyText: "Update on order #{{1}}: your package is now with the rider heading to {{2}}.",
+    exampleValues: ["1052", "Lekki Phase 1"],
+    buttonLabel: "Track Delivery",
+  },
+] as const;
+
+export function buildStructuredMetaError(
+  code: MetaErrorCode,
+  message: string,
+  remediation: string,
+  extra?: Partial<MetaCapabilityStructuredError>,
+): MetaCapabilityStructuredError {
+  return {
+    code,
+    message,
+    remediation,
+    ...extra,
+  };
+}
+
+export function evaluateAssetCapability(params: {
+  asset: Pick<
+    MetaAssetRecord,
+    "assetId" | "selected" | "state" | "tasks" | "grantedScopes" | "declinedScopes"
+  > | null;
+  grant?: MetaGrantRecord | null | undefined;
+  requiredScopes: string[];
+  requiredTasks?: string[] | undefined;
+  requiredFeature?: "humanAgent" | "pageMentions" | "businessAssetUserProfileAccess" | undefined;
+  requireMarketingStandardTier?: boolean | undefined;
+}): { allowed: true } | { allowed: false; error: MetaCapabilityStructuredError } {
+  if (!params.asset) {
+    return {
+      allowed: false,
+      error: buildStructuredMetaError(
+        "ASSET_NOT_AUTHORIZED",
+        "No selected Meta asset is bound to this workspace.",
+        "Open Settings → Channels, connect Meta, and explicitly confirm your Page, IG account, or Ad Account in the Asset Picker.",
+        { requiredScopes: params.requiredScopes, requiredTasks: params.requiredTasks },
+      ),
+    };
+  }
+
+  if (!params.asset.selected) {
+    return {
+      allowed: false,
+      error: buildStructuredMetaError(
+        "ASSET_NOT_AUTHORIZED",
+        "This Meta asset was discovered but has not been confirmed for this workspace.",
+        "Open the Asset Picker in Settings → Channels and confirm asset selection.",
+      ),
+    };
+  }
+
+  if (params.asset.state === "disconnected" || params.asset.state === "degraded_reconnect") {
+    return {
+      allowed: false,
+      error: buildStructuredMetaError(
+        "PROVIDER_UNAVAILABLE",
+        "Meta access token is expired, revoked, or disconnected.",
+        "Use Reconnect / Repair in Settings → Channels → Diagnostics.",
+      ),
+    };
+  }
+
+  const granted = new Set([...params.asset.grantedScopes, ...(params.grant?.grantedScopes ?? [])]);
+  const missingScopes = params.requiredScopes.filter((s) => !granted.has(s));
+  if (missingScopes.length > 0) {
+    return {
+      allowed: false,
+      error: buildStructuredMetaError(
+        "MISSING_SCOPE",
+        `Missing required Meta permission${missingScopes.length > 1 ? "s" : ""}: ${missingScopes.join(", ")}.`,
+        `Re-authorize Meta in Settings → Channels and grant ${missingScopes.join(", ")}.`,
+        { requiredScopes: missingScopes },
+      ),
+    };
+  }
+
+  const tasks = new Set(params.asset.tasks);
+  if (params.requiredTasks && params.requiredTasks.length > 0 && tasks.size > 0) {
+    const hasAtLeastOneTask = params.requiredTasks.some((t) => tasks.has(t));
+    if (!hasAtLeastOneTask) {
+      return {
+        allowed: false,
+        error: buildStructuredMetaError(
+          "ASSET_NOT_AUTHORIZED",
+          `Your Meta account lacks required asset task (${params.requiredTasks.join(" or ")}) on this asset.`,
+          "Grant full Business Portfolio / Page role permissions in Meta Business Settings and re-sync assets.",
+          { requiredTasks: params.requiredTasks },
+        ),
+      };
+    }
+  }
+
+  if (params.requiredFeature) {
+    const approved = params.grant?.featureApprovals?.[params.requiredFeature] ?? false;
+    if (!approved) {
+      const featureLabel =
+        params.requiredFeature === "humanAgent"
+          ? "Human Agent"
+          : params.requiredFeature === "pageMentions"
+            ? "Page Mentions"
+            : "Business Asset User Profile Access";
+      return {
+        allowed: false,
+        error: buildStructuredMetaError(
+          "FEATURE_NOT_APPROVED",
+          `${featureLabel} feature access is not approved for this Meta app or connection.`,
+          `Request or enable ${featureLabel} in Meta App Dashboard → App Review and refresh diagnostics.`,
+          { requiredFeature: featureLabel },
+        ),
+      };
+    }
+  }
+
+  if (params.requireMarketingStandardTier) {
+    const tier = params.grant?.featureApprovals?.marketingApiTier ?? "development";
+    if (tier !== "standard") {
+      return {
+        allowed: false,
+        error: buildStructuredMetaError(
+          "FEATURE_NOT_APPROVED",
+          "Marketing API Access Tier is in Development mode; live campaign activation is blocked on non-sandbox accounts.",
+          "Keep campaigns in PAUSED mode or upgrade to Standard Marketing API Access in Meta App Review.",
+          { requiredFeature: "Marketing API Access Tier" },
+        ),
+      };
+    }
+  }
+
+  return { allowed: true };
+}
+
+export function evaluateMessagingPolicyWindow(params: {
+  channel: "Facebook" | "Instagram" | "WhatsApp";
+  lastCustomerMessageAt?: string | undefined;
+  humanAgentFeatureApproved: boolean;
+  optedOut: boolean;
+  approvedTemplateAvailable: boolean;
+  nowMs?: number | undefined;
+}): MessagingPolicyWindow {
+  const now = params.nowMs ?? Date.now();
+  const lastMs = params.lastCustomerMessageAt
+    ? new Date(params.lastCustomerMessageAt).getTime()
+    : NaN;
+  const hasTimestamp = Number.isFinite(lastMs) && lastMs <= now + 60_000;
+  const hoursElapsed = hasTimestamp ? Math.max(0, (now - lastMs) / 3_600_000) : Infinity;
+
+  const standardWindowOpen = hoursElapsed <= 24;
+  const standardExpiresAt = hasTimestamp
+    ? new Date(lastMs + 24 * 3_600_000).toISOString()
+    : undefined;
+
+  const humanAgentEligibleChannel = params.channel === "Facebook" || params.channel === "Instagram";
+  const humanAgentWindowOpen =
+    humanAgentEligibleChannel && !standardWindowOpen && hoursElapsed <= 24 * 7;
+  const humanAgentExpiresAt =
+    humanAgentEligibleChannel && hasTimestamp
+      ? new Date(lastMs + 7 * 24 * 3_600_000).toISOString()
+      : undefined;
+
+  if (params.optedOut) {
+    return {
+      channel: params.channel,
+      ...(params.lastCustomerMessageAt
+        ? { lastCustomerMessageAt: params.lastCustomerMessageAt }
+        : {}),
+      standardWindowOpen: false,
+      ...(standardExpiresAt ? { standardExpiresAt } : {}),
+      humanAgentWindowOpen: false,
+      ...(humanAgentExpiresAt ? { humanAgentExpiresAt } : {}),
+      humanAgentFeatureApproved: params.humanAgentFeatureApproved,
+      optedOut: true,
+      approvedTemplateAvailable: false,
+      recommendedMode: "blocked",
+      blockedReason: buildStructuredMetaError(
+        "POLICY_BLOCKED",
+        "Customer has opted out of proactive messaging.",
+        "Respect customer opt-out preference; automated or manual outbound follow-ups are blocked.",
+      ),
+    };
+  }
+
+  if (standardWindowOpen) {
+    return {
+      channel: params.channel,
+      ...(params.lastCustomerMessageAt
+        ? { lastCustomerMessageAt: params.lastCustomerMessageAt }
+        : {}),
+      standardWindowOpen: true,
+      ...(standardExpiresAt ? { standardExpiresAt } : {}),
+      humanAgentWindowOpen: false,
+      ...(humanAgentExpiresAt ? { humanAgentExpiresAt } : {}),
+      humanAgentFeatureApproved: params.humanAgentFeatureApproved,
+      optedOut: false,
+      approvedTemplateAvailable: params.approvedTemplateAvailable,
+      recommendedMode: "standard_reply",
+    };
+  }
+
+  if (humanAgentWindowOpen && params.humanAgentFeatureApproved) {
+    return {
+      channel: params.channel,
+      ...(params.lastCustomerMessageAt
+        ? { lastCustomerMessageAt: params.lastCustomerMessageAt }
+        : {}),
+      standardWindowOpen: false,
+      ...(standardExpiresAt ? { standardExpiresAt } : {}),
+      humanAgentWindowOpen: true,
+      ...(humanAgentExpiresAt ? { humanAgentExpiresAt } : {}),
+      humanAgentFeatureApproved: true,
+      optedOut: false,
+      approvedTemplateAvailable: params.approvedTemplateAvailable,
+      recommendedMode: "human_agent",
+    };
+  }
+
+  if (params.approvedTemplateAvailable) {
+    return {
+      channel: params.channel,
+      ...(params.lastCustomerMessageAt
+        ? { lastCustomerMessageAt: params.lastCustomerMessageAt }
+        : {}),
+      standardWindowOpen: false,
+      ...(standardExpiresAt ? { standardExpiresAt } : {}),
+      humanAgentWindowOpen: false,
+      ...(humanAgentExpiresAt ? { humanAgentExpiresAt } : {}),
+      humanAgentFeatureApproved: params.humanAgentFeatureApproved,
+      optedOut: false,
+      approvedTemplateAvailable: true,
+      recommendedMode: "utility_template",
+    };
+  }
+
+  return {
+    channel: params.channel,
+    ...(params.lastCustomerMessageAt
+      ? { lastCustomerMessageAt: params.lastCustomerMessageAt }
+      : {}),
+    standardWindowOpen: false,
+    ...(standardExpiresAt ? { standardExpiresAt } : {}),
+    humanAgentWindowOpen: false,
+    ...(humanAgentExpiresAt ? { humanAgentExpiresAt } : {}),
+    humanAgentFeatureApproved: params.humanAgentFeatureApproved,
+    optedOut: false,
+    approvedTemplateAvailable: false,
+    recommendedMode: "blocked",
+    blockedReason: buildStructuredMetaError(
+      humanAgentWindowOpen && !params.humanAgentFeatureApproved
+        ? "FEATURE_NOT_APPROVED"
+        : "POLICY_BLOCKED",
+      humanAgentWindowOpen && !params.humanAgentFeatureApproved
+        ? "Standard 24-hour window closed and Human Agent extension is not approved on this Meta app."
+        : "24-hour customer messaging window has expired and no approved Utility template is available.",
+      params.channel === "WhatsApp"
+        ? "Select or submit an approved WhatsApp Utility template in Settings → Templates."
+        : "Use an approved Messenger Utility template or wait for the customer to message again.",
+    ),
+  };
+}
+
+export function formatPageMentionToken(pageId: string): string {
+  const clean = pageId.replace(/[^\d]/g, "");
+  return clean ? `@[${clean}]` : "";
+}
+
+export function extractPageMentionIds(caption: string): string[] {
+  const out: string[] = [];
+  const rx = /@\[(\d{4,24})\]/g;
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(caption)) !== null) {
+    if (m[1] && !out.includes(m[1])) out.push(m[1]);
+  }
+  return out;
+}
+
+export function isNonPromotionalUtilityTemplate(bodyText: string): {
+  valid: boolean;
+  reason?: string | undefined;
+} {
+  const lower = bodyText.toLowerCase();
+  const promoPatterns = [
+    /\b(?:promo\s*code|discount\s*code|flash\s*sale|buy\s*one\s*get\s*one|bogo|limited\s*time\s*offer|%?\s*off\b|hurry\s+now|shop\s+our\s+sale|special\s+offer)\b/i,
+  ];
+  if (promoPatterns.some((rx) => rx.test(lower))) {
+    return {
+      valid: false,
+      reason:
+        "Messenger Utility templates cannot contain promotional sales, discount codes, or marketing offers.",
+    };
+  }
+  if (bodyText.trim().length < 10) {
+    return {
+      valid: false,
+      reason: "Utility template body must clearly describe a transactional or account update.",
+    };
+  }
+  return { valid: true };
+}
+
+export function parseMetaRateLimitHeaders(headers: Headers): MetaRateLimitSnapshot {
+  let callCountPct = 0;
+  let totalCpuTimePct = 0;
+  let totalTimePct = 0;
+  let adAccountUtilPct = 0;
+
+  const buc = headers.get("x-business-use-case-usage");
+  if (buc) {
+    try {
+      const parsed = JSON.parse(buc) as Record<
+        string,
+        Array<{ call_count?: number; total_cputime?: number; total_time?: number }>
+      >;
+      for (const entries of Object.values(parsed)) {
+        for (const item of entries ?? []) {
+          callCountPct = Math.max(callCountPct, Number(item.call_count ?? 0));
+          totalCpuTimePct = Math.max(totalCpuTimePct, Number(item.total_cputime ?? 0));
+          totalTimePct = Math.max(totalTimePct, Number(item.total_time ?? 0));
+        }
+      }
+    } catch {
+      // Ignore unparseable header
+    }
+  }
+
+  const appUsage = headers.get("x-app-usage");
+  if (appUsage) {
+    try {
+      const parsed = JSON.parse(appUsage) as {
+        call_count?: number;
+        total_cputime?: number;
+        total_time?: number;
+      };
+      callCountPct = Math.max(callCountPct, Number(parsed.call_count ?? 0));
+      totalCpuTimePct = Math.max(totalCpuTimePct, Number(parsed.total_cputime ?? 0));
+      totalTimePct = Math.max(totalTimePct, Number(parsed.total_time ?? 0));
+    } catch {
+      // Ignore
+    }
+  }
+
+  const adUsage = headers.get("x-ad-account-usage");
+  if (adUsage) {
+    try {
+      const parsed = JSON.parse(adUsage) as { acc_id_util_pct?: number };
+      adAccountUtilPct = Math.max(adAccountUtilPct, Number(parsed.acc_id_util_pct ?? 0));
+    } catch {
+      // Ignore
+    }
+  }
+
+  const throttled =
+    callCountPct >= 95 || totalCpuTimePct >= 95 || totalTimePct >= 95 || adAccountUtilPct >= 95;
+
+  return {
+    callCountPct,
+    totalCpuTimePct,
+    totalTimePct,
+    adAccountUtilPct,
+    ...(throttled ? { throttledUntil: new Date(Date.now() + 120_000).toISOString() } : {}),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function computeBinaryEvidenceScore(entry: Meta29ApprovalEntry): {
+  passed: number;
+  total: 5;
+  ready: boolean;
+} {
+  const checks = [
+    entry.uiVerified,
+    entry.serverGateVerified,
+    entry.positiveTestPassed,
+    entry.negativeTestPassed,
+    entry.evidenceReady,
+  ];
+  const passed = checks.filter(Boolean).length;
+  return { passed, total: 5, ready: passed === 5 };
+}
+
+export function redactSensitiveDiagnosticText(input: string): string {
+  return input
+    .replace(/EAA[A-Za-z0-9_-]{10,}/g, "[REDACTED_META_TOKEN]")
+    .replace(/IGQ[A-Za-z0-9_-]{10,}/g, "[REDACTED_IG_TOKEN]")
+    .replace(/Bearer\s+[A-Za-z0-9._-]{10,}/gi, "Bearer [REDACTED_TOKEN]")
+    .replace(/access_token=[^&\s]+/gi, "access_token=[REDACTED]");
+}

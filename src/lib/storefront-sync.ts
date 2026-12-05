@@ -472,7 +472,7 @@ export async function runChannelsHealthCheck(): Promise<{
 }
 
 export async function startMetaOAuth(
-  channel: "whatsapp" | "instagram" | "facebook" | "all",
+  channel: "whatsapp" | "instagram" | "facebook" | "all" | "identity" | "ads" | "leads" | "full_29",
 ): Promise<{
   configured: boolean;
   url?: string | undefined;

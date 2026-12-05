@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { getActiveAccessToken, resolveAuthenticatedSession } from "@/lib/auth-session";
 import {
   UNIFIED_PLAN_SPECS,
   UNIFIED_TOPUP_PACKS,
@@ -301,6 +302,7 @@ export interface AdminSystemResponse {
   };
   databaseStatus: {
     postgresConfigured: boolean;
+    supabaseHost?: string;
     tables: Record<string, boolean>;
     tableErrors?: Record<string, string>;
   };
@@ -539,8 +541,7 @@ export async function clearImpersonationSession(): Promise<void> {
 // ── Auth & Fetch Helpers ─────────────────────────────────────────────────────
 
 async function getAccessToken(): Promise<string | null> {
-  const { data } = await supabase.auth.getSession();
-  return data.session?.access_token ?? null;
+  return getActiveAccessToken();
 }
 
 async function adminFetch<T>(path: string, init?: RequestInit): Promise<T> {
@@ -572,8 +573,8 @@ async function adminFetch<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export async function fetchAdminSession(): Promise<AdminSession> {
-  const { data: userRes } = await supabase.auth.getUser();
-  const u = userRes.user;
+  const resolved = await resolveAuthenticatedSession();
+  const u = resolved.user;
   if (!u) {
     return { isAdmin: false, role: null, email: "", userId: "", suspended: false };
   }

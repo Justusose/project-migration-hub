@@ -78,6 +78,11 @@ const UpdateLeadStatusSchema = z.object({
   applyProductToPost: z.boolean().optional(),
 });
 
+const ModerateCommentSchema = z.object({
+  leadId: z.string().min(1).max(120),
+  action: z.enum(["hide", "unhide"]),
+});
+
 function platformDisplayName(platform: SocialLeadPlatform): "Instagram" | "TikTok" | "Facebook" {
   if (platform === "instagram") return "Instagram";
   if (platform === "tiktok") return "TikTok";
@@ -1705,6 +1710,98 @@ export async function handleSocialLeadsRoute(
     }));
 
     return jsonResponse({ lead: updatedLead });
+  }
+
+  if (pathname === "/api/social-leads/moderate-comment" && method === "POST") {
+    const user = await verifySupabaseUser(request);
+    if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+    let rawBody: unknown;
+    try {
+      rawBody = await request.json();
+    } catch {
+      return jsonResponse({ error: "Invalid JSON payload." }, 400);
+    }
+    const parsed = ModerateCommentSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return jsonResponse({ error: "Invalid comment moderation request." }, 400);
+    }
+
+    const [workspace, channels] = await Promise.all([
+      getTenantSocialLeadsWorkspace(user.id),
+      getTenantChannels(user.id),
+    ]);
+    const target = workspace.leads.find((l) => l.id === parsed.data.leadId);
+    if (!target) return jsonResponse({ error: "Lead not found." }, 404);
+
+    if (target.platform !== "facebook" && target.platform !== "instagram") {
+      return jsonResponse({
+        ok: true,
+        delivered: false,
+        reason: "Hide/unhide comment moderation applies to Facebook and Instagram comments.",
+      });
+    }
+
+    const hideFlag = parsed.data.action === "hide";
+    const ch = target.platform === "instagram" ? channels?.instagram : channels?.facebook;
+    let delivered = false;
+    let reason: string | undefined;
+
+    if (ch?.connected && ch.accessToken) {
+      try {
+        const apiBase =
+          target.platform === "instagram"
+            ? getInstagramGraphApiBase(channels?.instagram)
+            : "https://graph.facebook.com/v21.0";
+        const endpoint =
+          target.platform === "instagram"
+            ? `${apiBase}/${encodeURIComponent(target.commentId)}?hide=${hideFlag ? "true" : "false"}`
+            : `${apiBase}/${encodeURIComponent(target.commentId)}`;
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${ch.accessToken}`,
+            "content-type": "application/json",
+          },
+          ...(target.platform === "facebook"
+            ? { body: JSON.stringify({ is_hidden: hideFlag }) }
+            : {}),
+        });
+        const json = (await res.json()) as { success?: boolean; error?: { message?: string } };
+        if (res.ok && json.success !== false) {
+          delivered = true;
+        } else {
+          reason = json.error?.message || `Meta Graph API returned HTTP ${res.status}`;
+        }
+      } catch {
+        reason = `Could not reach ${target.platform} moderation endpoint.`;
+      }
+    } else {
+      reason = `Connect ${target.platform} with comment moderation permissions in Settings.`;
+    }
+
+    const nowIso = new Date().toISOString();
+    let updatedLead: SocialLeadRecord = target;
+    await updateTenantSocialLeadsWorkspace(user.id, (cur) => ({
+      ...cur,
+      leads: cur.leads.map((l) => {
+        if (l.id !== target.id) return l;
+        updatedLead = {
+          ...l,
+          status: hideFlag ? "dismissed" : l.status === "dismissed" ? "pending" : l.status,
+          updatedAt: nowIso,
+        };
+        return updatedLead;
+      }),
+    }));
+
+    return jsonResponse({
+      ok: true,
+      delivered,
+      action: parsed.data.action,
+      lead: updatedLead,
+      ...(reason ? { reason } : {}),
+    });
   }
 
   return null;

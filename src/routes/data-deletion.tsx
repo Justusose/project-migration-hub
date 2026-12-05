@@ -1,17 +1,23 @@
+import { useEffect, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowRight, Mail, ShieldCheck, Trash2 } from "lucide-react";
+import { ArrowRight, CheckCircle2, Mail, Search, ShieldCheck, Trash2 } from "lucide-react";
 import {
   LegalDocumentLayout,
   LegalSection,
   LegalSubSection,
   type LegalTocItem,
 } from "@/components/legal-document-layout";
+import { lookupMetaDeletionStatusPublic } from "@/lib/meta-sync";
+import type { MetaDeletionRequestRecord } from "@/lib/meta-capabilities";
 
 const TITLE = "Data Deletion Instructions · selliboo";
 const DESC =
   "Step-by-step instructions for permanently deleting your Selliboo account, business records, and connected Facebook, Instagram, WhatsApp, and TikTok data.";
 
 export const Route = createFileRoute("/data-deletion")({
+  validateSearch: (search: Record<string, unknown>): { code?: string | undefined } => ({
+    code: typeof search["code"] === "string" ? search["code"] : undefined,
+  }),
   head: () => ({
     meta: [
       { title: TITLE },
@@ -35,6 +41,39 @@ const DATA_DELETION_TOC: LegalTocItem[] = [
 ];
 
 function DataDeletionInstructionsPage() {
+  const search = Route.useSearch();
+  const [codeInput, setCodeInput] = useState(search.code ?? "");
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const [lookupRecord, setLookupRecord] = useState<MetaDeletionRequestRecord | null>(null);
+
+  async function runStatusLookup(code: string) {
+    const trimmed = code.trim();
+    if (!trimmed) return;
+    setLookupBusy(true);
+    setLookupError(null);
+    setLookupRecord(null);
+    try {
+      const res = await lookupMetaDeletionStatusPublic(trimmed);
+      if (res.ok && res.found && res.record) {
+        setLookupRecord(res.record);
+      } else {
+        setLookupError(res.error || "No Meta deletion request found for that confirmation code.");
+      }
+    } catch {
+      setLookupError("Could not reach the deletion confirmation status service.");
+    } finally {
+      setLookupBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (search.code) {
+      setCodeInput(search.code);
+      void runStatusLookup(search.code);
+    }
+  }, [search.code]);
+
   return (
     <LegalDocumentLayout
       title="Data Deletion Instructions"
@@ -84,6 +123,65 @@ function DataDeletionInstructionsPage() {
             </div>
           </div>
         </div>
+      </div>
+
+      {/* Meta App Data Deletion Confirmation Lookup */}
+      <div className="rounded-2xl border border-[#E5E2F5] bg-white p-6">
+        <h2 className="text-base font-bold text-[#16132B]">
+          Check Meta Data Deletion Confirmation Status
+        </h2>
+        <p className="mt-1 text-xs text-[#524E6E]">
+          Enter your Meta callback or self-serve confirmation code to verify purged Meta tokens,
+          assets, and identity links.
+        </p>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void runStatusLookup(codeInput);
+          }}
+          className="mt-3 flex flex-wrap gap-2"
+        >
+          <input
+            type="text"
+            value={codeInput}
+            onChange={(e) => setCodeInput(e.target.value)}
+            placeholder="e.g. sb_del_94c2f1a8b0"
+            className="min-h-[42px] flex-1 rounded-xl border border-[#C6C0DE] px-3 font-mono text-sm text-[#16132B]"
+          />
+          <button
+            type="submit"
+            disabled={lookupBusy || !codeInput.trim()}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#16132B] px-4 text-xs font-semibold text-white hover:bg-[#6039F5] disabled:opacity-60"
+          >
+            <Search className="h-3.5 w-3.5" />
+            <span>{lookupBusy ? "Checking…" : "Check Status"}</span>
+          </button>
+        </form>
+
+        {lookupError && <p className="mt-3 text-xs font-medium text-[#B42318]">{lookupError}</p>}
+
+        {lookupRecord && (
+          <div className="mt-4 rounded-xl border border-[#BBF7D0] bg-[#ECFDF3] p-4 text-xs text-[#166534] space-y-1.5">
+            <div className="flex items-center gap-2 font-bold">
+              <CheckCircle2 className="h-4 w-4" />
+              <span>
+                Confirmation {lookupRecord.confirmationCode} — Status:{" "}
+                <span className="uppercase">{lookupRecord.status}</span>
+              </span>
+            </div>
+            <div>
+              Source: <span className="font-mono">{lookupRecord.source}</span> · Created:{" "}
+              {new Date(lookupRecord.createdAt).toLocaleString()}
+              {lookupRecord.completedAt
+                ? ` · Completed: ${new Date(lookupRecord.completedAt).toLocaleString()}`
+                : ""}
+            </div>
+            <div>
+              Purged Domains:{" "}
+              <span className="font-mono">{lookupRecord.purgedDomains.join(", ")}</span>
+            </div>
+          </div>
+        )}
       </div>
 
       <LegalSection
