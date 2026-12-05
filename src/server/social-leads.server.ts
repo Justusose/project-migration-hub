@@ -19,8 +19,15 @@ import {
   type TikTokLeadSyncStatus,
 } from "../lib/social-leads";
 import {
+  buildMetaReconnectUrl,
+  checkMetaCapabilityAccess,
+  classifyMetaGraphError,
+  type MetaCapabilityId,
+  type MetaPermissionBlockedDetails,
+} from "../lib/meta-permissions";
+import { recordMetaGraphErrorIntoSnapshot } from "./meta-permissions.server";
+import {
   appendTenantSocialLead,
-  getInstagramGraphApiBase,
   getStorefrontByUserId,
   getTenantBusinessTikTok,
   getTenantCatalogWorkspace,
@@ -31,6 +38,10 @@ import {
   updateTenantSocialLeadsWorkspace,
   upsertTenantChannels,
 } from "./storefront-store.server";
+import {
+  createInstagramAdapter,
+  sendFacebookPageMessengerMessage,
+} from "./instagram-adapters.server";
 import {
   fetchTikTokBusinessRecentComments,
   sendTikTokBusinessCommentReply,
@@ -407,80 +418,74 @@ function buildMetricsAndPosts(
   };
 }
 
-async function sendMetaPrivateDm(params: {
-  platform: "instagram" | "facebook";
-  accessToken: string;
-  accountId: string;
+type GraphErrorPayload = {
+  code?: number | undefined;
+  error_subcode?: number | undefined;
+  message?: string | undefined;
+};
+
+async function sendFacebookPrivateDm(params: {
+  pageAccessToken: string;
+  pageId: string;
   commentId: string;
   commenterId?: string | undefined;
   message: string;
-  apiBaseUrl?: string | undefined;
-}): Promise<{ delivered: boolean; provider: string; reason?: string }> {
-  const baseUrl = params.apiBaseUrl || "https://graph.facebook.com/v21.0";
-  const isDirectIgLogin = baseUrl.includes("graph.instagram.com");
-  const endpoint =
-    params.accountId && !isDirectIgLogin
-      ? `${baseUrl}/${encodeURIComponent(params.accountId)}/messages`
-      : `${baseUrl}/me/messages`;
-
+}): Promise<{
+  delivered: boolean;
+  provider: string;
+  reason?: string | undefined;
+  code?: string | undefined;
+  remedialAction?: string | undefined;
+  graphError?: GraphErrorPayload | undefined;
+}> {
   const isRealCommentId =
     params.commentId &&
     !params.commentId.startsWith("manual_") &&
     !params.commentId.startsWith("test_");
-  const recipient = isRealCommentId
-    ? { comment_id: params.commentId }
-    : params.commenterId
-      ? { id: params.commenterId }
-      : null;
 
-  if (!recipient) {
+  if (!isRealCommentId && !params.commenterId) {
     return {
       delivered: false,
-      provider: `${params.platform}_manual`,
+      provider: "facebook_manual",
       reason:
         "Saved DM reply. Connect a live post comment webhook to auto-deliver private replies.",
     };
   }
 
-  try {
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${params.accessToken}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        recipient,
-        message: { text: params.message },
-      }),
-    });
-    const json = (await res.json()) as { error?: { message?: string } };
-    if (res.ok) {
-      return { delivered: true, provider: `${params.platform}_graph_api` };
-    }
-    return {
-      delivered: false,
-      provider: `${params.platform}_manual`,
-      reason:
-        json.error?.message ||
-        `Meta ${platformDisplayName(params.platform)} API did not accept this private reply. Copy the DM below to send directly.`,
-    };
-  } catch {
-    return {
-      delivered: false,
-      provider: `${params.platform}_manual`,
-      reason: `Could not reach Meta ${platformDisplayName(params.platform)} API. Copy the DM below to send manually.`,
-    };
+  const res = await sendFacebookPageMessengerMessage({
+    pageId: params.pageId,
+    pageAccessToken: params.pageAccessToken,
+    commentId: isRealCommentId ? params.commentId : undefined,
+    recipientId: params.commenterId,
+    text: params.message,
+  });
+  if (res.ok) {
+    return { delivered: true, provider: "facebook_graph_api" };
   }
+  return {
+    delivered: false,
+    provider: "facebook_manual",
+    reason:
+      res.error ||
+      "Meta Facebook API did not accept this private reply. Copy the DM below to send directly.",
+    ...(res.code ? { code: res.code } : {}),
+    ...(res.remedialAction ? { remedialAction: res.remedialAction } : {}),
+    ...(res.graphError ? { graphError: res.graphError } : {}),
+  };
 }
 
-async function sendMetaPublicReply(params: {
-  platform: "instagram" | "facebook";
+async function sendFacebookPublicReply(params: {
   accessToken: string;
   commentId: string;
   message: string;
-  apiBaseUrl?: string | undefined;
-}): Promise<{ delivered: boolean; provider: string; reason?: string }> {
+}): Promise<{
+  delivered: boolean;
+  provider: string;
+  reason?: string | undefined;
+  code?: string | undefined;
+  remedialAction?: string | undefined;
+  graphError?: GraphErrorPayload | undefined;
+}> {
   const isRealCommentId =
     params.commentId &&
     !params.commentId.startsWith("manual_") &&
@@ -488,37 +493,40 @@ async function sendMetaPublicReply(params: {
   if (!isRealCommentId) {
     return {
       delivered: false,
-      provider: `${params.platform}_manual`,
+      provider: "facebook_manual",
       reason: "Public reply saved. Automatic comment replies require a live webhook comment ID.",
     };
   }
 
   try {
-    const baseUrl = params.apiBaseUrl || "https://graph.facebook.com/v21.0";
-    const res = await fetch(`${baseUrl}/${encodeURIComponent(params.commentId)}/replies`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${params.accessToken}`,
-        "content-type": "application/json",
+    const res = await fetch(
+      `https://graph.facebook.com/v21.0/${encodeURIComponent(params.commentId)}/replies`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${params.accessToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ message: params.message }),
       },
-      body: JSON.stringify({ message: params.message }),
-    });
-    const json = (await res.json()) as { error?: { message?: string } };
+    );
+    const json = (await res.json()) as { error?: GraphErrorPayload };
     if (res.ok) {
-      return { delivered: true, provider: `${params.platform}_graph_api` };
+      return { delivered: true, provider: "facebook_graph_api" };
     }
     return {
       delivered: false,
-      provider: `${params.platform}_manual`,
+      provider: "facebook_manual",
       reason:
         json.error?.message ||
-        `Meta ${platformDisplayName(params.platform)} comment reply failed. Copy the reply below to post manually.`,
+        "Meta Facebook comment reply failed. Copy the reply below to post manually.",
+      ...(json.error ? { graphError: json.error } : {}),
     };
   } catch {
     return {
       delivered: false,
-      provider: `${params.platform}_manual`,
-      reason: `Could not reach Meta ${platformDisplayName(params.platform)} comment API.`,
+      provider: "facebook_manual",
+      reason: "Could not reach Meta Facebook comment API.",
     };
   }
 }
@@ -571,7 +579,11 @@ type MetaPostCandidate = {
 async function fetchFacebookPagePostsForLeads(
   pageId: string,
   accessToken: string,
-): Promise<{ posts: MetaPostCandidate[]; error?: string }> {
+): Promise<{
+  posts: MetaPostCandidate[];
+  error?: string;
+  graphError?: GraphErrorPayload;
+}> {
   const headers = { Authorization: `Bearer ${accessToken.trim()}` };
   const cleanId = encodeURIComponent(pageId.trim());
   const tryFetch = async (edge: "posts" | "published_posts", fields: string) => {
@@ -586,7 +598,7 @@ async function fetchFacebookPagePostsForLeads(
         created_time?: string;
         full_picture?: string;
       }>;
-      error?: { message?: string };
+      error?: GraphErrorPayload;
     };
     if (res.ok && Array.isArray(json.data)) {
       return {
@@ -614,21 +626,29 @@ async function fetchFacebookPagePostsForLeads(
       ok: false,
       posts: [] as MetaPostCandidate[],
       ...(json.error?.message ? { error: json.error.message } : {}),
+      ...(json.error ? { graphError: json.error } : {}),
     };
   };
 
   let lastError: string | undefined;
+  let lastGraphError: GraphErrorPayload | undefined;
   for (const edge of ["posts", "published_posts"] as const) {
     const rich = await tryFetch(edge, "id,message,created_time,full_picture");
     if (rich.ok && rich.posts.length > 0) return { posts: rich.posts };
     if (rich.error) lastError = rich.error;
+    if (rich.graphError) lastGraphError = rich.graphError;
     if (!rich.ok) {
       const minimal = await tryFetch(edge, "id,message,created_time");
       if (minimal.ok && minimal.posts.length > 0) return { posts: minimal.posts };
       if (minimal.error) lastError = minimal.error;
+      if (minimal.graphError) lastGraphError = minimal.graphError;
     }
   }
-  return lastError ? { posts: [], error: lastError } : { posts: [] };
+  return {
+    posts: [],
+    ...(lastError ? { error: lastError } : {}),
+    ...(lastGraphError ? { graphError: lastGraphError } : {}),
+  };
 }
 
 async function fetchFacebookPostCommentsForLeads(
@@ -644,6 +664,7 @@ async function fetchFacebookPostCommentsForLeads(
     isReply: boolean;
   }>;
   error?: string;
+  graphError?: GraphErrorPayload;
 }> {
   const headers = { Authorization: `Bearer ${accessToken.trim()}` };
   const cleanPostId = encodeURIComponent(postId);
@@ -660,6 +681,7 @@ async function fetchFacebookPostCommentsForLeads(
       isReply: boolean;
     }>;
     error?: string;
+    graphError?: GraphErrorPayload;
   }> => {
     const url = new URL(`https://graph.facebook.com/v21.0/${cleanPostId}/comments`);
     url.searchParams.set("fields", fields);
@@ -674,7 +696,7 @@ async function fetchFacebookPostCommentsForLeads(
         from?: { id?: string; name?: string };
         parent?: { id?: string };
       }>;
-      error?: { message?: string };
+      error?: GraphErrorPayload;
     };
     if (res.ok && Array.isArray(json.data)) {
       return {
@@ -695,6 +717,7 @@ async function fetchFacebookPostCommentsForLeads(
       ok: false,
       comments: [],
       ...(json.error?.message ? { error: json.error.message } : {}),
+      ...(json.error ? { graphError: json.error } : {}),
     };
   };
 
@@ -704,72 +727,33 @@ async function fetchFacebookPostCommentsForLeads(
   const withoutFrom = await tryComments("id,message,created_time,parent{id}");
   if (withoutFrom.ok) return { comments: withoutFrom.comments };
 
+  const graphErr = withoutFrom.graphError || withFrom.graphError;
   return {
     comments: [],
     ...(withoutFrom.error || withFrom.error ? { error: withoutFrom.error || withFrom.error } : {}),
+    ...(graphErr ? { graphError: graphErr } : {}),
   };
 }
 
 async function fetchInstagramMediaForLeads(
   ig: NonNullable<Awaited<ReturnType<typeof getTenantChannels>>>["instagram"],
-): Promise<{ posts: MetaPostCandidate[]; error?: string }> {
+): Promise<{ posts: MetaPostCandidate[]; error?: string; graphError?: GraphErrorPayload }> {
   if (!ig?.accountId?.trim() || !ig.accessToken?.trim()) return { posts: [] };
-  const baseUrl = getInstagramGraphApiBase(ig);
-  const headers = { Authorization: `Bearer ${ig.accessToken.trim()}` };
-  const cleanId = encodeURIComponent(ig.accountId.trim());
-
-  const tryFetch = async (fields: string) => {
-    const url = new URL(`${baseUrl}/${cleanId}/media`);
-    url.searchParams.set("fields", fields);
-    url.searchParams.set("limit", "10");
-    const res = await fetch(url.toString(), { headers });
-    const json = (await res.json()) as {
-      data?: Array<{
-        id?: string;
-        caption?: string;
-        media_url?: string;
-        thumbnail_url?: string;
-        timestamp?: string;
-      }>;
-      error?: { message?: string };
-    };
-    if (res.ok && Array.isArray(json.data)) {
-      return {
-        ok: true,
-        posts: json.data
-          .filter(
-            (
-              m,
-            ): m is {
-              id: string;
-              caption?: string;
-              media_url?: string;
-              thumbnail_url?: string;
-              timestamp?: string;
-            } => Boolean(m.id),
-          )
-          .map((m) => ({
-            id: m.id,
-            caption: (m.caption ?? "").trim(),
-            ...(m.thumbnail_url || m.media_url ? { mediaUrl: m.thumbnail_url || m.media_url } : {}),
-            ...(m.timestamp ? { timestamp: m.timestamp } : {}),
-          })),
-      };
-    }
+  const res = await createInstagramAdapter(ig).listMedia({ limit: 10 });
+  if (res.ok) {
     return {
-      ok: false,
-      posts: [] as MetaPostCandidate[],
-      ...(json.error?.message ? { error: json.error.message } : {}),
+      posts: res.posts.map((m) => ({
+        id: m.id,
+        caption: m.caption,
+        ...(m.mediaUrl ? { mediaUrl: m.mediaUrl } : {}),
+        ...(m.timestamp ? { timestamp: m.timestamp } : {}),
+      })),
     };
-  };
-
-  const rich = await tryFetch("id,caption,media_url,thumbnail_url,timestamp");
-  if (rich.ok) return { posts: rich.posts };
-  const minimal = await tryFetch("id,caption,timestamp");
-  if (minimal.ok) return { posts: minimal.posts };
+  }
   return {
     posts: [],
-    ...(minimal.error || rich.error ? { error: minimal.error || rich.error } : {}),
+    ...(res.error ? { error: res.error } : {}),
+    ...(res.graphError ? { graphError: res.graphError } : {}),
   };
 }
 
@@ -780,80 +764,53 @@ async function fetchInstagramMediaCommentsForLeads(
   comments: Array<{
     id: string;
     text: string;
-    timestamp?: string;
-    senderId?: string;
-    username?: string;
+    timestamp?: string | undefined;
+    senderId?: string | undefined;
+    username?: string | undefined;
     isReply: boolean;
   }>;
-  error?: string;
+  error?: string | undefined;
+  graphError?: GraphErrorPayload | undefined;
 }> {
   if (!ig?.accessToken?.trim()) return { comments: [] };
-  const baseUrl = getInstagramGraphApiBase(ig);
-  const headers = { Authorization: `Bearer ${ig.accessToken.trim()}` };
-  const cleanMediaId = encodeURIComponent(mediaId);
-
-  const tryComments = async (
-    fields: string,
-  ): Promise<{
-    ok: boolean;
-    comments: Array<{
-      id: string;
-      text: string;
-      timestamp?: string;
-      senderId?: string;
-      username?: string;
-      isReply: boolean;
-    }>;
-    error?: string;
-  }> => {
-    const url = new URL(`${baseUrl}/${cleanMediaId}/comments`);
-    url.searchParams.set("fields", fields);
-    url.searchParams.set("limit", "25");
-    const res = await fetch(url.toString(), { headers });
-    const json = (await res.json()) as {
-      data?: Array<{
-        id?: string;
-        text?: string;
-        timestamp?: string;
-        username?: string;
-        parent_id?: string;
-        from?: { id?: string; username?: string };
-      }>;
-      error?: { message?: string };
-    };
-    if (res.ok && Array.isArray(json.data)) {
-      return {
-        ok: true,
-        comments: json.data
-          .filter((c) => Boolean(c.id && (c.text ?? "").trim()))
-          .map((c) => ({
-            id: c.id!,
-            text: (c.text ?? "").trim(),
-            ...(c.timestamp ? { timestamp: c.timestamp } : {}),
-            ...(c.from?.id ? { senderId: c.from.id } : {}),
-            ...(c.from?.username || c.username
-              ? { username: (c.from?.username || c.username)! }
-              : {}),
-            isReply: Boolean(c.parent_id),
-          })),
-      };
-    }
-    return {
-      ok: false,
-      comments: [],
-      ...(json.error?.message ? { error: json.error.message } : {}),
-    };
-  };
-
-  const withFrom = await tryComments("id,text,timestamp,username,from{id,username},parent_id");
-  if (withFrom.ok) return { comments: withFrom.comments };
-
-  const minimal = await tryComments("id,text,timestamp,username,parent_id");
-  if (minimal.ok) return { comments: minimal.comments };
-
+  const res = await createInstagramAdapter(ig).listComments({ mediaId, limit: 25 });
+  if (res.ok) {
+    return { comments: res.comments };
+  }
   return {
     comments: [],
-    ...(minimal.error || withFrom.error ? { error: minimal.error || withFrom.error } : {}),
+    ...(res.error ? { error: res.error } : {}),
+    ...(res.graphError ? { graphError: res.graphError } : {}),
+  };
+}
+
+function toPermissionIssue(
+  channel: "facebook" | "instagram",
+  capability: MetaCapabilityId,
+  message: string,
+  graphErr: GraphErrorPayload,
+): MetaPermissionBlockedDetails | null {
+  const classified = classifyMetaGraphError(graphErr);
+  if (!classified.isPermissionError && !classified.tokenStatus) return null;
+  return {
+    error: message,
+    code:
+      classified.tokenStatus === "revoked"
+        ? "meta_token_revoked"
+        : classified.tokenStatus === "expired"
+          ? "meta_token_expired"
+          : "meta_permission_missing",
+    channel,
+    capability,
+    missingPermissions: classified.missingPermissions,
+    declinedPermissions: classified.missingPermissions,
+    missingTasks: [],
+    reconnectUrl: buildMetaReconnectUrl(channel, [capability]),
+    remedialAction: `Reconnect ${channel === "facebook" ? "Facebook Page" : "Instagram"} with consent to approve ${
+      classified.missingPermissions.length > 0
+        ? classified.missingPermissions.join(", ")
+        : "required permissions"
+    }.`,
   };
 }
 
@@ -881,9 +838,38 @@ async function syncMetaCommentsForUser(
     };
   }
 
+  const fbConnectGate = fbReady
+    ? checkMetaCapabilityAccess({
+        snapshot: fb?.capabilitiesSnapshot,
+        channel: "facebook",
+        capability: "fb_connect",
+      })
+    : null;
+  const fbCommentsGate = fbReady
+    ? checkMetaCapabilityAccess({
+        snapshot: fb?.capabilitiesSnapshot,
+        channel: "facebook",
+        capability: "fb_comments_read",
+      })
+    : null;
+  const igCommentCap: MetaCapabilityId =
+    ig?.authProvider === "instagram_login" ? "ig_direct_comments" : "ig_fb_comments";
+  const igCommentsGate = igReady
+    ? checkMetaCapabilityAccess({
+        snapshot: ig?.capabilitiesSnapshot,
+        channel: "instagram",
+        capability: igCommentCap,
+      })
+    : null;
+
   const now = Date.now();
   const lastSyncMs = metaSyncTimestampByUser.get(userId) ?? 0;
-  if (!forceSync && now - lastSyncMs < META_AUTO_SYNC_INTERVAL_MS) {
+  const hasCachedPermissionBlocks = Boolean(
+    (fbConnectGate && !fbConnectGate.allowed) ||
+    (fbCommentsGate && !fbCommentsGate.allowed) ||
+    (igCommentsGate && !igCommentsGate.allowed),
+  );
+  if (!forceSync && !hasCachedPermissionBlocks && now - lastSyncMs < META_AUTO_SYNC_INTERVAL_MS) {
     return {
       status: {
         facebookConnected: fbReady,
@@ -911,121 +897,200 @@ async function syncMetaCommentsForUser(
   let postsScanned = 0;
   let anySucceeded = false;
   const notes: string[] = [];
+  const permissionIssues: Partial<Record<SocialLeadPlatform, MetaPermissionBlockedDetails>> = {};
 
   if (fbReady && fb?.pageId && fb.accessToken) {
-    try {
-      const fbPostsRes = await fetchFacebookPagePostsForLeads(fb.pageId, fb.accessToken);
-      if (fbPostsRes.posts.length > 0) {
-        anySucceeded = true;
-        postsScanned += fbPostsRes.posts.length;
-        for (const post of fbPostsRes.posts) {
-          const commentsRes = await fetchFacebookPostCommentsForLeads(post.id, fb.accessToken);
-          if (commentsRes.error && !notes.some((n) => n.includes(commentsRes.error!))) {
-            notes.push(`Facebook comments: ${commentsRes.error}`);
-          }
-          for (const c of commentsRes.comments) {
-            const key = `facebook:${c.id}`;
-            if (existingKeys.has(key) || seenSet.has(key)) continue;
-            if (
-              isOwnSellerReplyComment({
-                senderId: c.senderId,
-                senderHandle: c.senderName,
-                ownAccountId: fb.pageId,
-                ownHandle: fb.pageName,
-                isReply: c.isReply,
-                text: c.text,
-              })
-            ) {
-              continue;
+    if (fbConnectGate && !fbConnectGate.allowed) {
+      permissionIssues.facebook = fbConnectGate.details;
+      notes.push(`Facebook: ${fbConnectGate.details.error}`);
+    } else if (fbCommentsGate && !fbCommentsGate.allowed) {
+      permissionIssues.facebook = fbCommentsGate.details;
+      notes.push(`Facebook comments: ${fbCommentsGate.details.error}`);
+    } else {
+      try {
+        const fbPostsRes = await fetchFacebookPagePostsForLeads(fb.pageId, fb.accessToken);
+        if (fbPostsRes.posts.length > 0) {
+          anySucceeded = true;
+          postsScanned += fbPostsRes.posts.length;
+          for (const post of fbPostsRes.posts) {
+            const commentsRes = await fetchFacebookPostCommentsForLeads(post.id, fb.accessToken);
+            if (commentsRes.error) {
+              if (!notes.some((n) => n.includes(commentsRes.error!))) {
+                notes.push(`Facebook comments: ${commentsRes.error}`);
+              }
+              if (commentsRes.graphError) {
+                await recordMetaGraphErrorIntoSnapshot({
+                  userId,
+                  channel: "facebook",
+                  error: commentsRes.graphError,
+                });
+                const issue = toPermissionIssue(
+                  "facebook",
+                  "fb_comments_read",
+                  `Facebook comments: ${commentsRes.error}`,
+                  commentsRes.graphError,
+                );
+                if (issue && !permissionIssues.facebook) {
+                  permissionIssues.facebook = issue;
+                }
+              }
             }
-            if (seenSet.size >= 2000) seenSet.clear();
-            seenSet.add(key);
+            for (const c of commentsRes.comments) {
+              const key = `facebook:${c.id}`;
+              if (existingKeys.has(key) || seenSet.has(key)) continue;
+              if (
+                isOwnSellerReplyComment({
+                  senderId: c.senderId,
+                  senderHandle: c.senderName,
+                  ownAccountId: fb.pageId,
+                  ownHandle: fb.pageName,
+                  isReply: c.isReply,
+                  text: c.text,
+                })
+              ) {
+                continue;
+              }
+              if (seenSet.size >= 2000) seenSet.clear();
+              seenSet.add(key);
 
-            const handle =
-              c.senderName?.trim() ||
-              (c.senderId ? `fb_${c.senderId.slice(-6)}` : "facebook_buyer");
-            const outcome = await ingestSocialCommentWebhook({
-              userId,
-              platform: "facebook",
-              postId: post.id,
-              postCaption: post.caption,
-              postMediaUrl: post.mediaUrl,
-              postTimestamp: post.timestamp,
-              commentId: c.id,
-              commenterHandle: handle,
-              commenterName: c.senderName?.trim() || handle,
-              commenterId: c.senderId,
-              commentText: c.text,
-            });
-            if (outcome.stored && outcome.inserted) importedCount++;
-            else if (!outcome.stored) suppressedAdded++;
+              const handle =
+                c.senderName?.trim() ||
+                (c.senderId ? `fb_${c.senderId.slice(-6)}` : "facebook_buyer");
+              const outcome = await ingestSocialCommentWebhook({
+                userId,
+                platform: "facebook",
+                postId: post.id,
+                postCaption: post.caption,
+                postMediaUrl: post.mediaUrl,
+                postTimestamp: post.timestamp,
+                commentId: c.id,
+                commenterHandle: handle,
+                commenterName: c.senderName?.trim() || handle,
+                commenterId: c.senderId,
+                commentText: c.text,
+              });
+              if (outcome.stored && outcome.inserted) importedCount++;
+              else if (!outcome.stored) suppressedAdded++;
+            }
           }
+        } else if (fbPostsRes.error) {
+          notes.push(`Facebook: ${fbPostsRes.error}`);
+          if (fbPostsRes.graphError) {
+            await recordMetaGraphErrorIntoSnapshot({
+              userId,
+              channel: "facebook",
+              error: fbPostsRes.graphError,
+            });
+            const issue = toPermissionIssue(
+              "facebook",
+              "fb_connect",
+              `Facebook: ${fbPostsRes.error}`,
+              fbPostsRes.graphError,
+            );
+            if (issue) permissionIssues.facebook = issue;
+          }
+        } else {
+          anySucceeded = true;
         }
-      } else if (fbPostsRes.error) {
-        notes.push(`Facebook: ${fbPostsRes.error}`);
-      } else {
-        anySucceeded = true;
+      } catch {
+        notes.push("Could not reach Facebook Graph API to check Page comments.");
       }
-    } catch {
-      notes.push("Could not reach Facebook Graph API to check Page comments.");
     }
   }
 
   if (igReady && ig?.accountId && ig.accessToken) {
-    try {
-      const igMediaRes = await fetchInstagramMediaForLeads(ig);
-      if (igMediaRes.posts.length > 0) {
-        anySucceeded = true;
-        postsScanned += igMediaRes.posts.length;
-        for (const media of igMediaRes.posts) {
-          const commentsRes = await fetchInstagramMediaCommentsForLeads(ig, media.id);
-          if (commentsRes.error && !notes.some((n) => n.includes(commentsRes.error!))) {
-            notes.push(`Instagram comments: ${commentsRes.error}`);
-          }
-          for (const c of commentsRes.comments) {
-            const key = `instagram:${c.id}`;
-            if (existingKeys.has(key) || seenSet.has(key)) continue;
-            if (
-              isOwnSellerReplyComment({
-                senderId: c.senderId,
-                senderHandle: c.username,
-                ownAccountId: ig.accountId,
-                ownHandle: ig.handle,
-                isReply: c.isReply,
-                text: c.text,
-              })
-            ) {
-              continue;
+    if (igCommentsGate && !igCommentsGate.allowed) {
+      permissionIssues.instagram = igCommentsGate.details;
+      notes.push(`Instagram: ${igCommentsGate.details.error}`);
+    } else {
+      try {
+        const igMediaRes = await fetchInstagramMediaForLeads(ig);
+        if (igMediaRes.posts.length > 0) {
+          anySucceeded = true;
+          postsScanned += igMediaRes.posts.length;
+          for (const media of igMediaRes.posts) {
+            const commentsRes = await fetchInstagramMediaCommentsForLeads(ig, media.id);
+            if (commentsRes.error) {
+              if (!notes.some((n) => n.includes(commentsRes.error!))) {
+                notes.push(`Instagram comments: ${commentsRes.error}`);
+              }
+              if (commentsRes.graphError) {
+                await recordMetaGraphErrorIntoSnapshot({
+                  userId,
+                  channel: "instagram",
+                  error: commentsRes.graphError,
+                });
+                const issue = toPermissionIssue(
+                  "instagram",
+                  igCommentCap,
+                  `Instagram comments: ${commentsRes.error}`,
+                  commentsRes.graphError,
+                );
+                if (issue && !permissionIssues.instagram) {
+                  permissionIssues.instagram = issue;
+                }
+              }
             }
-            if (seenSet.size >= 2000) seenSet.clear();
-            seenSet.add(key);
+            for (const c of commentsRes.comments) {
+              const key = `instagram:${c.id}`;
+              if (existingKeys.has(key) || seenSet.has(key)) continue;
+              if (
+                isOwnSellerReplyComment({
+                  senderId: c.senderId,
+                  senderHandle: c.username,
+                  ownAccountId: ig.accountId,
+                  ownHandle: ig.handle,
+                  isReply: c.isReply,
+                  text: c.text,
+                })
+              ) {
+                continue;
+              }
+              if (seenSet.size >= 2000) seenSet.clear();
+              seenSet.add(key);
 
-            const handle =
-              c.username?.trim() || (c.senderId ? `ig_${c.senderId.slice(-6)}` : "instagram_buyer");
-            const outcome = await ingestSocialCommentWebhook({
-              userId,
-              platform: "instagram",
-              postId: media.id,
-              postCaption: media.caption,
-              postMediaUrl: media.mediaUrl,
-              postTimestamp: media.timestamp,
-              commentId: c.id,
-              commenterHandle: handle,
-              commenterName: handle,
-              commenterId: c.senderId,
-              commentText: c.text,
-            });
-            if (outcome.stored && outcome.inserted) importedCount++;
-            else if (!outcome.stored) suppressedAdded++;
+              const handle =
+                c.username?.trim() ||
+                (c.senderId ? `ig_${c.senderId.slice(-6)}` : "instagram_buyer");
+              const outcome = await ingestSocialCommentWebhook({
+                userId,
+                platform: "instagram",
+                postId: media.id,
+                postCaption: media.caption,
+                postMediaUrl: media.mediaUrl,
+                postTimestamp: media.timestamp,
+                commentId: c.id,
+                commenterHandle: handle,
+                commenterName: handle,
+                commenterId: c.senderId,
+                commentText: c.text,
+              });
+              if (outcome.stored && outcome.inserted) importedCount++;
+              else if (!outcome.stored) suppressedAdded++;
+            }
           }
+        } else if (igMediaRes.error) {
+          notes.push(`Instagram: ${igMediaRes.error}`);
+          if (igMediaRes.graphError) {
+            await recordMetaGraphErrorIntoSnapshot({
+              userId,
+              channel: "instagram",
+              error: igMediaRes.graphError,
+            });
+            const issue = toPermissionIssue(
+              "instagram",
+              igCommentCap,
+              `Instagram: ${igMediaRes.error}`,
+              igMediaRes.graphError,
+            );
+            if (issue) permissionIssues.instagram = issue;
+          }
+        } else {
+          anySucceeded = true;
         }
-      } else if (igMediaRes.error) {
-        notes.push(`Instagram: ${igMediaRes.error}`);
-      } else {
-        anySucceeded = true;
+      } catch {
+        notes.push("Could not reach Instagram Graph API to check media comments.");
       }
-    } catch {
-      notes.push("Could not reach Instagram Graph API to check media comments.");
     }
   }
 
@@ -1042,6 +1107,7 @@ async function syncMetaCommentsForUser(
       postsScanned,
       lastSyncedAt: new Date(now).toISOString(),
       ...(notes.length > 0 ? { note: notes.join(" · ") } : {}),
+      ...(Object.keys(permissionIssues).length > 0 ? { permissionIssues } : {}),
     },
     workspaceChanged: importedCount > 0 || suppressedAdded > 0,
   };
@@ -1349,21 +1415,104 @@ export async function handleSocialLeadsRoute(
     if (target.platform === "instagram" || target.platform === "facebook") {
       const ch = target.platform === "instagram" ? channels?.instagram : channels?.facebook;
       if (ch?.connected && ch.accessToken) {
-        const accountId =
-          target.platform === "instagram"
-            ? (channels?.instagram?.accountId ?? "")
-            : (channels?.facebook?.pageId ?? "");
-        delivery = await sendMetaPrivateDm({
-          platform: target.platform,
-          accessToken: ch.accessToken,
-          accountId,
-          commentId: target.commentId,
-          commenterId: target.commenterId,
-          message: input.message,
-          ...(target.platform === "instagram"
-            ? { apiBaseUrl: getInstagramGraphApiBase(channels?.instagram) }
-            : {}),
+        const capId: MetaCapabilityId =
+          target.platform === "facebook"
+            ? "fb_messaging"
+            : channels?.instagram?.authProvider === "instagram_login"
+              ? "ig_direct_messaging"
+              : "ig_fb_messaging";
+        const dmGate = checkMetaCapabilityAccess({
+          snapshot: ch.capabilitiesSnapshot,
+          channel: target.platform,
+          capability: capId,
         });
+        if (!dmGate.allowed) {
+          return jsonResponse(dmGate.details, 403);
+        }
+
+        const igChannelForDm = target.platform === "instagram" ? channels?.instagram : undefined;
+        const dmRes: {
+          delivered: boolean;
+          provider: string;
+          reason?: string | undefined;
+          code?: string | undefined;
+          remedialAction?: string | undefined;
+          graphError?: GraphErrorPayload | undefined;
+        } = igChannelForDm
+          ? await (async () => {
+              const isRealCommentId =
+                target.commentId &&
+                !target.commentId.startsWith("manual_") &&
+                !target.commentId.startsWith("test_");
+              if (!isRealCommentId && !target.commenterId) {
+                return {
+                  delivered: false,
+                  provider: "instagram_manual",
+                  reason:
+                    "Saved DM reply. Connect a live post comment webhook to auto-deliver private replies.",
+                };
+              }
+              const igOutcome = await createInstagramAdapter(igChannelForDm).sendDirectMessage({
+                commentId: isRealCommentId ? target.commentId : undefined,
+                recipientId: target.commenterId,
+                text: input.message,
+              });
+              if (igOutcome.ok) {
+                return { delivered: true, provider: "instagram_graph_api" };
+              }
+              return {
+                delivered: false,
+                provider: "instagram_manual",
+                ...(igOutcome.error ? { reason: igOutcome.error } : {}),
+                ...(igOutcome.code ? { code: igOutcome.code } : {}),
+                ...(igOutcome.remedialAction ? { remedialAction: igOutcome.remedialAction } : {}),
+                ...(igOutcome.graphError ? { graphError: igOutcome.graphError } : {}),
+              };
+            })()
+          : await sendFacebookPrivateDm({
+              pageAccessToken: ch.accessToken,
+              pageId: channels?.facebook?.pageId ?? "",
+              commentId: target.commentId,
+              commenterId: target.commenterId,
+              message: input.message,
+            });
+        if (
+          !dmRes.delivered &&
+          (dmRes.code === "cross_provider_token" ||
+            dmRes.code === "cross_provider_scope" ||
+            dmRes.code === "ig_invalid_binding")
+        ) {
+          return jsonResponse(
+            {
+              error: dmRes.reason || "Instagram provider binding mismatch.",
+              code: dmRes.code,
+              remedialAction: dmRes.remedialAction || "Reconnect Instagram in Settings > Channels.",
+              reconnectUrl: buildMetaReconnectUrl("instagram", [capId]),
+            },
+            400,
+          );
+        }
+        if (!dmRes.delivered && dmRes.graphError) {
+          await recordMetaGraphErrorIntoSnapshot({
+            userId: user.id,
+            channel: target.platform,
+            error: dmRes.graphError,
+          });
+          const issue = toPermissionIssue(
+            target.platform,
+            capId,
+            dmRes.reason || "Meta messaging permission is required.",
+            dmRes.graphError,
+          );
+          if (issue) {
+            return jsonResponse(issue, 403);
+          }
+        }
+        delivery = {
+          delivered: dmRes.delivered,
+          provider: dmRes.provider,
+          ...(dmRes.reason ? { reason: dmRes.reason } : {}),
+        };
       }
     } else if (target.platform === "tiktok") {
       const bizTt = getTenantBusinessTikTok(channels);
@@ -1464,15 +1613,103 @@ export async function handleSocialLeadsRoute(
     if (target.platform === "instagram" || target.platform === "facebook") {
       const ch = target.platform === "instagram" ? channels?.instagram : channels?.facebook;
       if (ch?.connected && ch.accessToken) {
-        delivery = await sendMetaPublicReply({
-          platform: target.platform,
-          accessToken: ch.accessToken,
-          commentId: target.commentId,
-          message: input.message,
-          ...(target.platform === "instagram"
-            ? { apiBaseUrl: getInstagramGraphApiBase(channels?.instagram) }
-            : {}),
+        const capId: MetaCapabilityId =
+          target.platform === "facebook"
+            ? "fb_comments_reply"
+            : channels?.instagram?.authProvider === "instagram_login"
+              ? "ig_direct_comments"
+              : "ig_fb_comments";
+        const pubGate = checkMetaCapabilityAccess({
+          snapshot: ch.capabilitiesSnapshot,
+          channel: target.platform,
+          capability: capId,
         });
+        if (!pubGate.allowed) {
+          return jsonResponse(pubGate.details, 403);
+        }
+
+        const igChannelForPublic =
+          target.platform === "instagram" ? channels?.instagram : undefined;
+        const pubRes: {
+          delivered: boolean;
+          provider: string;
+          reason?: string | undefined;
+          code?: string | undefined;
+          remedialAction?: string | undefined;
+          graphError?: GraphErrorPayload | undefined;
+        } = igChannelForPublic
+          ? await (async () => {
+              const isRealCommentId =
+                target.commentId &&
+                !target.commentId.startsWith("manual_") &&
+                !target.commentId.startsWith("test_");
+              if (!isRealCommentId) {
+                return {
+                  delivered: false,
+                  provider: "instagram_manual",
+                  reason:
+                    "Public reply saved. Automatic comment replies require a live webhook comment ID.",
+                };
+              }
+              const igOutcome = await createInstagramAdapter(igChannelForPublic).replyToComment({
+                commentId: target.commentId,
+                message: input.message,
+              });
+              if (igOutcome.ok) {
+                return { delivered: true, provider: "instagram_graph_api" };
+              }
+              return {
+                delivered: false,
+                provider: "instagram_manual",
+                ...(igOutcome.error ? { reason: igOutcome.error } : {}),
+                ...(igOutcome.code ? { code: igOutcome.code } : {}),
+                ...(igOutcome.remedialAction ? { remedialAction: igOutcome.remedialAction } : {}),
+                ...(igOutcome.graphError ? { graphError: igOutcome.graphError } : {}),
+              };
+            })()
+          : await sendFacebookPublicReply({
+              accessToken: ch.accessToken,
+              commentId: target.commentId,
+              message: input.message,
+            });
+        if (
+          !pubRes.delivered &&
+          (pubRes.code === "cross_provider_token" ||
+            pubRes.code === "cross_provider_scope" ||
+            pubRes.code === "ig_invalid_binding")
+        ) {
+          return jsonResponse(
+            {
+              error: pubRes.reason || "Instagram provider binding mismatch.",
+              code: pubRes.code,
+              remedialAction:
+                pubRes.remedialAction || "Reconnect Instagram in Settings > Channels.",
+              reconnectUrl: buildMetaReconnectUrl("instagram", [capId]),
+            },
+            400,
+          );
+        }
+        if (!pubRes.delivered && pubRes.graphError) {
+          await recordMetaGraphErrorIntoSnapshot({
+            userId: user.id,
+            channel: target.platform,
+            error: pubRes.graphError,
+          });
+          const issue = toPermissionIssue(
+            target.platform,
+            capId,
+            pubRes.reason || "Meta comment reply permission is required.",
+            pubRes.graphError,
+          );
+          if (issue) {
+            return jsonResponse(issue, 403);
+          }
+        }
+        delivery = {
+          delivered: pubRes.delivered,
+          provider: pubRes.provider,
+          ...(pubRes.reason ? { reason: pubRes.reason } : {}),
+        };
       }
     } else if (target.platform === "tiktok") {
       const bizTt = getTenantBusinessTikTok(channels);

@@ -31,7 +31,6 @@ import {
   type WhatsAppTemplateItem,
 } from "../lib/storefront-types";
 import {
-  getInstagramGraphApiBase,
   getPendingItemsForUser,
   getStorefrontByUserId,
   getTenantChannels,
@@ -44,6 +43,10 @@ import {
   updateTenantFollowUpsWorkspace,
   updateTenantSettingsWorkspace,
 } from "./storefront-store.server";
+import {
+  createInstagramAdapter,
+  sendFacebookPageMessengerMessage,
+} from "./instagram-adapters.server";
 
 export interface CustomersFollowUpsDeps {
   verifySupabaseUser: (
@@ -776,23 +779,20 @@ async function dispatchDraftThroughProvider(params: {
     }
 
     try {
-      const apiBase =
-        draft.channel === "Instagram"
-          ? getInstagramGraphApiBase(tenantCh?.instagram)
-          : "https://graph.facebook.com/v21.0";
-      const res = await fetch(`${apiBase}/me/messages`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          recipient: { id: recipientId },
-          message: { text: finalMessage },
-        }),
-      });
-      const json = (await res.json()) as { error?: { message?: string } };
-      if (res.ok) {
+      const outcome =
+        draft.channel === "Instagram" && tenantCh?.instagram
+          ? await createInstagramAdapter(tenantCh.instagram).sendDirectMessage({
+              recipientId,
+              text: finalMessage,
+            })
+          : await sendFacebookPageMessengerMessage({
+              pageId: tenantCh?.facebook?.pageId ?? "",
+              pageAccessToken: token,
+              recipientId,
+              text: finalMessage,
+            });
+
+      if (outcome.ok) {
         await appendOutboundMessageToInbox({
           userId,
           db,
@@ -812,7 +812,7 @@ async function dispatchDraftThroughProvider(params: {
         providerUsed: undefined,
         ...(paymentUrl ? { paymentUrl } : {}),
         finalMessage,
-        error: json.error?.message || `Meta ${draft.channel} API could not deliver this message.`,
+        error: outcome.error || `Meta ${draft.channel} API could not deliver this message.`,
       };
     } catch {
       return {

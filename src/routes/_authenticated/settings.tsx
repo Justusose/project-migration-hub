@@ -51,10 +51,17 @@ interface SettingsSearch {
   tiktok_msg?: string | undefined;
   meta?: "connected" | "error" | undefined;
   meta_msg?: string | undefined;
+  permissions?: "facebook" | "instagram" | "whatsapp" | undefined;
+  reconnect?: string | undefined;
+  capabilities?: string | undefined;
 }
 
 function isSettingsTabId(val: unknown): val is SettingsTabId {
   return typeof val === "string" && (SETTINGS_TABS as readonly string[]).includes(val);
+}
+
+function isPermissionChannel(val: unknown): val is "facebook" | "instagram" | "whatsapp" {
+  return val === "facebook" || val === "instagram" || val === "whatsapp";
 }
 
 const NAV_GROUPS: Array<{
@@ -112,6 +119,15 @@ export const Route = createFileRoute("/_authenticated/settings")({
     if (typeof search["meta_msg"] === "string" && search["meta_msg"].trim()) {
       out.meta_msg = search["meta_msg"].trim();
     }
+    if (isPermissionChannel(search["permissions"])) {
+      out.permissions = search["permissions"];
+    }
+    if (typeof search["reconnect"] === "string" && search["reconnect"].trim()) {
+      out.reconnect = search["reconnect"].trim();
+    }
+    if (typeof search["capabilities"] === "string" && search["capabilities"].trim()) {
+      out.capabilities = search["capabilities"].trim();
+    }
     return out;
   },
   head: () => ({
@@ -134,11 +150,12 @@ export const Route = createFileRoute("/_authenticated/settings")({
 });
 
 function SettingsPage() {
-  const { tab, reference, tiktok, tiktok_msg, meta, meta_msg } = Route.useSearch();
+  const { tab, reference, tiktok, tiktok_msg, meta, meta_msg, permissions, capabilities } =
+    Route.useSearch();
   const navigate = useNavigate();
   const qc = useQueryClient();
 
-  const activeTab: SettingsTabId = tab ?? "profile";
+  const activeTab: SettingsTabId = tab ?? (permissions ? "channels" : "profile");
   const [toast, setToast] = useState("");
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -384,6 +401,15 @@ function SettingsPage() {
                   defaultPhone={profile?.phone ?? ""}
                   onRefresh={handleRefreshWorkspace}
                   onToast={showToast}
+                  initialPermissionsChannel={permissions}
+                  initialReconnectCapabilities={capabilities}
+                  onClearPermissionSearch={() => {
+                    void navigate({
+                      to: "/settings",
+                      search: { tab: "channels" },
+                      replace: true,
+                    });
+                  }}
                 />
               )}
 

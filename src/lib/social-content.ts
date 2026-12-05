@@ -16,6 +16,10 @@ export const SocialChannelTargetResultSchema = z.object({
   remotePostId: z.string().max(220).optional(),
   permalink: z.string().max(1500).optional(),
   error: z.string().max(600).optional(),
+  code: z.string().max(80).optional(),
+  missingPermissions: z.array(z.string().max(120)).optional(),
+  reconnectUrl: z.string().max(400).optional(),
+  remedialAction: z.string().max(300).optional(),
   publishedAt: z.string().optional(),
 });
 export type SocialChannelTargetResult = z.infer<typeof SocialChannelTargetResultSchema>;
@@ -65,6 +69,15 @@ export interface TenantSocialContentWorkspace {
   updatedAt: string;
 }
 
+export interface SocialPermissionIssue {
+  error: string;
+  code: string;
+  capability: string;
+  missingPermissions: string[];
+  reconnectUrl: string;
+  remedialAction: string;
+}
+
 export interface ConnectedSocialAccountSummary {
   platform: SocialPublishPlatform;
   label: string;
@@ -78,6 +91,10 @@ export interface ConnectedSocialAccountSummary {
   modeLabel: string;
   statusNote: string;
   requiresMediaNote?: string | undefined;
+  tokenStatus?: string | undefined;
+  missingPermissions?: string[] | undefined;
+  missingTasks?: string[] | undefined;
+  reconnectUrl?: string | undefined;
 }
 
 export interface SocialContentCatalogOption {
@@ -98,6 +115,7 @@ export interface SocialContentWorkspaceResponse {
   businessName: string;
   lastSyncedAt?: string | undefined;
   syncNotices?: Partial<Record<SocialPublishPlatform, string>> | undefined;
+  permissionIssues?: Partial<Record<SocialPublishPlatform, SocialPermissionIssue>> | undefined;
 }
 
 export function buildProductPostCaption(params: {

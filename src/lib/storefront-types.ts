@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { MetaChannelCapabilitySnapshot } from "./meta-permissions";
 
 export const SectionTypeSchema = z.enum([
   "promo_banner",
@@ -549,15 +550,39 @@ export interface TenantChannelsPublicStatus {
     hasCustomVerifyToken: boolean;
     webhookPath: string;
     health?: ChannelHealthStatus | undefined;
+    capabilitiesSnapshot?: MetaChannelCapabilitySnapshot | undefined;
   };
   instagram: {
     connected: boolean;
     connectionMode?: "oauth" | "easy" | "manual" | undefined;
+    authProvider?: "meta" | "instagram_login" | undefined;
     accountId: string;
     handle: string;
+    linkedPageId?: string | undefined;
+    linkedPageName?: string | undefined;
+    appId?: string | undefined;
+    tokenType?: "facebook_page_token" | "meta_user_token" | "instagram_user_token" | undefined;
+    tokenRef?: string | undefined;
+    grantedScopes?: string[] | undefined;
+    tokenExpiresAt?: string | undefined;
+    lastTokenRefreshAt?: string | undefined;
+    expiringSoon?: boolean | undefined;
+    connectionHistory?:
+      | Array<{
+          authProvider: "meta" | "instagram_login";
+          accountId: string;
+          handle: string;
+          linkedPageId?: string | undefined;
+          linkedPageName?: string | undefined;
+          connectedAt: string;
+          replacedAt?: string | undefined;
+          reason?: string | undefined;
+        }>
+      | undefined;
     hasAccessToken: boolean;
     webhookPath: string;
     health?: ChannelHealthStatus | undefined;
+    capabilitiesSnapshot?: MetaChannelCapabilitySnapshot | undefined;
   };
   facebook: {
     connected: boolean;
@@ -567,6 +592,7 @@ export interface TenantChannelsPublicStatus {
     hasAccessToken: boolean;
     webhookPath: string;
     health?: ChannelHealthStatus | undefined;
+    capabilitiesSnapshot?: MetaChannelCapabilitySnapshot | undefined;
   };
   tiktokOAuthAvailable?: boolean | undefined;
   tiktokBusinessOAuthAvailable?: boolean | undefined;

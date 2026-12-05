@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   ArrowLeft,
   Check,
   ChevronDown,
@@ -171,6 +172,11 @@ function InboxPage() {
   const [suggestingAi, setSuggestingAi] = useState(false);
   const [lastWaUrl, setLastWaUrl] = useState<string | null>(null);
   const [zoomedImageUrl, setZoomedImageUrl] = useState<string | null>(null);
+  const [replyPermissionError, setReplyPermissionError] = useState<{
+    channel: "whatsapp" | "instagram" | "facebook";
+    error: string;
+    missingPermissions?: string[] | undefined;
+  } | null>(null);
 
   // Media recording & upload state
   const [uploadingMedia, setUploadingMedia] = useState(false);
@@ -642,6 +648,7 @@ function InboxPage() {
       await saveThreadMeta({ conversationId: activeConvo.id, statusLabel: nextStatus });
 
       const textToSend = (plainTextForExternal ?? trimmed).trim();
+      setReplyPermissionError(null);
 
       if (
         activeSender === "you" &&
@@ -655,25 +662,47 @@ function InboxPage() {
         setDraft("");
         setLastWaUrl(null);
         refreshAll();
-        say(res.delivered ? `Sent on ${activeConvo.channel} & saved` : res.reason || "Reply saved");
+        if (!res.delivered && (res.error || res.reconnectUrl)) {
+          const permCh = activeConvo.channel === "Instagram" ? "instagram" : "facebook";
+          setReplyPermissionError({
+            channel: permCh,
+            error: res.error || `${activeConvo.channel} messaging permission needs attention.`,
+            missingPermissions: res.missingPermissions,
+          });
+          say(res.error || "Reconnect channel permissions in Settings.");
+        } else {
+          say(
+            res.delivered ? `Sent on ${activeConvo.channel} & saved` : res.reason || "Reply saved",
+          );
+        }
         return;
       }
 
       if (activeSender === "you" && activePhone && textToSend) {
-        const { data } = await sendWhatsAppOrBuildLink({
+        const waRes = await sendWhatsAppOrBuildLink({
           customerName: activeConvo.customer_name,
           customerPhone: activePhone,
           message: textToSend,
         });
         setDraft("");
         refreshAll();
-        if (data?.sentViaCloudApi) {
+        if (waRes.error && waRes.reconnectUrl) {
+          setReplyPermissionError({
+            channel: "whatsapp",
+            error: waRes.error,
+            missingPermissions: waRes.missingPermissions,
+          });
+          setLastWaUrl(null);
+          say(waRes.error);
+          return;
+        }
+        if (waRes.data?.sentViaCloudApi) {
           setLastWaUrl(null);
           say("Reply sent via WhatsApp Cloud API");
         } else {
-          setLastWaUrl(data?.whatsappUrl ?? null);
+          setLastWaUrl(waRes.data?.whatsappUrl ?? null);
           say(
-            data?.cloudApiError
+            waRes.data?.cloudApiError
               ? "Saved. Click Open WhatsApp to send."
               : "Saved — tap Open WhatsApp to send.",
           );
@@ -1289,6 +1318,7 @@ function InboxPage() {
                         setSelectedId(t.convo.id);
                         setMobilePane("chat");
                         setLastWaUrl(null);
+                        setReplyPermissionError(null);
                       }}
                       className={`w-full text-left px-4 py-3.5 transition-colors hover:bg-[#F7F6FC] ${
                         isSelected ? "bg-[#F2EEFE]" : "bg-white"
@@ -1633,6 +1663,50 @@ function InboxPage() {
 
                 {/* Composer */}
                 <div className="border-t border-[#E5E2F5] bg-white px-3 py-3 sm:px-5 sm:py-4">
+                  {replyPermissionError && (
+                    <div
+                      role="alert"
+                      className="mb-3 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B]"
+                    >
+                      <div className="flex min-w-0 flex-1 items-start gap-2">
+                        <AlertTriangle
+                          size={15}
+                          className="mt-0.5 shrink-0 text-[#B42318]"
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0">
+                          <p className="font-semibold">{replyPermissionError.error}</p>
+                          {replyPermissionError.missingPermissions &&
+                            replyPermissionError.missingPermissions.length > 0 && (
+                              <p className="mt-0.5 font-mono text-[11px]">
+                                Missing: {replyPermissionError.missingPermissions.join(", ")}
+                              </p>
+                            )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <Link
+                          to="/settings"
+                          search={{
+                            tab: "channels",
+                            permissions: replyPermissionError.channel,
+                            reconnect: replyPermissionError.channel,
+                          }}
+                          className="rounded-lg border border-[#FECACA] bg-white px-2.5 py-1 font-semibold text-[#B42318] hover:bg-[#FFF5F5] whitespace-nowrap"
+                        >
+                          Fix permissions in Settings
+                        </Link>
+                        <button
+                          type="button"
+                          aria-label="Dismiss permission warning"
+                          onClick={() => setReplyPermissionError(null)}
+                          className="text-[#991B1B] hover:opacity-75"
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   {/* Quick Replies Strip */}
                   {quickPanelOpen && (
                     <div className="mb-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3">

@@ -339,6 +339,11 @@ function SocialStudioPage() {
   const [platformFilter, setPlatformFilter] = useState<PlatformFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [toast, setToast] = useState<{ kind: "info" | "error"; text: string } | null>(null);
+  const [permissionAlert, setPermissionAlert] = useState<{
+    channel: "facebook" | "instagram";
+    text: string;
+    missingPermissions?: string[] | undefined;
+  } | null>(null);
 
   // Edit modal state
   const [editingItem, setEditingItem] = useState<SocialContentItem | null>(null);
@@ -851,6 +856,7 @@ function SocialStudioPage() {
     }
 
     setComposerBusy(action === "save_draft" ? "draft" : "publish");
+    setPermissionAlert(null);
     try {
       const res = await createOrPublishSocialContent({
         action,
@@ -867,6 +873,13 @@ function SocialStudioPage() {
       if (res.error || !res.item) {
         if (res.item) {
           applyWorkspaceUpdate(res.workspace);
+        }
+        if (res.reconnectUrl || (res.missingPermissions && res.missingPermissions.length > 0)) {
+          setPermissionAlert({
+            channel: selectedTargets.includes("facebook") ? "facebook" : "instagram",
+            text: res.error || "Missing channel permissions for publishing.",
+            missingPermissions: res.missingPermissions,
+          });
         }
         setToast({ kind: "error", text: res.error || "Could not save or publish content." });
         return;
@@ -889,6 +902,22 @@ function SocialStudioPage() {
           text: `Published to ${res.item.targets.map((t) => PLATFORM_META[t].shortLabel).join(", ")}.`,
         });
       } else if (res.item.status === "partial") {
+        const fbRes = res.item.channelResults["facebook"];
+        const igRes = res.item.channelResults["instagram"];
+        const permIssue = fbRes?.reconnectUrl
+          ? {
+              channel: "facebook" as const,
+              text: fbRes.error || "Facebook publishing needs reauthorization.",
+              missingPermissions: fbRes.missingPermissions,
+            }
+          : igRes?.reconnectUrl
+            ? {
+                channel: "instagram" as const,
+                text: igRes.error || "Instagram publishing needs reauthorization.",
+                missingPermissions: igRes.missingPermissions,
+              }
+            : null;
+        if (permIssue) setPermissionAlert(permIssue);
         resetComposer();
         closeCreatePage();
         setToast({
@@ -896,6 +925,22 @@ function SocialStudioPage() {
           text: "Published to ready channels; check the post row for targets needing attention.",
         });
       } else {
+        const fbRes = res.item.channelResults["facebook"];
+        const igRes = res.item.channelResults["instagram"];
+        const permIssue = fbRes?.reconnectUrl
+          ? {
+              channel: "facebook" as const,
+              text: fbRes.error || "Facebook publishing needs reauthorization.",
+              missingPermissions: fbRes.missingPermissions,
+            }
+          : igRes?.reconnectUrl
+            ? {
+                channel: "instagram" as const,
+                text: igRes.error || "Instagram publishing needs reauthorization.",
+                missingPermissions: igRes.missingPermissions,
+              }
+            : null;
+        if (permIssue) setPermissionAlert(permIssue);
         resetComposer();
         closeCreatePage();
         setToast({
@@ -958,6 +1003,13 @@ function SocialStudioPage() {
         ...(editTargets.includes("tiktok") ? { tiktokOptions: editTiktokOptions } : {}),
       });
       if (res.error) {
+        if (res.reconnectUrl || (res.missingPermissions && res.missingPermissions.length > 0)) {
+          setPermissionAlert({
+            channel: editTargets.includes("facebook") ? "facebook" : "instagram",
+            text: res.error,
+            missingPermissions: res.missingPermissions,
+          });
+        }
         setToast({ kind: "error", text: res.error });
         return;
       }
@@ -1004,6 +1056,13 @@ function SocialStudioPage() {
     try {
       const res = await deleteSocialContentItem(deletingItem.id, deleteRemoteAlso);
       if (res.error) {
+        if (res.reconnectUrl || (res.missingPermissions && res.missingPermissions.length > 0)) {
+          setPermissionAlert({
+            channel: "facebook",
+            text: res.error,
+            missingPermissions: res.missingPermissions,
+          });
+        }
         setToast({ kind: "error", text: res.error });
         return;
       }
@@ -1209,6 +1268,61 @@ function SocialStudioPage() {
             >
               <X size={14} />
             </button>
+          </div>
+        )}
+
+        {(permissionAlert ||
+          accounts.some(
+            (a) =>
+              selectedTargets.includes(a.platform) &&
+              a.connected &&
+              ((a.missingPermissions && a.missingPermissions.length > 0) ||
+                (a.missingTasks && a.missingTasks.length > 0) ||
+                a.tokenStatus === "expired" ||
+                a.tokenStatus === "revoked"),
+          )) && (
+          <div
+            role="alert"
+            className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-xs text-[#991B1B]"
+          >
+            <div className="min-w-0 flex-1 space-y-1">
+              {permissionAlert && <p className="font-semibold">{permissionAlert.text}</p>}
+              {accounts
+                .filter(
+                  (a) =>
+                    selectedTargets.includes(a.platform) &&
+                    a.connected &&
+                    ((a.missingPermissions && a.missingPermissions.length > 0) ||
+                      (a.missingTasks && a.missingTasks.length > 0) ||
+                      a.tokenStatus === "expired" ||
+                      a.tokenStatus === "revoked"),
+                )
+                .map((acct) => (
+                  <p key={acct.platform}>
+                    <strong>{PLATFORM_META[acct.platform].label}:</strong>{" "}
+                    {acct.tokenStatus === "expired" || acct.tokenStatus === "revoked"
+                      ? `Token ${acct.tokenStatus}.`
+                      : acct.missingPermissions && acct.missingPermissions.length > 0
+                        ? `Missing permission(s): ${acct.missingPermissions.join(", ")}.`
+                        : `Missing Page task(s): ${(acct.missingTasks ?? []).join(", ")}.`}
+                  </p>
+                ))}
+            </div>
+            <Link
+              to="/settings"
+              search={{
+                tab: "channels",
+                permissions:
+                  permissionAlert?.channel ??
+                  (selectedTargets.includes("facebook") ? "facebook" : "instagram"),
+                reconnect:
+                  permissionAlert?.channel ??
+                  (selectedTargets.includes("facebook") ? "facebook" : "instagram"),
+              }}
+              className="btn btn-sm shrink-0 border border-[#FECACA] bg-white font-semibold text-[#B42318] whitespace-nowrap"
+            >
+              Fix permissions in Settings
+            </Link>
           </div>
         )}
 
@@ -2055,6 +2169,69 @@ function SocialStudioPage() {
           >
             <X size={14} />
           </button>
+        </div>
+      )}
+
+      {(permissionAlert ||
+        (workspace?.permissionIssues && Object.keys(workspace.permissionIssues).length > 0)) && (
+        <div
+          role="alert"
+          className="mb-4 space-y-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-xs text-[#991B1B]"
+        >
+          {permissionAlert && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="font-semibold">{permissionAlert.text}</p>
+                {permissionAlert.missingPermissions &&
+                  permissionAlert.missingPermissions.length > 0 && (
+                    <p className="mt-0.5 font-mono text-[11px]">
+                      Missing: {permissionAlert.missingPermissions.join(", ")}
+                    </p>
+                  )}
+              </div>
+              <Link
+                to="/settings"
+                search={{
+                  tab: "channels",
+                  permissions: permissionAlert.channel,
+                  reconnect: permissionAlert.channel,
+                }}
+                className="btn btn-sm shrink-0 border border-[#FECACA] bg-white font-semibold text-[#B42318] whitespace-nowrap"
+              >
+                Reconnect in Settings
+              </Link>
+            </div>
+          )}
+          {workspace?.permissionIssues &&
+            Object.entries(workspace.permissionIssues).map(([plat, issue]) => {
+              if (!issue || (plat !== "facebook" && plat !== "instagram")) return null;
+              return (
+                <div key={plat} className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-semibold">
+                      {PLATFORM_META[plat].label}: {issue.error}
+                    </p>
+                    {issue.missingPermissions && issue.missingPermissions.length > 0 && (
+                      <p className="mt-0.5 font-mono text-[11px]">
+                        Missing: {issue.missingPermissions.join(", ")}
+                      </p>
+                    )}
+                  </div>
+                  <Link
+                    to="/settings"
+                    search={{
+                      tab: "channels",
+                      permissions: plat,
+                      reconnect: plat,
+                      ...(issue.capability ? { capabilities: issue.capability } : {}),
+                    }}
+                    className="btn btn-sm shrink-0 border border-[#FECACA] bg-white font-semibold text-[#B42318] whitespace-nowrap"
+                  >
+                    Fix permissions in Settings
+                  </Link>
+                </div>
+              );
+            })}
         </div>
       )}
 

@@ -1399,6 +1399,37 @@ describe("Meta OAuth deauthorize & data deletion callbacks", () => {
           headers: { "content-type": "application/json" },
         });
       }
+      if (url.startsWith("https://graph.facebook.com/v21.0/me/permissions")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { permission: "pages_show_list", status: "granted" },
+              { permission: "pages_read_engagement", status: "granted" },
+              { permission: "pages_messaging", status: "granted" },
+              { permission: "pages_manage_metadata", status: "granted" },
+              { permission: "pages_manage_posts", status: "granted" },
+              { permission: "pages_read_user_content", status: "granted" },
+              { permission: "pages_manage_engagement", status: "granted" },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.startsWith("https://graph.facebook.com/v21.0/debug_token")) {
+        return new Response(JSON.stringify({ data: { is_valid: true, scopes: [] } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.startsWith("https://graph.facebook.com/v21.0/pg_meta_999?fields=id,tasks")) {
+        return new Response(
+          JSON.stringify({
+            id: "pg_meta_999",
+            tasks: ["MANAGE", "CREATE_CONTENT", "MODERATE", "MESSAGING"],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
       throw new Error(`Unexpected fetch in Meta redirect test: ${url}`);
     }) as typeof globalThis.fetch;
 
@@ -1426,23 +1457,37 @@ describe("Meta OAuth deauthorize & data deletion callbacks", () => {
       "pages_show_list",
       "pages_read_engagement",
       "pages_messaging",
+      "pages_manage_metadata",
+      "pages_manage_posts",
+      "pages_read_user_content",
+      "pages_manage_engagement",
+      "instagram_basic",
+      "instagram_manage_messages",
+      "instagram_manage_comments",
+      "instagram_content_publish",
       "whatsapp_business_management",
       "whatsapp_business_messaging",
       "business_management",
     ]);
-    expect(requestedScopes).not.toContain("instagram_basic");
-    expect(requestedScopes).not.toContain("pages_manage_posts");
+    expect(requestedScopes).not.toContain("instagram_business_basic");
+    expect(requestedScopes).not.toContain("Page Public Content Access");
+    expect(resolveMetaOAuthScopes("facebook")).toBe(
+      "pages_show_list,pages_read_engagement,pages_messaging,pages_manage_metadata,pages_manage_posts,pages_read_user_content,pages_manage_engagement",
+    );
     expect(resolveMetaOAuthScopes("whatsapp")).toBe(
       "whatsapp_business_management,whatsapp_business_messaging,business_management",
     );
     expect(resolveMetaOAuthScopes("instagram")).toBe(
-      "pages_show_list,pages_read_engagement,pages_messaging",
+      "instagram_basic,instagram_manage_messages,instagram_manage_comments,instagram_content_publish,pages_show_list,pages_read_engagement,business_management",
     );
 
     process.env["META_SCOPES"] =
       "pages_show_list, pages_manage_posts, invalid scope!, instagram_content_publish";
+    expect(() => resolveMetaOAuthScopes("all")).toThrow(/Unknown or unauthorized scope/i);
+    process.env["META_SCOPES"] =
+      "  pages_show_list , pages_manage_posts , pages_show_list , pages_read_user_content  ";
     expect(resolveMetaOAuthScopes("all")).toBe(
-      "pages_show_list,pages_manage_posts,invalid,instagram_content_publish",
+      "pages_show_list,pages_manage_posts,pages_read_user_content",
     );
     delete process.env["META_SCOPES"];
 

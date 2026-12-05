@@ -111,6 +111,15 @@ export interface TikTokLeadSyncStatus {
   note?: string | undefined;
 }
 
+export interface MetaLeadPermissionIssue {
+  error: string;
+  code: string;
+  capability: string;
+  missingPermissions: string[];
+  reconnectUrl: string;
+  remedialAction: string;
+}
+
 export interface MetaLeadSyncStatus {
   facebookConnected: boolean;
   instagramConnected: boolean;
@@ -119,6 +128,7 @@ export interface MetaLeadSyncStatus {
   postsScanned: number;
   lastSyncedAt?: string | undefined;
   note?: string | undefined;
+  permissionIssues?: Partial<Record<SocialLeadPlatform, MetaLeadPermissionIssue>> | undefined;
 }
 
 export interface SocialLeadsWorkspaceResponse {
