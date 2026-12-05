@@ -1,0 +1,718 @@
+<html xmlns:o="urn:schemas-microsoft-com:office:office"
+      xmlns:w="urn:schemas-microsoft-com:office:word"
+      xmlns="http://www.w3.org/TR/REC-html40">
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+<meta name="ProgId" content="Word.Document" />
+<meta name="Generator" content="Microsoft Word 15" />
+<title>Selliboo — Meta &amp; Instagram Setup and Live Verification Checklist</title>
+<!--[if gte mso 9]>
+<xml>
+  <w:WordDocument>
+    <w:View>Print</w:View>
+    <w:Zoom>100</w:Zoom>
+    <w:DoNotOptimizeForBrowser/>
+  </w:WordDocument>
+</xml>
+<![endif]-->
+<style>
+  @page Section1 {
+    size: 8.27in 11.69in;
+    margin: 0.7in 0.7in 0.75in 0.7in;
+    mso-header-margin: 0.35in;
+    mso-footer-margin: 0.35in;
+    mso-header: h1;
+    mso-footer: f1;
+  }
+  div.Section1 { page: Section1; }
+  body {
+    font-family: "Calibri", "Segoe UI", Arial, sans-serif;
+    font-size: 10.5pt;
+    line-height: 1.45;
+    color: #1f2937;
+    margin: 0;
+    padding: 0;
+  }
+  p { margin: 0 0 8pt 0; }
+  p.MsoHeader, p.MsoFooter {
+    font-size: 8.5pt;
+    color: #6b7280;
+    margin: 0;
+  }
+  .doc-banner {
+    background-color: #0f172a;
+    color: #ffffff;
+    padding: 18pt 20pt;
+    margin-bottom: 16pt;
+    border-bottom: 4pt solid #10b981;
+  }
+  .doc-kicker {
+    font-size: 8.5pt;
+    text-transform: uppercase;
+    letter-spacing: 1.2pt;
+    color: #6ee7b7;
+    font-weight: bold;
+    margin-bottom: 4pt;
+  }
+  .doc-title {
+    font-size: 19pt;
+    font-weight: bold;
+    color: #ffffff;
+    margin: 0 0 6pt 0;
+    line-height: 1.2;
+  }
+  .doc-subtitle {
+    font-size: 10pt;
+    color: #cbd5e1;
+    margin: 0;
+  }
+  .meta-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-bottom: 16pt;
+    font-size: 9.5pt;
+  }
+  .meta-table td {
+    border: 1pt solid #e2e8f0;
+    padding: 6pt 9pt;
+    background-color: #f8fafc;
+  }
+  .meta-label {
+    font-weight: bold;
+    color: #475569;
+    width: 18%;
+    background-color: #f1f5f9 !important;
+  }
+  h1 {
+    font-size: 14pt;
+    font-weight: bold;
+    color: #0f172a;
+    margin: 18pt 0 8pt 0;
+    padding-bottom: 4pt;
+    border-bottom: 1.5pt solid #0f172a;
+    page-break-after: avoid;
+  }
+  h2 {
+    font-size: 11.5pt;
+    font-weight: bold;
+    color: #1e293b;
+    margin: 12pt 0 6pt 0;
+    page-break-after: avoid;
+  }
+  .step-badge {
+    display: inline-block;
+    background-color: #0f172a;
+    color: #ffffff;
+    font-size: 9pt;
+    font-weight: bold;
+    padding: 1.5pt 6pt;
+    margin-right: 6pt;
+  }
+  table.data-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 8pt 0 12pt 0;
+    font-size: 9.5pt;
+  }
+  table.data-table th {
+    background-color: #1e293b;
+    color: #ffffff;
+    font-weight: bold;
+    text-align: left;
+    padding: 6pt 8pt;
+    border: 1pt solid #1e293b;
+  }
+  table.data-table td {
+    padding: 6pt 8pt;
+    border: 1pt solid #cbd5e1;
+    vertical-align: top;
+  }
+  table.data-table tr.alt td {
+    background-color: #f8fafc;
+  }
+  .check-col {
+    width: 5%;
+    text-align: center;
+    font-size: 12pt;
+    color: #334155;
+  }
+  .num-col {
+    width: 5%;
+    text-align: center;
+    font-weight: bold;
+    color: #0f172a;
+  }
+  .code {
+    font-family: "Consolas", "Courier New", monospace;
+    font-size: 8.8pt;
+    background-color: #f1f5f9;
+    color: #0f172a;
+    padding: 1pt 3pt;
+    border: 0.5pt solid #cbd5e1;
+  }
+  .expected-box {
+    background-color: #ecfdf5;
+    border-left: 3pt solid #059669;
+    padding: 6pt 9pt;
+    margin: 6pt 0 10pt 0;
+    font-size: 9.5pt;
+    color: #064e3b;
+  }
+  .warning-box {
+    background-color: #fffbeb;
+    border: 1pt solid #f59e0b;
+    border-left: 4pt solid #d97706;
+    padding: 8pt 11pt;
+    margin: 10pt 0 12pt 0;
+    font-size: 9.5pt;
+    color: #78350f;
+  }
+  .info-box {
+    background-color: #eff6ff;
+    border: 1pt solid #93c5fd;
+    border-left: 4pt solid #2563eb;
+    padding: 8pt 11pt;
+    margin: 10pt 0 12pt 0;
+    font-size: 9.5pt;
+    color: #1e3a8a;
+  }
+  .prompt-box {
+    font-family: "Consolas", "Courier New", monospace;
+    font-size: 9pt;
+    background-color: #f8fafc;
+    border: 1pt solid #94a3b8;
+    border-left: 4pt solid #0f172a;
+    padding: 10pt 12pt;
+    margin: 8pt 0 10pt 0;
+    color: #0f172a;
+    line-height: 1.5;
+  }
+  ul {
+    margin: 4pt 0 8pt 16pt;
+    padding: 0;
+  }
+  li {
+    margin-bottom: 3.5pt;
+  }
+  .page-break {
+    page-break-before: always;
+  }
+  .small-muted {
+    font-size: 8.5pt;
+    color: #64748b;
+  }
+  table.hdr-ftr {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 0;
+  }
+</style>
+</head>
+<body>
+<div class="Section1">
+
+  <!-- Running Header & Footer Definitions for Microsoft Word -->
+  <div style="mso-element:header" id="h1">
+    <p class="MsoHeader" style="border-bottom:0.5pt solid #cbd5e1; padding-bottom:3pt;">
+      Selliboo Platform &nbsp;|&nbsp; Meta &amp; Dual Instagram Authorization — Action &amp; Verification Runbook
+    </p>
+  </div>
+  <div style="mso-element:footer" id="f1">
+    <p class="MsoFooter" style="border-top:0.5pt solid #cbd5e1; padding-top:3pt; text-align:right;">
+      Confidential &nbsp;&bull;&nbsp; Do not record raw access tokens or app secrets in this document &nbsp;&bull;&nbsp; Page
+      <!--[if supportFields]><span style="mso-element:field-begin"></span> PAGE <span style="mso-element:field-separator"></span><![endif]-->1<!--[if supportFields]><span style="mso-element:field-end"></span><![endif]-->
+      of
+      <!--[if supportFields]><span style="mso-element:field-begin"></span> NUMPAGES <span style="mso-element:field-separator"></span><![endif]-->4<!--[if supportFields]><span style="mso-element:field-end"></span><![endif]-->
+    </p>
+  </div>
+
+  <!-- Cover / Title Banner -->
+  <div class="doc-banner">
+    <div class="doc-kicker">Selliboo &bull; Operational Runbook &amp; Acceptance Checklist</div>
+    <div class="doc-title">Remaining Items Requiring Your Action</div>
+    <div class="doc-subtitle">Step-by-Step Setup, Live P02.3 Dual Instagram Verification &amp; Expected Results</div>
+  </div>
+
+  <table class="meta-table">
+    <tr>
+      <td class="meta-label">Platform Domain</td>
+      <td><span class="code">https://selliboo.com.ng</span></td>
+      <td class="meta-label">Scope</td>
+      <td>P01 Allowlisted Permissions &amp; P02 Dual Instagram Authorization</td>
+    </tr>
+    <tr>
+      <td class="meta-label">Document Version</td>
+      <td>1.0</td>
+      <td class="meta-label">Owner / Tester</td>
+      <td>&nbsp;</td>
+    </tr>
+    <tr>
+      <td class="meta-label">Date Executed</td>
+      <td>____ / ____ / 202__</td>
+      <td class="meta-label">Overall Status</td>
+      <td>&#9744; Not Started &nbsp;&nbsp; &#9744; In Progress &nbsp;&nbsp; &#9744; Passed</td>
+    </tr>
+  </table>
+
+  <div class="info-box">
+    <strong>Purpose of this document:</strong> All code-level work, lint formatting, TypeScript checks, unit/integration tests (14 files / 106 tests), and production builds are complete. This checklist covers the remaining external actions that require your Meta/Instagram Developer Dashboard access, hosting secrets, live test accounts, and optional Lovable database migration.
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- STEP 1 -->
+  <!-- ===================================================================== -->
+  <h1><span class="step-badge">STEP 1</span>Configure Server Secrets &amp; Meta / Instagram Developer Dashboard</h1>
+
+  <h2>1.1 Set Server Environment Secrets</h2>
+  <p>Configure the following variables in your hosting / Lovable secrets panel. <strong>Never commit raw secret values into repository files.</strong></p>
+
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th class="check-col">Done</th>
+        <th style="width:24%;">Group</th>
+        <th style="width:32%;">Environment Variable Name</th>
+        <th style="width:39%;">Required Value / Notes</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td class="check-col">&#9744;</td>
+        <td rowspan="5"><strong>Facebook Login<br/>(Meta App)</strong></td>
+        <td><span class="code">META_APP_ID</span></td>
+        <td>Primary Meta App ID (for Facebook Pages, Messenger &amp; Page-linked Instagram).</td>
+      </tr>
+      <tr class="alt">
+        <td class="check-col">&#9744;</td>
+        <td><span class="code">META_APP_SECRET</span></td>
+        <td>Primary Meta App Secret.</td>
+      </tr>
+      <tr>
+        <td class="check-col">&#9744;</td>
+        <td><span class="code">META_REDIRECT_URI</span></td>
+        <td><span class="code">https://selliboo.com.ng/api/oauth/meta/callback</span></td>
+      </tr>
+      <tr class="alt">
+        <td class="check-col">&#9744;</td>
+        <td><span class="code">WHATSAPP_VERIFY_TOKEN</span></td>
+        <td>Shared webhook verification token entered in Meta Dashboard.</td>
+      </tr>
+      <tr>
+        <td class="check-col">&#9744;</td>
+        <td><span class="code">APP_URL</span></td>
+        <td><span class="code">https://selliboo.com.ng</span></td>
+      </tr>
+      <tr class="alt">
+        <td class="check-col">&#9744;</td>
+        <td rowspan="3"><strong>Direct Instagram Login<br/>(Separate Instagram App)</strong></td>
+        <td><span class="code">INSTAGRAM_APP_ID</span></td>
+        <td>Found in Meta Dashboard &rarr; <em>Instagram &rarr; API setup with Instagram login</em>.</td>
+      </tr>
+      <tr>
+        <td class="check-col">&#9744;</td>
+        <td><span class="code">INSTAGRAM_APP_SECRET</span></td>
+        <td>Instagram App Secret paired with <span class="code">INSTAGRAM_APP_ID</span>.</td>
+      </tr>
+      <tr class="alt">
+        <td class="check-col">&#9744;</td>
+        <td><span class="code">INSTAGRAM_REDIRECT_URI</span></td>
+        <td><span class="code">https://selliboo.com.ng/api/oauth/instagram/callback</span></td>
+      </tr>
+      <tr>
+        <td class="check-col">&#9744;</td>
+        <td rowspan="2"><strong>Optional Allowlisted<br/>Scope Overrides</strong></td>
+        <td>
+          <span class="code">META_FACEBOOK_SCOPES</span><br/>
+          <span class="code">META_PAGE_SCOPES</span><br/>
+          <span class="code">META_INSTAGRAM_SCOPES</span><br/>
+          <span class="code">META_WHATSAPP_SCOPES</span><br/>
+          <span class="code">META_ALL_SCOPES</span><br/>
+          <span class="code">INSTAGRAM_SCOPES</span>
+        </td>
+        <td>Leave blank to use built-in allowlisted defaults. Unknown scope strings and dashboard feature names are automatically rejected.</td>
+      </tr>
+      <tr class="alt">
+        <td class="check-col">&#9744;</td>
+        <td>
+          <span class="code">META_CONFIG_ID</span><br/>
+          <span class="code">META_INSTAGRAM_CONFIG_ID</span>
+        </td>
+        <td>Only set if using Facebook Login for Business Configuration IDs.</td>
+      </tr>
+      <tr>
+        <td class="check-col">&#9744;</td>
+        <td><strong>Deprecated Override</strong></td>
+        <td><span class="code">META_SCOPES</span></td>
+        <td><strong>Clear / remove this value</strong> so per-channel allowlists stay isolated.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="warning-box">
+    <strong>Avoid &ldquo;Invalid platform app&rdquo;:</strong> Do <strong>not</strong> reuse <span class="code">META_APP_ID</span> for <span class="code">INSTAGRAM_APP_ID</span>. Direct Instagram Login requires the separate Instagram App ID and Secret issued under <em>Instagram &rarr; API setup with Instagram login</em>.
+  </div>
+
+  <h2>1.2 Configure Callback, Webhook &amp; Deauthorize URLs in Meta for Developers</h2>
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th class="check-col">Done</th>
+        <th style="width:36%;">Meta Dashboard Location</th>
+        <th style="width:59%;">Exact URL / Subscribed Fields</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td class="check-col">&#9744;</td>
+        <td>Facebook Login &rarr; Settings &rarr; Valid OAuth Redirect URIs</td>
+        <td><span class="code">https://selliboo.com.ng/api/oauth/meta/callback</span></td>
+      </tr>
+      <tr class="alt">
+        <td class="check-col">&#9744;</td>
+        <td>Instagram &rarr; API setup with Instagram login &rarr; OAuth Redirect URIs</td>
+        <td><span class="code">https://selliboo.com.ng/api/oauth/instagram/callback</span></td>
+      </tr>
+      <tr>
+        <td class="check-col">&#9744;</td>
+        <td>App Settings &rarr; Basic / Facebook Login &rarr; Deauthorize Callback URL</td>
+        <td><span class="code">https://selliboo.com.ng/api/oauth/meta/deauthorize</span></td>
+      </tr>
+      <tr class="alt">
+        <td class="check-col">&#9744;</td>
+        <td>App Settings &rarr; Basic &rarr; Data Deletion Request URL</td>
+        <td><span class="code">https://selliboo.com.ng/api/oauth/meta/data-deletion</span></td>
+      </tr>
+      <tr>
+        <td class="check-col">&#9744;</td>
+        <td>Instagram API &rarr; Deauthorize Callback URL</td>
+        <td><span class="code">https://selliboo.com.ng/api/oauth/instagram/deauthorize</span></td>
+      </tr>
+      <tr class="alt">
+        <td class="check-col">&#9744;</td>
+        <td>Webhooks Callback URL (Page &amp; Instagram objects)</td>
+        <td>
+          <span class="code">https://selliboo.com.ng/api/webhooks/meta</span><br/>
+          <span class="small-muted">(Per-store endpoint also supported: <span class="code">/api/webhooks/meta/{slug}</span>)</span>
+        </td>
+      </tr>
+      <tr>
+        <td class="check-col">&#9744;</td>
+        <td>Webhook Subscribed Fields — <strong>Instagram</strong></td>
+        <td><span class="code">comments</span>, <span class="code">messages</span>, <span class="code">messaging_postbacks</span>, <span class="code">mentions</span></td>
+      </tr>
+      <tr class="alt">
+        <td class="check-col">&#9744;</td>
+        <td>Webhook Subscribed Fields — <strong>Page</strong></td>
+        <td><span class="code">messages</span>, <span class="code">messaging_postbacks</span>, <span class="code">feed</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>1.3 Redeploy / Restart Server</h2>
+  <p>&#9744; &nbsp;Redeploy or restart the Selliboo server after saving all environment variables.</p>
+  <div class="expected-box">
+    <strong>Expected Result (Step 1):</strong> In <strong>Settings &rarr; Channels</strong>, clicking <strong>Connect Instagram</strong> opens the dual-mode chooser displaying both <strong>Direct Instagram Login</strong> and <strong>Facebook Login (Page-linked)</strong> as available options with no configuration warnings.
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- STEP 2 -->
+  <!-- ===================================================================== -->
+  <div class="page-break"></div>
+  <h1><span class="step-badge">STEP 2</span>Live E2E Verification: Mode A — Direct Instagram Login</h1>
+  <p><strong>Host:</strong> <span class="code">graph.instagram.com</span> &nbsp;|&nbsp; <strong>Prerequisite:</strong> Use a test Instagram Business or Creator account added as an Instagram Tester in Meta Dashboard. <em>No Facebook Page is required.</em></p>
+
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th class="check-col">Pass</th>
+        <th class="num-col">#</th>
+        <th style="width:20%;">Test Case</th>
+        <th style="width:35%;">Action Steps</th>
+        <th style="width:35%;">Expected Result</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td class="check-col">&#9744;</td>
+        <td class="num-col">2.1</td>
+        <td><strong>OAuth Connect (Direct)</strong></td>
+        <td>
+          Open <strong>Settings &rarr; Channels &rarr; Connect Instagram &rarr; Direct Instagram Login</strong>. Approve:
+          <ul>
+            <li><span class="code">instagram_business_basic</span></li>
+            <li><span class="code">instagram_business_manage_messages</span></li>
+            <li><span class="code">instagram_business_manage_comments</span></li>
+            <li><span class="code">instagram_business_content_publish</span></li>
+          </ul>
+          Leave <em>Insights</em> unchecked for this pass.
+        </td>
+        <td>
+          Redirects back to Settings showing Instagram <strong>Connected</strong> with mode badge <strong>Direct Instagram Login</strong>. The <strong>Permissions</strong> drawer (or <span class="code">GET /api/channels/permissions</span>) displays:
+          <ul>
+            <li><span class="code">authProvider: "instagram_login"</span></li>
+            <li><span class="code">tokenType: "instagram_user_token"</span></li>
+            <li><span class="code">tokenRef</span> starting with <span class="code">ig_dir_</span></li>
+            <li>IG <span class="code">accountId</span>, <span class="code">grantedScopes</span>, and <span class="code">tokenExpiresAt</span> (~60 days out)</li>
+            <li><strong>No raw token or app secret exposed.</strong></li>
+          </ul>
+        </td>
+      </tr>
+      <tr class="alt">
+        <td class="check-col">&#9744;</td>
+        <td class="num-col">2.2</td>
+        <td><strong>Webhook Subscription &amp; Health</strong></td>
+        <td>Click <strong>Refresh Health</strong> inside the Permissions drawer (triggers <span class="code">POST /api/channels/health</span>).</td>
+        <td>Connection reports healthy. Webhook subscription against <span class="code">/{accountId}/subscribed_apps</span> succeeded for <span class="code">comments</span> and <span class="code">messages</span> without inventing success on missing scopes.</td>
+      </tr>
+      <tr>
+        <td class="check-col">&#9744;</td>
+        <td class="num-col">2.3</td>
+        <td><strong>Inbound DM &amp; Outbound Reply</strong></td>
+        <td>From a second Instagram account, send a DM to the test IG business account. Open the thread in Selliboo <strong>Inbox</strong> and reply.</td>
+        <td>Inbound DM appears in Inbox within seconds. Outbound reply delivers via <span class="code">graph.instagram.com</span> (<span class="code">/me/messages</span>) and returns a remote message ID.</td>
+      </tr>
+      <tr class="alt">
+        <td class="check-col">&#9744;</td>
+        <td class="num-col">2.4</td>
+        <td><strong>Social Lead Comment Trigger + Replies</strong></td>
+        <td>From the second account, comment a configured trigger keyword on a recent post on the test IG account. Check <strong>Social Leads</strong> (or click Sync), then send both a <strong>public comment reply</strong> and a <strong>private DM reply</strong>.</td>
+        <td>Lead is captured with comment text and author. Public reply appears threaded under the comment on Instagram, and the private DM arrives in the commenter&rsquo;s inbox.</td>
+      </tr>
+      <tr>
+        <td class="check-col">&#9744;</td>
+        <td class="num-col">2.5</td>
+        <td><strong>Publish Media</strong></td>
+        <td>In <strong>Social Studio</strong>, publish a test image post (or Reel) to Instagram.</td>
+        <td>Post publishes live on the test Instagram profile and appears in Selliboo&rsquo;s recent posts list with its remote media ID.</td>
+      </tr>
+      <tr class="alt">
+        <td class="check-col">&#9744;</td>
+        <td class="num-col">2.6</td>
+        <td><strong>Direct Token Refresh</strong></td>
+        <td>Wait at least <strong>24 hours</strong> after initial token issuance (Meta requirement for <span class="code">ig_refresh_token</span>), then click <strong>Refresh token</strong> on the Instagram row (or call <span class="code">POST /api/channels/instagram/refresh</span>).</td>
+        <td>Returns success, updates <span class="code">tokenExpiresAt</span> (~60 days from refresh) and <span class="code">lastTokenRefreshAt</span>, and rotates <span class="code">tokenRef</span> (<span class="code">ig_dir_...</span>).<br/><span class="small-muted"><em>Note: If tested under 24 hours old, Meta may reject refresh; UI shows a non-destructive error while keeping the connection intact.</em></span></td>
+      </tr>
+      <tr>
+        <td class="check-col">&#9744;</td>
+        <td class="num-col">2.7</td>
+        <td><strong>Capture Mode A Evidence</strong></td>
+        <td>Save a screenshot of the <strong>Permissions</strong> drawer (or sanitized JSON from <span class="code">GET /api/channels/permissions</span>) and record remote IDs in the table below.</td>
+        <td>Complete, non-sensitive audit pack captured for Mode A (Direct Instagram Login).</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Mode A Evidence Log (Record Non-Sensitive IDs Only)</h2>
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th style="width:32%;">Evidence Field</th>
+        <th style="width:43%;">Recorded Value / Remote ID</th>
+        <th style="width:25%;">Timestamp / Screenshot Ref</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td>IG Account ID (<span class="code">accountId</span>)</td><td>&nbsp;</td><td>&nbsp;</td></tr>
+      <tr class="alt"><td>Token Ref (<span class="code">ig_dir_...</span>) &amp; Expiry</td><td>&nbsp;</td><td>&nbsp;</td></tr>
+      <tr><td>Granted Scopes</td><td>&nbsp;</td><td>&nbsp;</td></tr>
+      <tr class="alt"><td>Outbound DM Message ID</td><td>&nbsp;</td><td>&nbsp;</td></tr>
+      <tr><td>Public Comment Reply ID</td><td>&nbsp;</td><td>&nbsp;</td></tr>
+      <tr class="alt"><td>Published Media ID</td><td>&nbsp;</td><td>&nbsp;</td></tr>
+      <tr><td>Post-Refresh Token Ref</td><td>&nbsp;</td><td>&nbsp;</td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================================================================== -->
+  <!-- STEP 3 -->
+  <!-- ===================================================================== -->
+  <div class="page-break"></div>
+  <h1><span class="step-badge">STEP 3</span>Live E2E Verification: Mode B — Facebook Login &amp; Safety Checks</h1>
+  <p><strong>Host:</strong> <span class="code">graph.facebook.com</span> &nbsp;|&nbsp; <strong>Prerequisite:</strong> Use a test Instagram Business account linked to a Facebook Page where your test user has Full Control (messaging &amp; content tasks).</p>
+
+  <div class="warning-box">
+    <strong>Meta App Review Compliance Notice:</strong> Direct Instagram Login scopes (<span class="code">instagram_business_*</span>) do <strong>not</strong> satisfy Meta App Review for Facebook Login grants (<span class="code">instagram_basic</span>, <span class="code">instagram_manage_messages</span>, <span class="code">instagram_manage_comments</span>, <span class="code">instagram_content_publish</span>). Each provider mode must be verified, submitted, and evidenced separately.
+  </div>
+
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th class="check-col">Pass</th>
+        <th class="num-col">#</th>
+        <th style="width:20%;">Test Case</th>
+        <th style="width:35%;">Action Steps</th>
+        <th style="width:35%;">Expected Result</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td class="check-col">&#9744;</td>
+        <td class="num-col">3.1</td>
+        <td><strong>Explicit Provider Switch (Direct &rarr; FB)</strong></td>
+        <td>While still connected via Direct Instagram Login, click <strong>Connect Instagram &rarr; Facebook Login</strong>.</td>
+        <td>An explicit <strong>switch confirmation dialog</strong> appears (API blocks unconfirmed switches with HTTP <span class="code">409</span> / <span class="code">ig_switch_confirmation_required</span>). Confirming switches cleanly; prior inbox/lead/post history remains intact, and the <strong>Permissions</strong> drawer records the prior Direct binding under <strong>Connection history</strong>.</td>
+      </tr>
+      <tr class="alt">
+        <td class="check-col">&#9744;</td>
+        <td class="num-col">3.2</td>
+        <td><strong>Verify Facebook Login Binding &amp; Scopes</strong></td>
+        <td>Complete the Facebook OAuth prompt granting: <span class="code">instagram_basic</span>, <span class="code">instagram_manage_messages</span>, <span class="code">instagram_manage_comments</span>, <span class="code">instagram_content_publish</span>, <span class="code">pages_show_list</span>, <span class="code">pages_read_engagement</span>, and <span class="code">business_management</span>.</td>
+        <td>Permissions drawer shows <span class="code">authProvider: "meta"</span>, <span class="code">tokenRef</span> starting with <span class="code">ig_fb_</span>, populated <span class="code">linkedPageId</span> / <span class="code">linkedPageName</span>, and Facebook Login scopes only (<strong>zero</strong> <span class="code">instagram_business_*</span> scopes mixed in). <strong>Refresh token</strong> is not offered/rejected for Page-linked mode (uses Facebook reconnect instead).</td>
+      </tr>
+      <tr>
+        <td class="check-col">&#9744;</td>
+        <td class="num-col">3.3</td>
+        <td><strong>Core Messaging, Comments &amp; Publish</strong></td>
+        <td>
+          Execute all four actions under Mode B:
+          <ul>
+            <li>Inbound IG DM + outbound reply</li>
+            <li>Facebook Page Messenger inbound + reply</li>
+            <li>IG comment trigger + public &amp; private reply</li>
+            <li>Social Studio IG media publish</li>
+          </ul>
+        </td>
+        <td>
+          <ul>
+            <li>IG DM reply sends via <span class="code">graph.facebook.com</span> (<span class="code">/{igAccountId}/messages</span>).</li>
+            <li>Page Messenger reply sends via <span class="code">/{pageId}/messages</span>.</li>
+            <li>Lead captured; public comment reply &amp; private DM delivered.</li>
+            <li>Media publishes live and displays in recent posts with new remote IDs.</li>
+          </ul>
+        </td>
+      </tr>
+      <tr class="alt">
+        <td class="check-col">&#9744;</td>
+        <td class="num-col">3.4</td>
+        <td><strong>Partial Permissions &amp; Repair Flow</strong></td>
+        <td>Reconnect with one permission unchecked (e.g., <span class="code">instagram_content_publish</span>). Try publishing from <strong>Social Studio</strong>, then read Inbox/comments.</td>
+        <td>Only publishing is blocked, returning a structured missing-permission message and a <strong>Repair / Reconnect</strong> CTA. Unaffected capabilities continue working normally.</td>
+      </tr>
+      <tr>
+        <td class="check-col">&#9744;</td>
+        <td class="num-col">3.5</td>
+        <td><strong>Opt-In Insights (Optional)</strong></td>
+        <td>Reconnect with the <strong>Insights</strong> toggle enabled in the Instagram chooser and call <span class="code">GET /api/channels/instagram/insights</span> (requires Meta app approval).</td>
+        <td>Requests <span class="code">instagram_manage_insights</span> (FB mode) or <span class="code">instagram_business_manage_insights</span> (Direct mode) only when toggled on; returns account metrics without breaking other features when omitted.</td>
+      </tr>
+      <tr class="alt">
+        <td class="check-col">&#9744;</td>
+        <td class="num-col">3.6</td>
+        <td><strong>Duplicate Account Protection</strong></td>
+        <td>Sign in as a <strong>second</strong> Selliboo merchant/store and attempt to connect the exact same Instagram account ID.</td>
+        <td>Blocked with HTTP <span class="code">409</span> (<span class="code">ig_duplicate_account</span>) and a clear error message preventing cross-tenant hijacking.</td>
+      </tr>
+      <tr>
+        <td class="check-col">&#9744;</td>
+        <td class="num-col">3.7</td>
+        <td><strong>Deauthorize Isolation</strong></td>
+        <td>
+          1. Connect via <strong>Direct Instagram Login</strong>.<br/>
+          2. Revoke the <strong>Facebook</strong> app in Facebook Settings &rarr; Business Integrations (<span class="code">/api/oauth/meta/deauthorize</span>).<br/>
+          3. Then revoke the <strong>Instagram</strong> app in Instagram Settings &rarr; Website Permissions (<span class="code">/api/oauth/instagram/deauthorize</span>).
+        </td>
+        <td>
+          <ul>
+            <li>After step 2: Only the Facebook/Meta binding disconnects; the active <span class="code">instagram_login</span> connection stays connected.</li>
+            <li>After step 3: Direct Instagram binding marks disconnected cleanly while preserving tenant message/lead history.</li>
+          </ul>
+        </td>
+      </tr>
+      <tr class="alt">
+        <td class="check-col">&#9744;</td>
+        <td class="num-col">3.8</td>
+        <td><strong>Capture Mode B Evidence</strong></td>
+        <td>Save a separate screenshot/JSON snapshot of the Permissions drawer and record Mode B remote IDs below.</td>
+        <td>Independent audit evidence completed for Mode B (Facebook Login).</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Mode B Evidence Log (Record Non-Sensitive IDs Only)</h2>
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th style="width:32%;">Evidence Field</th>
+        <th style="width:43%;">Recorded Value / Remote ID</th>
+        <th style="width:25%;">Timestamp / Screenshot Ref</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td>IG Account ID &amp; Linked Page ID</td><td>&nbsp;</td><td>&nbsp;</td></tr>
+      <tr class="alt"><td>Token Ref (<span class="code">ig_fb_...</span>)</td><td>&nbsp;</td><td>&nbsp;</td></tr>
+      <tr><td>Granted Scopes</td><td>&nbsp;</td><td>&nbsp;</td></tr>
+      <tr class="alt"><td>Outbound IG DM Message ID</td><td>&nbsp;</td><td>&nbsp;</td></tr>
+      <tr><td>Outbound Page Messenger ID</td><td>&nbsp;</td><td>&nbsp;</td></tr>
+      <tr class="alt"><td>Public Comment Reply ID</td><td>&nbsp;</td><td>&nbsp;</td></tr>
+      <tr><td>Published Media ID</td><td>&nbsp;</td><td>&nbsp;</td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================================================================== -->
+  <!-- STEP 4 -->
+  <!-- ===================================================================== -->
+  <div class="page-break"></div>
+  <h1><span class="step-badge">STEP 4</span>Optional: Mirror Binding Fields in Supabase (<span class="code">social_connections</span>)</h1>
+  <p>Selliboo already persists all dual-auth metadata in the server channel store and syncs <span class="code">token_expires_at</span> to <span class="code">social_connections</span>, so this migration is <strong>optional</strong>. Because Supabase migrations under <span class="code">supabase/migrations/</span> are managed by Lovable, paste the prompt below directly into <strong>Lovable</strong> if you also want these columns mirrored in Postgres.</p>
+
+  <h2>Copy-and-Paste Lovable Prompt</h2>
+  <div class="prompt-box">
+    Add the following nullable columns to public.social_connections (keeping existing per-owner RLS user_id = auth.uid() unchanged):<br/>
+    - auth_provider text<br/>
+    - linked_page_id text<br/>
+    - linked_page_name text<br/>
+    - app_id text<br/>
+    - token_type text<br/>
+    - token_ref text<br/>
+    - granted_scopes text[]<br/>
+    - last_token_refresh_at timestamptz<br/>
+    - capabilities_snapshot jsonb<br/>
+    - connection_history jsonb
+  </div>
+
+  <p>&#9744; &nbsp;Prompt submitted in Lovable and migration applied.</p>
+  <div class="expected-box">
+    <strong>Expected Result (Step 4):</strong> Lovable generates a new migration file under <span class="code">supabase/migrations/</span> and regenerates <span class="code">src/integrations/supabase/types.ts</span> containing all 10 nullable columns, with existing per-owner RLS preserved and zero downtime for existing rows.
+  </div>
+
+  <!-- Sign-Off Block -->
+  <h1>Final Acceptance Sign-Off</h1>
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th style="width:12%;">Gate</th>
+        <th style="width:48%;">Acceptance Criteria</th>
+        <th style="width:16%;">Status</th>
+        <th style="width:24%;">Reviewer / Date</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>Step 1</strong></td>
+        <td>Server secrets, separate <span class="code">INSTAGRAM_APP_ID</span>, OAuth callbacks, webhooks, and deauthorize URLs configured.</td>
+        <td>&#9744; Pass &nbsp; &#9744; Fail</td>
+        <td>&nbsp;</td>
+      </tr>
+      <tr class="alt">
+        <td><strong>Step 2</strong></td>
+        <td>Mode A (Direct Instagram Login &mdash; <span class="code">graph.instagram.com</span>) independently verified with evidence.</td>
+        <td>&#9744; Pass &nbsp; &#9744; Fail</td>
+        <td>&nbsp;</td>
+      </tr>
+      <tr>
+        <td><strong>Step 3</strong></td>
+        <td>Mode B (Facebook Login &mdash; <span class="code">graph.facebook.com</span>), switch confirmation, partial grants, duplicate block, and deauthorize isolation verified with separate evidence.</td>
+        <td>&#9744; Pass &nbsp; &#9744; Fail</td>
+        <td>&nbsp;</td>
+      </tr>
+      <tr class="alt">
+        <td><strong>Step 4</strong></td>
+        <td>Optional Supabase <span class="code">social_connections</span> mirror columns applied via Lovable (or marked N/A).</td>
+        <td>&#9744; Pass &nbsp; &#9744; N/A</td>
+        <td>&nbsp;</td>
+      </tr>
+    </tbody>
+  </table>
+
+</div>
+</body>
+</html>
