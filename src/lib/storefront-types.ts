@@ -539,12 +539,28 @@ export interface TenantChannelsPublicStatus {
   metaOAuthAvailable?: boolean | undefined;
   metaRedirectUri?: string | undefined;
   metaUnifiedInstagramAvailable?: boolean | undefined;
+  metaLoginConfigs?:
+    | Array<{
+        useCase: string;
+        label: string;
+        configured: boolean;
+        envVarUsed: string | null;
+        maskedConfigId: string | null;
+        tokenType: "system_user_token" | "user_token";
+        usesEmbeddedSignup: boolean;
+      }>
+    | undefined;
   instagramOAuthAvailable?: boolean | undefined;
   instagramRedirectUri?: string | undefined;
   whatsapp: {
     connected: boolean;
     connectionMode?: "oauth" | "easy" | "manual" | undefined;
     phoneNumberId: string;
+    wabaId?: string | undefined;
+    businessId?: string | undefined;
+    appId?: string | undefined;
+    configId?: string | undefined;
+    coexistenceMode?: boolean | undefined;
     displayPhone: string;
     hasAccessToken: boolean;
     hasCustomVerifyToken: boolean;
@@ -561,7 +577,13 @@ export interface TenantChannelsPublicStatus {
     linkedPageId?: string | undefined;
     linkedPageName?: string | undefined;
     appId?: string | undefined;
-    tokenType?: "facebook_page_token" | "meta_user_token" | "instagram_user_token" | undefined;
+    configId?: string | undefined;
+    tokenType?:
+      | "facebook_page_token"
+      | "meta_user_token"
+      | "system_user_token"
+      | "instagram_user_token"
+      | undefined;
     tokenRef?: string | undefined;
     grantedScopes?: string[] | undefined;
     tokenExpiresAt?: string | undefined;
@@ -589,6 +611,9 @@ export interface TenantChannelsPublicStatus {
     connectionMode?: "oauth" | "easy" | "manual" | undefined;
     pageId: string;
     pageName: string;
+    appId?: string | undefined;
+    configId?: string | undefined;
+    businessId?: string | undefined;
     hasAccessToken: boolean;
     webhookPath: string;
     health?: ChannelHealthStatus | undefined;

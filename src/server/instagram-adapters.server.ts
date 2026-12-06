@@ -153,7 +153,8 @@ export interface InstagramProviderAdapter {
   readonly host: "https://graph.facebook.com" | "https://graph.instagram.com";
   readonly apiBase: "https://graph.facebook.com/v21.0" | "https://graph.instagram.com/v21.0";
   readonly apiVersion: typeof META_GRAPH_API_VERSION;
-  readonly tokenType: "facebook_page_token" | "meta_user_token" | "instagram_user_token";
+  readonly tokenType:
+    "facebook_page_token" | "meta_user_token" | "instagram_user_token" | "system_user_token";
   readonly scopeFamily: readonly string[];
   readonly accountId: string;
   readonly linkedPageId?: string | undefined;
@@ -269,7 +270,8 @@ class BaseInstagramAdapter implements InstagramProviderAdapter {
   readonly host: "https://graph.facebook.com" | "https://graph.instagram.com";
   readonly apiBase: "https://graph.facebook.com/v21.0" | "https://graph.instagram.com/v21.0";
   readonly apiVersion = META_GRAPH_API_VERSION;
-  readonly tokenType: "facebook_page_token" | "meta_user_token" | "instagram_user_token";
+  readonly tokenType:
+    "facebook_page_token" | "meta_user_token" | "instagram_user_token" | "system_user_token";
   readonly scopeFamily: readonly string[];
   readonly accountId: string;
   readonly linkedPageId?: string | undefined;

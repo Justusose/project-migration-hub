@@ -53,6 +53,12 @@ export interface TenantWhatsAppChannel {
   connected: boolean;
   connectionMode?: "oauth" | "easy" | "manual" | undefined;
   phoneNumberId: string;
+  wabaId?: string | undefined;
+  businessId?: string | undefined;
+  appId?: string | undefined;
+  configId?: string | undefined;
+  tokenType?: "system_user_token" | "meta_user_token" | undefined;
+  coexistenceMode?: boolean | undefined;
   displayPhone: string;
   accessToken?: string | undefined;
   verifyToken?: string | undefined;
@@ -82,7 +88,13 @@ export interface TenantInstagramChannel {
   linkedPageId?: string | undefined;
   linkedPageName?: string | undefined;
   appId?: string | undefined;
-  tokenType?: "facebook_page_token" | "meta_user_token" | "instagram_user_token" | undefined;
+  configId?: string | undefined;
+  tokenType?:
+    | "facebook_page_token"
+    | "meta_user_token"
+    | "system_user_token"
+    | "instagram_user_token"
+    | undefined;
   tokenRef?: string | undefined;
   grantedScopes?: string[] | undefined;
   tokenExpiresAt?: string | undefined;
@@ -120,6 +132,10 @@ export interface TenantFacebookChannel {
   connectionMode?: "oauth" | "easy" | "manual" | undefined;
   pageId: string;
   pageName: string;
+  appId?: string | undefined;
+  configId?: string | undefined;
+  businessId?: string | undefined;
+  tokenType?: "facebook_page_token" | "system_user_token" | "meta_user_token" | undefined;
   accessToken?: string | undefined;
   verifyToken?: string | undefined;
   appSecret?: string | undefined;
@@ -631,6 +647,68 @@ export async function findOtherTenantUsingInstagramAccount(
         userId: uid,
         handle: ig.handle || cleanId,
         authProvider: ig.authProvider === "instagram_login" ? "instagram_login" : "meta",
+      };
+    }
+  }
+  return null;
+}
+
+export async function findOtherTenantUsingFacebookPage(
+  pageId: string,
+  excludeUserId: string,
+): Promise<{ userId: string; pageName: string } | null> {
+  const cleanId = pageId.trim();
+  if (!cleanId) return null;
+  const data = await readStoreFile(true);
+  for (const [uid, cur] of Object.entries(data.channels)) {
+    if (uid === excludeUserId) continue;
+    const fb = cur.facebook;
+    if (fb?.connected && (fb.pageId || "").trim() === cleanId) {
+      return {
+        userId: uid,
+        pageName: fb.pageName || cleanId,
+      };
+    }
+  }
+  return null;
+}
+
+export async function findOtherTenantUsingWhatsAppPhone(
+  phoneNumberId: string,
+  excludeUserId: string,
+): Promise<{ userId: string; displayPhone: string; wabaId?: string | undefined } | null> {
+  const cleanId = phoneNumberId.trim();
+  if (!cleanId) return null;
+  const data = await readStoreFile(true);
+  for (const [uid, cur] of Object.entries(data.channels)) {
+    if (uid === excludeUserId) continue;
+    const wa = cur.whatsapp;
+    if (wa?.connected && (wa.phoneNumberId || "").trim() === cleanId) {
+      return {
+        userId: uid,
+        displayPhone: wa.displayPhone || cleanId,
+        ...(wa.wabaId ? { wabaId: wa.wabaId } : {}),
+      };
+    }
+  }
+  return null;
+}
+
+export async function findOtherTenantUsingWhatsAppWaba(
+  wabaId: string,
+  excludeUserId: string,
+): Promise<{ userId: string; phoneNumberId: string; displayPhone: string } | null> {
+  const cleanWabaId = wabaId.trim();
+  if (!cleanWabaId) return null;
+  const data = await readStoreFile(true);
+  for (const [uid, cur] of Object.entries(data.channels)) {
+    if (uid === excludeUserId) continue;
+    const wa = cur.whatsapp;
+    if (wa?.connected && (wa.wabaId || "").trim() === cleanWabaId) {
+      return {
+        userId: uid,
+        phoneNumberId: wa.phoneNumberId || "",
+        displayPhone: wa.displayPhone || wa.phoneNumberId || cleanWabaId,
       };
     }
   }

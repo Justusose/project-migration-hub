@@ -227,6 +227,7 @@ export function ChannelsSubPage({
   const [saving, setSaving] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [assetPickerOpen, setAssetPickerOpen] = useState(false);
+  const [pendingDiscoverySessionId, setPendingDiscoverySessionId] = useState<string | null>(null);
   const [embeddedSignupOpen, setEmbeddedSignupOpen] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
 
@@ -355,6 +356,9 @@ export function ChannelsSubPage({
         setTiktokBusy(false);
         setModalChannel(null);
         setTiktokModalOpen(false);
+        if (typeof event.data?.discoverySessionId === "string" && event.data.discoverySessionId) {
+          setPendingDiscoverySessionId(event.data.discoverySessionId);
+        }
         if (event.data?.requiresAssetConfirmation) {
           setAssetPickerOpen(true);
         }
@@ -369,6 +373,21 @@ export function ChannelsSubPage({
     window.addEventListener("message", handleMessage);
     return () => window.removeEventListener("message", handleMessage);
   }, [onRefresh, onToast]);
+
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href);
+      const metaSession = url.searchParams.get("meta_session");
+      if (metaSession && metaSession.trim()) {
+        setPendingDiscoverySessionId(metaSession.trim());
+        setAssetPickerOpen(true);
+        url.searchParams.delete("meta_session");
+        window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+      }
+    } catch {
+      // Ignore URL parse issues in restricted environments
+    }
+  }, []);
 
   const openModal = (ch: SocialKey) => {
     setShowAdvanced(false);
@@ -2576,19 +2595,31 @@ export function ChannelsSubPage({
       {/* Meta 29 Asset Picker, Embedded Signup & Diagnostics Modals */}
       <MetaAssetPickerModal
         open={assetPickerOpen}
-        onClose={() => setAssetPickerOpen(false)}
-        onConfirmed={onRefresh}
+        sessionId={pendingDiscoverySessionId}
+        onClose={() => {
+          setAssetPickerOpen(false);
+          setPendingDiscoverySessionId(null);
+        }}
+        onConfirmed={async () => {
+          setPendingDiscoverySessionId(null);
+          await onRefresh();
+        }}
         onToast={onToast}
       />
       <WhatsAppEmbeddedSignupModal
         open={embeddedSignupOpen}
         onClose={() => setEmbeddedSignupOpen(false)}
         onCompleted={onRefresh}
+        onLaunchEmbeddedOAuth={() => {
+          setEmbeddedSignupOpen(false);
+          void handleOneClickMeta("whatsapp");
+        }}
         onToast={onToast}
       />
       <MetaDiagnosticsDrawer
         open={diagnosticsOpen}
         onClose={() => setDiagnosticsOpen(false)}
+        onChanged={onRefresh}
         onToast={onToast}
       />
     </div>

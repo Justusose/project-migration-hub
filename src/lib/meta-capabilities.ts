@@ -635,8 +635,21 @@ export interface MetaAssetRecord {
   name: string;
   handle?: string | undefined;
   parentBusinessId?: string | undefined;
+  businessName?: string | undefined;
+  wabaId?: string | undefined;
   linkedPageId?: string | undefined;
+  linkedPageName?: string | undefined;
+  isAssignedOnly?: boolean | undefined;
+  appId?: string | undefined;
+  configId?: string | undefined;
+  tokenType?:
+    | "facebook_page_token"
+    | "meta_user_token"
+    | "system_user_token"
+    | "instagram_user_token"
+    | undefined;
   tasks: string[];
+  missingTasks?: string[] | undefined;
   grantedScopes: string[];
   declinedScopes: string[];
   selected: boolean;
@@ -651,6 +664,60 @@ export interface MetaAssetRecord {
   lastErrorMessage?: string | undefined;
   tokenExpiresAt?: string | undefined;
   lastCheckedAt?: string | undefined;
+  updatedAt: string;
+}
+
+export type MetaDiscoverySessionStatus = "pending" | "confirmed" | "cancelled" | "expired";
+
+export interface MetaDiscoveryBusinessSummary {
+  id: string;
+  name: string;
+}
+
+export interface MetaDiscoverySessionAsset {
+  id: string;
+  assetId: string;
+  assetType: MetaAssetType;
+  provider: MetaProviderKind;
+  name: string;
+  handle?: string | undefined;
+  parentBusinessId?: string | undefined;
+  businessName?: string | undefined;
+  wabaId?: string | undefined;
+  linkedPageId?: string | undefined;
+  linkedPageName?: string | undefined;
+  isAssignedOnly?: boolean | undefined;
+  verifiedName?: string | undefined;
+  qualityRating?: string | undefined;
+  currency?: string | undefined;
+  timezoneName?: string | undefined;
+  tasks: string[];
+  missingTasks: string[];
+  grantedScopes: string[];
+  declinedScopes: string[];
+  recommended?: boolean | undefined;
+  hasToken: boolean;
+}
+
+export interface MetaDiscoverySessionPublic {
+  id: string;
+  useCase: string;
+  appId: string;
+  configId?: string | undefined;
+  tokenType: "system_user_token" | "user_token";
+  metaUserId?: string | undefined;
+  apiVersion: string;
+  grantedScopes: string[];
+  declinedScopes: string[];
+  tokenExpiresAt?: string | undefined;
+  dataAccessExpiresAt?: string | undefined;
+  businesses: MetaDiscoveryBusinessSummary[];
+  assets: MetaDiscoverySessionAsset[];
+  requiresSelection: boolean;
+  status: MetaDiscoverySessionStatus;
+  confirmedAssetIds?: string[] | undefined;
+  createdAt: string;
+  expiresAt: string;
   updatedAt: string;
 }
 
@@ -671,16 +738,69 @@ export interface MetaGrantRecord {
   updatedAt: string;
 }
 
+export interface MetaSubscriptionProviderResponseSummary {
+  httpStatus?: number | undefined;
+  success?: boolean | undefined;
+  appSubscribed?: boolean | undefined;
+  errorCode?: number | undefined;
+  errorSubcode?: number | undefined;
+  message?: string | undefined;
+  checkedAt: string;
+}
+
 export interface MetaSubscriptionRecord {
   id: string;
   userId: string;
   assetId: string;
   assetType: MetaAssetType;
+  providerKey?:
+    "facebook_page" | "instagram_via_meta" | "instagram_direct" | "whatsapp_waba" | undefined;
+  targetId?: string | undefined;
+  appId?: string | undefined;
+  endpointHost?: string | undefined;
+  subscriptionScope?: "asset" | "waba" | "app_and_asset" | undefined;
+  status?: "pending" | "subscribed" | "degraded" | "failed" | "unsubscribed" | undefined;
   subscribedFields: string[];
+  desiredFields?: string[] | undefined;
+  actualFields?: string[] | undefined;
+  missingFields?: string[] | undefined;
+  extraFields?: string[] | undefined;
+  rejectedFields?: Array<{ field: string; reason: string }> | undefined;
+  otherAppsCount?: number | undefined;
+  drifted?: boolean | undefined;
+  readbackSupported?: boolean | undefined;
+  requiredScopes?: string[] | undefined;
+  missingScopes?: string[] | undefined;
   healthy: boolean;
+  lastVerifiedAt?: string | undefined;
+  lastEventAt?: string | undefined;
+  lastEventType?: string | undefined;
+  lastEventField?: string | undefined;
+  eventCount?: number | undefined;
+  /** Legacy alias kept in sync with lastEventAt for backward compatibility. */
   lastWebhookAt?: string | undefined;
   lastError?: string | undefined;
+  consecutiveFailures?: number | undefined;
+  failureBudget?: number | undefined;
+  retryBudgetExhausted?: boolean | undefined;
+  nextRetryAt?: string | undefined;
+  reconnectGuidance?: string | undefined;
+  lastProviderResponse?: MetaSubscriptionProviderResponseSummary | undefined;
   updatedAt: string;
+}
+
+export interface MetaWebhookOperationalAlert {
+  id: string;
+  userId: string;
+  assetId: string;
+  assetType: MetaAssetType;
+  providerKey?: string | undefined;
+  severity: "warning" | "critical";
+  code: "retry_budget_exhausted" | "permission_denied" | "token_expired" | "drift_detected";
+  message: string;
+  acknowledged: boolean;
+  createdAt: string;
+  resolvedAt?: string | undefined;
 }
 
 export interface ScopedContactProfile {
@@ -1568,5 +1688,9 @@ export function redactSensitiveDiagnosticText(input: string): string {
     .replace(/EAA[A-Za-z0-9_-]{10,}/g, "[REDACTED_META_TOKEN]")
     .replace(/IGQ[A-Za-z0-9_-]{10,}/g, "[REDACTED_IG_TOKEN]")
     .replace(/Bearer\s+[A-Za-z0-9._-]{10,}/gi, "Bearer [REDACTED_TOKEN]")
-    .replace(/access_token=[^&\s]+/gi, "access_token=[REDACTED]");
+    .replace(/access_token=[^&\s"']+/gi, "access_token=[REDACTED]")
+    .replace(/client_secret=[^&\s"']+/gi, "client_secret=[REDACTED]")
+    .replace(/appsecret_proof=[^&\s"']+/gi, "appsecret_proof=[REDACTED]")
+    .replace(/code_verifier=[^&\s"']+/gi, "code_verifier=[REDACTED]")
+    .replace(/fb_exchange_token=[^&\s"']+/gi, "fb_exchange_token=[REDACTED]");
 }

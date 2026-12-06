@@ -32,13 +32,19 @@ import {
   type MetaCampaignEntity,
   type MetaCapabilityState,
   type MetaDeletionRequestRecord,
+  type MetaDiscoveryBusinessSummary,
+  type MetaDiscoverySessionAsset,
+  type MetaDiscoverySessionPublic,
+  type MetaDiscoverySessionStatus,
   type MetaErrorCode,
   type MetaGrantRecord,
   type MetaLeadFormRecord,
   type MetaProviderKind,
   type MetaRateLimitSnapshot,
   type MetaSocialInsightRow,
+  type MetaSubscriptionProviderResponseSummary,
   type MetaSubscriptionRecord,
+  type MetaWebhookOperationalAlert,
   type PaidLeadRecord,
   type ScheduledSocialPost,
   type ScopedContactProfile,
@@ -587,11 +593,19 @@ interface ServerTokenVaultRecord {
   updatedAt: string;
 }
 
+interface ServerMetaDiscoverySessionRecord extends MetaDiscoverySessionPublic {
+  userId: string;
+  /** AES-256-GCM encrypted per-asset unconfirmed tokens; wiped on confirm/cancel/expire. Never returned to browser. */
+  encryptedAssetTokens: Record<string, string>;
+}
+
 interface MetaPlatformStoreState {
   assets: Record<string, MetaAssetRecord[]>;
+  discoverySessions: Record<string, ServerMetaDiscoverySessionRecord[]>;
   tokenVault: Record<string, ServerTokenVaultRecord[]>;
   grants: Record<string, MetaGrantRecord[]>;
   subscriptions: Record<string, MetaSubscriptionRecord[]>;
+  webhookAlerts: Record<string, MetaWebhookOperationalAlert[]>;
   linkedIdentities: Record<string, FacebookLinkedIdentity>;
   contactIdentities: Record<string, ScopedContactProfile[]>;
   humanAgentReplies: Record<string, HumanAgentReplyRecord[]>;
@@ -739,10 +753,16 @@ function normalizeStore(raw: Partial<MetaPlatformStoreState>): MetaPlatformStore
 
   return {
     assets: raw.assets && typeof raw.assets === "object" ? raw.assets : {},
+    discoverySessions:
+      raw.discoverySessions && typeof raw.discoverySessions === "object"
+        ? raw.discoverySessions
+        : {},
     tokenVault: raw.tokenVault && typeof raw.tokenVault === "object" ? raw.tokenVault : {},
     grants: raw.grants && typeof raw.grants === "object" ? raw.grants : {},
     subscriptions:
       raw.subscriptions && typeof raw.subscriptions === "object" ? raw.subscriptions : {},
+    webhookAlerts:
+      raw.webhookAlerts && typeof raw.webhookAlerts === "object" ? raw.webhookAlerts : {},
     linkedIdentities:
       raw.linkedIdentities && typeof raw.linkedIdentities === "object" ? raw.linkedIdentities : {},
     contactIdentities:
@@ -1039,12 +1059,22 @@ export async function upsertDiscoveredMetaAssets(params: {
         userId: params.userId,
         assetId: raw.assetId,
         assetType: raw.assetType,
-        provider: params.provider,
+        provider: raw.provider || params.provider,
         name: raw.name,
         ...(raw.handle ? { handle: raw.handle } : {}),
         ...(raw.parentBusinessId ? { parentBusinessId: raw.parentBusinessId } : {}),
+        ...(raw.businessName ? { businessName: raw.businessName } : {}),
+        ...(raw.wabaId ? { wabaId: raw.wabaId } : {}),
         ...(raw.linkedPageId ? { linkedPageId: raw.linkedPageId } : {}),
+        ...(raw.linkedPageName ? { linkedPageName: raw.linkedPageName } : {}),
+        ...(raw.isAssignedOnly !== undefined ? { isAssignedOnly: raw.isAssignedOnly } : {}),
+        ...(raw.appId ? { appId: raw.appId } : {}),
+        ...(raw.configId ? { configId: raw.configId } : {}),
+        ...(raw.tokenType ? { tokenType: raw.tokenType } : {}),
         tasks: raw.tasks,
+        ...(raw.missingTasks && raw.missingTasks.length > 0
+          ? { missingTasks: raw.missingTasks }
+          : {}),
         grantedScopes: params.grantedScopes,
         declinedScopes: declined,
         selected: raw.selected || Boolean(prev?.selected),
@@ -1125,6 +1155,252 @@ export async function confirmSelectedMetaAssets(params: {
   });
 }
 
+// ── Short-Lived Server-Side Meta Asset Discovery Sessions (P03) ──────────────
+
+const DEFAULT_DISCOVERY_SESSION_TTL_MS = 15 * 60_000;
+const MAX_DISCOVERY_SESSION_TTL_MS = 30 * 60_000;
+
+function toPublicDiscoverySession(
+  rec: ServerMetaDiscoverySessionRecord,
+  nowMs = Date.now(),
+): MetaDiscoverySessionPublic {
+  const isExpired = rec.status === "pending" && Date.parse(rec.expiresAt) <= nowMs;
+  const status: MetaDiscoverySessionStatus = isExpired ? "expired" : rec.status;
+  return {
+    id: rec.id,
+    useCase: rec.useCase,
+    appId: rec.appId,
+    ...(rec.configId ? { configId: rec.configId } : {}),
+    tokenType: rec.tokenType,
+    ...(rec.metaUserId ? { metaUserId: rec.metaUserId } : {}),
+    apiVersion: rec.apiVersion,
+    grantedScopes: [...rec.grantedScopes],
+    declinedScopes: [...rec.declinedScopes],
+    ...(rec.tokenExpiresAt ? { tokenExpiresAt: rec.tokenExpiresAt } : {}),
+    ...(rec.dataAccessExpiresAt ? { dataAccessExpiresAt: rec.dataAccessExpiresAt } : {}),
+    businesses: rec.businesses.map((b) => ({ ...b })),
+    assets: rec.assets.map((a) => ({
+      ...a,
+      tasks: [...a.tasks],
+      missingTasks: [...a.missingTasks],
+      grantedScopes: [...a.grantedScopes],
+      declinedScopes: [...a.declinedScopes],
+    })),
+    requiresSelection: rec.requiresSelection,
+    status,
+    ...(rec.confirmedAssetIds ? { confirmedAssetIds: [...rec.confirmedAssetIds] } : {}),
+    createdAt: rec.createdAt,
+    expiresAt: rec.expiresAt,
+    updatedAt: rec.updatedAt,
+  };
+}
+
+export async function createMetaDiscoverySession(params: {
+  userId: string;
+  useCase: string;
+  appId: string;
+  configId?: string | undefined;
+  tokenType: "system_user_token" | "user_token";
+  metaUserId?: string | undefined;
+  apiVersion?: string | undefined;
+  grantedScopes: string[];
+  declinedScopes: string[];
+  tokenExpiresAt?: string | undefined;
+  dataAccessExpiresAt?: string | undefined;
+  businesses: MetaDiscoveryBusinessSummary[];
+  assets: Array<Omit<MetaDiscoverySessionAsset, "hasToken"> & { rawToken?: string | undefined }>;
+  requiresSelection: boolean;
+  initialStatus?: MetaDiscoverySessionStatus | undefined;
+  confirmedAssetIds?: string[] | undefined;
+  ttlMs?: number | undefined;
+}): Promise<MetaDiscoverySessionPublic> {
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
+  const ttl = Math.max(
+    1_000,
+    Math.min(MAX_DISCOVERY_SESSION_TTL_MS, params.ttlMs ?? DEFAULT_DISCOVERY_SESSION_TTL_MS),
+  );
+  const expiresAt = new Date(nowMs + ttl).toISOString();
+  const id = `mds_${crypto.randomBytes(12).toString("hex")}`;
+  const status: MetaDiscoverySessionStatus = params.initialStatus ?? "pending";
+
+  const encryptedAssetTokens: Record<string, string> = {};
+  const sanitizedAssets: MetaDiscoverySessionAsset[] = params.assets.map((asset) => {
+    const rawTok = (asset.rawToken || "").trim();
+    if (rawTok && status === "pending") {
+      encryptedAssetTokens[asset.assetId] = encryptSensitiveMetaField(rawTok);
+    }
+    const { rawToken: _omit, ...rest } = asset;
+    return {
+      ...rest,
+      hasToken: Boolean(rawTok),
+    };
+  });
+
+  const record: ServerMetaDiscoverySessionRecord = {
+    id,
+    userId: params.userId,
+    useCase: params.useCase,
+    appId: params.appId,
+    ...(params.configId ? { configId: params.configId } : {}),
+    tokenType: params.tokenType,
+    ...(params.metaUserId ? { metaUserId: params.metaUserId } : {}),
+    apiVersion: params.apiVersion || "v21.0",
+    grantedScopes: Array.from(new Set(params.grantedScopes)),
+    declinedScopes: Array.from(new Set(params.declinedScopes)),
+    ...(params.tokenExpiresAt ? { tokenExpiresAt: params.tokenExpiresAt } : {}),
+    ...(params.dataAccessExpiresAt ? { dataAccessExpiresAt: params.dataAccessExpiresAt } : {}),
+    businesses: params.businesses,
+    assets: sanitizedAssets,
+    requiresSelection: params.requiresSelection,
+    status,
+    ...(params.confirmedAssetIds ? { confirmedAssetIds: params.confirmedAssetIds } : {}),
+    createdAt: now,
+    expiresAt,
+    updatedAt: now,
+    encryptedAssetTokens,
+  };
+
+  await mutateMetaStore((state) => {
+    const prev = (state.discoverySessions[params.userId] ?? []).map((s) => {
+      if (s.status === "pending" && Date.parse(s.expiresAt) <= nowMs) {
+        return { ...s, status: "expired" as const, encryptedAssetTokens: {}, updatedAt: now };
+      }
+      return s;
+    });
+    prev.unshift(record);
+    state.discoverySessions[params.userId] = prev.slice(0, 12);
+  });
+
+  return toPublicDiscoverySession(record, nowMs);
+}
+
+export async function getMetaDiscoverySession(params: {
+  userId: string;
+  sessionId?: string | undefined;
+  includeInactive?: boolean | undefined;
+}): Promise<MetaDiscoverySessionPublic | null> {
+  const store = await readMetaStore(true);
+  const nowMs = Date.now();
+  const list = store.discoverySessions[params.userId] ?? [];
+  if (params.sessionId) {
+    const found = list.find((s) => s.id === params.sessionId);
+    if (!found) return null;
+    const pub = toPublicDiscoverySession(found, nowMs);
+    if (!params.includeInactive && pub.status !== "pending") return null;
+    return pub;
+  }
+  const latestPending = list.find((s) => s.status === "pending" && Date.parse(s.expiresAt) > nowMs);
+  return latestPending ? toPublicDiscoverySession(latestPending, nowMs) : null;
+}
+
+export async function getMetaDiscoverySessionWithTokens(params: {
+  userId: string;
+  sessionId: string;
+}): Promise<
+  | {
+      outcome: "found";
+      session: MetaDiscoverySessionPublic;
+      getRawToken: (assetId: string) => string | null;
+    }
+  | {
+      outcome: "not_found" | "expired" | "confirmed" | "cancelled";
+      session?: MetaDiscoverySessionPublic | undefined;
+    }
+> {
+  const store = await readMetaStore(true);
+  const nowMs = Date.now();
+  const list = store.discoverySessions[params.userId] ?? [];
+  const found = list.find((s) => s.id === params.sessionId);
+  if (!found) return { outcome: "not_found" };
+  if (found.status === "confirmed") {
+    return { outcome: "confirmed", session: toPublicDiscoverySession(found, nowMs) };
+  }
+  if (found.status === "cancelled") {
+    return { outcome: "cancelled", session: toPublicDiscoverySession(found, nowMs) };
+  }
+  if (found.status === "expired" || Date.parse(found.expiresAt) <= nowMs) {
+    await mutateMetaStore((state) => {
+      state.discoverySessions[params.userId] = (state.discoverySessions[params.userId] ?? []).map(
+        (s) =>
+          s.id === params.sessionId
+            ? {
+                ...s,
+                status: "expired",
+                encryptedAssetTokens: {},
+                updatedAt: new Date(nowMs).toISOString(),
+              }
+            : s,
+      );
+    });
+    return { outcome: "expired", session: toPublicDiscoverySession(found, nowMs) };
+  }
+
+  const encryptedMap = { ...found.encryptedAssetTokens };
+  return {
+    outcome: "found",
+    session: toPublicDiscoverySession(found, nowMs),
+    getRawToken: (assetId: string) => {
+      const enc = encryptedMap[assetId];
+      if (!enc) return null;
+      const plain = decryptSensitiveMetaField(enc);
+      return plain || null;
+    },
+  };
+}
+
+export async function markMetaDiscoverySessionConfirmed(params: {
+  userId: string;
+  sessionId: string;
+  confirmedAssetIds: string[];
+}): Promise<MetaDiscoverySessionPublic | null> {
+  const now = new Date().toISOString();
+  let updated: ServerMetaDiscoverySessionRecord | null = null;
+  await mutateMetaStore((state) => {
+    state.discoverySessions[params.userId] = (state.discoverySessions[params.userId] ?? []).map(
+      (s) => {
+        if (s.id !== params.sessionId) return s;
+        updated = {
+          ...s,
+          status: "confirmed",
+          confirmedAssetIds: [...params.confirmedAssetIds],
+          encryptedAssetTokens: {},
+          updatedAt: now,
+        };
+        return updated;
+      },
+    );
+  });
+  return updated ? toPublicDiscoverySession(updated) : null;
+}
+
+export async function cancelMetaDiscoverySession(params: {
+  userId: string;
+  sessionId?: string | undefined;
+}): Promise<{ cancelled: boolean; sessionId: string | null }> {
+  const now = new Date().toISOString();
+  let targetId: string | null = null;
+  await mutateMetaStore((state) => {
+    const list = state.discoverySessions[params.userId] ?? [];
+    const target = params.sessionId
+      ? list.find((s) => s.id === params.sessionId && s.status === "pending")
+      : list.find((s) => s.status === "pending");
+    if (!target) return;
+    targetId = target.id;
+    state.discoverySessions[params.userId] = list.map((s) =>
+      s.id === target.id
+        ? {
+            ...s,
+            status: "cancelled",
+            encryptedAssetTokens: {},
+            updatedAt: now,
+          }
+        : s,
+    );
+  });
+  return { cancelled: Boolean(targetId), sessionId: targetId };
+}
+
 export async function updateAssetGrantRevocation(params: {
   userId: string;
   assetId: string;
@@ -1159,6 +1435,18 @@ export async function updateAssetGrantRevocation(params: {
   });
 }
 
+export async function getMetaSubscriptionRecord(params: {
+  userId: string;
+  assetId: string;
+}): Promise<MetaSubscriptionRecord | null> {
+  const store = await readMetaStore();
+  return (
+    (store.subscriptions[params.userId] ?? []).find(
+      (s) => s.assetId === params.assetId || s.targetId === params.assetId,
+    ) ?? null
+  );
+}
+
 export async function setAssetSubscriptionHealth(params: {
   userId: string;
   assetId: string;
@@ -1166,59 +1454,375 @@ export async function setAssetSubscriptionHealth(params: {
   subscribedFields: string[];
   healthy: boolean;
   lastError?: string | undefined;
+  providerKey?: MetaSubscriptionRecord["providerKey"] | undefined;
+  targetId?: string | undefined;
+  appId?: string | undefined;
+  endpointHost?: string | undefined;
+  subscriptionScope?: MetaSubscriptionRecord["subscriptionScope"] | undefined;
+  status?: MetaSubscriptionRecord["status"] | undefined;
+  desiredFields?: string[] | undefined;
+  actualFields?: string[] | undefined;
+  missingFields?: string[] | undefined;
+  extraFields?: string[] | undefined;
+  rejectedFields?: Array<{ field: string; reason: string }> | undefined;
+  otherAppsCount?: number | undefined;
+  drifted?: boolean | undefined;
+  readbackSupported?: boolean | undefined;
+  requiredScopes?: string[] | undefined;
+  missingScopes?: string[] | undefined;
+  lastVerifiedAt?: string | undefined;
+  consecutiveFailures?: number | undefined;
+  failureBudget?: number | undefined;
+  retryBudgetExhausted?: boolean | undefined;
+  nextRetryAt?: string | undefined;
+  reconnectGuidance?: string | undefined;
+  lastProviderResponse?: MetaSubscriptionProviderResponseSummary | undefined;
 }): Promise<MetaSubscriptionRecord> {
   const now = new Date().toISOString();
-  const record: MetaSubscriptionRecord = {
-    id: `sub_${params.assetId}`,
-    userId: params.userId,
-    assetId: params.assetId,
-    assetType: params.assetType,
-    subscribedFields: params.subscribedFields,
-    healthy: params.healthy,
-    ...(params.healthy ? { lastWebhookAt: now } : {}),
-    ...(params.lastError ? { lastError: redactSensitiveDiagnosticText(params.lastError) } : {}),
-    updatedAt: now,
-  };
+  let savedRecord!: MetaSubscriptionRecord;
+
   await mutateMetaStore((state) => {
+    const existing = (state.subscriptions[params.userId] ?? []).find(
+      (s) => s.assetId === params.assetId,
+    );
+    const derivedStatus: NonNullable<MetaSubscriptionRecord["status"]> =
+      params.status ?? (params.healthy ? (params.drifted ? "degraded" : "subscribed") : "failed");
+    const redactedError = params.lastError
+      ? redactSensitiveDiagnosticText(params.lastError)
+      : undefined;
+    const preservedEventAt = existing?.lastEventAt ?? existing?.lastWebhookAt;
+
+    const record: MetaSubscriptionRecord = {
+      id: `sub_${params.assetId}`,
+      userId: params.userId,
+      assetId: params.assetId,
+      assetType: params.assetType,
+      ...(params.providerKey || existing?.providerKey
+        ? { providerKey: params.providerKey ?? existing?.providerKey }
+        : {}),
+      ...(params.targetId || existing?.targetId
+        ? { targetId: params.targetId ?? existing?.targetId }
+        : {}),
+      ...(params.appId || existing?.appId ? { appId: params.appId ?? existing?.appId } : {}),
+      ...(params.endpointHost || existing?.endpointHost
+        ? { endpointHost: params.endpointHost ?? existing?.endpointHost }
+        : {}),
+      ...(params.subscriptionScope || existing?.subscriptionScope
+        ? { subscriptionScope: params.subscriptionScope ?? existing?.subscriptionScope }
+        : {}),
+      status: derivedStatus,
+      subscribedFields: params.subscribedFields,
+      ...(params.desiredFields !== undefined
+        ? { desiredFields: params.desiredFields }
+        : existing?.desiredFields
+          ? { desiredFields: existing.desiredFields }
+          : { desiredFields: params.subscribedFields }),
+      ...(params.actualFields !== undefined
+        ? { actualFields: params.actualFields }
+        : params.healthy
+          ? { actualFields: params.subscribedFields }
+          : existing?.actualFields
+            ? { actualFields: existing.actualFields }
+            : { actualFields: [] }),
+      ...(params.missingFields !== undefined
+        ? { missingFields: params.missingFields }
+        : { missingFields: [] }),
+      ...(params.extraFields !== undefined
+        ? { extraFields: params.extraFields }
+        : { extraFields: [] }),
+      ...(params.rejectedFields && params.rejectedFields.length > 0
+        ? { rejectedFields: params.rejectedFields }
+        : {}),
+      ...(params.otherAppsCount !== undefined
+        ? { otherAppsCount: params.otherAppsCount }
+        : existing?.otherAppsCount !== undefined
+          ? { otherAppsCount: existing.otherAppsCount }
+          : {}),
+      drifted: Boolean(params.drifted),
+      ...(params.readbackSupported !== undefined
+        ? { readbackSupported: params.readbackSupported }
+        : existing?.readbackSupported !== undefined
+          ? { readbackSupported: existing.readbackSupported }
+          : {}),
+      ...(params.requiredScopes !== undefined
+        ? { requiredScopes: params.requiredScopes }
+        : existing?.requiredScopes
+          ? { requiredScopes: existing.requiredScopes }
+          : {}),
+      ...(params.missingScopes !== undefined
+        ? { missingScopes: params.missingScopes }
+        : existing?.missingScopes
+          ? { missingScopes: existing.missingScopes }
+          : {}),
+      healthy: params.healthy,
+      lastVerifiedAt: params.lastVerifiedAt ?? now,
+      // IMPORTANT: preserve observed inbound event timestamps — never fabricate them on subscribe!
+      ...(preservedEventAt
+        ? { lastEventAt: preservedEventAt, lastWebhookAt: preservedEventAt }
+        : {}),
+      ...(existing?.lastEventType ? { lastEventType: existing.lastEventType } : {}),
+      ...(existing?.lastEventField ? { lastEventField: existing.lastEventField } : {}),
+      ...(existing?.eventCount !== undefined ? { eventCount: existing.eventCount } : {}),
+      ...(redactedError ? { lastError: redactedError } : {}),
+      consecutiveFailures:
+        params.consecutiveFailures !== undefined
+          ? params.consecutiveFailures
+          : params.healthy
+            ? 0
+            : (existing?.consecutiveFailures ?? 0) + 1,
+      ...(params.failureBudget !== undefined
+        ? { failureBudget: params.failureBudget }
+        : existing?.failureBudget !== undefined
+          ? { failureBudget: existing.failureBudget }
+          : {}),
+      retryBudgetExhausted:
+        params.retryBudgetExhausted !== undefined
+          ? params.retryBudgetExhausted
+          : params.healthy
+            ? false
+            : Boolean(existing?.retryBudgetExhausted),
+      ...(params.nextRetryAt ? { nextRetryAt: params.nextRetryAt } : {}),
+      ...(params.reconnectGuidance ? { reconnectGuidance: params.reconnectGuidance } : {}),
+      ...(params.lastProviderResponse
+        ? {
+            lastProviderResponse: {
+              ...params.lastProviderResponse,
+              ...(params.lastProviderResponse.message
+                ? { message: redactSensitiveDiagnosticText(params.lastProviderResponse.message) }
+                : {}),
+            },
+          }
+        : existing?.lastProviderResponse
+          ? { lastProviderResponse: existing.lastProviderResponse }
+          : {}),
+      updatedAt: now,
+    };
+
     const list = (state.subscriptions[params.userId] ?? []).filter(
       (s) => s.assetId !== params.assetId,
     );
     list.unshift(record);
     state.subscriptions[params.userId] = list;
+    savedRecord = record;
+
+    // Auto-resolve open alerts when subscription becomes cleanly healthy
+    if (params.healthy && !params.drifted && state.webhookAlerts[params.userId]?.length) {
+      state.webhookAlerts[params.userId] = state.webhookAlerts[params.userId]!.map((alert) =>
+        alert.assetId === params.assetId && !alert.resolvedAt
+          ? { ...alert, resolvedAt: now, acknowledged: true }
+          : alert,
+      );
+    }
+
     state.assets[params.userId] = (state.assets[params.userId] ?? []).map((a) =>
       a.assetId === params.assetId
         ? {
             ...a,
-            state: params.healthy
-              ? a.declinedScopes.length > 0
-                ? "grants_incomplete"
-                : "subscribed_healthy"
-              : "degraded_reconnect",
+            state:
+              derivedStatus === "unsubscribed"
+                ? "disconnected"
+                : params.healthy
+                  ? a.declinedScopes.length > 0
+                    ? "grants_incomplete"
+                    : "subscribed_healthy"
+                  : "degraded_reconnect",
             lastErrorCode: params.healthy ? undefined : ("PROVIDER_UNAVAILABLE" as MetaErrorCode),
-            lastErrorMessage: params.lastError
-              ? redactSensitiveDiagnosticText(params.lastError)
-              : undefined,
+            lastErrorMessage: redactedError,
             lastCheckedAt: now,
             updatedAt: now,
           }
         : a,
     );
   });
-  return record;
+
+  return savedRecord;
+}
+
+/**
+ * Record an observed, signature-verified inbound webhook event for an asset.
+ * Updates `lastEventAt`, `lastEventType`, `lastEventField`, and `eventCount` without
+ * overwriting previously verified desired/actual subscription readback state.
+ */
+export async function recordInboundWebhookAssetEvent(params: {
+  userId: string;
+  assetId: string;
+  assetType: MetaAssetType;
+  eventType: string;
+  field: string;
+  targetId?: string | undefined;
+  providerKey?: MetaSubscriptionRecord["providerKey"] | undefined;
+  receivedAt?: string | undefined;
+}): Promise<MetaSubscriptionRecord> {
+  const now = params.receivedAt ?? new Date().toISOString();
+  let saved!: MetaSubscriptionRecord;
+  await mutateMetaStore((state) => {
+    const existingList = state.subscriptions[params.userId] ?? [];
+    const existing = existingList.find(
+      (s) => s.assetId === params.assetId || (params.targetId && s.targetId === params.targetId),
+    );
+    const nextFields = existing?.subscribedFields?.length
+      ? existing.subscribedFields
+      : [params.field];
+    const record: MetaSubscriptionRecord = existing
+      ? {
+          ...existing,
+          lastEventAt: now,
+          lastWebhookAt: now,
+          lastEventType: params.eventType,
+          lastEventField: params.field,
+          eventCount: (existing.eventCount ?? 0) + 1,
+          updatedAt: now,
+        }
+      : {
+          id: `sub_${params.assetId}`,
+          userId: params.userId,
+          assetId: params.assetId,
+          assetType: params.assetType,
+          ...(params.providerKey ? { providerKey: params.providerKey } : {}),
+          ...(params.targetId ? { targetId: params.targetId } : {}),
+          status: "subscribed",
+          subscribedFields: nextFields,
+          desiredFields: nextFields,
+          actualFields: [params.field],
+          missingFields: [],
+          extraFields: [],
+          drifted: false,
+          healthy: true,
+          lastEventAt: now,
+          lastWebhookAt: now,
+          lastEventType: params.eventType,
+          lastEventField: params.field,
+          eventCount: 1,
+          consecutiveFailures: 0,
+          retryBudgetExhausted: false,
+          updatedAt: now,
+        };
+    const filtered = existingList.filter((s) => s.id !== record.id);
+    filtered.unshift(record);
+    state.subscriptions[params.userId] = filtered;
+    saved = record;
+  });
+  return saved;
+}
+
+export async function markAssetSubscriptionUnsubscribed(params: {
+  userId: string;
+  assetId: string;
+  assetType: MetaAssetType;
+  targetId?: string | undefined;
+  providerKey?: MetaSubscriptionRecord["providerKey"] | undefined;
+  note?: string | undefined;
+}): Promise<void> {
+  const now = new Date().toISOString();
+  await mutateMetaStore((state) => {
+    const existingList = state.subscriptions[params.userId] ?? [];
+    const existing = existingList.find((s) => s.assetId === params.assetId);
+    const updated: MetaSubscriptionRecord = {
+      ...(existing ?? {
+        id: `sub_${params.assetId}`,
+        userId: params.userId,
+        assetId: params.assetId,
+        assetType: params.assetType,
+      }),
+      ...(params.targetId ? { targetId: params.targetId } : {}),
+      ...(params.providerKey ? { providerKey: params.providerKey } : {}),
+      status: "unsubscribed",
+      subscribedFields: [],
+      actualFields: [],
+      missingFields: [],
+      drifted: false,
+      healthy: false,
+      lastVerifiedAt: now,
+      reconnectGuidance:
+        params.note || "Channel disconnected. Reconnect to re-enable real-time webhooks.",
+      updatedAt: now,
+    };
+    const filtered = existingList.filter((s) => s.assetId !== params.assetId);
+    filtered.unshift(updated);
+    state.subscriptions[params.userId] = filtered;
+  });
+}
+
+export async function findOtherTenantsDependingOnMetaAsset(params: {
+  assetType: MetaAssetType;
+  assetId: string;
+  wabaId?: string | undefined;
+  excludeUserId: string;
+}): Promise<string[]> {
+  const store = await readMetaStore();
+  const cleanAssetId = params.assetId.trim();
+  const cleanWabaId = (params.wabaId || "").trim();
+  const owners = new Set<string>();
+  for (const [uid, list] of Object.entries(store.assets)) {
+    if (uid === params.excludeUserId) continue;
+    for (const a of list) {
+      if (a.state === "disconnected" || !a.selected) continue;
+      if (a.assetType !== params.assetType) continue;
+      if (cleanAssetId && a.assetId === cleanAssetId) owners.add(uid);
+      if (
+        params.assetType === "whatsapp_waba" &&
+        cleanWabaId &&
+        (a.wabaId === cleanWabaId ||
+          a.parentBusinessId === cleanWabaId ||
+          a.assetId === cleanWabaId)
+      ) {
+        owners.add(uid);
+      }
+    }
+  }
+  return Array.from(owners);
+}
+
+export async function recordMetaWebhookOperationalAlert(params: {
+  userId: string;
+  assetId: string;
+  assetType: MetaAssetType;
+  providerKey?: string | undefined;
+  severity: "warning" | "critical";
+  code: MetaWebhookOperationalAlert["code"];
+  message: string;
+}): Promise<MetaWebhookOperationalAlert> {
+  const now = new Date().toISOString();
+  const alert: MetaWebhookOperationalAlert = {
+    id: `wha_${crypto.randomBytes(8).toString("hex")}`,
+    userId: params.userId,
+    assetId: params.assetId,
+    assetType: params.assetType,
+    ...(params.providerKey ? { providerKey: params.providerKey } : {}),
+    severity: params.severity,
+    code: params.code,
+    message: redactSensitiveDiagnosticText(params.message),
+    acknowledged: false,
+    createdAt: now,
+  };
+  await mutateMetaStore((state) => {
+    const existing = state.webhookAlerts[params.userId] ?? [];
+    // Deduplicate active alert for same asset + code
+    const filtered = existing.filter(
+      (a) => !(a.assetId === params.assetId && a.code === params.code && !a.resolvedAt),
+    );
+    filtered.unshift(alert);
+    state.webhookAlerts[params.userId] = filtered.slice(0, 50);
+  });
+  return alert;
 }
 
 export async function disconnectTenantMetaAssets(params: {
   userId: string;
   provider?: MetaProviderKind | undefined;
   assetId?: string | undefined;
+  assetType?: MetaAssetType | undefined;
 }): Promise<void> {
   const now = new Date().toISOString();
   await mutateMetaStore((state) => {
+    const disconnectedAssetIds = new Set<string>();
     state.assets[params.userId] = (state.assets[params.userId] ?? []).map((a) => {
       const matches =
         (!params.provider || a.provider === params.provider) &&
+        (!params.assetType || a.assetType === params.assetType) &&
         (!params.assetId || a.assetId === params.assetId || a.id === params.assetId);
       if (!matches) return a;
+      disconnectedAssetIds.add(a.assetId);
       return {
         ...a,
         selected: false,
@@ -1229,7 +1833,8 @@ export async function disconnectTenantMetaAssets(params: {
     state.tokenVault[params.userId] = (state.tokenVault[params.userId] ?? []).filter((t) => {
       const matches =
         (!params.provider || t.provider === params.provider) &&
-        (!params.assetId || t.assetId === params.assetId);
+        (!params.assetId || t.assetId === params.assetId) &&
+        (!params.assetType || disconnectedAssetIds.has(t.assetId));
       return !matches;
     });
   });
@@ -1239,6 +1844,7 @@ export async function getTenantMetaConnectionsOverview(userId: string): Promise<
   assets: MetaAssetRecord[];
   grants: MetaGrantRecord[];
   subscriptions: MetaSubscriptionRecord[];
+  webhookAlerts: MetaWebhookOperationalAlert[];
   rateLimit: MetaRateLimitSnapshot;
   featureFlags: {
     humanAgent: boolean;
@@ -1252,6 +1858,7 @@ export async function getTenantMetaConnectionsOverview(userId: string): Promise<
     assets: store.assets[userId] ?? [],
     grants: store.grants[userId] ?? [],
     subscriptions: store.subscriptions[userId] ?? [],
+    webhookAlerts: (store.webhookAlerts[userId] ?? []).filter((a) => !a.resolvedAt),
     rateLimit: store.rateLimitSnapshot,
     featureFlags: {
       humanAgent: isAppFeatureApproved("humanAgent"),

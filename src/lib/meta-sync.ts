@@ -19,18 +19,24 @@ import type {
   MetaCampaignEntity,
   MetaCapabilityStructuredError,
   MetaDeletionRequestRecord,
+  MetaDiscoverySessionPublic,
   MetaGrantRecord,
   MetaLeadFormRecord,
   MetaMetricCatalogItem,
   MetaRateLimitSnapshot,
   MetaSocialInsightRow,
   MetaSubscriptionRecord,
+  MetaWebhookOperationalAlert,
   MessengerUtilityTemplateRecord,
   PaidLeadRecord,
   ScheduledSocialPost,
   ScopedContactProfile,
   UtilityNotificationRule,
 } from "@/lib/meta-capabilities";
+import type {
+  ConnectionWebhookReadinessReport,
+  WebhookCallbackReadinessItem,
+} from "@/lib/meta-webhook-subscriptions";
 
 async function authedJson<T>(
   url: string,
@@ -72,8 +78,20 @@ async function authedJson<T>(
 
 export interface MetaConnectionsOverviewResponse {
   assets: MetaAssetRecord[];
+  pendingDiscoverySession?: MetaDiscoverySessionPublic | null;
+  loginConfigs?: Array<{
+    useCase: string;
+    label: string;
+    configured: boolean;
+    envVarUsed: string | null;
+    maskedConfigId: string | null;
+    tokenType: "system_user_token" | "user_token";
+    usesEmbeddedSignup: boolean;
+  }>;
   grants: MetaGrantRecord[];
   subscriptions: MetaSubscriptionRecord[];
+  webhookAlerts?: MetaWebhookOperationalAlert[];
+  webhookCallbacks?: WebhookCallbackReadinessItem[];
   rateLimit: MetaRateLimitSnapshot;
   featureFlags: {
     humanAgent: boolean;
@@ -87,14 +105,32 @@ export interface MetaConnectionsOverviewResponse {
     facebookConnected: boolean;
     facebookPageId: string | null;
     facebookPageName: string | null;
+    facebookConfigId?: string | null;
     instagramConnected: boolean;
     instagramAccountId: string | null;
     instagramHandle: string | null;
     instagramAuthProvider: string | null;
+    instagramConfigId?: string | null;
     whatsappConnected: boolean;
     whatsappPhoneNumberId: string | null;
+    whatsappWabaId?: string | null;
     whatsappDisplayPhone: string | null;
+    whatsappCoexistenceMode?: boolean;
+    whatsappConfigId?: string | null;
   };
+}
+
+export interface WhatsAppEmbeddedSignupConfigResponse {
+  configured: boolean;
+  hasEmbeddedConfigId: boolean;
+  appId: string | null;
+  configId: string | null;
+  envVarUsed: string | null;
+  tokenType: "system_user_token" | "user_token";
+  flowIntent: string;
+  coexistenceEligible: boolean;
+  apiVersion: string;
+  requiredScopes: string[];
 }
 
 export async function fetchMetaOverview(): Promise<MetaConnectionsOverviewResponse | null> {
@@ -102,25 +138,135 @@ export async function fetchMetaOverview(): Promise<MetaConnectionsOverviewRespon
   return res.ok ? (res.data ?? null) : null;
 }
 
+export async function fetchPendingMetaDiscoverySession(sessionId?: string) {
+  const target = sessionId
+    ? `/api/meta/discovery/session/${encodeURIComponent(sessionId)}`
+    : "/api/meta/discovery/session";
+  return authedJson<{ session: MetaDiscoverySessionPublic | null }>(target);
+}
+
+export async function cancelMetaDiscoverySessionClient(sessionId?: string) {
+  return authedJson<{
+    ok: boolean;
+    cancelled: boolean;
+    sessionId: string | null;
+    priorConnectionsIntact: boolean;
+    overview: MetaConnectionsOverviewResponse;
+  }>("/api/meta/discovery/cancel", {
+    method: "POST",
+    body: JSON.stringify(sessionId ? { sessionId } : {}),
+  });
+}
+
 export async function confirmSelectedMetaAssetsClient(
   selectedAssetIds: string[],
   subscribeWebhooks = true,
+  sessionId?: string,
 ) {
-  return authedJson<{ ok: boolean; overview: MetaConnectionsOverviewResponse }>(
-    "/api/meta/assets/confirm",
-    {
-      method: "POST",
-      body: JSON.stringify({ selectedAssetIds, subscribeWebhooks }),
-    },
-  );
+  return authedJson<{
+    ok: boolean;
+    sessionId?: string;
+    overview: MetaConnectionsOverviewResponse;
+    subscriptionResults?: Record<
+      string,
+      { ok: boolean; subscribedFields: string[]; error?: string }
+    >;
+    healthProof?: Array<{
+      assetId: string;
+      assetType: string;
+      name: string;
+      subscribed: boolean;
+      subscriptionError?: string;
+      declinedScopes: string[];
+      missingTasks: string[];
+      checkedAt: string;
+    }>;
+  }>("/api/meta/assets/confirm", {
+    method: "POST",
+    body: JSON.stringify({
+      selectedAssetIds,
+      subscribeWebhooks,
+      ...(sessionId ? { sessionId } : {}),
+    }),
+  });
 }
 
-export async function repairMetaSubscriptions() {
+export interface MetaWebhookHealthResponse {
+  ok: boolean;
+  callbacks: WebhookCallbackReadinessItem[];
+  subscriptions: Array<
+    MetaSubscriptionRecord & {
+      readiness: ConnectionWebhookReadinessReport;
+      assetName?: string;
+    }
+  >;
+  alerts: MetaWebhookOperationalAlert[];
+  checkedAt: string;
+}
+
+export async function fetchMetaWebhookHealth(): Promise<MetaWebhookHealthResponse | null> {
+  const res = await authedJson<MetaWebhookHealthResponse>("/api/meta/webhooks/health");
+  return res.ok ? (res.data ?? null) : null;
+}
+
+export async function reconcileMetaWebhooks(options?: {
+  assetIds?: string[];
+  force?: boolean;
+  readbackOnly?: boolean;
+}) {
   return authedJson<{
     ok: boolean;
     overview: MetaConnectionsOverviewResponse;
-    results: Record<string, unknown>;
-  }>("/api/meta/assets/repair", { method: "POST" });
+    webhookHealth?: MetaWebhookHealthResponse;
+    results: Record<string, { ok: boolean; status?: string; drifted?: boolean; error?: string }>;
+  }>("/api/meta/webhooks/reconcile", {
+    method: "POST",
+    body: JSON.stringify(options ?? {}),
+  });
+}
+
+export async function repairMetaSubscriptions(assetIds?: string[]) {
+  return authedJson<{
+    ok: boolean;
+    overview: MetaConnectionsOverviewResponse;
+    webhookHealth?: MetaWebhookHealthResponse;
+    results: Record<string, { ok: boolean; status?: string; drifted?: boolean; error?: string }>;
+  }>("/api/meta/assets/repair", {
+    method: "POST",
+    body: JSON.stringify({
+      force: true,
+      ...(assetIds && assetIds.length > 0 ? { assetIds } : {}),
+    }),
+  });
+}
+
+export async function disconnectMetaAssetClient(params: {
+  assetType: "facebook_page" | "instagram_account" | "whatsapp_waba";
+  assetId: string;
+}) {
+  return authedJson<{
+    ok: boolean;
+    unsubscribe: {
+      ok: boolean;
+      assetId: string;
+      targetId: string;
+      unsubscribedRemotely: boolean;
+      preservedForOtherTenant: boolean;
+      dependentTenantsCount: number;
+      error?: string;
+    };
+    overview: MetaConnectionsOverviewResponse;
+  }>("/api/meta/assets/disconnect", {
+    method: "POST",
+    body: JSON.stringify(params),
+  });
+}
+
+export async function fetchWhatsAppEmbeddedSignupConfig(): Promise<WhatsAppEmbeddedSignupConfigResponse | null> {
+  const res = await authedJson<WhatsAppEmbeddedSignupConfigResponse>(
+    "/api/meta/embedded-signup/config",
+  );
+  return res.ok ? (res.data ?? null) : null;
 }
 
 export async function completeWhatsAppEmbeddedSignupClient(payload: {
@@ -130,12 +276,37 @@ export async function completeWhatsAppEmbeddedSignupClient(payload: {
   displayPhone?: string;
   verifiedName?: string;
   businessId?: string;
+  configId?: string;
   coexistenceMode: boolean;
+  registerPin?: string;
   code?: string;
 }) {
   return authedJson<{
     ok: boolean;
     coexistenceMode: boolean;
+    appId?: string | null;
+    configId?: string | null;
+    wabaId: string;
+    phoneNumberId: string;
+    subscriptionResult?: { ok: boolean; subscribedFields: string[]; error?: string };
+    registrationResult?: {
+      attempted: boolean;
+      ok?: boolean;
+      skippedReason?: string;
+      error?: string;
+    };
+    healthProof?: {
+      status: "healthy" | "warning";
+      tokenPresent: boolean;
+      phoneVerified: boolean;
+      phoneError?: string;
+      webhookSubscribed: boolean;
+      subscriptionError?: string;
+      displayPhone: string | null;
+      verifiedName: string | null;
+      qualityRating: string | null;
+      checkedAt: string;
+    };
     overview: MetaConnectionsOverviewResponse;
   }>("/api/meta/embedded-signup/complete", {
     method: "POST",

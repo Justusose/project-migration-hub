@@ -14,15 +14,36 @@ import {
   type MetaLeadFormRecord,
   type MetaSocialInsightRow,
 } from "../lib/meta-capabilities";
+import {
+  isValidMetaLoginConfigId,
+  isWhatsAppCoexistenceEligible,
+  resolveMetaLoginConfig,
+  summarizeMetaLoginConfigs,
+} from "../lib/meta-login-config";
+import {
+  META_GRAPH_API_VERSION,
+  evaluateMetaChannelCapabilitySnapshot,
+  type MetaCapabilityId,
+} from "../lib/meta-permissions";
+import { buildWebhookCallbackRegistry } from "../lib/meta-webhook-subscriptions";
 import { resolveAdminActor } from "./admin.server";
+import {
+  buildTenantMetaWebhookHealthReport,
+  ensureMetaAssetWebhookSubscription,
+  reconcileTenantMetaWebhookSubscriptions,
+  safeUnsubscribeMetaAssetOnDisconnect,
+  type MetaWebhookSubscribeResult,
+} from "./meta-webhook-lifecycle.server";
 import {
   META_PLATFORM_POSTGRES_SCHEMA_SQL,
   META_POSTGRES_TABLE_NAMES,
   buildSanitizedMeta29EvidenceBundle,
   buildSocialInsightsCsv,
+  cancelMetaDiscoverySession,
   checkPartnershipBoostEligibility,
   checkUserMetaCapabilityGate,
   confirmSelectedMetaAssets,
+  createMetaDiscoverySession,
   createPausedCampaignHierarchy,
   createScheduledSocialPost,
   disconnectTenantMetaAssets,
@@ -33,6 +54,8 @@ import {
   getIgConversionConfigForUser,
   getMeta29ApprovalRegistry,
   getMetaDeletionRequestByCode,
+  getMetaDiscoverySession,
+  getMetaDiscoverySessionWithTokens,
   getMetaPlatformDatabaseStatus,
   getMetaRateLimitSnapshot,
   getMetaVaultToken,
@@ -54,6 +77,7 @@ import {
   listScheduledSocialPosts,
   listUtilityNotificationRules,
   markIncomingPageMentionReplied,
+  markMetaDiscoverySessionConfirmed,
   markPaidLeadConverted,
   mutateAdCampaignEntity,
   recordHumanAgentReply,
@@ -79,6 +103,10 @@ import {
 import { publishAcrossTargets, resolveSafeExternalMediaUrl } from "./social-content.server";
 import {
   addPendingOrder,
+  computeInstagramTokenRef,
+  findOtherTenantUsingFacebookPage,
+  findOtherTenantUsingInstagramAccount,
+  findOtherTenantUsingWhatsAppPhone,
   getInstagramGraphApiBase,
   getNextOrderNumberForUser,
   getStorefrontByUserId,
@@ -87,6 +115,7 @@ import {
   saveTenantExternalContact,
   updateStorefrontPhoneForUser,
   upsertTenantChannels,
+  type InstagramConnectionHistoryEntry,
 } from "./storefront-store.server";
 
 export interface MetaPlatformRouteDeps {
@@ -98,8 +127,14 @@ export interface MetaPlatformRouteDeps {
 }
 
 const ConfirmAssetsSchema = z.object({
-  selectedAssetIds: z.array(z.string().trim().min(1)).max(50),
+  selectedAssetIds: z.array(z.string().trim().min(1)).min(1).max(50),
   subscribeWebhooks: z.boolean().default(true),
+  sessionId: z.string().trim().min(4).max(80).optional(),
+  confirmSwitch: z.boolean().default(false),
+});
+
+const CancelDiscoverySchema = z.object({
+  sessionId: z.string().trim().min(4).max(80).optional(),
 });
 
 const EmbeddedSignupCompleteSchema = z.object({
@@ -109,7 +144,13 @@ const EmbeddedSignupCompleteSchema = z.object({
   displayPhone: z.string().trim().max(40).optional(),
   verifiedName: z.string().trim().max(120).optional(),
   businessId: z.string().trim().max(80).optional(),
+  configId: z.string().trim().max(40).optional(),
   coexistenceMode: z.boolean().default(false),
+  registerPin: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, "Registration PIN must be exactly 6 digits.")
+    .optional(),
   code: z.string().trim().max(1000).optional(),
 });
 
@@ -288,53 +329,36 @@ const UpdateApprovalSchema = z.object({
   reviewerNotes: z.string().trim().max(1000).optional(),
 });
 
+const ReconcileWebhooksSchema = z
+  .object({
+    assetIds: z.array(z.string().trim().min(1).max(120)).max(25).optional(),
+    force: z.boolean().optional(),
+    readbackOnly: z.boolean().optional(),
+  })
+  .optional();
+
+const DisconnectAssetSchema = z.object({
+  assetType: z.enum(["facebook_page", "instagram_account", "whatsapp_waba"]),
+  assetId: z.string().trim().min(1).max(120),
+});
+
 async function subscribeMetaAssetWebhook(params: {
   asset: MetaAssetRecord;
   token: string;
-}): Promise<{ ok: boolean; subscribedFields: string[]; error?: string }> {
-  const fields =
-    params.asset.assetType === "facebook_page"
-      ? ["messages", "messaging_postbacks", "messaging_optins", "feed", "leadgen", "mention"]
-      : params.asset.assetType === "instagram_account"
-        ? ["messages", "comments", "mentions"]
-        : ["messages"];
-
-  if (params.asset.assetType === "ad_account") {
-    return { ok: true, subscribedFields: ["ads_insights"] };
-  }
-
-  try {
-    const endpoint =
-      params.asset.assetType === "whatsapp_waba"
-        ? `https://graph.facebook.com/v21.0/${encodeURIComponent(params.asset.assetId)}/subscribed_apps`
-        : `https://graph.facebook.com/v21.0/${encodeURIComponent(params.asset.assetId)}/subscribed_apps`;
-    const body =
-      params.asset.assetType === "facebook_page" ? { subscribed_fields: fields } : undefined;
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${params.token}`,
-        "content-type": "application/json",
-      },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-    });
-    await recordMetaResponseRateHeaders(res.headers);
-    const json = (await res.json()) as { success?: boolean; error?: { message?: string } };
-    if (res.ok && json.success !== false) {
-      return { ok: true, subscribedFields: fields };
-    }
-    return {
-      ok: false,
-      subscribedFields: fields,
-      error: json.error?.message || `Webhook subscription returned HTTP ${res.status}`,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      subscribedFields: fields,
-      error: err instanceof Error ? err.message : "Could not reach Meta subscribed_apps endpoint",
-    };
-  }
+  force?: boolean | undefined;
+  readbackOnly?: boolean | undefined;
+}): Promise<MetaWebhookSubscribeResult> {
+  return ensureMetaAssetWebhookSubscription({
+    userId: params.asset.userId,
+    asset: params.asset,
+    token: params.token,
+    enableLeadgen: params.asset.grantedScopes.includes("leads_retrieval"),
+    enablePageMentions: isAppFeatureApproved("pageMentions"),
+    force: params.force,
+    readbackOnly: params.readbackOnly,
+    maxTransientRetries: 1,
+    retryDelayMs: 50,
+  });
 }
 
 export async function handleMetaPlatformRoute(
@@ -440,30 +464,104 @@ export async function handleMetaPlatformRoute(
   const user = await deps.verifySupabaseUser(request);
   if (!user) return deps.jsonResponse({ error: "Authentication required." }, 401);
 
-  // ── M01: Overview, Asset Confirmation, Repair & Embedded Signup ────────────
+  // ── M01: Overview, Discovery Sessions, Asset Confirmation, Repair & Embedded Signup ──
   if (pathname === "/api/meta/overview" && method === "GET") {
-    const [overview, identity, deletionHistory, channels] = await Promise.all([
-      getTenantMetaConnectionsOverview(user.id),
-      getLinkedIdentityForUser(user.id),
-      listMetaDeletionRequests(user.id),
-      getTenantChannels(user.id),
-    ]);
+    const [overview, identity, deletionHistory, channels, pendingDiscoverySession] =
+      await Promise.all([
+        getTenantMetaConnectionsOverview(user.id),
+        getLinkedIdentityForUser(user.id),
+        listMetaDeletionRequests(user.id),
+        getTenantChannels(user.id),
+        getMetaDiscoverySession({ userId: user.id }),
+      ]);
+    const requestOrigin = url.origin.startsWith("http") ? url.origin : "https://selliboo.com.ng";
     return deps.jsonResponse({
       ...overview,
+      webhookCallbacks: buildWebhookCallbackRegistry(requestOrigin),
+      pendingDiscoverySession,
+      loginConfigs: summarizeMetaLoginConfigs(),
       linkedIdentity: identity,
       deletionHistory,
       connectedSummary: {
         facebookConnected: Boolean(channels?.facebook?.connected),
         facebookPageId: channels?.facebook?.pageId || null,
         facebookPageName: channels?.facebook?.pageName || null,
+        facebookConfigId: channels?.facebook?.configId || null,
         instagramConnected: Boolean(channels?.instagram?.connected),
         instagramAccountId: channels?.instagram?.accountId || null,
         instagramHandle: channels?.instagram?.handle || null,
         instagramAuthProvider: channels?.instagram?.authProvider || null,
+        instagramConfigId: channels?.instagram?.configId || null,
         whatsappConnected: Boolean(channels?.whatsapp?.connected),
         whatsappPhoneNumberId: channels?.whatsapp?.phoneNumberId || null,
+        whatsappWabaId: channels?.whatsapp?.wabaId || null,
         whatsappDisplayPhone: channels?.whatsapp?.displayPhone || null,
+        whatsappCoexistenceMode: Boolean(channels?.whatsapp?.coexistenceMode),
+        whatsappConfigId: channels?.whatsapp?.configId || null,
       },
+    });
+  }
+
+  const discoverySessionIdMatch = /^\/api\/meta\/discovery\/session\/([^/]+)$/.exec(pathname);
+  if (
+    (pathname === "/api/meta/discovery/session" || discoverySessionIdMatch?.[1]) &&
+    method === "GET"
+  ) {
+    const requestedId =
+      (discoverySessionIdMatch?.[1] ? decodeURIComponent(discoverySessionIdMatch[1]) : "") ||
+      url.searchParams.get("sessionId")?.trim() ||
+      undefined;
+    if (requestedId) {
+      const session = await getMetaDiscoverySession({
+        userId: user.id,
+        sessionId: requestedId,
+        includeInactive: true,
+      });
+      if (!session) {
+        return deps.jsonResponse(
+          { error: "Discovery session not found.", code: "discovery_session_not_found" },
+          404,
+        );
+      }
+      if (session.status === "expired") {
+        return deps.jsonResponse(
+          {
+            error: "Discovery session expired. Please reconnect Meta to fetch fresh assets.",
+            code: "discovery_session_expired",
+            session,
+          },
+          410,
+        );
+      }
+      return deps.jsonResponse({ session });
+    }
+    const pending = await getMetaDiscoverySession({ userId: user.id });
+    return deps.jsonResponse({ session: pending });
+  }
+
+  if (pathname === "/api/meta/discovery/cancel" && method === "POST") {
+    let rawBody: unknown = {};
+    try {
+      const text = await request.text();
+      rawBody = text.trim() ? JSON.parse(text) : {};
+    } catch {
+      return deps.jsonResponse({ error: "Invalid JSON payload." }, 400);
+    }
+    const parsed = CancelDiscoverySchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return deps.jsonResponse({ error: "Invalid discovery session identifier." }, 400);
+    }
+    const result = await cancelMetaDiscoverySession({
+      userId: user.id,
+      sessionId: parsed.data.sessionId,
+    });
+    const overview = await getTenantMetaConnectionsOverview(user.id);
+    return deps.jsonResponse({
+      ok: true,
+      cancelled: result.cancelled,
+      sessionId: result.sessionId,
+      priorConnectionsIntact: true,
+      overview,
     });
   }
 
@@ -478,154 +576,695 @@ export async function handleMetaPlatformRoute(
     if (!parsed.success) {
       return deps.jsonResponse({ error: "Select at least one discovered Meta asset." }, 400);
     }
+
+    const requestedIds = Array.from(
+      new Set(parsed.data.selectedAssetIds.map((s) => s.trim()).filter(Boolean)),
+    );
+    const now = new Date().toISOString();
+    const metaAppId = process.env["META_APP_ID"]?.trim() || "";
+
+    let sessionMeta: {
+      id: string;
+      appId: string;
+      configId?: string | undefined;
+      tokenType: "system_user_token" | "user_token";
+      metaUserId?: string | undefined;
+      grantedScopes: string[];
+      declinedScopes: string[];
+      tokenExpiresAt?: string | undefined;
+      dataAccessExpiresAt?: string | undefined;
+    } | null = null;
+    let selectedCandidates: MetaAssetRecord[] = [];
+    const sessionTokensByAssetId = new Map<string, string>();
+
+    if (parsed.data.sessionId) {
+      const lookup = await getMetaDiscoverySessionWithTokens({
+        userId: user.id,
+        sessionId: parsed.data.sessionId,
+      });
+      if (lookup.outcome === "not_found") {
+        return deps.jsonResponse(
+          { error: "Discovery session not found.", code: "discovery_session_not_found" },
+          404,
+        );
+      }
+      if (lookup.outcome === "expired") {
+        return deps.jsonResponse(
+          {
+            error: "Discovery session expired. Reconnect Meta to select your assets.",
+            code: "discovery_session_expired",
+          },
+          410,
+        );
+      }
+      if (lookup.outcome === "confirmed") {
+        return deps.jsonResponse(
+          {
+            error: "This discovery session has already been confirmed.",
+            code: "discovery_session_already_confirmed",
+          },
+          409,
+        );
+      }
+      if (lookup.outcome === "cancelled") {
+        return deps.jsonResponse(
+          {
+            error: "This discovery session was cancelled. Reconnect Meta to select assets.",
+            code: "discovery_session_cancelled",
+          },
+          409,
+        );
+      }
+      if (lookup.outcome !== "found") {
+        return deps.jsonResponse(
+          { error: "Discovery session not found.", code: "discovery_session_not_found" },
+          404,
+        );
+      }
+
+      const session = lookup.session;
+      const matched = new Map<string, (typeof session.assets)[number]>();
+      const invalidAssetIds: string[] = [];
+      for (const reqId of requestedIds) {
+        const hit = session.assets.find((a) => a.assetId === reqId || a.id === reqId);
+        if (!hit) {
+          invalidAssetIds.push(reqId);
+        } else {
+          matched.set(hit.assetId, hit);
+        }
+      }
+      if (invalidAssetIds.length > 0) {
+        return deps.jsonResponse(
+          {
+            error:
+              "One or more selected asset IDs do not belong to your authorized Meta discovery session.",
+            code: "meta_asset_tampered",
+            invalidAssetIds,
+          },
+          400,
+        );
+      }
+
+      sessionMeta = {
+        id: session.id,
+        appId: session.appId || metaAppId,
+        ...(session.configId ? { configId: session.configId } : {}),
+        tokenType: session.tokenType,
+        ...(session.metaUserId ? { metaUserId: session.metaUserId } : {}),
+        grantedScopes: session.grantedScopes,
+        declinedScopes: session.declinedScopes,
+        ...(session.tokenExpiresAt ? { tokenExpiresAt: session.tokenExpiresAt } : {}),
+        ...(session.dataAccessExpiresAt
+          ? { dataAccessExpiresAt: session.dataAccessExpiresAt }
+          : {}),
+      };
+
+      selectedCandidates = Array.from(matched.values()).map((a) => {
+        const rawTok = lookup.getRawToken(a.assetId);
+        if (rawTok) sessionTokensByAssetId.set(a.assetId, rawTok);
+        return {
+          id: a.id,
+          userId: user.id,
+          assetId: a.assetId,
+          assetType: a.assetType,
+          provider: a.provider,
+          name: a.name,
+          ...(a.handle ? { handle: a.handle } : {}),
+          ...(a.parentBusinessId ? { parentBusinessId: a.parentBusinessId } : {}),
+          ...(a.businessName ? { businessName: a.businessName } : {}),
+          ...(a.wabaId ? { wabaId: a.wabaId } : {}),
+          ...(a.linkedPageId ? { linkedPageId: a.linkedPageId } : {}),
+          ...(a.linkedPageName ? { linkedPageName: a.linkedPageName } : {}),
+          ...(a.isAssignedOnly !== undefined ? { isAssignedOnly: a.isAssignedOnly } : {}),
+          appId: session.appId || metaAppId,
+          ...(session.configId ? { configId: session.configId } : {}),
+          tokenType:
+            a.assetType === "facebook_page" ||
+            (a.assetType === "instagram_account" && a.linkedPageId)
+              ? "facebook_page_token"
+              : session.tokenType === "system_user_token"
+                ? "system_user_token"
+                : "meta_user_token",
+          tasks: a.tasks,
+          ...(a.missingTasks.length > 0 ? { missingTasks: a.missingTasks } : {}),
+          grantedScopes: a.grantedScopes,
+          declinedScopes: a.declinedScopes,
+          selected: true,
+          state: a.declinedScopes.length > 0 ? "grants_incomplete" : "discovered",
+          ...(a.verifiedName ? { verifiedName: a.verifiedName } : {}),
+          ...(a.qualityRating ? { qualityRating: a.qualityRating } : {}),
+          ...(a.currency ? { currency: a.currency } : {}),
+          ...(a.timezoneName ? { timezoneName: a.timezoneName } : {}),
+          apiVersion: session.apiVersion || META_GRAPH_API_VERSION,
+          ...(session.tokenExpiresAt ? { tokenExpiresAt: session.tokenExpiresAt } : {}),
+          lastCheckedAt: now,
+          updatedAt: now,
+        };
+      });
+    } else {
+      const existingOverview = await getTenantMetaConnectionsOverview(user.id);
+      const invalidAssetIds: string[] = [];
+      const matched = new Map<string, MetaAssetRecord>();
+      for (const reqId of requestedIds) {
+        const hit = existingOverview.assets.find((a) => a.assetId === reqId || a.id === reqId);
+        if (!hit) {
+          invalidAssetIds.push(reqId);
+        } else {
+          matched.set(hit.assetId, hit);
+        }
+      }
+      if (invalidAssetIds.length > 0) {
+        return deps.jsonResponse(
+          {
+            error: "One or more selected asset IDs were not discovered for this workspace.",
+            code: "meta_asset_tampered",
+            invalidAssetIds,
+          },
+          400,
+        );
+      }
+      selectedCandidates = Array.from(matched.values());
+    }
+
+    // Cross-tenant conflict protection BEFORE mutating any connection or registry state
+    const conflicts: Array<{ assetType: string; assetId: string; message: string }> = [];
+    for (const candidate of selectedCandidates) {
+      if (candidate.assetType === "facebook_page") {
+        const other = await findOtherTenantUsingFacebookPage(candidate.assetId, user.id);
+        if (other) {
+          conflicts.push({
+            assetType: "facebook_page",
+            assetId: candidate.assetId,
+            message: `Facebook Page "${candidate.name}" is already connected to another Selliboo workspace.`,
+          });
+        }
+      } else if (candidate.assetType === "instagram_account") {
+        const other = await findOtherTenantUsingInstagramAccount(candidate.assetId, user.id);
+        if (other) {
+          conflicts.push({
+            assetType: "instagram_account",
+            assetId: candidate.assetId,
+            message: `Instagram account @${candidate.handle || candidate.assetId} is already connected to another Selliboo workspace.`,
+          });
+        }
+      } else if (candidate.assetType === "whatsapp_waba") {
+        const other = await findOtherTenantUsingWhatsAppPhone(candidate.assetId, user.id);
+        if (other) {
+          conflicts.push({
+            assetType: "whatsapp_waba",
+            assetId: candidate.assetId,
+            message: `WhatsApp number ${candidate.handle || candidate.assetId} is already connected to another Selliboo workspace.`,
+          });
+        }
+      }
+    }
+
+    if (conflicts.length > 0) {
+      return deps.jsonResponse(
+        {
+          error:
+            conflicts[0]?.message || "One or more selected assets belong to another workspace.",
+          code: "meta_asset_conflict",
+          conflicts,
+        },
+        409,
+      );
+    }
+
+    // Promote confirmed discovery session assets & encrypted tokens into asset registry + vault
+    if (sessionMeta) {
+      await upsertDiscoveredMetaAssets({
+        userId: user.id,
+        provider: "facebook_business",
+        grantedScopes: sessionMeta.grantedScopes,
+        declinedScopes: sessionMeta.declinedScopes,
+        assets: selectedCandidates.map((c) => {
+          const { userId: _u, updatedAt: _up, grantedScopes: _g, declinedScopes: _d, ...rest } = c;
+          const rawTok = sessionTokensByAssetId.get(c.assetId);
+          return {
+            ...rest,
+            selected: true,
+            ...(rawTok ? { rawToken: rawTok } : {}),
+          };
+        }),
+      });
+      const adAssets = selectedCandidates.filter((c) => c.assetType === "ad_account");
+      if (adAssets.length > 0) {
+        await syncTenantAdAccounts(
+          user.id,
+          adAssets.map((a) => ({
+            adAccountId: a.assetId,
+            name: a.name,
+            currency: a.currency || "NGN",
+            timezoneName: a.timezoneName || "Africa/Lagos",
+            accountStatus: 1,
+            accessTier: "development" as const,
+            selected: true,
+          })),
+        );
+      }
+    }
+
     const updatedAssets = await confirmSelectedMetaAssets({
       userId: user.id,
-      selectedAssetIds: parsed.data.selectedAssetIds,
+      selectedAssetIds: selectedCandidates.map((c) => c.assetId),
     });
 
     const selected = updatedAssets.filter((a) => a.selected);
     const fbAsset = selected.find((a) => a.assetType === "facebook_page");
     const igAsset = selected.find((a) => a.assetType === "instagram_account");
     const waAsset = selected.find((a) => a.assetType === "whatsapp_waba");
-    const now = new Date().toISOString();
 
     const [fbToken, igToken, waToken] = await Promise.all([
       fbAsset
-        ? getMetaVaultToken({ userId: user.id, assetId: fbAsset.assetId })
+        ? Promise.resolve(sessionTokensByAssetId.get(fbAsset.assetId) ?? null).then(
+            (t) => t || getMetaVaultToken({ userId: user.id, assetId: fbAsset.assetId }),
+          )
         : Promise.resolve(null),
       igAsset
-        ? getMetaVaultToken({ userId: user.id, assetId: igAsset.assetId })
+        ? Promise.resolve(sessionTokensByAssetId.get(igAsset.assetId) ?? null).then(
+            (t) => t || getMetaVaultToken({ userId: user.id, assetId: igAsset.assetId }),
+          )
         : Promise.resolve(null),
       waAsset
-        ? getMetaVaultToken({ userId: user.id, assetId: waAsset.assetId })
+        ? Promise.resolve(sessionTokensByAssetId.get(waAsset.assetId) ?? null).then(
+            (t) => t || getMetaVaultToken({ userId: user.id, assetId: waAsset.assetId }),
+          )
         : Promise.resolve(null),
     ]);
 
-    if (fbAsset || igAsset || waAsset) {
-      await upsertTenantChannels(user.id, (cur) => ({
-        ...cur,
-        ...(fbAsset && fbToken
-          ? {
-              facebook: {
-                connected: true,
-                connectionMode: "oauth",
-                pageId: fbAsset.assetId,
-                pageName: fbAsset.name,
-                accessToken: fbToken,
-                lastHealthCheck: {
-                  status: "healthy",
-                  detail: `Confirmed Facebook Page (${fbAsset.name})`,
-                  checkedAt: now,
-                },
-                updatedAt: now,
-              },
-            }
-          : {}),
-        ...(igAsset && igToken
-          ? {
-              instagram: {
-                connected: true,
-                connectionMode: "oauth",
-                authProvider: igAsset.provider === "instagram_direct" ? "instagram_login" : "meta",
-                accountId: igAsset.assetId,
-                handle: (igAsset.handle || "").replace(/^@/, ""),
-                accessToken: igToken,
-                lastHealthCheck: {
-                  status: "healthy",
-                  detail: `Confirmed Instagram (@${igAsset.handle || igAsset.assetId})`,
-                  checkedAt: now,
-                },
-                updatedAt: now,
-              },
-            }
-          : {}),
-        ...(waAsset && waToken
-          ? {
-              whatsapp: {
-                connected: true,
-                connectionMode: "oauth",
-                phoneNumberId: waAsset.assetId,
-                displayPhone: waAsset.handle || waAsset.name,
-                accessToken: waToken,
-                lastHealthCheck: {
-                  status: "healthy",
-                  detail: `Confirmed WhatsApp (${waAsset.verifiedName || waAsset.handle || waAsset.assetId})`,
-                  checkedAt: now,
-                },
-                updatedAt: now,
-              },
-            }
-          : {}),
-      }));
-    }
-
-    const subscriptionResults: Record<string, unknown> = {};
+    const subscriptionResults: Record<
+      string,
+      {
+        ok: boolean;
+        status?: string;
+        subscribedFields: string[];
+        desiredFields?: string[];
+        actualFields?: string[];
+        missingFields?: string[];
+        drifted?: boolean;
+        idempotentSkip?: boolean;
+        otherAppsCount?: number;
+        error?: string | undefined;
+      }
+    > = {};
     if (parsed.data.subscribeWebhooks) {
       for (const asset of selected) {
-        const tok = await getMetaVaultToken({ userId: user.id, assetId: asset.assetId });
-        if (!tok) continue;
-        const subRes = await subscribeMetaAssetWebhook({ asset, token: tok });
-        await setAssetSubscriptionHealth({
-          userId: user.id,
-          assetId: asset.assetId,
-          assetType: asset.assetType,
-          subscribedFields: subRes.subscribedFields,
-          healthy: subRes.ok,
-          lastError: subRes.error,
-        });
+        const tok =
+          sessionTokensByAssetId.get(asset.assetId) ||
+          (await getMetaVaultToken({ userId: user.id, assetId: asset.assetId }));
+        const subRes = await subscribeMetaAssetWebhook({ asset, token: tok || "" });
         subscriptionResults[asset.assetId] = subRes;
       }
     }
 
+    const resolveHealthStatus = (
+      asset: MetaAssetRecord,
+      hasToken: boolean,
+    ): { status: "healthy" | "warning" | "error"; detail: string } => {
+      if (!hasToken) {
+        return {
+          status: "error",
+          detail: "Access token missing for selected asset. Please reconnect Meta.",
+        };
+      }
+      const sub = subscriptionResults[asset.assetId];
+      if (parsed.data.subscribeWebhooks && sub && !sub.ok) {
+        return {
+          status: "warning",
+          detail: `Connected (${asset.name}), webhook subscription warning: ${sub.error || "failed"}`,
+        };
+      }
+      if (asset.declinedScopes.length > 0) {
+        return {
+          status: "warning",
+          detail: `Connected with declined permissions: ${asset.declinedScopes.join(", ")}`,
+        };
+      }
+      if (asset.missingTasks && asset.missingTasks.length > 0) {
+        return {
+          status: "warning",
+          detail: `Connected with missing Page tasks: ${asset.missingTasks.join(", ")}`,
+        };
+      }
+      return {
+        status: "healthy",
+        detail: `Confirmed ${asset.assetType === "facebook_page" ? "Facebook Page" : asset.assetType === "instagram_account" ? "Instagram" : "WhatsApp"} (${asset.verifiedName || asset.handle || asset.name})`,
+      };
+    };
+
+    if (fbAsset || igAsset || waAsset) {
+      const existingTenant = await getTenantChannels(user.id);
+      await upsertTenantChannels(user.id, (cur) => {
+        const next: typeof cur = {
+          ...cur,
+          ...(sessionMeta?.metaUserId ? { metaUserId: sessionMeta.metaUserId } : {}),
+        };
+        if (fbAsset && fbToken) {
+          const fbHealth = resolveHealthStatus(fbAsset, true);
+          const fbSnapshot = evaluateMetaChannelCapabilitySnapshot({
+            channel: "facebook",
+            provider: "meta",
+            assetId: fbAsset.assetId,
+            assetName: fbAsset.name,
+            tokenStatus: "valid",
+            tokenExpiresAt: fbAsset.tokenExpiresAt ?? sessionMeta?.tokenExpiresAt,
+            dataAccessExpiresAt: sessionMeta?.dataAccessExpiresAt,
+            grantedScopes: fbAsset.grantedScopes,
+            declinedScopes: fbAsset.declinedScopes,
+            assetTasks: fbAsset.tasks,
+            checkedAt: now,
+          });
+          next.facebook = {
+            connected: true,
+            connectionMode: "oauth",
+            pageId: fbAsset.assetId,
+            pageName: fbAsset.name,
+            ...(fbAsset.appId || sessionMeta?.appId || metaAppId
+              ? { appId: fbAsset.appId || sessionMeta?.appId || metaAppId }
+              : {}),
+            ...(fbAsset.configId || sessionMeta?.configId
+              ? { configId: fbAsset.configId || sessionMeta?.configId }
+              : {}),
+            ...(fbAsset.parentBusinessId ? { businessId: fbAsset.parentBusinessId } : {}),
+            tokenType: "facebook_page_token",
+            accessToken: fbToken,
+            capabilitiesSnapshot: fbSnapshot,
+            lastHealthCheck: {
+              status: fbHealth.status,
+              detail: fbHealth.detail,
+              checkedAt: now,
+            },
+            updatedAt: now,
+          };
+        }
+        if (igAsset && igToken) {
+          const prevIg = existingTenant?.instagram;
+          const nextProvider: "meta" | "instagram_login" =
+            igAsset.provider === "instagram_direct" ? "instagram_login" : "meta";
+          const nextHistory: InstagramConnectionHistoryEntry[] = [
+            ...(prevIg?.connectionHistory ?? []),
+          ];
+          if (
+            prevIg?.connected &&
+            prevIg.accountId &&
+            (prevIg.accountId !== igAsset.assetId ||
+              (prevIg.authProvider || "meta") !== nextProvider)
+          ) {
+            nextHistory.push({
+              authProvider: prevIg.authProvider === "instagram_login" ? "instagram_login" : "meta",
+              accountId: prevIg.accountId,
+              handle: prevIg.handle,
+              ...(prevIg.linkedPageId ? { linkedPageId: prevIg.linkedPageId } : {}),
+              ...(prevIg.linkedPageName ? { linkedPageName: prevIg.linkedPageName } : {}),
+              connectedAt: prevIg.updatedAt || now,
+              replacedAt: now,
+              reason: "Replaced via merchant asset confirmation (history preserved)",
+            });
+          }
+          const igHealth = resolveHealthStatus(igAsset, true);
+          const igSnapshot = evaluateMetaChannelCapabilitySnapshot({
+            channel: "instagram",
+            provider: nextProvider,
+            assetId: igAsset.assetId,
+            assetName: igAsset.handle || igAsset.name,
+            tokenStatus: "valid",
+            tokenExpiresAt: igAsset.tokenExpiresAt ?? sessionMeta?.tokenExpiresAt,
+            dataAccessExpiresAt: sessionMeta?.dataAccessExpiresAt,
+            grantedScopes: igAsset.grantedScopes,
+            declinedScopes: igAsset.declinedScopes,
+            assetTasks: igAsset.tasks,
+            checkedAt: now,
+          });
+          const resolvedTokenType =
+            nextProvider === "instagram_login"
+              ? ("instagram_user_token" as const)
+              : igAsset.linkedPageId
+                ? ("facebook_page_token" as const)
+                : sessionMeta?.tokenType === "system_user_token" ||
+                    igAsset.tokenType === "system_user_token"
+                  ? ("system_user_token" as const)
+                  : ("meta_user_token" as const);
+          next.instagram = {
+            connected: true,
+            connectionMode: "oauth",
+            authProvider: nextProvider,
+            accountId: igAsset.assetId,
+            handle: (igAsset.handle || "").replace(/^@/, ""),
+            ...(igAsset.linkedPageId ? { linkedPageId: igAsset.linkedPageId } : {}),
+            ...(igAsset.linkedPageName ? { linkedPageName: igAsset.linkedPageName } : {}),
+            ...(igAsset.appId || sessionMeta?.appId || metaAppId
+              ? { appId: igAsset.appId || sessionMeta?.appId || metaAppId }
+              : {}),
+            ...(igAsset.configId || sessionMeta?.configId
+              ? { configId: igAsset.configId || sessionMeta?.configId }
+              : {}),
+            tokenType: resolvedTokenType,
+            tokenRef: computeInstagramTokenRef(igToken, nextProvider),
+            grantedScopes: igAsset.grantedScopes,
+            ...(igAsset.tokenExpiresAt || sessionMeta?.tokenExpiresAt
+              ? { tokenExpiresAt: igAsset.tokenExpiresAt || sessionMeta?.tokenExpiresAt }
+              : {}),
+            ...(nextHistory.length > 0 ? { connectionHistory: nextHistory } : {}),
+            accessToken: igToken,
+            capabilitiesSnapshot: igSnapshot,
+            lastHealthCheck: {
+              status: igHealth.status,
+              detail: igHealth.detail,
+              checkedAt: now,
+            },
+            updatedAt: now,
+          };
+        }
+        if (waAsset && waToken) {
+          const waHealth = resolveHealthStatus(waAsset, true);
+          const waSnapshot = evaluateMetaChannelCapabilitySnapshot({
+            channel: "whatsapp",
+            provider: "meta",
+            assetId: waAsset.assetId,
+            assetName: waAsset.verifiedName || waAsset.handle || waAsset.name,
+            tokenStatus: "valid",
+            tokenExpiresAt: waAsset.tokenExpiresAt ?? sessionMeta?.tokenExpiresAt,
+            dataAccessExpiresAt: sessionMeta?.dataAccessExpiresAt,
+            grantedScopes: waAsset.grantedScopes,
+            declinedScopes: waAsset.declinedScopes,
+            checkedAt: now,
+          });
+          next.whatsapp = {
+            connected: true,
+            connectionMode: "oauth",
+            phoneNumberId: waAsset.assetId,
+            ...(waAsset.wabaId ? { wabaId: waAsset.wabaId } : {}),
+            ...(waAsset.parentBusinessId ? { businessId: waAsset.parentBusinessId } : {}),
+            ...(waAsset.appId || sessionMeta?.appId || metaAppId
+              ? { appId: waAsset.appId || sessionMeta?.appId || metaAppId }
+              : {}),
+            ...(waAsset.configId || sessionMeta?.configId
+              ? { configId: waAsset.configId || sessionMeta?.configId }
+              : {}),
+            tokenType:
+              sessionMeta?.tokenType === "system_user_token"
+                ? "system_user_token"
+                : "meta_user_token",
+            displayPhone: waAsset.handle || waAsset.name,
+            accessToken: waToken,
+            capabilitiesSnapshot: waSnapshot,
+            lastHealthCheck: {
+              status: waHealth.status,
+              detail: waHealth.detail,
+              checkedAt: now,
+            },
+            updatedAt: now,
+          };
+        }
+        return next;
+      });
+
+      if (waAsset?.handle) {
+        await updateStorefrontPhoneForUser(user.id, waAsset.handle);
+      }
+    }
+
+    if (sessionMeta) {
+      await markMetaDiscoverySessionConfirmed({
+        userId: user.id,
+        sessionId: sessionMeta.id,
+        confirmedAssetIds: selected.map((a) => a.assetId),
+      });
+    }
+
     const overview = await getTenantMetaConnectionsOverview(user.id);
-    return deps.jsonResponse({ ok: true, overview, subscriptionResults });
+    const healthProof = selected.map((a) => ({
+      assetId: a.assetId,
+      assetType: a.assetType,
+      name: a.name,
+      subscribed: Boolean(subscriptionResults[a.assetId]?.ok),
+      ...(subscriptionResults[a.assetId]?.error
+        ? { subscriptionError: subscriptionResults[a.assetId]?.error }
+        : {}),
+      declinedScopes: a.declinedScopes,
+      missingTasks: a.missingTasks ?? [],
+      checkedAt: now,
+    }));
+    return deps.jsonResponse({
+      ok: true,
+      ...(sessionMeta ? { sessionId: sessionMeta.id } : {}),
+      overview,
+      subscriptionResults,
+      healthProof,
+    });
+  }
+
+  if (pathname === "/api/meta/webhooks/health" && method === "GET") {
+    const requestOrigin = url.origin.startsWith("http") ? url.origin : "https://selliboo.com.ng";
+    const report = await buildTenantMetaWebhookHealthReport({
+      userId: user.id,
+      baseOrigin: requestOrigin,
+    });
+    return deps.jsonResponse({ ok: true, ...report });
   }
 
   if (
-    (pathname === "/api/meta/assets/subscribe" || pathname === "/api/meta/assets/repair") &&
+    (pathname === "/api/meta/assets/subscribe" ||
+      pathname === "/api/meta/assets/repair" ||
+      pathname === "/api/meta/webhooks/reconcile") &&
     method === "POST"
   ) {
-    const overview = await getTenantMetaConnectionsOverview(user.id);
-    const channels = await getTenantChannels(user.id);
-    const results: Record<string, unknown> = {};
+    let rawBody: unknown = undefined;
+    try {
+      const text = await request.text();
+      if (text.trim()) rawBody = JSON.parse(text);
+    } catch {
+      return deps.jsonResponse({ error: "Invalid JSON payload." }, 400);
+    }
+    const parsed = ReconcileWebhooksSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return deps.jsonResponse(
+        { error: parsed.error.issues[0]?.message || "Invalid webhook reconcile options." },
+        400,
+      );
+    }
+    const isRepair = pathname === "/api/meta/assets/repair";
+    const { results, overview: nextOverview } = await reconcileTenantMetaWebhookSubscriptions({
+      userId: user.id,
+      assetIds: parsed.data?.assetIds,
+      force: parsed.data?.force ?? isRepair,
+      readbackOnly: parsed.data?.readbackOnly ?? false,
+      maxTransientRetries: isRepair ? 1 : 0,
+      retryDelayMs: 50,
+    });
+    const requestOrigin = url.origin.startsWith("http") ? url.origin : "https://selliboo.com.ng";
+    const healthReport = await buildTenantMetaWebhookHealthReport({
+      userId: user.id,
+      baseOrigin: requestOrigin,
+    });
+    return deps.jsonResponse({
+      ok: true,
+      results,
+      overview: {
+        ...nextOverview,
+        webhookCallbacks: healthReport.callbacks,
+      },
+      webhookHealth: healthReport,
+    });
+  }
 
-    for (const asset of overview.assets.filter((a) => a.selected || a.state !== "disconnected")) {
-      const vaultTok = await getMetaVaultToken({ userId: user.id, assetId: asset.assetId });
-      const fallbackTok =
-        asset.assetType === "facebook_page"
-          ? channels?.facebook?.accessToken
-          : asset.assetType === "instagram_account"
-            ? channels?.instagram?.accessToken
-            : asset.assetType === "whatsapp_waba"
-              ? channels?.whatsapp?.accessToken
-              : undefined;
-      const tok = vaultTok || fallbackTok || "";
-      if (!tok) {
-        await setAssetSubscriptionHealth({
-          userId: user.id,
-          assetId: asset.assetId,
-          assetType: asset.assetType,
-          subscribedFields: [],
-          healthy: false,
-          lastError: "Access token missing or revoked. Reconnect Meta OAuth in Settings.",
-        });
-        results[asset.assetId] = { ok: false, reason: "missing_token" };
-        continue;
-      }
-      const subRes = await subscribeMetaAssetWebhook({ asset, token: tok });
-      await setAssetSubscriptionHealth({
-        userId: user.id,
-        assetId: asset.assetId,
-        assetType: asset.assetType,
-        subscribedFields: subRes.subscribedFields,
-        healthy: subRes.ok,
-        lastError: subRes.error,
-      });
-      results[asset.assetId] = subRes;
+  if (pathname === "/api/meta/assets/disconnect" && method === "POST") {
+    let rawBody: unknown;
+    try {
+      rawBody = await request.json();
+    } catch {
+      return deps.jsonResponse({ error: "Invalid JSON payload." }, 400);
+    }
+    const parsed = DisconnectAssetSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return deps.jsonResponse(
+        { error: parsed.error.issues[0]?.message || "Invalid disconnect payload." },
+        400,
+      );
+    }
+    const { assetType, assetId } = parsed.data;
+    const channels = await getTenantChannels(user.id);
+    const overview = await getTenantMetaConnectionsOverview(user.id);
+    const matchedAsset = overview.assets.find(
+      (a) => a.assetId === assetId && a.assetType === assetType,
+    );
+    const channelToken =
+      assetType === "facebook_page" && channels?.facebook?.pageId === assetId
+        ? channels.facebook.accessToken
+        : assetType === "instagram_account" && channels?.instagram?.accountId === assetId
+          ? channels.instagram.accessToken
+          : assetType === "whatsapp_waba" && channels?.whatsapp?.phoneNumberId === assetId
+            ? channels.whatsapp.accessToken
+            : undefined;
+    const wabaId =
+      assetType === "whatsapp_waba"
+        ? matchedAsset?.wabaId ||
+          (channels?.whatsapp?.phoneNumberId === assetId ? channels.whatsapp.wabaId : undefined)
+        : undefined;
+    const provider =
+      matchedAsset?.provider ||
+      (assetType === "instagram_account" && channels?.instagram?.authProvider === "instagram_login"
+        ? "instagram_direct"
+        : undefined);
+
+    if (!matchedAsset && !channelToken) {
+      return deps.jsonResponse(
+        { error: "Asset not found in this workspace.", code: "asset_not_found" },
+        404,
+      );
     }
 
+    const unsubResult = await safeUnsubscribeMetaAssetOnDisconnect({
+      userId: user.id,
+      assetType,
+      assetId,
+      wabaId,
+      provider,
+      token: channelToken,
+      appId: matchedAsset?.appId,
+    });
+
+    await upsertTenantChannels(user.id, (cur) => {
+      const next = { ...cur };
+      if (assetType === "facebook_page" && next.facebook?.pageId === assetId) {
+        delete next.facebook;
+      } else if (assetType === "instagram_account" && next.instagram?.accountId === assetId) {
+        delete next.instagram;
+      } else if (assetType === "whatsapp_waba" && next.whatsapp?.phoneNumberId === assetId) {
+        delete next.whatsapp;
+      }
+      return next;
+    });
+
     const nextOverview = await getTenantMetaConnectionsOverview(user.id);
-    return deps.jsonResponse({ ok: true, results, overview: nextOverview });
+    return deps.jsonResponse({
+      ok: true,
+      unsubscribe: unsubResult,
+      overview: nextOverview,
+    });
+  }
+
+  if (pathname === "/api/meta/embedded-signup/config" && method === "GET") {
+    const metaAppId = process.env["META_APP_ID"]?.trim() || "";
+    const metaAppSecret = process.env["META_APP_SECRET"]?.trim() || "";
+    const desc = resolveMetaLoginConfig("whatsapp_embedded", { strict: false });
+    return deps.jsonResponse({
+      configured: Boolean(metaAppId && metaAppSecret),
+      hasEmbeddedConfigId: desc.configured,
+      appId: metaAppId || null,
+      configId: desc.configId || null,
+      envVarUsed: desc.envVarUsed,
+      tokenType: desc.tokenType,
+      flowIntent: desc.flowIntent,
+      coexistenceEligible: desc.coexistenceEligible,
+      apiVersion: desc.apiVersion,
+      requiredScopes: [
+        "whatsapp_business_management",
+        "whatsapp_business_messaging",
+        "business_management",
+      ],
+    });
   }
 
   if (pathname === "/api/meta/embedded-signup/complete" && method === "POST") {
@@ -644,52 +1283,324 @@ export async function handleMetaPlatformRoute(
     }
     const d = parsed.data;
     const now = new Date().toISOString();
-    let token = process.env["WHATSAPP_ACCESS_TOKEN"]?.trim() || "";
+
+    if (d.coexistenceMode && !isWhatsAppCoexistenceEligible()) {
+      return deps.jsonResponse(
+        {
+          error:
+            "WhatsApp Business App coexistence mode is not enabled on this server configuration.",
+          code: "wa_coexistence_ineligible",
+        },
+        400,
+      );
+    }
+
+    if (d.configId && !isValidMetaLoginConfigId(d.configId)) {
+      return deps.jsonResponse(
+        {
+          error: "Provided configId must be a numeric Meta Embedded Signup configuration ID.",
+          code: "invalid_config_id",
+        },
+        400,
+      );
+    }
+
+    const conflict = await findOtherTenantUsingWhatsAppPhone(d.phoneNumberId, user.id);
+    if (conflict) {
+      return deps.jsonResponse(
+        {
+          error: `WhatsApp phone number ${d.displayPhone || d.phoneNumberId} is already connected to another Selliboo workspace.`,
+          code: "meta_asset_conflict",
+        },
+        409,
+      );
+    }
 
     const metaAppId = process.env["META_APP_ID"]?.trim() || "";
     const metaAppSecret = process.env["META_APP_SECRET"]?.trim() || "";
-    if (d.code && metaAppId && metaAppSecret) {
-      try {
-        const tokenRes = await fetch(
-          `https://graph.facebook.com/v21.0/oauth/access_token?client_id=${encodeURIComponent(metaAppId)}&client_secret=${encodeURIComponent(metaAppSecret)}&code=${encodeURIComponent(d.code)}`,
+    const resolvedCfg = resolveMetaLoginConfig("whatsapp_embedded", { strict: false });
+    const effectiveConfigId = d.configId || resolvedCfg.configId || undefined;
+    let token = process.env["WHATSAPP_ACCESS_TOKEN"]?.trim() || "";
+
+    if (d.code) {
+      if (!metaAppId || !metaAppSecret) {
+        return deps.jsonResponse(
+          {
+            error: "META_APP_ID and META_APP_SECRET must be configured to exchange signup codes.",
+            code: "meta_oauth_not_configured",
+          },
+          400,
         );
-        const tokenJson = (await tokenRes.json()) as { access_token?: string };
-        if (tokenRes.ok && tokenJson.access_token) {
-          token = tokenJson.access_token;
+      }
+      try {
+        const tokenParams = new URLSearchParams({
+          client_id: metaAppId,
+          client_secret: metaAppSecret,
+          code: d.code,
+        });
+        const tokenRes = await fetch(
+          `https://graph.facebook.com/${META_GRAPH_API_VERSION}/oauth/access_token?${tokenParams.toString()}`,
+        );
+        const tokenJson = (await tokenRes.json()) as {
+          access_token?: string;
+          error?: { message?: string; code?: number };
+        };
+        if (!tokenRes.ok || !tokenJson.access_token) {
+          return deps.jsonResponse(
+            {
+              error: redactSensitiveDiagnosticText(
+                tokenJson.error?.message ||
+                  `WhatsApp Embedded Signup code exchange failed (HTTP ${tokenRes.status}).`,
+              ),
+              code: "meta_code_exchange_failed",
+            },
+            400,
+          );
         }
-      } catch {
-        // Non-fatal if running with existing token
+        token = tokenJson.access_token;
+      } catch (err) {
+        return deps.jsonResponse(
+          {
+            error: redactSensitiveDiagnosticText(
+              err instanceof Error
+                ? err.message
+                : "Could not complete WhatsApp Embedded Signup code exchange.",
+            ),
+            code: "meta_code_exchange_failed",
+          },
+          502,
+        );
       }
     }
+
+    let resolvedDisplayPhone = d.displayPhone || "";
+    let resolvedVerifiedName = d.verifiedName || "";
+    let resolvedQualityRating: string | undefined;
+    let phoneCheck: { ok: boolean; error?: string } = {
+      ok: false,
+      error: "No access token available to verify phone number.",
+    };
+    let subscriptionResult: {
+      ok: boolean;
+      status?: string;
+      subscribedFields: string[];
+      error?: string | undefined;
+    } = {
+      ok: false,
+      status: "failed",
+      subscribedFields: ["messages"],
+      error: "No access token available to subscribe WABA webhooks.",
+    };
+    let registrationResult: {
+      attempted: boolean;
+      ok?: boolean;
+      skippedReason?: string;
+      error?: string;
+    } = {
+      attempted: false,
+      ...(d.coexistenceMode && d.registerPin
+        ? { skippedReason: "Skipped Cloud API PIN registration while Coexistence mode is active." }
+        : {}),
+    };
+
+    if (token) {
+      // 1. Verify phone number identity & quality rating
+      try {
+        const phoneRes = await fetch(
+          `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(d.phoneNumberId)}?fields=id,display_phone_number,verified_name,quality_rating`,
+          { headers: { Authorization: `Bearer ${token}` } },
+        );
+        await recordMetaResponseRateHeaders(phoneRes.headers);
+        const phoneJson = (await phoneRes.json()) as {
+          id?: string;
+          display_phone_number?: string;
+          verified_name?: string;
+          quality_rating?: string;
+          error?: { message?: string };
+        };
+        if (phoneRes.ok && phoneJson.id) {
+          phoneCheck = { ok: true };
+          if (phoneJson.display_phone_number) resolvedDisplayPhone = phoneJson.display_phone_number;
+          if (phoneJson.verified_name) resolvedVerifiedName = phoneJson.verified_name;
+          if (phoneJson.quality_rating) resolvedQualityRating = phoneJson.quality_rating;
+        } else {
+          phoneCheck = {
+            ok: false,
+            error: redactSensitiveDiagnosticText(
+              phoneJson.error?.message || `Phone verification returned HTTP ${phoneRes.status}`,
+            ),
+          };
+        }
+      } catch (err) {
+        phoneCheck = {
+          ok: false,
+          error: redactSensitiveDiagnosticText(
+            err instanceof Error ? err.message : "Could not reach WhatsApp phone health endpoint.",
+          ),
+        };
+      }
+
+      // 2. Subscribe app to WABA webhooks (with readback & drift persistence)
+      subscriptionResult = await subscribeMetaAssetWebhook({
+        asset: {
+          id: `asset_wa_${d.phoneNumberId}`,
+          userId: user.id,
+          assetId: d.phoneNumberId,
+          wabaId: d.wabaId,
+          assetType: "whatsapp_waba",
+          provider: "whatsapp_embedded",
+          name: d.wabaName || resolvedVerifiedName || `WABA ${d.wabaId}`,
+          tasks: ["MANAGE", "MESSAGING"],
+          grantedScopes: [
+            "whatsapp_business_management",
+            "whatsapp_business_messaging",
+            "business_management",
+          ],
+          declinedScopes: [],
+          coexistenceMode: d.coexistenceMode,
+          ...(metaAppId ? { appId: metaAppId } : {}),
+          selected: true,
+          state: "discovered",
+          apiVersion: META_GRAPH_API_VERSION,
+          updatedAt: now,
+        },
+        token,
+      });
+
+      // 3. Register Cloud API phone number when PIN provided and NOT coexistence
+      if (d.registerPin && !d.coexistenceMode) {
+        registrationResult = { attempted: true };
+        try {
+          const regRes = await fetch(
+            `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(d.phoneNumberId)}/register`,
+            {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${token}`,
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({
+                messaging_product: "whatsapp",
+                pin: d.registerPin,
+              }),
+            },
+          );
+          await recordMetaResponseRateHeaders(regRes.headers);
+          const regJson = (await regRes.json()) as {
+            success?: boolean;
+            error?: { message?: string };
+          };
+          if (regRes.ok && regJson.success !== false) {
+            registrationResult = { attempted: true, ok: true };
+          } else {
+            registrationResult = {
+              attempted: true,
+              ok: false,
+              error: redactSensitiveDiagnosticText(
+                regJson.error?.message || `Phone registration returned HTTP ${regRes.status}`,
+              ),
+            };
+          }
+        } catch (err) {
+          registrationResult = {
+            attempted: true,
+            ok: false,
+            error: redactSensitiveDiagnosticText(
+              err instanceof Error ? err.message : "Could not reach WhatsApp register endpoint.",
+            ),
+          };
+        }
+      }
+    }
+
+    const grantedWaScopes = [
+      "whatsapp_business_management",
+      "whatsapp_business_messaging",
+      "business_management",
+    ];
+    const fullyHealthy =
+      Boolean(token) &&
+      phoneCheck.ok &&
+      subscriptionResult.ok &&
+      (!registrationResult.attempted || Boolean(registrationResult.ok));
+
+    const healthDetailParts: string[] = [];
+    if (!token) {
+      healthDetailParts.push("Saved WABA identifiers without an active access token.");
+    } else if (fullyHealthy) {
+      healthDetailParts.push(
+        d.coexistenceMode
+          ? `WhatsApp Embedded Signup verified (Coexistence active · SMB App + Cloud API)`
+          : `WhatsApp Embedded Signup verified (${resolvedVerifiedName || resolvedDisplayPhone || d.phoneNumberId})`,
+      );
+    } else {
+      if (!phoneCheck.ok) healthDetailParts.push(`Phone check: ${phoneCheck.error}`);
+      if (!subscriptionResult.ok)
+        healthDetailParts.push(`Webhook subscription: ${subscriptionResult.error}`);
+      if (registrationResult.attempted && !registrationResult.ok) {
+        healthDetailParts.push(`Registration: ${registrationResult.error}`);
+      }
+    }
+
+    const waSnapshot = evaluateMetaChannelCapabilitySnapshot({
+      channel: "whatsapp",
+      provider: "meta",
+      assetId: d.phoneNumberId,
+      assetName: resolvedVerifiedName || resolvedDisplayPhone || d.phoneNumberId,
+      tokenStatus: token ? (phoneCheck.ok ? "valid" : "unverified") : "missing",
+      grantedScopes: token ? grantedWaScopes : [],
+      declinedScopes: [],
+      optedInCapabilities: ["wa_connect", "wa_messaging"] as MetaCapabilityId[],
+      checkedAt: now,
+    });
 
     await upsertDiscoveredMetaAssets({
       userId: user.id,
       provider: "whatsapp_embedded",
-      grantedScopes: [
-        "whatsapp_business_management",
-        "whatsapp_business_messaging",
-        "business_management",
-      ],
+      grantedScopes: token ? grantedWaScopes : [],
       assets: [
         {
           id: `asset_wa_${d.phoneNumberId}`,
           assetId: d.phoneNumberId,
+          wabaId: d.wabaId,
           assetType: "whatsapp_waba",
           provider: "whatsapp_embedded",
-          name: d.wabaName || d.verifiedName || `WABA ${d.wabaId}`,
-          handle: d.displayPhone || d.phoneNumberId,
+          name: d.wabaName || resolvedVerifiedName || `WABA ${d.wabaId}`,
+          handle: resolvedDisplayPhone || d.phoneNumberId,
           parentBusinessId: d.businessId || d.wabaId,
+          ...(metaAppId ? { appId: metaAppId } : {}),
+          ...(effectiveConfigId ? { configId: effectiveConfigId } : {}),
+          tokenType:
+            resolvedCfg.tokenType === "system_user_token" ? "system_user_token" : "meta_user_token",
           tasks: ["MANAGE", "MESSAGING"],
           selected: true,
-          state: token ? "subscribed_healthy" : "discovered",
+          state: fullyHealthy ? "subscribed_healthy" : "discovered",
           coexistenceMode: d.coexistenceMode,
-          verifiedName: d.verifiedName,
-          apiVersion: "v21.0",
+          ...(resolvedVerifiedName ? { verifiedName: resolvedVerifiedName } : {}),
+          ...(resolvedQualityRating ? { qualityRating: resolvedQualityRating } : {}),
+          apiVersion: META_GRAPH_API_VERSION,
           lastCheckedAt: now,
           ...(token ? { rawToken: token } : {}),
         },
       ],
     });
+
+    if (!token) {
+      await setAssetSubscriptionHealth({
+        userId: user.id,
+        assetId: d.phoneNumberId,
+        assetType: "whatsapp_waba",
+        providerKey: "whatsapp_waba",
+        targetId: d.wabaId,
+        subscriptionScope: "waba",
+        status: "failed",
+        subscribedFields: [],
+        desiredFields: subscriptionResult.subscribedFields,
+        actualFields: [],
+        healthy: false,
+        ...(subscriptionResult.error ? { lastError: subscriptionResult.error } : {}),
+      });
+    }
 
     await upsertTenantChannels(user.id, (cur) => ({
       ...cur,
@@ -697,25 +1608,53 @@ export async function handleMetaPlatformRoute(
         connected: true,
         connectionMode: "oauth",
         phoneNumberId: d.phoneNumberId,
-        displayPhone: d.displayPhone || d.verifiedName || d.phoneNumberId,
+        wabaId: d.wabaId,
+        ...(d.businessId ? { businessId: d.businessId } : {}),
+        ...(metaAppId ? { appId: metaAppId } : {}),
+        ...(effectiveConfigId ? { configId: effectiveConfigId } : {}),
+        tokenType:
+          resolvedCfg.tokenType === "system_user_token" ? "system_user_token" : "meta_user_token",
+        coexistenceMode: d.coexistenceMode,
+        displayPhone: resolvedDisplayPhone || resolvedVerifiedName || d.phoneNumberId,
         ...(token ? { accessToken: token } : {}),
+        capabilitiesSnapshot: waSnapshot,
         lastHealthCheck: {
-          status: token ? "healthy" : "warning",
-          detail: d.coexistenceMode
-            ? `WhatsApp Embedded Signup (Coexistence active · SMB App + Cloud API)`
-            : `WhatsApp Embedded Signup connected (${d.verifiedName || d.displayPhone || d.phoneNumberId})`,
+          status: fullyHealthy ? "healthy" : "warning",
+          detail: healthDetailParts.join(" · "),
           checkedAt: now,
         },
         updatedAt: now,
       },
     }));
 
-    if (d.displayPhone) {
-      await updateStorefrontPhoneForUser(user.id, d.displayPhone);
+    if (resolvedDisplayPhone) {
+      await updateStorefrontPhoneForUser(user.id, resolvedDisplayPhone);
     }
 
     const overview = await getTenantMetaConnectionsOverview(user.id);
-    return deps.jsonResponse({ ok: true, coexistenceMode: d.coexistenceMode, overview });
+    return deps.jsonResponse({
+      ok: true,
+      coexistenceMode: d.coexistenceMode,
+      appId: metaAppId || null,
+      configId: effectiveConfigId || null,
+      wabaId: d.wabaId,
+      phoneNumberId: d.phoneNumberId,
+      subscriptionResult,
+      registrationResult,
+      healthProof: {
+        status: fullyHealthy ? "healthy" : "warning",
+        tokenPresent: Boolean(token),
+        phoneVerified: phoneCheck.ok,
+        ...(phoneCheck.error ? { phoneError: phoneCheck.error } : {}),
+        webhookSubscribed: subscriptionResult.ok,
+        ...(subscriptionResult.error ? { subscriptionError: subscriptionResult.error } : {}),
+        displayPhone: resolvedDisplayPhone || null,
+        verifiedName: resolvedVerifiedName || null,
+        qualityRating: resolvedQualityRating || null,
+        checkedAt: now,
+      },
+      overview,
+    });
   }
 
   // ── M02: Scoped Customer Profile Cache, Policy Window & Human Agent ────────
@@ -2395,21 +3334,38 @@ export async function handleMetaPlatformRoute(
 export async function completeMetaAssetDiscoveryFromOAuth(params: {
   userId: string;
   provider: "meta" | "instagram_login";
-  metaUserId?: string;
+  useCase?: string | undefined;
+  appId?: string | undefined;
+  configId?: string | undefined;
+  tokenType?: "system_user_token" | "user_token" | undefined;
+  metaUserId?: string | undefined;
   accessToken: string;
   grantedScopes: string[];
   declinedScopes: string[];
+  tokenExpiresAt?: string | undefined;
+  dataAccessExpiresAt?: string | undefined;
+  requiresSelection?: boolean | undefined;
+  confirmedAssetIds?: string[] | undefined;
+  businesses?: Array<{ id: string; name: string }> | undefined;
   pages: Array<{
     id?: string;
     name?: string;
+    businessId?: string;
+    businessName?: string;
     access_token?: string;
     tasks?: string[];
     instagram_business_account?: { id?: string; username?: string };
     connected_instagram_account?: { id?: string; username?: string };
   }>;
-  assignedInstagram?: Array<{ id?: string; username?: string }>;
+  assignedInstagram?: Array<{
+    id?: string;
+    username?: string;
+    businessId?: string;
+    businessName?: string;
+  }>;
   wabas?: Array<{
     businessId?: string;
+    businessName?: string;
     id?: string;
     name?: string;
     phone_numbers?: Array<{
@@ -2431,6 +3387,37 @@ export async function completeMetaAssetDiscoveryFromOAuth(params: {
     params.provider === "instagram_login"
       ? ("instagram_direct" as const)
       : ("facebook_business" as const);
+  const confirmedSet = new Set(params.confirmedAssetIds ?? []);
+  const pendingSelection = Boolean(params.requiresSelection);
+  const effectiveAppId = params.appId || process.env["META_APP_ID"]?.trim() || "";
+  const effectiveTokenType =
+    params.tokenType ?? (params.configId ? "system_user_token" : "user_token");
+  const grantedSet = new Set(params.grantedScopes);
+
+  const computeMissingPageTasks = (tasks: string[]): string[] => {
+    if (tasks.length === 0) return [];
+    const upper = new Set(tasks.map((t) => t.toUpperCase()));
+    const missing: string[] = [];
+    if (
+      grantedSet.has("pages_manage_posts") &&
+      !upper.has("CREATE_CONTENT") &&
+      !upper.has("MANAGE")
+    ) {
+      missing.push("CREATE_CONTENT");
+    }
+    if (grantedSet.has("pages_messaging") && !upper.has("MESSAGING") && !upper.has("MANAGE")) {
+      missing.push("MESSAGING");
+    }
+    if (
+      grantedSet.has("pages_manage_engagement") &&
+      !upper.has("MODERATE") &&
+      !upper.has("MANAGE")
+    ) {
+      missing.push("MODERATE");
+    }
+    return missing;
+  };
+
   const discovered: Array<
     Omit<MetaAssetRecord, "userId" | "updatedAt" | "grantedScopes" | "declinedScopes"> & {
       rawToken?: string;
@@ -2440,27 +3427,45 @@ export async function completeMetaAssetDiscoveryFromOAuth(params: {
   for (const p of params.pages) {
     if (!p.id) continue;
     const pToken = p.access_token || params.accessToken;
+    const pageTasks = Array.isArray(p.tasks)
+      ? p.tasks.map((t) => t.trim().toUpperCase()).filter(Boolean)
+      : ["MANAGE", "CREATE_CONTENT", "MODERATE", "MESSAGING", "ADVERTISE"];
+    const missingTasks = Array.isArray(p.tasks) ? computeMissingPageTasks(pageTasks) : [];
+    const isConfirmed =
+      !pendingSelection &&
+      (confirmedSet.size > 0 ? confirmedSet.has(p.id) : params.pages.length === 1);
+
     discovered.push({
       id: `asset_fb_${p.id}`,
       assetId: p.id,
       assetType: "facebook_page",
       provider: normalizedProvider,
       name: p.name || `Page ${p.id}`,
-      tasks: p.tasks ?? ["MANAGE", "CREATE_CONTENT", "MODERATE", "MESSAGING", "ADVERTISE"],
-      selected: params.pages.length === 1,
+      ...(p.businessId ? { parentBusinessId: p.businessId } : {}),
+      ...(p.businessName ? { businessName: p.businessName } : {}),
+      ...(effectiveAppId ? { appId: effectiveAppId } : {}),
+      ...(params.configId ? { configId: params.configId } : {}),
+      tokenType: "facebook_page_token",
+      tasks: pageTasks,
+      ...(missingTasks.length > 0 ? { missingTasks } : {}),
+      selected: isConfirmed,
       state:
-        params.declinedScopes.length > 0
+        params.declinedScopes.length > 0 || missingTasks.length > 0
           ? "grants_incomplete"
-          : params.pages.length === 1
+          : isConfirmed
             ? "subscribed_healthy"
             : "discovered",
-      apiVersion: "v21.0",
+      apiVersion: META_GRAPH_API_VERSION,
+      ...(params.tokenExpiresAt ? { tokenExpiresAt: params.tokenExpiresAt } : {}),
       lastCheckedAt: now,
       rawToken: pToken,
     });
 
     const ig = p.instagram_business_account ?? p.connected_instagram_account;
     if (ig?.id) {
+      const igConfirmed =
+        !pendingSelection &&
+        (confirmedSet.size > 0 ? confirmedSet.has(ig.id) : params.pages.length === 1);
       discovered.push({
         id: `asset_ig_${ig.id}`,
         assetId: ig.id,
@@ -2470,15 +3475,25 @@ export async function completeMetaAssetDiscoveryFromOAuth(params: {
         name: ig.username ? `@${ig.username.replace(/^@/, "")}` : `Instagram ${ig.id}`,
         handle: (ig.username || "").replace(/^@/, ""),
         linkedPageId: p.id,
-        tasks: ["MANAGE", "MESSAGING", "CREATE_CONTENT", "MODERATE"],
-        selected: params.pages.length === 1,
+        linkedPageName: p.name || `Page ${p.id}`,
+        isAssignedOnly: false,
+        ...(p.businessId ? { parentBusinessId: p.businessId } : {}),
+        ...(p.businessName ? { businessName: p.businessName } : {}),
+        ...(effectiveAppId ? { appId: effectiveAppId } : {}),
+        ...(params.configId ? { configId: params.configId } : {}),
+        tokenType: "facebook_page_token",
+        tasks:
+          pageTasks.length > 0 ? pageTasks : ["MANAGE", "MESSAGING", "CREATE_CONTENT", "MODERATE"],
+        ...(missingTasks.length > 0 ? { missingTasks } : {}),
+        selected: igConfirmed,
         state:
-          params.declinedScopes.length > 0
+          params.declinedScopes.length > 0 || missingTasks.length > 0
             ? "grants_incomplete"
-            : params.pages.length === 1
+            : igConfirmed
               ? "subscribed_healthy"
               : "discovered",
-        apiVersion: "v21.0",
+        apiVersion: META_GRAPH_API_VERSION,
+        ...(params.tokenExpiresAt ? { tokenExpiresAt: params.tokenExpiresAt } : {}),
         lastCheckedAt: now,
         rawToken: pToken,
       });
@@ -2488,39 +3503,80 @@ export async function completeMetaAssetDiscoveryFromOAuth(params: {
   for (const ig of params.assignedInstagram ?? []) {
     if (!ig.id) continue;
     if (discovered.some((a) => a.assetId === ig.id)) continue;
+    const igConfirmed =
+      !pendingSelection &&
+      (confirmedSet.size > 0
+        ? confirmedSet.has(ig.id)
+        : (params.assignedInstagram?.length ?? 0) === 1 && discovered.length === 0);
     discovered.push({
       id: `asset_ig_${ig.id}`,
       assetId: ig.id,
       assetType: "instagram_account",
-      provider: normalizedProvider,
+      provider:
+        normalizedProvider === "instagram_direct" ? "instagram_direct" : "instagram_via_meta",
       name: ig.username ? `@${ig.username.replace(/^@/, "")}` : `Instagram ${ig.id}`,
       handle: (ig.username || "").replace(/^@/, ""),
+      isAssignedOnly: true,
+      ...(ig.businessId ? { parentBusinessId: ig.businessId } : {}),
+      ...(ig.businessName ? { businessName: ig.businessName } : {}),
+      ...(effectiveAppId ? { appId: effectiveAppId } : {}),
+      ...(params.configId ? { configId: params.configId } : {}),
+      tokenType:
+        effectiveTokenType === "system_user_token" ? "system_user_token" : "meta_user_token",
       tasks: ["MANAGE", "MESSAGING", "CREATE_CONTENT", "MODERATE"],
-      selected: (params.assignedInstagram?.length ?? 0) === 1 && discovered.length === 0,
-      state: params.declinedScopes.length > 0 ? "grants_incomplete" : "discovered",
-      apiVersion: "v21.0",
+      selected: igConfirmed,
+      state:
+        params.declinedScopes.length > 0
+          ? "grants_incomplete"
+          : igConfirmed
+            ? "subscribed_healthy"
+            : "discovered",
+      apiVersion: META_GRAPH_API_VERSION,
+      ...(params.tokenExpiresAt ? { tokenExpiresAt: params.tokenExpiresAt } : {}),
       lastCheckedAt: now,
       rawToken: params.accessToken,
     });
   }
 
+  const totalWaPhones = (params.wabas ?? []).reduce(
+    (sum, w) => sum + (w.phone_numbers?.filter((ph) => Boolean(ph.id)).length ?? 0),
+    0,
+  );
   for (const waba of params.wabas ?? []) {
     for (const phone of waba.phone_numbers ?? []) {
       if (!phone.id) continue;
+      if (discovered.some((a) => a.assetId === phone.id)) continue;
+      const waConfirmed =
+        !pendingSelection &&
+        (confirmedSet.size > 0
+          ? confirmedSet.has(phone.id)
+          : totalWaPhones === 1 && params.pages.length <= 1);
       discovered.push({
         id: `asset_wa_${phone.id}`,
         assetId: phone.id,
+        ...(waba.id ? { wabaId: waba.id } : {}),
         assetType: "whatsapp_waba",
         provider: "whatsapp_embedded",
         name: waba.name || phone.verified_name || `WhatsApp ${phone.id}`,
         handle: phone.display_phone_number || phone.id,
         parentBusinessId: waba.businessId || waba.id,
+        ...(waba.businessName ? { businessName: waba.businessName } : {}),
+        ...(effectiveAppId ? { appId: effectiveAppId } : {}),
+        ...(params.configId ? { configId: params.configId } : {}),
+        tokenType:
+          effectiveTokenType === "system_user_token" ? "system_user_token" : "meta_user_token",
         verifiedName: phone.verified_name,
         qualityRating: phone.quality_rating,
         tasks: ["MANAGE", "MESSAGING"],
-        selected: (waba.phone_numbers?.length ?? 0) === 1 && params.pages.length <= 1,
-        state: params.declinedScopes.length > 0 ? "grants_incomplete" : "discovered",
-        apiVersion: "v21.0",
+        selected: waConfirmed,
+        state:
+          params.declinedScopes.length > 0
+            ? "grants_incomplete"
+            : waConfirmed
+              ? "subscribed_healthy"
+              : "discovered",
+        apiVersion: META_GRAPH_API_VERSION,
+        ...(params.tokenExpiresAt ? { tokenExpiresAt: params.tokenExpiresAt } : {}),
         lastCheckedAt: now,
         rawToken: params.accessToken,
       });
@@ -2529,21 +3585,82 @@ export async function completeMetaAssetDiscoveryFromOAuth(params: {
 
   for (const acc of params.adAccounts ?? []) {
     if (!acc.id) continue;
+    if (discovered.some((a) => a.assetId === acc.id)) continue;
+    const adConfirmed =
+      !pendingSelection &&
+      (confirmedSet.size > 0 ? confirmedSet.has(acc.id) : (params.adAccounts?.length ?? 0) === 1);
     discovered.push({
       id: `asset_ad_${acc.id}`,
       assetId: acc.id,
       assetType: "ad_account",
       provider: normalizedProvider,
       name: acc.name || acc.id,
+      ...(effectiveAppId ? { appId: effectiveAppId } : {}),
+      ...(params.configId ? { configId: params.configId } : {}),
+      tokenType:
+        effectiveTokenType === "system_user_token" ? "system_user_token" : "meta_user_token",
       currency: acc.currency || "NGN",
       timezoneName: acc.timezone_name || "Africa/Lagos",
       tasks: ["ADVERTISE", "ANALYZE"],
-      selected: (params.adAccounts?.length ?? 0) === 1,
+      selected: adConfirmed,
       state: params.declinedScopes.length > 0 ? "grants_incomplete" : "discovered",
-      apiVersion: "v21.0",
+      apiVersion: META_GRAPH_API_VERSION,
+      ...(params.tokenExpiresAt ? { tokenExpiresAt: params.tokenExpiresAt } : {}),
       lastCheckedAt: now,
       rawToken: params.accessToken,
     });
+  }
+
+  const discoverySession = await createMetaDiscoverySession({
+    userId: params.userId,
+    useCase: params.useCase || "all",
+    appId: effectiveAppId,
+    ...(params.configId ? { configId: params.configId } : {}),
+    tokenType: effectiveTokenType,
+    ...(params.metaUserId ? { metaUserId: params.metaUserId } : {}),
+    apiVersion: META_GRAPH_API_VERSION,
+    grantedScopes: params.grantedScopes,
+    declinedScopes: params.declinedScopes,
+    ...(params.tokenExpiresAt ? { tokenExpiresAt: params.tokenExpiresAt } : {}),
+    ...(params.dataAccessExpiresAt ? { dataAccessExpiresAt: params.dataAccessExpiresAt } : {}),
+    businesses: params.businesses ?? [],
+    requiresSelection: pendingSelection,
+    initialStatus: pendingSelection ? "pending" : "confirmed",
+    ...(!pendingSelection
+      ? { confirmedAssetIds: discovered.filter((a) => a.selected).map((a) => a.assetId) }
+      : {}),
+    assets: discovered.map((a) => ({
+      id: a.id,
+      assetId: a.assetId,
+      assetType: a.assetType,
+      provider: a.provider,
+      name: a.name,
+      ...(a.handle ? { handle: a.handle } : {}),
+      ...(a.parentBusinessId ? { parentBusinessId: a.parentBusinessId } : {}),
+      ...(a.businessName ? { businessName: a.businessName } : {}),
+      ...(a.wabaId ? { wabaId: a.wabaId } : {}),
+      ...(a.linkedPageId ? { linkedPageId: a.linkedPageId } : {}),
+      ...(a.linkedPageName ? { linkedPageName: a.linkedPageName } : {}),
+      ...(a.isAssignedOnly !== undefined ? { isAssignedOnly: a.isAssignedOnly } : {}),
+      ...(a.verifiedName ? { verifiedName: a.verifiedName } : {}),
+      ...(a.qualityRating ? { qualityRating: a.qualityRating } : {}),
+      ...(a.currency ? { currency: a.currency } : {}),
+      ...(a.timezoneName ? { timezoneName: a.timezoneName } : {}),
+      tasks: a.tasks,
+      missingTasks: a.missingTasks ?? [],
+      grantedScopes: params.grantedScopes,
+      declinedScopes: params.declinedScopes,
+      ...(a.rawToken ? { rawToken: a.rawToken } : {}),
+    })),
+  });
+
+  // When awaiting explicit merchant asset confirmation, DO NOT overwrite active asset registry or vault tokens!
+  if (pendingSelection) {
+    return {
+      assets: discoverySession.assets,
+      session: discoverySession,
+      grant: null,
+    };
   }
 
   const res = await upsertDiscoveredMetaAssets({
@@ -2571,5 +3688,8 @@ export async function completeMetaAssetDiscoveryFromOAuth(params: {
     );
   }
 
-  return res;
+  return {
+    ...res,
+    session: discoverySession,
+  };
 }
