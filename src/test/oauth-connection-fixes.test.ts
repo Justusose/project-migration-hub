@@ -30,6 +30,7 @@ const ENV_KEYS = [
   "META_INSTAGRAM_CONFIG_ID",
   "META_ADS_CONFIG_ID",
   "META_FACEBOOK_SCOPES",
+  "META_INSTAGRAM_SCOPES",
   "META_ALL_SCOPES",
   "META_SCOPES",
   "META_DISABLE_PKCE",
@@ -679,5 +680,247 @@ describe("OAuth & channel connection regressions", () => {
     };
     expect(body.channels.metaOAuthAvailable).toBe(true);
     expect(body.channels.instagramOAuthAvailable).toBe(false);
+  });
+
+  it("allows linked-Page pages_manage_metadata scope in META_INSTAGRAM_SCOPES", async () => {
+    process.env["META_APP_ID"] = "2673130536451402";
+    process.env["META_APP_SECRET"] = "meta_secret_ig_scope";
+    process.env["META_INSTAGRAM_SCOPES"] =
+      "instagram_basic,instagram_manage_messages,pages_show_list,pages_read_engagement,pages_manage_metadata,business_management";
+    globalThis.fetch = vi.fn(async (input) => {
+      const r = mockSupabaseForUser("u_ig_meta_scope")(String(input));
+      if (r) return r;
+      throw new Error(`Unexpected fetch: ${String(input)}`);
+    });
+
+    const okRes = await handleApiRequest(
+      makeAuthRequest("https://selliboo.com.ng/api/oauth/meta/start?channel=instagram"),
+    );
+    expect(okRes?.status).toBe(200);
+    const okJson = (await okRes!.json()) as { url: string };
+    const scopes = new URL(okJson.url).searchParams.get("scope") || "";
+    expect(scopes).toContain("instagram_basic");
+    expect(scopes).toContain("pages_manage_metadata");
+  });
+
+  it("returns OJA_META_OAUTH_ERROR with Edit access guidance when Facebook returns 0 Pages, and discovers Business Portfolio Pages via /me/assigned_pages", async () => {
+    process.env["META_APP_ID"] = "2673130536451402";
+    process.env["META_APP_SECRET"] = "meta_secret_fb_pages";
+    const userId = `u_fb_zero_${crypto.randomUUID().slice(0, 6)}`;
+
+    // Case 1: both /me/accounts and /me/assigned_pages empty -> honest error (NOT fake green success)
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input);
+      const r = mockSupabaseForUser(userId)(url);
+      if (r) return r;
+      if (url.includes("/oauth/access_token")) {
+        return new Response(JSON.stringify({ access_token: "fb_tok_zero", expires_in: 5184000 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/me?")) {
+        return new Response(JSON.stringify({ id: "meta_u_zero", name: "Merchant Zero" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (
+        url.includes("/me/accounts") ||
+        url.includes("/me/assigned_pages") ||
+        url.includes("/me/businesses")
+      ) {
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const startRes1 = await handleApiRequest(
+      makeAuthRequest("https://selliboo.com.ng/api/oauth/meta/start?channel=facebook"),
+    );
+    expect(startRes1?.status).toBe(200);
+    const startJson1 = (await startRes1!.json()) as { url: string };
+    const state1 = new URL(startJson1.url).searchParams.get("state")!;
+    const cb1 = await handleApiRequest(
+      new Request(
+        `https://selliboo.com.ng/api/oauth/meta/callback?code=code_zero&state=${encodeURIComponent(state1)}`,
+      ),
+    );
+    const html1 = await cb1!.text();
+    expect(html1).toContain("OJA_META_OAUTH_ERROR");
+    expect(html1).not.toContain("OJA_META_OAUTH_SUCCESS");
+    expect(html1).toContain("Edit access");
+
+    // Case 2: /me/accounts empty, /me/assigned_pages returns Business Portfolio Page -> connects!
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input);
+      const r = mockSupabaseForUser(userId)(url);
+      if (r) return r;
+      if (url.includes("/oauth/access_token")) {
+        return new Response(
+          JSON.stringify({ access_token: "fb_tok_assigned", expires_in: 5184000 }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/me?")) {
+        return new Response(JSON.stringify({ id: "meta_u_assigned", name: "Merchant Assigned" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/me/accounts")) {
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/me/assigned_pages")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "pg_assigned_77",
+                name: "Portfolio Boutique",
+                access_token: "pg_assigned_tok_77",
+                tasks: ["MANAGE", "MESSAGING"],
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/subscribed_apps")) {
+        return new Response(JSON.stringify({ success: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const startRes2 = await handleApiRequest(
+      makeAuthRequest("https://selliboo.com.ng/api/oauth/meta/start?channel=facebook"),
+    );
+    const startJson2 = (await startRes2!.json()) as { url: string };
+    const state2 = new URL(startJson2.url).searchParams.get("state")!;
+    const cb2 = await handleApiRequest(
+      new Request(
+        `https://selliboo.com.ng/api/oauth/meta/callback?code=code_assigned&state=${encodeURIComponent(state2)}`,
+      ),
+    );
+    const html2 = await cb2!.text();
+    expect(html2).toContain("OJA_META_OAUTH_SUCCESS");
+    const saved = await getTenantChannels(userId, { bypassCache: true });
+    expect(saved?.facebook?.connected).toBe(true);
+    expect(saved?.facebook?.pageId).toBe("pg_assigned_77");
+    expect(saved?.facebook?.pageName).toBe("Portfolio Boutique");
+  });
+
+  it("preserves existing Postgres social_connections rows when Storage JSON is stale and only deletes explicitly disconnected platforms", async () => {
+    const userId = `u_pg_preserve_${crypto.randomUUID().slice(0, 6)}`;
+    process.env["SUPABASE_URL"] = "https://example.supabase.co";
+    process.env["SUPABASE_SERVICE_ROLE_KEY"] = "test_service_role_key";
+
+    const deleteCalls: string[] = [];
+    const upsertBodies: unknown[] = [];
+    let pgInstagramConnected = true;
+
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      const method = (init?.method || "GET").toUpperCase();
+      if (url.includes("/storage/v1/bucket")) {
+        return new Response(JSON.stringify({ id: "oja-storefronts", name: "oja-storefronts" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/storage/v1/object/oja-storefronts/storefronts.json")) {
+        if (method === "GET") {
+          // Simulate stale/empty JSON file that does NOT yet contain instagram
+          return new Response(JSON.stringify({ storefronts: {}, channels: {} }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ Key: "oja-storefronts/storefronts.json" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/rest/v1/social_connections")) {
+        if (method === "GET") {
+          const rows = pgInstagramConnected
+            ? [
+                {
+                  platform: "instagram",
+                  account_id: "17841488880001",
+                  account_name: "justusose",
+                  access_token: "pg_ig_tok",
+                  refresh_token: null,
+                  token_expires_at: "2027-01-01T00:00:00.000Z",
+                  status: "connected",
+                  updated_at: "2026-12-07T18:00:00.000Z",
+                },
+              ]
+            : [];
+          return new Response(JSON.stringify(rows), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (method === "POST") {
+          upsertBodies.push(JSON.parse(String(init?.body || "[]")));
+          return new Response(JSON.stringify([]), {
+            status: 201,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (method === "DELETE") {
+          deleteCalls.push(url);
+          if (url.includes("instagram")) pgInstagramConnected = false;
+          return new Response(null, { status: 204 });
+        }
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    // Save Facebook while storefronts.json is stale/empty — Instagram in Postgres MUST stay intact
+    const afterFb = await upsertTenantChannels(userId, (cur) => ({
+      ...cur,
+      facebook: {
+        connected: true,
+        pageId: "pg_fresh_1",
+        pageName: "LiteBite Snacks",
+        accessToken: "fb_fresh_tok",
+        updatedAt: "2026-12-07T19:00:00.000Z",
+      },
+    }));
+    expect(afterFb.instagram?.connected).toBe(true);
+    expect(afterFb.facebook?.connected).toBe(true);
+    expect(deleteCalls).toHaveLength(0);
+    expect(upsertBodies.length).toBeGreaterThan(0);
+
+    // Explicitly disconnect Instagram -> issues targeted platform=in.(instagram) DELETE
+    await upsertTenantChannels(userId, (cur) => ({
+      ...cur,
+      instagram: {
+        connected: false,
+        accountId: "",
+        handle: "",
+        updatedAt: "2026-12-07T19:01:00.000Z",
+      },
+    }));
+    expect(deleteCalls).toHaveLength(1);
+    expect(deleteCalls[0]).toContain("platform=in.(instagram)");
+    expect(deleteCalls[0]).not.toContain("not.in.");
   });
 });

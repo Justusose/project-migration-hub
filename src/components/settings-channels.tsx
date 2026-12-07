@@ -414,11 +414,12 @@ export function ChannelsSubPage({
         if (typeof event.data?.discoverySessionId === "string" && event.data.discoverySessionId) {
           setPendingDiscoverySessionId(event.data.discoverySessionId);
         }
-        if (event.data?.requiresAssetConfirmation) {
+        const needsPick = Boolean(event.data?.requiresAssetConfirmation);
+        if (needsPick) {
           setAssetPickerOpen(true);
         }
         const okMsg = event.data?.message || "Channel connected.";
-        setBannerFeedback({ tone: "success", message: okMsg });
+        setBannerFeedback({ tone: needsPick ? "info" : "success", message: okMsg });
         onToast(okMsg);
         void onRefresh();
       } else if (event.data?.type === "OJA_META_OAUTH_ERROR") {

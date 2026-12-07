@@ -385,6 +385,12 @@ export const EXTENDED_ENV_ALLOWLIST_SCOPES_BY_CONFIG: Record<
   ],
   instagram: [
     ...ALLOWLISTED_SCOPES_BY_CONFIG.instagram,
+    "pages_manage_metadata",
+    "pages_messaging",
+    "pages_manage_posts",
+    "pages_read_user_content",
+    "pages_manage_engagement",
+    "read_insights",
     "public_profile",
     "email",
     "instagram_manage_events",

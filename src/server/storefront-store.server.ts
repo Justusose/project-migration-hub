@@ -479,6 +479,7 @@ async function writeStoreFile(data: StoreDataFile): Promise<void> {
       .from(STORAGE_BUCKET)
       .upload(STORAGE_OBJECT, Buffer.from(payload, "utf8"), {
         contentType: "application/json",
+        cacheControl: "0",
         upsert: true,
       });
     if (error) {
@@ -584,24 +585,42 @@ export function upsertTenantChannels(
   updater: (current: TenantSocialChannels) => TenantSocialChannels,
 ): Promise<TenantSocialChannels> {
   return serialized(async () => {
-    const data = await readStoreFile(true);
-    const current: TenantSocialChannels = data.channels[userId] ?? { userId };
-    const next = updater(current);
-    data.channels[userId] = next;
-    let storageError: unknown = null;
+    let data: StoreDataFile | null = null;
+    let storageReadError: unknown = null;
     try {
-      await writeStoreFile(data);
+      data = await readStoreFile(true);
     } catch (err) {
-      storageError = err;
+      storageReadError = err;
     }
-    const mirrored = await mirrorSocialConnections(userId, next);
-    if (storageError && !mirrored) {
-      throw storageError;
+
+    const pgRows = await readSocialConnectionsFromPostgres(userId);
+    const storedCurrent = data?.channels[userId] ?? null;
+    const hydrated =
+      pgRows && pgRows.length > 0
+        ? mergeChannelsWithPostgresRows(userId, storedCurrent, pgRows)
+        : storedCurrent;
+    const current: TenantSocialChannels = hydrated ?? { userId };
+    const next = updater(current);
+
+    let storageWriteError: unknown = storageReadError;
+    if (data) {
+      data.channels[userId] = next;
+      try {
+        await writeStoreFile(data);
+        storageWriteError = null;
+      } catch (err) {
+        storageWriteError = err;
+      }
     }
-    if (storageError) {
+
+    const mirrored = await mirrorSocialConnections(userId, next, current);
+    if (storageWriteError && !mirrored) {
+      throw storageWriteError;
+    }
+    if (storageWriteError) {
       console.error(
-        "[storefront-store] Storage write failed after Postgres social_connections save:",
-        storageError instanceof Error ? storageError.message : "unknown",
+        "[storefront-store] Storage sync failed after Postgres social_connections save:",
+        storageWriteError instanceof Error ? storageWriteError.message : "unknown",
       );
     }
     return next;
@@ -1022,7 +1041,11 @@ function mergeChannelsWithPostgresRows(
 }
 
 /** Keeps public.social_connections (service-managed tokens) in step with the tenant channel store. */
-async function mirrorSocialConnections(userId: string, ch: TenantSocialChannels): Promise<boolean> {
+async function mirrorSocialConnections(
+  userId: string,
+  ch: TenantSocialChannels,
+  previous?: TenantSocialChannels,
+): Promise<boolean> {
   const cfg = getSupabaseAdminConfig();
   if (!cfg) return false;
   const headers = {
@@ -1032,6 +1055,29 @@ async function mirrorSocialConnections(userId: string, ch: TenantSocialChannels)
   };
   const rows = socialConnectionRows({ ...ch, userId });
   const keep = rows.map((r) => r.platform);
+
+  // Only delete platforms that are explicitly disconnected (connected === false)
+  // or were connected in `previous` and removed in `ch` — never wipe untouched rows.
+  const toDelete: SocialPlatform[] = [];
+  const checkPlatformDisconnect = (
+    platform: SocialPlatform,
+    curConn: { connected?: boolean } | undefined,
+    prevConn: { connected?: boolean } | undefined,
+  ) => {
+    if (keep.includes(platform)) return;
+    if (curConn?.connected === false || prevConn?.connected === true) {
+      toDelete.push(platform);
+    }
+  };
+  checkPlatformDisconnect("whatsapp", ch.whatsapp, previous?.whatsapp);
+  checkPlatformDisconnect("instagram", ch.instagram, previous?.instagram);
+  checkPlatformDisconnect("facebook", ch.facebook, previous?.facebook);
+  checkPlatformDisconnect(
+    "tiktok",
+    getTenantBusinessTikTok(ch),
+    previous ? getTenantBusinessTikTok(previous) : undefined,
+  );
+
   try {
     if (rows.length) {
       const upsertRes = await fetch(
@@ -1049,15 +1095,16 @@ async function mirrorSocialConnections(userId: string, ch: TenantSocialChannels)
         return false;
       }
     }
-    const filter = keep.length ? `&platform=not.in.(${keep.join(",")})` : "";
-    const delRes = await fetch(
-      `${cfg.url}/rest/v1/social_connections?user_id=eq.${encodeURIComponent(userId)}${filter}`,
-      { method: "DELETE", headers },
-    );
-    if (!delRes.ok) {
-      console.error(
-        `[storefront-store] social_connections cleanup failed with HTTP ${delRes.status}`,
+    if (toDelete.length > 0) {
+      const delRes = await fetch(
+        `${cfg.url}/rest/v1/social_connections?user_id=eq.${encodeURIComponent(userId)}&platform=in.(${toDelete.join(",")})`,
+        { method: "DELETE", headers },
       );
+      if (!delRes.ok) {
+        console.error(
+          `[storefront-store] social_connections cleanup failed with HTTP ${delRes.status}`,
+        );
+      }
     }
     return true;
   } catch (err) {

@@ -226,8 +226,8 @@ function SettingsPage() {
 
   const handleRefreshWorkspace = useCallback(async () => {
     await Promise.all([
-      qc.invalidateQueries({ queryKey: ["settingsWorkspace"] }),
-      qc.invalidateQueries({ queryKey: ["tenantChannels"] }),
+      qc.invalidateQueries({ queryKey: ["settingsWorkspace"], refetchType: "all" }),
+      qc.invalidateQueries({ queryKey: ["tenantChannels"], refetchType: "all" }),
       qc.invalidateQueries({ queryKey: ["profile"] }),
     ]);
   }, [qc]);

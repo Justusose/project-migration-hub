@@ -904,6 +904,7 @@ async function writeMetaStore(state: MetaPlatformStoreState): Promise<void> {
       .from(STORAGE_BUCKET)
       .upload(META_STORE_OBJECT, Buffer.from(payload, "utf8"), {
         contentType: "application/json",
+        cacheControl: "0",
         upsert: true,
       });
     if (error) {

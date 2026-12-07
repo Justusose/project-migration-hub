@@ -7242,7 +7242,13 @@ function oauthPopupHtml(opts: {
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Selliboo Channel Connection</title></head>
 <body style="font-family:system-ui,sans-serif;padding:32px;text-align:center;color:#16132B;background:#F7F6FC;">
   <div style="max-width:440px;margin:40px auto;background:#fff;border:1px solid #E5E2F5;border-radius:14px;padding:24px;">
-    <h2 style="margin:0 0 8px;font-size:18px;">${opts.ok ? "Connected to Selliboo" : "Connection not completed"}</h2>
+    <h2 style="margin:0 0 8px;font-size:18px;">${
+      !opts.ok
+        ? "Connection not completed"
+        : opts.requiresAssetConfirmation
+          ? "One last step — select your account"
+          : "Connected to Selliboo"
+    }</h2>
     <p style="margin:0 0 18px;font-size:14px;line-height:1.5;color:#524E6E;">${escapeHtml(opts.message)}</p>
     <a href="${escapeHtml(settingsUrl)}" style="display:inline-block;padding:10px 18px;border-radius:8px;background:#6039F5;color:#fff;text-decoration:none;font-size:14px;font-weight:600;">Return to Selliboo Settings</a>
   </div>
@@ -7450,13 +7456,6 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       });
     }
 
-    if (metaUserId) {
-      await upsertTenantChannels(verifiedState.userId, (cur) => ({
-        ...cur,
-        metaUserId,
-      }));
-    }
-
     // Discover ALL Facebook Pages + linked Instagram Business Accounts (paginated, SSRF-safe)
     type MetaIgNode = { id?: string; username?: string };
     type MetaPageNode = {
@@ -7487,6 +7486,22 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       );
       if (basicPages.ok) {
         pages = basicPages.items;
+      }
+    }
+
+    // Fallback for Business Portfolio / SUAT tokens where Pages live under /me/assigned_pages
+    if (pages.length === 0) {
+      try {
+        const assignedPages = await fetchAllMetaGraphPages<MetaPageNode>(
+          "https://graph.facebook.com/v21.0/me/assigned_pages?fields=id,name,access_token,tasks,instagram_business_account{id,username},connected_instagram_account{id,username}&limit=50",
+          accessToken,
+          5,
+        );
+        if (assignedPages.ok && assignedPages.items.length > 0) {
+          pages = assignedPages.items;
+        }
+      } catch {
+        // Non-fatal fallback
       }
     }
 
@@ -8270,8 +8285,12 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       discoveredCount > 0
         ? `Connected ${connectedSummary.join(", ")} to Selliboo.`
         : isIncrementalAdsFlow
-          ? "Meta sign-in succeeded, but no active Ad Account was found on that Meta profile. Make sure you have an active Meta Ad Account with advertiser permission and try again."
-          : "Meta login succeeded, though no active WhatsApp, Facebook Page, or Instagram business assets were found on that Meta profile.";
+          ? "Meta sign-in completed, but Meta returned 0 active Ad Accounts on that profile. Make sure you have an active Meta Ad Account with advertiser permission and try again."
+          : verifiedState.channel === "facebook"
+            ? "Facebook sign-in completed, but Meta did not share any Facebook Page. Click Connect Facebook again, tap “Edit access” (or “Opt in to current Pages”), tick the checkbox beside your Facebook Page, and continue."
+            : verifiedState.channel === "instagram"
+              ? "Meta sign-in completed, but no Instagram Professional account was returned. Make sure your Instagram account is switched to Business/Creator, linked to your Facebook Page, and ticked in Meta's permission screen."
+              : "Meta sign-in completed, but Meta returned 0 active Facebook Pages, Instagram accounts, or WhatsApp numbers. Try again and make sure your business asset checkboxes are ticked.";
     if (connectedFbName && !connectedIgHandle) {
       finalMessage +=
         " No linked Instagram Business account was returned yet—ensure your Instagram Professional account is linked to your Facebook Page or use Direct Instagram Login.";
@@ -8285,7 +8304,7 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
     }
 
     return oauthPopupHtml({
-      ok: true,
+      ok: discoveredCount > 0,
       channel: verifiedState.channel,
       message: finalMessage,
       targetOrigin: verifiedState.returnOrigin,
