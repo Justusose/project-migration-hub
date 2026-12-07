@@ -699,6 +699,7 @@ export async function startMetaOAuth(
     capabilities?: readonly string[] | undefined;
     rerequest?: boolean | undefined;
     confirmSwitch?: boolean | undefined;
+    switchAccount?: boolean | undefined;
   },
 ): Promise<{
   configured: boolean;
@@ -721,6 +722,7 @@ export async function startMetaOAuth(
   }
   if (options?.rerequest) params.set("rerequest", "1");
   if (options?.confirmSwitch) params.set("confirmSwitch", "1");
+  if (options?.switchAccount) params.set("switch_account", "1");
   const res = await withImpersonationFetch(`/api/oauth/meta/start?${params.toString()}`, {
     headers: { Authorization: `Bearer ${token}` },
   });

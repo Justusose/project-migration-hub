@@ -400,6 +400,23 @@ const STORE_CACHE_TTL_MS = 3000;
 let storeCache: { data: StoreDataFile; expiresAt: number } | null = null;
 let inflightRead: Promise<StoreDataFile> | null = null;
 
+function isStorageNotFoundError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const e = error as {
+    status?: number | string;
+    statusCode?: number | string;
+    message?: string;
+    error?: string;
+    originalError?: { status?: number | string };
+  };
+  const code = String(e.statusCode ?? e.status ?? e.originalError?.status ?? "").trim();
+  if (code === "404") return true;
+  const text = `${e.message || ""} ${e.error || ""}`.toLowerCase();
+  return (
+    text.includes("not found") || text.includes("no such key") || text.includes("does not exist")
+  );
+}
+
 async function fetchStoreFileDirect(): Promise<StoreDataFile> {
   const admin = getSupabaseAdminClient();
   if (admin) {
@@ -409,9 +426,15 @@ async function fetchStoreFileDirect(): Promise<StoreDataFile> {
       const parsed = JSON.parse(text) as Partial<StoreDataFile>;
       return normalizeStoreData(parsed);
     }
-    // If bucket or file hasn't been created yet, return empty store rather than stale /tmp
+    // Only return an empty store when the bucket/object genuinely doesn't exist yet.
+    // Transient or auth errors must throw so a follow-up write never wipes other tenants' data.
     if (error) {
-      return normalizeStoreData({});
+      if (isStorageNotFoundError(error)) {
+        return normalizeStoreData({});
+      }
+      throw new Error(
+        `Could not read storefront store from Supabase Storage: ${error.message || "unknown error"}`,
+      );
     }
   }
 
@@ -536,9 +559,24 @@ export async function getStorefrontByPhoneDigits(
   );
 }
 
-export async function getTenantChannels(userId: string): Promise<TenantSocialChannels | null> {
-  const data = await readStoreFile();
-  return data.channels[userId] ?? null;
+export async function getTenantChannels(
+  userId: string,
+  options?: { bypassCache?: boolean | undefined },
+): Promise<TenantSocialChannels | null> {
+  const bypass = Boolean(options?.bypassCache);
+  let stored: TenantSocialChannels | null = null;
+  try {
+    const data = await readStoreFile(bypass);
+    stored = data.channels[userId] ?? null;
+  } catch (err) {
+    console.error(
+      "[storefront-store] channel read failed, falling back to social_connections:",
+      err instanceof Error ? err.message : "unknown",
+    );
+  }
+  const pgRows = await readSocialConnectionsFromPostgres(userId);
+  if (!pgRows || pgRows.length === 0) return stored;
+  return mergeChannelsWithPostgresRows(userId, stored, pgRows);
 }
 
 export function upsertTenantChannels(
@@ -550,8 +588,22 @@ export function upsertTenantChannels(
     const current: TenantSocialChannels = data.channels[userId] ?? { userId };
     const next = updater(current);
     data.channels[userId] = next;
-    await writeStoreFile(data);
-    await mirrorSocialConnections(userId, next);
+    let storageError: unknown = null;
+    try {
+      await writeStoreFile(data);
+    } catch (err) {
+      storageError = err;
+    }
+    const mirrored = await mirrorSocialConnections(userId, next);
+    if (storageError && !mirrored) {
+      throw storageError;
+    }
+    if (storageError) {
+      console.error(
+        "[storefront-store] Storage write failed after Postgres social_connections save:",
+        storageError instanceof Error ? storageError.message : "unknown",
+      );
+    }
     return next;
   });
 }
@@ -822,10 +874,157 @@ function socialConnectionRows(ch: TenantSocialChannels) {
   return rows;
 }
 
-/** Keeps public.social_connections (service-managed tokens) in step with the tenant channel store. */
-async function mirrorSocialConnections(userId: string, ch: TenantSocialChannels): Promise<void> {
+interface SocialConnectionDbRow {
+  platform: string;
+  account_id: string;
+  account_name: string;
+  access_token: string | null;
+  refresh_token: string | null;
+  token_expires_at: string | null;
+  status: string;
+  updated_at: string;
+}
+
+/** Reads durable per-tenant rows from public.social_connections (no cache). */
+async function readSocialConnectionsFromPostgres(
+  userId: string,
+): Promise<SocialConnectionDbRow[] | null> {
   const cfg = getSupabaseAdminConfig();
-  if (!cfg) return;
+  if (!cfg) return null;
+  try {
+    const res = await fetch(
+      `${cfg.url}/rest/v1/social_connections?user_id=eq.${encodeURIComponent(userId)}&select=platform,account_id,account_name,access_token,refresh_token,token_expires_at,status,updated_at`,
+      {
+        headers: {
+          apikey: cfg.serviceKey,
+          Authorization: `Bearer ${cfg.serviceKey}`,
+        },
+        cache: "no-store",
+      },
+    );
+    if (!res.ok) return null;
+    const rows = (await res.json()) as unknown;
+    return Array.isArray(rows) ? (rows as SocialConnectionDbRow[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function mergeChannelsWithPostgresRows(
+  userId: string,
+  stored: TenantSocialChannels | null,
+  rows: SocialConnectionDbRow[],
+): TenantSocialChannels | null {
+  const activeRows = rows.filter(
+    (r) =>
+      r &&
+      typeof r.platform === "string" &&
+      r.status === "connected" &&
+      typeof r.account_id === "string" &&
+      r.account_id.trim().length > 0,
+  );
+  if (activeRows.length === 0) return stored;
+
+  const merged: TenantSocialChannels = stored ? { ...stored } : { userId };
+  let changed = false;
+
+  for (const row of activeRows) {
+    const rowTs = Date.parse(row.updated_at || "") || 0;
+    const rowUpdatedAt = row.updated_at || new Date().toISOString();
+    const platform = row.platform.toLowerCase();
+
+    if (platform === "instagram") {
+      const cur = merged.instagram;
+      const curTs = cur?.updatedAt ? Date.parse(cur.updatedAt) || 0 : 0;
+      if (
+        !cur ||
+        (!cur.connected && rowTs >= curTs) ||
+        (cur.connected && !cur.accessToken && row.access_token)
+      ) {
+        const cleanHandle = (row.account_name || "").replace(/^@/, "");
+        merged.instagram = {
+          ...(cur ?? {}),
+          connected: true,
+          connectionMode: cur?.connectionMode ?? "oauth",
+          accountId: row.account_id,
+          handle: cleanHandle || cur?.handle || "",
+          accessToken: row.access_token || cur?.accessToken || "",
+          ...(row.token_expires_at ? { tokenExpiresAt: row.token_expires_at } : {}),
+          updatedAt: rowUpdatedAt,
+        };
+        changed = true;
+      }
+    } else if (platform === "facebook") {
+      const cur = merged.facebook;
+      const curTs = cur?.updatedAt ? Date.parse(cur.updatedAt) || 0 : 0;
+      if (
+        !cur ||
+        (!cur.connected && rowTs >= curTs) ||
+        (cur.connected && !cur.accessToken && row.access_token)
+      ) {
+        merged.facebook = {
+          ...(cur ?? {}),
+          connected: true,
+          connectionMode: cur?.connectionMode ?? "oauth",
+          pageId: row.account_id,
+          pageName: row.account_name || cur?.pageName || "Facebook Page",
+          accessToken: row.access_token || cur?.accessToken || "",
+          updatedAt: rowUpdatedAt,
+        };
+        changed = true;
+      }
+    } else if (platform === "whatsapp") {
+      const cur = merged.whatsapp;
+      const curTs = cur?.updatedAt ? Date.parse(cur.updatedAt) || 0 : 0;
+      if (
+        !cur ||
+        (!cur.connected && rowTs >= curTs) ||
+        (cur.connected && !cur.accessToken && row.access_token)
+      ) {
+        merged.whatsapp = {
+          ...(cur ?? {}),
+          connected: true,
+          connectionMode: cur?.connectionMode ?? "oauth",
+          phoneNumberId: row.account_id,
+          displayPhone: row.account_name || cur?.displayPhone || "",
+          accessToken: row.access_token || cur?.accessToken || "",
+          updatedAt: rowUpdatedAt,
+        };
+        changed = true;
+      }
+    } else if (platform === "tiktok") {
+      const cur = getTenantBusinessTikTok(merged);
+      const curTs = cur?.updatedAt ? Date.parse(cur.updatedAt) || 0 : 0;
+      if (
+        !cur ||
+        (!cur.connected && rowTs >= curTs) ||
+        (cur.connected && !cur.accessToken && row.access_token)
+      ) {
+        merged.tiktokBusiness = {
+          ...(cur ?? {}),
+          connected: true,
+          connectionMode: cur?.connectionMode ?? "oauth",
+          accountType: "business",
+          apiMode: "business_v1_3",
+          openId: row.account_id,
+          displayName: row.account_name || cur?.displayName || "TikTok Business",
+          accessToken: row.access_token || cur?.accessToken || "",
+          ...(row.refresh_token ? { refreshToken: row.refresh_token } : {}),
+          ...(row.token_expires_at ? { tokenExpiresAt: row.token_expires_at } : {}),
+          updatedAt: rowUpdatedAt,
+        };
+        changed = true;
+      }
+    }
+  }
+
+  return changed || stored ? merged : null;
+}
+
+/** Keeps public.social_connections (service-managed tokens) in step with the tenant channel store. */
+async function mirrorSocialConnections(userId: string, ch: TenantSocialChannels): Promise<boolean> {
+  const cfg = getSupabaseAdminConfig();
+  if (!cfg) return false;
   const headers = {
     apikey: cfg.serviceKey,
     Authorization: `Bearer ${cfg.serviceKey}`,
@@ -835,19 +1034,38 @@ async function mirrorSocialConnections(userId: string, ch: TenantSocialChannels)
   const keep = rows.map((r) => r.platform);
   try {
     if (rows.length) {
-      await fetch(`${cfg.url}/rest/v1/social_connections?on_conflict=user_id,platform`, {
-        method: "POST",
-        headers: { ...headers, Prefer: "resolution=merge-duplicates,return=minimal" },
-        body: JSON.stringify(rows),
-      });
+      const upsertRes = await fetch(
+        `${cfg.url}/rest/v1/social_connections?on_conflict=user_id,platform`,
+        {
+          method: "POST",
+          headers: { ...headers, Prefer: "resolution=merge-duplicates,return=minimal" },
+          body: JSON.stringify(rows),
+        },
+      );
+      if (!upsertRes.ok) {
+        console.error(
+          `[storefront-store] social_connections upsert failed with HTTP ${upsertRes.status} for platforms=${keep.join(",")}`,
+        );
+        return false;
+      }
     }
     const filter = keep.length ? `&platform=not.in.(${keep.join(",")})` : "";
-    await fetch(
+    const delRes = await fetch(
       `${cfg.url}/rest/v1/social_connections?user_id=eq.${encodeURIComponent(userId)}${filter}`,
       { method: "DELETE", headers },
     );
+    if (!delRes.ok) {
+      console.error(
+        `[storefront-store] social_connections cleanup failed with HTTP ${delRes.status}`,
+      );
+    }
+    return true;
   } catch (err) {
-    console.error("social_connections mirror failed", err);
+    console.error(
+      "[storefront-store] social_connections mirror failed:",
+      err instanceof Error ? err.message : "unknown",
+    );
+    return false;
   }
 }
 

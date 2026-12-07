@@ -231,6 +231,7 @@ import {
   recordMetaDeletionRequest,
   recordMetaResponseRateHeaders,
   setMessagingConsentRecord,
+  syncTenantAdAccounts,
   unlinkFacebookIdentityForUser,
   updateMessengerTemplateReviewStatus,
   upsertDiscoveredMetaAssets,
@@ -5055,7 +5056,7 @@ async function buildPublicChannelsStatus(userId: string): Promise<TenantChannels
   const [storefront, profile, tenantCh] = await Promise.all([
     getStorefrontByUserId(userId),
     lookupProfileByUserIdFromSupabasePostgres(userId),
-    getTenantChannels(userId),
+    getTenantChannels(userId, { bypassCache: true }),
   ]);
 
   const slug = storefront?.slug || profile?.slug || `shop-${userId.slice(0, 6)}`;
@@ -6936,6 +6937,7 @@ function buildMetaUnifiedOAuthResponse(opts: {
   usesEmbeddedSignup?: boolean | undefined;
   explicitSelection?: boolean | undefined;
   confirmSwitch?: boolean | undefined;
+  switchAccount?: boolean | undefined;
   capabilities?: string[] | undefined;
 }): Response {
   const usePkce = isMetaPkceEnabled();
@@ -6968,7 +6970,7 @@ function buildMetaUnifiedOAuthResponse(opts: {
         }
       : {}),
     state,
-    prompt: "login",
+    ...(opts.switchAccount ? { prompt: "login" } : {}),
   });
   return jsonResponse({
     configured: true,
@@ -6998,6 +7000,9 @@ async function handleMetaOAuthStart(request: Request): Promise<Response> {
     reqUrl.searchParams.get("confirmSwitch") === "true";
   const explicitSelection =
     reqUrl.searchParams.get("select") === "1" || reqUrl.searchParams.get("select") === "true";
+  const switchAccount =
+    reqUrl.searchParams.get("switch_account") === "1" ||
+    reqUrl.searchParams.get("switch_account") === "true";
   const requestedCapabilities = parseRequestedCapabilitiesParam(
     reqUrl.searchParams.get("capabilities"),
   );
@@ -7102,6 +7107,7 @@ async function handleMetaOAuthStart(request: Request): Promise<Response> {
       usesEmbeddedSignup: configDesc.usesEmbeddedSignup,
       explicitSelection,
       confirmSwitch,
+      switchAccount,
       capabilities: requestedCapabilities,
     });
   }
@@ -7166,6 +7172,8 @@ async function handleMetaOAuthStart(request: Request): Promise<Response> {
   });
   if (rerequest) {
     params.set("auth_type", "rerequest");
+  } else if (switchAccount) {
+    params.set("auth_type", "reauthenticate");
   }
 
   return jsonResponse({
@@ -7719,13 +7727,17 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       allWaPhones.length === 0 &&
       discoveredAdAccounts.length === 0;
 
+    const isIncrementalAdsFlow = verifiedState.channel === "ads";
+
     const requiresSelection =
       totalAssetCandidates > 0 &&
-      (Boolean(verifiedState.explicitSelection) ||
-        uniqueIgIds.size > 1 ||
-        allWaPhones.length > 1 ||
-        (pagesWithId.length > 1 && !isLegacySingleIgSecondaryPage) ||
-        (Boolean(verifiedState.configId) && discoveredAdAccounts.length > 1));
+      (isIncrementalAdsFlow
+        ? Boolean(verifiedState.explicitSelection)
+        : Boolean(verifiedState.explicitSelection) ||
+          uniqueIgIds.size > 1 ||
+          allWaPhones.length > 1 ||
+          (pagesWithId.length > 1 && !isLegacySingleIgSecondaryPage) ||
+          (Boolean(verifiedState.configId) && discoveredAdAccounts.length > 1));
 
     const effectiveTokenType: MetaLoginTokenType =
       verifiedState.tokenType ?? (verifiedState.configId ? "system_user_token" : "user_token");
@@ -7776,7 +7788,8 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       Boolean(p.instagram_business_account?.id || p.connected_instagram_account?.id),
     );
     const selectedPage = pageWithIg ?? pagesWithId[0];
-    if (selectedPage?.id) {
+    // Incremental Ads authorization leaves already-connected Inbox channels untouched
+    if (!isIncrementalAdsFlow && selectedPage?.id) {
       const dupPage = await findOtherTenantUsingFacebookPage(selectedPage.id, verifiedState.userId);
       if (dupPage) {
         conflictWarnings.push(
@@ -7991,7 +8004,12 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
     }
 
     // Single standalone SUAT assigned Instagram account (without a linked Facebook Page)
-    if (!connectedIgHandle && assignedIgList.length === 1 && assignedIgList[0]?.id) {
+    if (
+      !isIncrementalAdsFlow &&
+      !connectedIgHandle &&
+      assignedIgList.length === 1 &&
+      assignedIgList[0]?.id
+    ) {
       const assignedIg = assignedIgList[0];
       const dupAssigned = await findOtherTenantUsingInstagramAccount(
         assignedIg.id!,
@@ -8082,7 +8100,7 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
     }
 
     // Single unambiguous WhatsApp phone number
-    if (allWaPhones.length === 1 && allWaPhones[0]) {
+    if (!isIncrementalAdsFlow && allWaPhones.length === 1 && allWaPhones[0]) {
       const { waba, phone: firstPhone } = allWaPhones[0];
       const dupWa = await findOtherTenantUsingWhatsAppPhone(firstPhone.id, verifiedState.userId);
       if (dupWa) {
@@ -8170,6 +8188,36 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       }
     }
 
+    const validDiscoveredAdAccounts = discoveredAdAccounts.filter(
+      (a): a is { id: string; name?: string; currency?: string; timezone_name?: string } =>
+        typeof a.id === "string" && a.id.trim().length > 0,
+    );
+    let syncedAdAccountsCount = 0;
+    let firstAdAccountName = "";
+    if (validDiscoveredAdAccounts.length > 0) {
+      const synced = await syncTenantAdAccounts(
+        verifiedState.userId,
+        validDiscoveredAdAccounts.map((acc, idx) => ({
+          adAccountId: acc.id.trim(),
+          name: (acc.name || acc.id).trim(),
+          currency: (acc.currency || "NGN").trim(),
+          timezoneName: (acc.timezone_name || "Africa/Lagos").trim(),
+          accountStatus: 1,
+          accessTier: "development",
+          selected: validDiscoveredAdAccounts.length === 1 || idx === 0,
+        })),
+      ).catch(() => []);
+      syncedAdAccountsCount = synced.length || validDiscoveredAdAccounts.length;
+      firstAdAccountName =
+        validDiscoveredAdAccounts[0]?.name?.trim() || validDiscoveredAdAccounts[0]?.id.trim() || "";
+      if (isIncrementalAdsFlow) {
+        for (const acc of validDiscoveredAdAccounts) {
+          confirmedAssetIds.push(acc.id.trim());
+        }
+        discoveredCount += validDiscoveredAdAccounts.length;
+      }
+    }
+
     const discoveryRes = await completeMetaAssetDiscoveryFromOAuth({
       userId: verifiedState.userId,
       provider: "meta",
@@ -8207,17 +8255,30 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
     if (connectedFbName) connectedSummary.push(`Facebook (${connectedFbName})`);
     if (connectedIgHandle) connectedSummary.push(`Instagram (@${connectedIgHandle})`);
     if (connectedWaPhone) connectedSummary.push(`WhatsApp (${connectedWaPhone})`);
+    if (isIncrementalAdsFlow && syncedAdAccountsCount > 0) {
+      connectedSummary.push(
+        syncedAdAccountsCount === 1
+          ? `Meta Ads (${firstAdAccountName})`
+          : `Meta Ads (${syncedAdAccountsCount} ad accounts)`,
+      );
+    }
 
     let finalMessage =
       discoveredCount > 0
         ? `Connected ${connectedSummary.join(", ")} to Selliboo.`
-        : "Meta login succeeded, though no active WhatsApp, Facebook Page, or Instagram business assets were found on that Meta profile.";
+        : isIncrementalAdsFlow
+          ? "Meta sign-in succeeded, but no active Ad Account was found on that Meta profile. Make sure you have an active Meta Ad Account with advertiser permission and try again."
+          : "Meta login succeeded, though no active WhatsApp, Facebook Page, or Instagram business assets were found on that Meta profile.";
     if (connectedFbName && !connectedIgHandle) {
       finalMessage +=
         " No linked Instagram Business account was returned yet—ensure your Instagram Professional account is linked to your Facebook Page or use Direct Instagram Login.";
     }
     if (conflictWarnings.length > 0) {
       finalMessage += ` Skipped: ${conflictWarnings.join(" ")}`;
+    }
+    if (!isPersistentStorageConfigured() && discoveredCount > 0) {
+      finalMessage +=
+        " Warning: Server persistent storage is not configured (add SUPABASE_SERVICE_ROLE_KEY in Vercel) so this connection may reset on reload.";
     }
 
     return oauthPopupHtml({
@@ -8226,7 +8287,7 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       message: finalMessage,
       targetOrigin: verifiedState.returnOrigin,
       grantedScopes: effectiveGranted,
-      requiresAssetConfirmation: discoveredAdAccounts.length > 0,
+      requiresAssetConfirmation: false,
       ...(discoveryRes?.session?.id ? { discoverySessionId: discoveryRes.session.id } : {}),
       discoveredAssetsCount: discoveryRes?.assets.length ?? discoveredCount,
     });

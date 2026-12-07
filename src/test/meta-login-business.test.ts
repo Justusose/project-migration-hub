@@ -126,10 +126,11 @@ describe("P03.1 — Meta Login for Business config resolver, PKCE, single-use st
     expect(allCfg.envVarUsed).toBe("META_CONFIG_ID");
     expect(allCfg.tokenType).toBe("system_user_token");
 
-    // facebook falls back to META_CONFIG_ID when META_FACEBOOK_CONFIG_ID is unset
+    // facebook stays isolated from global META_CONFIG_ID so basic Page login never inherits Ads/Dataset configs
     const fbCfg = resolveMetaLoginConfig("facebook");
-    expect(fbCfg.configId).toBe("100000000001");
-    expect(fbCfg.envVarUsed).toBe("META_CONFIG_ID");
+    expect(fbCfg.configId).toBe("");
+    expect(fbCfg.envVarUsed).toBeNull();
+    expect(fbCfg.tokenType).toBe("user_token");
 
     // dedicated overrides win
     expect(resolveMetaLoginConfig("instagram").configId).toBe("200000000002");
@@ -208,7 +209,7 @@ describe("P03.1 — Meta Login for Business config resolver, PKCE, single-use st
   });
 
   it("emits PKCE S256 without embedding code_verifier in state, omits scope when config_id is set, and rejects replayed/tampered state", async () => {
-    process.env["META_CONFIG_ID"] = "888777666555444";
+    process.env["META_FACEBOOK_CONFIG_ID"] = "888777666555444";
     const userId = "u_pkce_state";
     const supa = mockSupabaseForUser(userId);
     let capturedVerifier: string | null = null;
@@ -433,7 +434,7 @@ describe("P03.2 — Paginated discovery, asset picker session, tamper/conflict r
   });
 
   it("defers multi-page Login for Business discovery to server session, preserves prior connection, confirms 2nd page, and blocks re-confirm", async () => {
-    process.env["META_CONFIG_ID"] = "777666555444333";
+    process.env["META_FACEBOOK_CONFIG_ID"] = "777666555444333";
     const userId = "u_multi_pages";
     const supa = mockSupabaseForUser(userId);
 

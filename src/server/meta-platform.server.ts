@@ -821,6 +821,44 @@ let storeCache: { data: MetaPlatformStoreState; expiresAt: number } | null = nul
 const CACHE_TTL_MS = 2000;
 let storeWriteChain: Promise<void> = Promise.resolve();
 
+function isMetaStorageNotFoundError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const e = error as {
+    status?: number | string;
+    statusCode?: number | string;
+    message?: string;
+    error?: string;
+    originalError?: { status?: number | string };
+  };
+  const code = String(e.statusCode ?? e.status ?? e.originalError?.status ?? "").trim();
+  if (code === "404") return true;
+  const text = `${e.message || ""} ${e.error || ""}`.toLowerCase();
+  return (
+    text.includes("not found") || text.includes("no such key") || text.includes("does not exist")
+  );
+}
+
+let metaBucketReady = false;
+
+async function ensureMetaStorageBucket(
+  admin: NonNullable<ReturnType<typeof getRawServiceClient>>,
+): Promise<void> {
+  if (metaBucketReady) return;
+  const { error: getErr } = await admin.storage.getBucket(STORAGE_BUCKET);
+  if (!getErr) {
+    metaBucketReady = true;
+    return;
+  }
+  const { error: createErr } = await admin.storage.createBucket(STORAGE_BUCKET, {
+    public: false,
+  });
+  if (!createErr || /already exists/i.test(createErr.message)) {
+    metaBucketReady = true;
+    return;
+  }
+  throw new Error(`Meta storage bucket error: ${createErr.message}`);
+}
+
 async function readStoreDirect(): Promise<MetaPlatformStoreState> {
   const admin = getRawServiceClient();
   if (admin) {
@@ -830,7 +868,12 @@ async function readStoreDirect(): Promise<MetaPlatformStoreState> {
       return normalizeStore(JSON.parse(text) as Partial<MetaPlatformStoreState>);
     }
     if (error) {
-      return normalizeStore({});
+      if (isMetaStorageNotFoundError(error)) {
+        return normalizeStore({});
+      }
+      throw new Error(
+        `Could not read Meta store from Supabase Storage: ${error.message || "unknown error"}`,
+      );
     }
   }
   assertConfinedMetaPath(META_STORE_FILE);
@@ -856,17 +899,18 @@ async function writeMetaStore(state: MetaPlatformStoreState): Promise<void> {
   const payload = JSON.stringify(state, null, 2);
   const admin = getRawServiceClient();
   if (admin) {
-    await admin.storage.getBucket(STORAGE_BUCKET).catch(() => null);
+    await ensureMetaStorageBucket(admin);
     const { error } = await admin.storage
       .from(STORAGE_BUCKET)
       .upload(META_STORE_OBJECT, Buffer.from(payload, "utf8"), {
         contentType: "application/json",
         upsert: true,
       });
-    if (!error) {
-      storeCache = { data: state, expiresAt: Date.now() + CACHE_TTL_MS };
-      return;
+    if (error) {
+      throw new Error(`Could not save Meta store to Supabase Storage: ${error.message}`);
     }
+    storeCache = { data: state, expiresAt: Date.now() + CACHE_TTL_MS };
+    return;
   }
   assertConfinedMetaPath(META_STORE_FILE);
   await mkdir(DATA_DIR, { recursive: true });
@@ -2564,7 +2608,7 @@ export async function getAdsWorkspaceForUser(userId: string): Promise<{
   rateLimit: MetaRateLimitSnapshot;
   marketingTier: "development" | "standard";
 }> {
-  const store = await readMetaStore();
+  const store = await readMetaStore(true);
   return {
     adAccounts: store.adAccounts[userId] ?? [],
     campaigns: store.adCampaigns[userId] ?? [],

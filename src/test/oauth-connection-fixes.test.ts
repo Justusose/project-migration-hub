@@ -5,8 +5,12 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MetaScopeValidationError, parseValidatedMetaScopes } from "../lib/meta-permissions";
 import { clearOAuthStateNonceStoreForTests, handleApiRequest } from "../server/api.server";
-import { clearMetaStoreForTests, resetMetaStoreCache } from "../server/meta-platform.server";
-import { upsertTenantChannels } from "../server/storefront-store.server";
+import {
+  clearMetaStoreForTests,
+  getAdsWorkspaceForUser,
+  resetMetaStoreCache,
+} from "../server/meta-platform.server";
+import { getTenantChannels, upsertTenantChannels } from "../server/storefront-store.server";
 import {
   getTikTokRuntimeConfig,
   isTikTokOAuthConfigured,
@@ -23,11 +27,15 @@ const ENV_KEYS = [
   "META_REDIRECT_URI",
   "META_CONFIG_ID",
   "META_FACEBOOK_CONFIG_ID",
+  "META_INSTAGRAM_CONFIG_ID",
+  "META_ADS_CONFIG_ID",
   "META_FACEBOOK_SCOPES",
   "META_ALL_SCOPES",
   "META_SCOPES",
   "META_DISABLE_PKCE",
   "META_TOKEN_ENCRYPTION_KEY",
+  "SUPABASE_URL",
+  "SUPABASE_SERVICE_ROLE_KEY",
   "SESSION_SECRET",
   "DOCUMENT_SIGNING_SECRET",
   "INSTAGRAM_APP_ID",
@@ -261,9 +269,10 @@ describe("OAuth & channel connection regressions", () => {
     expect(sawVerifier).toBe(false);
   });
 
-  it("bypasses META_FACEBOOK_SCOPES validation when config_id handles Login for Business", async () => {
+  it("bypasses META_FACEBOOK_SCOPES validation when dedicated config_id handles Login for Business and keeps global META_CONFIG_ID isolated", async () => {
     process.env["META_FACEBOOK_SCOPES"] = "totally_invalid_scope_value";
-    process.env["META_CONFIG_ID"] = "888777666555444";
+    process.env["META_FACEBOOK_CONFIG_ID"] = "888777666555444";
+    process.env["META_INSTAGRAM_CONFIG_ID"] = "999888777666555";
     globalThis.fetch = vi.fn(async (input) => {
       const r = mockSupabaseForUser("u_cfg_bypass")(String(input));
       if (r) return r;
@@ -286,13 +295,23 @@ describe("OAuth & channel connection regressions", () => {
     expect(withCapsRes?.status).toBe(200);
     const withCapsJson = (await withCapsRes!.json()) as { configured: boolean; url?: string };
     expect(withCapsJson.configured).toBe(true);
-    expect(new URL(withCapsJson.url!).searchParams.get("config_id")).toBe("888777666555444");
+    expect(new URL(withCapsJson.url!).searchParams.get("config_id")).toBe("999888777666555");
 
-    delete process.env["META_CONFIG_ID"];
-    const withoutConfigRes = await handleApiRequest(
+    // Global META_CONFIG_ID does NOT hijack individual facebook login when META_FACEBOOK_CONFIG_ID is unset
+    delete process.env["META_FACEBOOK_CONFIG_ID"];
+    process.env["META_CONFIG_ID"] = "777666555444333";
+    const withoutDedicatedRes = await handleApiRequest(
       makeAuthRequest("https://selliboo.com.ng/api/oauth/meta/start?channel=facebook"),
     );
-    expect(withoutConfigRes?.status).toBe(400);
+    expect(withoutDedicatedRes?.status).toBe(400);
+
+    // Explicit channel=all still uses META_CONFIG_ID
+    const allRes = await handleApiRequest(
+      makeAuthRequest("https://selliboo.com.ng/api/oauth/meta/start?channel=all"),
+    );
+    expect(allRes?.status).toBe(200);
+    const allJson = (await allRes!.json()) as { url?: string };
+    expect(new URL(allJson.url!).searchParams.get("config_id")).toBe("777666555444333");
   });
 
   it("accepts valid extended Meta env scopes while still rejecting unknown, feature, and cross-provider values", () => {
@@ -413,5 +432,208 @@ describe("OAuth & channel connection regressions", () => {
       else process.env["WEBHOOK_STORE_PATH"] = prevStorePath;
       resetWebhookReliabilityStoreCache();
     }
+  });
+
+  it("omits forced login prompt by default and only sets it when switch_account=1 is requested", async () => {
+    process.env["META_FACEBOOK_CONFIG_ID"] = "888777666555444";
+    globalThis.fetch = vi.fn(async (input) => {
+      const r = mockSupabaseForUser("u_switch_prompt")(String(input));
+      if (r) return r;
+      throw new Error(`Unexpected fetch: ${String(input)}`);
+    });
+
+    const normalUnified = await handleApiRequest(
+      makeAuthRequest("https://selliboo.com.ng/api/oauth/meta/start?channel=facebook"),
+    );
+    const normalUnifiedUrl = new URL(((await normalUnified!.json()) as { url: string }).url);
+    expect(normalUnifiedUrl.searchParams.get("prompt")).toBeNull();
+
+    const switchUnified = await handleApiRequest(
+      makeAuthRequest(
+        "https://selliboo.com.ng/api/oauth/meta/start?channel=facebook&switch_account=1",
+      ),
+    );
+    const switchUnifiedUrl = new URL(((await switchUnified!.json()) as { url: string }).url);
+    expect(switchUnifiedUrl.searchParams.get("prompt")).toBe("login");
+
+    delete process.env["META_FACEBOOK_CONFIG_ID"];
+    const normalScope = await handleApiRequest(
+      makeAuthRequest("https://selliboo.com.ng/api/oauth/meta/start?channel=facebook"),
+    );
+    const normalScopeUrl = new URL(((await normalScope!.json()) as { url: string }).url);
+    expect(normalScopeUrl.searchParams.get("auth_type")).toBeNull();
+
+    const switchScope = await handleApiRequest(
+      makeAuthRequest(
+        "https://selliboo.com.ng/api/oauth/meta/start?channel=facebook&switch_account=1",
+      ),
+    );
+    const switchScopeUrl = new URL(((await switchScope!.json()) as { url: string }).url);
+    expect(switchScopeUrl.searchParams.get("auth_type")).toBe("reauthenticate");
+  });
+
+  it("connects Meta Ads incrementally without overwriting existing inbox channels and auto-syncs ad accounts", async () => {
+    const userId = `u_ads_inc_${crypto.randomUUID().slice(0, 6)}`;
+    await upsertTenantChannels(userId, (cur) => ({
+      ...cur,
+      facebook: {
+        connected: true,
+        connectionMode: "oauth",
+        pageId: "pg_existing_shop",
+        pageName: "Lagos Boutique Page",
+        accessToken: "existing_fb_tok",
+        updatedAt: new Date().toISOString(),
+      },
+      instagram: {
+        connected: true,
+        connectionMode: "oauth",
+        authProvider: "instagram_login",
+        accountId: "ig_existing_shop",
+        handle: "lagos.boutique",
+        accessToken: "existing_ig_tok",
+        updatedAt: new Date().toISOString(),
+      },
+    }));
+
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input);
+      const r = mockSupabaseForUser(userId)(url);
+      if (r) return r;
+      if (url.startsWith("https://graph.facebook.com/v21.0/oauth/access_token")) {
+        return new Response(JSON.stringify({ access_token: "ads_user_tok_999" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.startsWith("https://graph.facebook.com/v21.0/me?fields=id")) {
+        return new Response(JSON.stringify({ id: "meta_u_ads_1" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.startsWith("https://graph.facebook.com/v21.0/me/permissions")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { permission: "ads_read", status: "granted" },
+              { permission: "ads_management", status: "granted" },
+              { permission: "pages_manage_ads", status: "granted" },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.startsWith("https://graph.facebook.com/v21.0/me/accounts")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { id: "pg_other_1", name: "Other Page 1", access_token: "other_1" },
+              { id: "pg_other_2", name: "Other Page 2", access_token: "other_2" },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.startsWith("https://graph.facebook.com/v21.0/me/adaccounts")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "act_5551234",
+                name: "Lagos Boutique Ads",
+                currency: "NGN",
+                timezone_name: "Africa/Lagos",
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.startsWith("https://graph.facebook.com/v21.0/")) {
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    // Global META_CONFIG_ID set, but channel=ads runs standard OAuth scopes when META_ADS_CONFIG_ID is unset
+    process.env["META_CONFIG_ID"] = "233613659999999";
+    const startRes = await handleApiRequest(
+      makeAuthRequest("https://selliboo.com.ng/api/oauth/meta/start?channel=ads"),
+    );
+    expect(startRes?.status).toBe(200);
+    const startJson = (await startRes!.json()) as { mode?: string; url: string };
+    expect(startJson.mode).toBe("oauth_scopes");
+    const authUrl = new URL(startJson.url);
+    expect(authUrl.searchParams.get("config_id")).toBeNull();
+    expect(authUrl.searchParams.get("scope")).toContain("ads_management");
+
+    const state = authUrl.searchParams.get("state")!;
+    const cbRes = await handleApiRequest(
+      new Request(
+        `https://selliboo.com.ng/api/oauth/meta/callback?code=ads_code_1&state=${encodeURIComponent(state)}`,
+      ),
+    );
+    expect(cbRes?.status).toBe(200);
+    const html = await cbRes!.text();
+    expect(html).toContain("OJA_META_OAUTH_SUCCESS");
+    expect(html).toContain("Connected Meta Ads (Lagos Boutique Ads) to Selliboo.");
+    expect(html).not.toContain('"requiresAssetConfirmation":true');
+
+    // Existing Facebook & Instagram inbox connections stayed completely intact
+    const ch = await getTenantChannels(userId, { bypassCache: true });
+    expect(ch?.facebook?.pageId).toBe("pg_existing_shop");
+    expect(ch?.facebook?.accessToken).toBe("existing_fb_tok");
+    expect(ch?.instagram?.handle).toBe("lagos.boutique");
+    expect(ch?.instagram?.authProvider).toBe("instagram_login");
+
+    // Ad Account is immediately synced & ready inside Ads Manager
+    const adsWs = await getAdsWorkspaceForUser(userId);
+    expect(adsWs.adAccounts).toHaveLength(1);
+    expect(adsWs.adAccounts[0]?.adAccountId).toBe("act_5551234");
+    expect(adsWs.adAccounts[0]?.name).toBe("Lagos Boutique Ads");
+    expect(adsWs.adAccounts[0]?.selected).toBe(true);
+  });
+
+  it("hydrates connected channels from Postgres public.social_connections when JSON store is missing them", async () => {
+    const userId = `u_pg_hydrate_${crypto.randomUUID().slice(0, 6)}`;
+    process.env["SUPABASE_URL"] = "https://example.supabase.co";
+    process.env["SUPABASE_SERVICE_ROLE_KEY"] = "test_service_role_key";
+
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input);
+      if (url.includes("/storage/v1/object/oja-storefronts/storefronts.json")) {
+        return new Response(JSON.stringify({ statusCode: "404", message: "Object not found" }), {
+          status: 404,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/rest/v1/social_connections")) {
+        return new Response(
+          JSON.stringify([
+            {
+              platform: "instagram",
+              account_id: "17841499990001",
+              account_name: "justusose",
+              access_token: "pg_restored_ig_tok",
+              refresh_token: null,
+              token_expires_at: "2027-01-01T00:00:00.000Z",
+              status: "connected",
+              updated_at: "2026-12-07T18:00:00.000Z",
+            },
+          ]),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const ch = await getTenantChannels(userId, { bypassCache: true });
+    expect(ch?.instagram?.connected).toBe(true);
+    expect(ch?.instagram?.accountId).toBe("17841499990001");
+    expect(ch?.instagram?.handle).toBe("justusose");
+    expect(ch?.instagram?.accessToken).toBe("pg_restored_ig_tok");
   });
 });

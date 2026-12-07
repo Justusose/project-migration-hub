@@ -423,6 +423,7 @@ function SettingsPage() {
               {activeTab === "channels" && (
                 <ChannelsSubPage
                   channelsStatus={workspace.channels}
+                  storagePersistent={workspace.envStatus?.storagePersistent}
                   defaultPhone={profile?.phone ?? ""}
                   onRefresh={handleRefreshWorkspace}
                   onToast={showToast}

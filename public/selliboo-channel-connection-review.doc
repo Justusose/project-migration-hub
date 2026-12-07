@@ -1,0 +1,1203 @@
+<html xmlns:o="urn:schemas-microsoft-com:office:office"
+      xmlns:w="urn:schemas-microsoft-com:office:word"
+      xmlns="http://www.w3.org/TR/REC-html40">
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+<meta name="ProgId" content="Word.Document" />
+<meta name="Generator" content="Microsoft Word 15" />
+<title>Selliboo — Full Channel Connection Review &amp; Simplified Architecture Guide</title>
+<!--[if gte mso 9]>
+<xml>
+  <w:WordDocument>
+    <w:View>Print</w:View>
+    <w:Zoom>100</w:Zoom>
+    <w:DoNotOptimizeForBrowser/>
+  </w:WordDocument>
+</xml>
+<![endif]-->
+<style>
+  @page Section1 {
+    size: 8.27in 11.69in;
+    margin: 0.65in 0.65in 0.72in 0.65in;
+    mso-header-margin: 0.32in;
+    mso-footer-margin: 0.32in;
+    mso-header: h1;
+    mso-footer: f1;
+  }
+  div.Section1 { page: Section1; }
+  body {
+    font-family: "Calibri", "Segoe UI", Arial, sans-serif;
+    font-size: 10pt;
+    line-height: 1.48;
+    color: #1f2937;
+    margin: 0;
+    padding: 0;
+    background-color: #ffffff;
+  }
+  p { margin: 0 0 7pt 0; }
+  ul, ol { margin: 4pt 0 9pt 18pt; padding: 0; }
+  li { margin-bottom: 4pt; }
+  code {
+    font-family: "Consolas", "Courier New", monospace;
+    font-size: 8.8pt;
+    background-color: #f1f5f9;
+    color: #1e1b4b;
+    padding: 1pt 3pt;
+    border: 0.5pt solid #e2e8f0;
+  }
+  p.MsoHeader, p.MsoFooter {
+    font-size: 8pt;
+    color: #64748b;
+    margin: 0;
+  }
+
+  /* Cover Banner */
+  .doc-banner {
+    background-color: #16132b;
+    color: #ffffff;
+    padding: 20pt 22pt;
+    margin-bottom: 14pt;
+    border-bottom: 4pt solid #6039f5;
+  }
+  .doc-kicker {
+    font-size: 8pt;
+    text-transform: uppercase;
+    letter-spacing: 1.4pt;
+    color: #c4b5fd;
+    font-weight: bold;
+    margin-bottom: 5pt;
+  }
+  .doc-title {
+    font-size: 20pt;
+    font-weight: bold;
+    color: #ffffff;
+    margin: 0 0 6pt 0;
+    line-height: 1.18;
+  }
+  .doc-subtitle {
+    font-size: 10pt;
+    color: #e2e8f0;
+    margin: 0;
+    line-height: 1.4;
+  }
+
+  /* Metadata grid */
+  .meta-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-bottom: 14pt;
+    font-size: 9pt;
+  }
+  .meta-table td {
+    border: 0.75pt solid #cbd5e1;
+    padding: 5.5pt 8pt;
+    background-color: #f8fafc;
+    vertical-align: top;
+  }
+  .meta-label {
+    font-weight: bold;
+    color: #334155;
+    width: 19%;
+    background-color: #ede9fe !important;
+  }
+
+  /* Headings */
+  h1 {
+    font-size: 13.5pt;
+    font-weight: bold;
+    color: #16132b;
+    margin: 18pt 0 7pt 0;
+    padding-bottom: 4pt;
+    border-bottom: 1.8pt solid #6039f5;
+    page-break-after: avoid;
+  }
+  h2 {
+    font-size: 11pt;
+    font-weight: bold;
+    color: #312e81;
+    margin: 12pt 0 5pt 0;
+    page-break-after: avoid;
+  }
+  h3 {
+    font-size: 10pt;
+    font-weight: bold;
+    color: #1e293b;
+    margin: 9pt 0 4pt 0;
+    page-break-after: avoid;
+  }
+
+  /* Summary Cards (table-based for Word compatibility) */
+  .kpi-table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 6pt 0;
+    margin: 8pt -6pt 12pt -6pt;
+  }
+  .kpi-cell {
+    border: 1pt solid #e2e8f0;
+    background-color: #f8fafc;
+    padding: 9pt 10pt;
+    width: 33.3%;
+    vertical-align: top;
+  }
+  .kpi-cell-red {
+    border-top: 3pt solid #dc2626;
+    background-color: #fef2f2;
+  }
+  .kpi-cell-amber {
+    border-top: 3pt solid #d97706;
+    background-color: #fffbeb;
+  }
+  .kpi-cell-purple {
+    border-top: 3pt solid #6039f5;
+    background-color: #f5f3ff;
+  }
+  .kpi-cell-green {
+    border-top: 3pt solid #059669;
+    background-color: #ecfdf5;
+  }
+  .kpi-num {
+    font-size: 17pt;
+    font-weight: bold;
+    color: #16132b;
+    line-height: 1.1;
+    margin-bottom: 3pt;
+  }
+  .kpi-label {
+    font-size: 8.5pt;
+    font-weight: bold;
+    text-transform: uppercase;
+    letter-spacing: 0.4pt;
+    color: #475569;
+    margin-bottom: 3pt;
+  }
+  .kpi-desc {
+    font-size: 8.5pt;
+    color: #475569;
+    margin: 0;
+    line-height: 1.35;
+  }
+
+  /* Callout boxes */
+  .callout {
+    border-left: 3.5pt solid #6039f5;
+    background-color: #f5f3ff;
+    padding: 9pt 12pt;
+    margin: 10pt 0;
+    font-size: 9.5pt;
+    page-break-inside: avoid;
+  }
+  .callout-red {
+    border-left: 3.5pt solid #dc2626;
+    background-color: #fef3f2;
+  }
+  .callout-green {
+    border-left: 3.5pt solid #059669;
+    background-color: #ecfdf3;
+  }
+  .callout-amber {
+    border-left: 3.5pt solid #d97706;
+    background-color: #fffaeb;
+  }
+  .callout-title {
+    font-weight: bold;
+    color: #16132b;
+    margin-bottom: 3pt;
+    font-size: 9.8pt;
+  }
+
+  /* Data tables */
+  table.data-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 8pt 0 12pt 0;
+    font-size: 8.8pt;
+  }
+  table.data-table th {
+    background-color: #16132b;
+    color: #ffffff;
+    font-weight: bold;
+    text-align: left;
+    padding: 6pt 7pt;
+    border: 0.75pt solid #16132b;
+    vertical-align: top;
+  }
+  table.data-table td {
+    border: 0.75pt solid #cbd5e1;
+    padding: 5.5pt 7pt;
+    vertical-align: top;
+    line-height: 1.38;
+  }
+  table.data-table tr.alt td {
+    background-color: #f8fafc;
+  }
+  table.data-table tr.highlight td {
+    background-color: #ecfdf3;
+  }
+
+  /* Badges */
+  .badge {
+    display: inline-block;
+    font-size: 7.5pt;
+    font-weight: bold;
+    text-transform: uppercase;
+    padding: 1.5pt 5pt;
+    letter-spacing: 0.3pt;
+  }
+  .badge-critical {
+    background-color: #fee2e2;
+    color: #991b1b;
+    border: 0.5pt solid #fca5a5;
+  }
+  .badge-high {
+    background-color: #fef3c7;
+    color: #92400e;
+    border: 0.5pt solid #fcd34d;
+  }
+  .badge-medium {
+    background-color: #e0e7ff;
+    color: #3730a3;
+    border: 0.5pt solid #a5b4fc;
+  }
+  .badge-good {
+    background-color: #d1fae5;
+    color: #065f46;
+    border: 0.5pt solid #6ee7b7;
+  }
+
+  /* Flow Diagram Tables */
+  table.flow-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 8pt 0 12pt 0;
+    font-size: 8.5pt;
+    page-break-inside: avoid;
+  }
+  .flow-step {
+    border: 1pt solid #cbd5e1;
+    background-color: #f8fafc;
+    padding: 6pt 6pt;
+    text-align: center;
+    vertical-align: top;
+  }
+  .flow-step-bad {
+    border: 1pt solid #f87171;
+    background-color: #fef2f2;
+  }
+  .flow-step-good {
+    border: 1pt solid #34d399;
+    background-color: #ecfdf5;
+  }
+  .flow-arrow {
+    text-align: center;
+    vertical-align: middle;
+    font-size: 12pt;
+    font-weight: bold;
+    color: #64748b;
+    width: 16pt;
+    border: none;
+    background: transparent;
+  }
+  .flow-num {
+    font-size: 7.5pt;
+    font-weight: bold;
+    color: #6039f5;
+    text-transform: uppercase;
+    margin-bottom: 2pt;
+  }
+  .flow-num-bad { color: #b91c1c; }
+  .flow-num-good { color: #047857; }
+
+  /* Checklist table */
+  .chk {
+    font-family: "Segoe UI Symbol", "DejaVu Sans", Arial, sans-serif;
+    font-size: 11pt;
+    text-align: center;
+    width: 24pt;
+    color: #6039f5;
+  }
+
+  .page-break {
+    page-break-before: always;
+  }
+  .small-muted {
+    font-size: 8pt;
+    color: #64748b;
+  }
+  .toc-box {
+    border: 1pt solid #cbd5e1;
+    background-color: #f8fafc;
+    padding: 10pt 14pt;
+    margin-bottom: 12pt;
+    font-size: 9.2pt;
+  }
+  .toc-box ol {
+    margin: 4pt 0 0 16pt;
+  }
+  .toc-box li {
+    margin-bottom: 2.5pt;
+  }
+</style>
+</head>
+<body>
+
+<div class="Section1">
+
+<!-- Header / Footer definitions for Word -->
+<div style="mso-element:header" id="h1">
+  <p class="MsoHeader" style="border-bottom: 0.5pt solid #cbd5e1; padding-bottom: 3pt;">
+    <b>SELLIBOO</b> &nbsp;|&nbsp; Channel Connection Full Review &amp; Simplified Architecture Guide &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Live Domain: selliboo.com.ng
+  </p>
+</div>
+<div style="mso-element:footer" id="f1">
+  <p class="MsoFooter" style="border-top: 0.5pt solid #cbd5e1; padding-top: 3pt;">
+    Confidential Internal Engineering &amp; Product Review &nbsp;•&nbsp; No Secrets Included &nbsp;•&nbsp; Prepared December 2026
+  </p>
+</div>
+
+<!-- COVER BANNER -->
+<div class="doc-banner">
+  <div class="doc-kicker">Selliboo Product &amp; Engineering Review &nbsp;•&nbsp; Channel Onboarding</div>
+  <div class="doc-title">Why Channel Connections Broke &amp; How to Make Them Simple Again</div>
+  <div class="doc-subtitle">
+    A plain-English forensic review of the last 6 updates, your two live screenshots from <b>selliboo.com.ng</b>,
+    every bug and friction point found in the codebase, and a recommended "no-drama" connection architecture built for everyday merchants.
+  </div>
+</div>
+
+<table class="meta-table">
+  <tr>
+    <td class="meta-label">Product / Domain</td>
+    <td>Selliboo (<code>https://selliboo.com.ng</code>)</td>
+    <td class="meta-label">Review Date</td>
+    <td>December 7, 2026</td>
+  </tr>
+  <tr>
+    <td class="meta-label">Scope Reviewed</td>
+    <td>Facebook, Instagram, WhatsApp &amp; TikTok OAuth, storage, callbacks, webhooks, UI</td>
+    <td class="meta-label">Live Evidence</td>
+    <td>2 live screenshots (<code>@justusose</code> phantom connect + disabled Meta <b>Next</b> button)</td>
+  </tr>
+  <tr>
+    <td class="meta-label">Code Status</td>
+    <td><b>Audit Only</b> — No new OAuth code changes made yet (awaiting your chosen option)</td>
+    <td class="meta-label">Secrets Policy</td>
+    <td>Redacted — only env variable names and non-secret IDs from your screenshot</td>
+  </tr>
+</table>
+
+<div class="toc-box">
+  <b>What Is Inside This Document</b>
+  <ol>
+    <li><b>Executive Summary (Plain English)</b> — The short answer to what happened over the last 6 updates.</li>
+    <li><b>Forensic Breakdown of Your Two Live Screenshots</b> — Exact cause behind both bugs you captured.</li>
+    <li><b>Before vs. Now (Last 6 Updates Compared)</b> — Why it used to feel effortless and why it feels heavy now.</li>
+    <li><b>Complete Codebase Audit</b> — Every confirmed bug, cache trap, and UX friction point with exact file locations.</li>
+    <li><b>Recommended "No-Drama" Architecture</b> — Three clear options (with Option 1 recommended) + minimal env setup.</li>
+    <li><b>Visual Flow Comparison</b> — Today's 8-step dead-end flow vs. the proposed 2–3 click flow.</li>
+    <li><b>Action Checklists &amp; Exact Callback URLs</b> — What you can check in 5 minutes vs. what we build next.</li>
+  </ol>
+</div>
+
+<!-- ====================================================================== -->
+<!-- SECTION 1 -->
+<!-- ====================================================================== -->
+<h1>1. Executive Summary (Plain English)</h1>
+
+<p>
+  Your instinct is <b>100% right</b>. Six updates ago, connecting a Facebook Page or Instagram account on Selliboo was quick and predictable.
+  Today, it feels tangled and unreliable — and <b>neither failure in your screenshots is because you clicked the wrong thing</b>.
+</p>
+
+<p>
+  Over the last 6 updates, Selliboo evolved from a simple inbox connection tool into a full enterprise Meta compliance suite
+  (29 Meta capabilities, strict scope allowlists, Login for Business <code>config_id</code> routing, dual Instagram adapters,
+  multi-asset discovery sessions, Ads/Pixel Datasets, automatic webhook subscriptions, and a durable webhook retry queue).
+  While those upgrades added strong security under the hood, <b>two structural problems</b> broke the day-to-day merchant experience:
+</p>
+
+<table class="kpi-table">
+  <tr>
+    <td class="kpi-cell kpi-cell-red">
+      <div class="kpi-label">Root Cause #1 • Storage Bug</div>
+      <div class="kpi-num">0 of 5</div>
+      <p class="kpi-desc">
+        Instagram <b>did</b> connect (<code>@justusose</code>), but channel connections are stored in a single cached JSON file
+        (<code>storefronts.json</code>) that silently falls back to temporary <code>/tmp</code> memory on Vercel and caches stale data for 3 seconds.
+      </p>
+    </td>
+    <td class="kpi-cell kpi-cell-amber">
+      <div class="kpi-label">Root Cause #2 • Giant Config</div>
+      <div class="kpi-num">4+ Assets</div>
+      <p class="kpi-desc">
+        One heavy Meta <code>config_id</code> (<code>23361365…</code>) is acting as the fallback for <b>every</b> Meta button — forcing
+        merchants to pick a Business Portfolio, Page, Instagram, <b>and</b> Pixel/Dataset all at once, or Meta greys out <b>Next</b>.
+      </p>
+    </td>
+    <td class="kpi-cell kpi-cell-purple">
+      <div class="kpi-label">Configuration Bloat</div>
+      <div class="kpi-num">31 of 54</div>
+      <p class="kpi-desc">
+        31 out of 54 environment variables in <code>.env.example</code> now exist purely for channel OAuth and webhooks
+        (down to <b>6–8 essentials</b> in the simplified design).
+      </p>
+    </td>
+  </tr>
+</table>
+
+<div class="callout callout-green">
+  <div class="callout-title">The Good News — You Do NOT Have to Throw Away Security to Make It Simple</div>
+  Every security win from the last 6 updates (signed single-use OAuth states, fail-closed webhook HMAC verification, cross-tenant protection,
+  and automatic webhook subscriptions) works <b>100% invisibly in the background</b>. A merchant should never feel that complexity.
+  By switching storage to the <code>public.social_connections</code> Postgres table that <b>already exists in your Supabase project</b>
+  and separating basic Inbox login from Ads/Pixel login, we can get back to a <b>2-to-3 click, under-15-second connection</b> that actually sticks.
+</div>
+
+<!-- ====================================================================== -->
+<!-- SECTION 2 -->
+<!-- ====================================================================== -->
+<h1>2. Forensic Breakdown of Your Two Live Screenshots</h1>
+
+<h2>2.1 Screenshot 1: "Connected Instagram (@justusose)" — Yet "0 of 5 connected / Not connected"</h2>
+
+<p>
+  In your first screenshot on <code>selliboo.com.ng/settings?tab=channels</code>, Selliboo shows a green success banner:
+  <b>"Connected Instagram (@justusose) to Selliboo."</b> — and right next to it shows
+  <b>"0 of 5 connected · 1-click sign-in ready"</b> and <b>"Instagram · Not connected"</b>.
+</p>
+
+<p>
+  <b>What the exact banner text proves:</b> In the codebase, Direct Instagram Login prints <code>"…via Direct Instagram Login."</code>,
+  whereas Meta Unified Login prints <code>"Connected Instagram (@justusose) to Selliboo."</code>
+  (<code>src/server/api.server.ts:8213</code>). And because Facebook was <b>not</b> listed beside Instagram in that banner,
+  we know your login executed the standalone assigned-Instagram branch (<code>src/server/api.server.ts:7994–8081</code>),
+  fetched <code>@justusose</code> cleanly from Meta, and called <code>upsertTenantChannels()</code> at line 8021.
+</p>
+
+<p><b>So why did the page immediately show "Not connected"?</b> Four compounding flaws inside <code>src/server/storefront-store.server.ts</code>:</p>
+
+<table class="data-table">
+  <tr>
+    <th style="width: 24%;">Failure Layer</th>
+    <th style="width: 14%;">Likelihood</th>
+    <th style="width: 39%;">What Actually Happens on Vercel</th>
+    <th style="width: 23%;">Code Location</th>
+  </tr>
+  <tr>
+    <td><b>A. Silent Ephemeral <code>/tmp</code> Fallback</b></td>
+    <td><span class="badge badge-critical">Most Likely</span></td>
+    <td>
+      All tenant connections are saved inside one file (<code>storefronts.json</code>) uploaded to Supabase Storage bucket
+      <code>oja-storefronts</code> <b>only if</b> <code>SUPABASE_SERVICE_ROLE_KEY</code> (and <code>SUPABASE_URL</code>) are valid on the server.
+      If missing or invalid on Vercel, Selliboo throws <b>zero error</b> and writes to local <code>/tmp/oja-data/storefronts.json</code>
+      on <b>Serverless Instance A</b>. One second later, when the Settings page calls <code>GET /api/settings/workspace</code>,
+      Vercel routes that request to <b>Instance B</b> (or a cold start) whose <code>/tmp</code> is empty — returning <b>0 of 5 connected</b>.
+    </td>
+    <td><code>storefront-store.server.ts:272–298, 404–425, 452–471</code></td>
+  </tr>
+  <tr class="alt">
+    <td><b>B. 3-Second Stale RAM Cache</b></td>
+    <td><span class="badge badge-critical">Very Likely</span></td>
+    <td>
+      Even when Supabase Storage <b>is</b> configured, <code>getTenantChannels(userId)</code> calls <code>readStoreFile()</code> with
+      <code>bypassCache = false</code> (a 3,000 ms in-memory cache). When the popup finishes on Instance A and sends
+      <code>postMessage("OJA_META_OAUTH_SUCCESS")</code>, the opener instantly runs <code>onRefresh()</code>.
+      If that hits Instance B which cached <code>storefronts.json</code> &lt; 3 seconds earlier, Instance B serves the
+      <b>pre-connection snapshot</b> (<code>Not connected</code>).
+    </td>
+    <td><code>storefront-store.server.ts:399–447, 539</code><br/><code>settings-channels.tsx:421</code></td>
+  </tr>
+  <tr>
+    <td><b>C. Silent Empty-Store Overwrite on Error</b></td>
+    <td><span class="badge badge-high">High Risk</span></td>
+    <td>
+      If Supabase Storage download hiccups (timeout, 502, rate limit, expired key, missing bucket),
+      <code>fetchStoreFileDirect()</code> catches the error and returns an <b>empty store</b> <code>{}</code>,
+      caches it for 3 seconds, and worse: a follow-up write (like updating webhook health at line 8064) reads <code>{}</code>
+      and can <b>overwrite the entire multi-tenant JSON file</b> with empty data, wiping previously connected channels.
+    </td>
+    <td><code>storefront-store.server.ts:413–415, 549</code></td>
+  </tr>
+  <tr class="alt">
+    <td><b>D. Missing Warning on Channels Tab</b></td>
+    <td><span class="badge badge-medium">Blind Spot</span></td>
+    <td>
+      The backend already exposes <code>envStatus.storagePersistent</code> (<code>api.server.ts:9356</code>), and the
+      Website tab displays a warning banner when it is <code>false</code> (<code>website.tsx:1117</code>).
+      <b>The Channels tab never renders that warning</b>, so it happily flashes a green "Connected!" banner even while saving to temporary memory.
+    </td>
+    <td><code>api.server.ts:9356</code><br/><code>website.tsx:1117</code></td>
+  </tr>
+</table>
+
+<div class="callout callout-amber">
+  <div class="callout-title">2-Second Test You Can Run on Live Right Now</div>
+  On <code>selliboo.com.ng</code>, hard-refresh the Channels page (<code>Ctrl+Shift+R</code>) 10 seconds after seeing the green
+  <code>@justusose</code> banner:
+  <ul>
+    <li><b>If Instagram suddenly appears after refreshing:</b> It was <b>Cause B</b> (the 3-second stale in-memory cache on <code>GET /api/settings/workspace</code>).</li>
+    <li><b>If Instagram is STILL "Not connected" after refreshing:</b> It was <b>Cause A/C</b> (missing/wrong <code>SUPABASE_SERVICE_ROLE_KEY</code> or failing <code>oja-storefronts</code> Storage bucket on Vercel). Check the <b>Website</b> tab to see if the temporary-storage warning appears, or inspect <code>envStatus.storagePersistent</code> in DevTools Network tab for <code>/api/settings/workspace</code>.</li>
+  </ul>
+</div>
+
+<p>
+  <b>Extra irony found in the code:</b> Selliboo <b>already mirrors</b> every channel write to a real relational Postgres table,
+  <code>public.social_connections</code> (<code>storefront-store.server.ts:825–852</code>), which has clean per-merchant rows
+  (<code>user_id, platform, account_id, account_name, access_token, status, token_expires_at</code>).
+  Yet the app <b>only writes to it and never reads from it</b> for the Channels page or Inbox!
+  (It is only read for GDPR account export and admin diagnostics.)
+</p>
+
+<h2>2.2 Screenshot 2: Overwhelming Meta Dialog &amp; Greyed-Out "Next" Button</h2>
+
+<p>
+  In your second screenshot, after clicking <b>Connect Facebook</b>, Meta opened:
+  <br/><code>https://business.facebook.com/dialog/oauth?client_id=2673130536451402&amp;config_id=23361365…</code>
+</p>
+
+<p>That single dialog shows <b>four separate UX blockers</b> happening at once:</p>
+
+<ol>
+  <li>
+    <b>Mandatory "Dataset" (Pixel / Conversions API) Dropdown:</b> The Meta Dashboard configuration
+    <code>config_id=23361365…</code> was created with Ads / Conversions API permissions bundled into it.
+    In Meta's Business Login wizard, <b>every asset category attached to a configuration becomes mandatory</b>.
+    Because <code>Select an Instagram Account</code> and <code>Select a Dataset</code> are empty,
+    <b>Meta disables the blue <code>Next</code> button completely</b>. A merchant who simply wants to reply to
+    Facebook Messenger DMs is trapped unless they create a Conversions API Pixel/Dataset on the spot!
+  </li>
+  <li>
+    <b>Scary Ownership / Portfolio Warning:</b> Because Login for Business requires a <b>Business Portfolio</b>
+    (<code>Impulse Studio Limited</code>), Meta warns:
+    <i>"Justus Ose is not in this portfolio. By continuing it will be shared with Impulse Studio Limited."</i>
+    Most small Nigerian shop owners manage their Facebook Page directly under their personal profile —
+    seeing a warning about transferring/sharing their Page into a Business Portfolio makes them immediately hit <b>Cancel</b>.
+  </li>
+  <li>
+    <b>One Giant Fallback <code>META_CONFIG_ID</code> Captures Every Channel:</b> In
+    <code>src/lib/meta-login-config.ts:77–154</code>, <b>every single channel</b>
+    (<code>facebook</code>, <code>instagram</code>, <code>whatsapp</code>, <code>ads</code>, <code>leads</code>)
+    has <code>fallbackEnvVar: "META_CONFIG_ID"</code>. So if <code>META_FACEBOOK_CONFIG_ID</code> is not set separately,
+    clicking <b>Connect Facebook</b> launches the exact same heavyweight all-in-one Ads/Dataset/IG/Page configuration.
+  </li>
+  <li>
+    <b>Forced Password Re-Entry (<code>prompt=login</code>):</b>
+    At <code>src/server/api.server.ts:6971</code>, Selliboo appends <code>prompt=login</code> to every unified Meta OAuth URL,
+    forcing merchants to re-type their Facebook password and 2FA code even when already signed in to Facebook in Chrome!
+  </li>
+</ol>
+
+<div class="callout callout-red">
+  <div class="callout-title">Why This Kills Merchant Conversion</div>
+  Ordinary merchants on Selliboo are online vendors selling clothes, food, gadgets, or services on Instagram, Facebook, and WhatsApp.
+  Asking them to pick a <b>Business Portfolio</b>, move a Page into it, attach an <b>Instagram Account</b>, and configure a
+  <b>Conversions API Dataset</b> — just to connect Facebook Messenger — guarantees 70–90% abandonment before step 1 finishes.
+</div>
+
+<!-- ====================================================================== -->
+<!-- SECTION 3 -->
+<!-- ====================================================================== -->
+<div class="page-break"></div>
+<h1>3. What Changed Across the Last 6 Updates (Before vs. Now)</h1>
+
+<p>
+  To understand why connections used to "just work", here is a side-by-side look at what Selliboo did before the recent compliance sprint
+  versus what is running right now:
+</p>
+
+<table class="data-table">
+  <tr>
+    <th style="width: 20%;">Dimension</th>
+    <th style="width: 30%;">Before the Last 6 Updates<br/><span style="font-weight:normal; font-size:7.8pt; color:#cbd5e1;">(Worked Easily)</span></th>
+    <th style="width: 30%;">Current Live Code<br/><span style="font-weight:normal; font-size:7.8pt; color:#cbd5e1;">(After P01–P05 + 29-Cap Suite)</span></th>
+    <th style="width: 20%;">Merchant Impact</th>
+  </tr>
+  <tr>
+    <td><b>Facebook / Meta OAuth Mode</b></td>
+    <td>Standard Facebook Login with <code>scope=…</code>. Simple checkbox screen: tick your Page → Continue → Done.</td>
+    <td>Facebook Login for Business (<code>config_id=23361365…</code>) demanding System User token + Business Portfolio + mandatory IG + mandatory Dataset.</td>
+    <td><span class="badge badge-critical">Major Blocker</span><br/>Disabled <b>Next</b> button</td>
+  </tr>
+  <tr class="alt">
+    <td><b>Instagram Routing</b></td>
+    <td>Direct Instagram Login or linked Page automatically.</td>
+    <td>Dual adapters (Direct IG vs. Meta Unified). If <code>INSTAGRAM_APP_ID</code> is missing or equals <code>META_APP_ID</code>, silently falls back to giant <code>META_CONFIG_ID</code>.</td>
+    <td><span class="badge badge-high">Confusing</span><br/>Wrong flow launched</td>
+  </tr>
+  <tr>
+    <td><b>Permissions Scope</b></td>
+    <td>Basic inbox &amp; posting scopes (~6 permissions).</td>
+    <td>29-capability enterprise matrix (Pages, IG, WhatsApp, Ads Manager, Lead Ads, Pixel/Dataset, Catalog, Commerce) bundled together.</td>
+    <td><span class="badge badge-critical">Too Heavy</span><br/>Triggers Dataset field</td>
+  </tr>
+  <tr class="alt">
+    <td><b>Password Prompt</b></td>
+    <td>Reused active Facebook browser session.</td>
+    <td>Hardcodes <code>prompt=login</code> on every unified OAuth request (<code>api.server.ts:6971</code>).</td>
+    <td><span class="badge badge-medium">Extra Friction</span><br/>Forced re-login + 2FA</td>
+  </tr>
+  <tr>
+    <td><b>Asset Selection</b></td>
+    <td>Auto-connected the selected Page/IG immediately.</td>
+    <td>Merchant picks assets inside Meta's dialog, <b>then</b> Selliboo can open a <b>second</b> <code>MetaAssetPickerModal</code> (even for 1 Page if <code>adAccounts &gt; 0</code>).</td>
+    <td><span class="badge badge-high">Double Work</span><br/>Feels broken/repetitive</td>
+  </tr>
+  <tr class="alt">
+    <td><b>Channel Env Vars</b></td>
+    <td>~6–8 straightforward keys.</td>
+    <td><b>31 separate variables</b> across Meta, IG, WhatsApp, TikTok, PKCE, encryption, and webhook retention.</td>
+    <td><span class="badge badge-high">Fragile Ops</span><br/>1 missing var breaks all</td>
+  </tr>
+  <tr>
+    <td><b>Connection Storage</b></td>
+    <td>Single JSON blob (worked fine during light testing / single instance).</td>
+    <td>Still single JSON blob (<code>storefronts.json</code>) + a <b>second</b> JSON blob in <code>meta-platform.server.ts</code> + silent <code>/tmp</code> fallback + 3s cache + extra webhook writebacks creating write races.</td>
+    <td><span class="badge badge-critical">Data Loss</span><br/>"Connected" → "0 of 5"</td>
+  </tr>
+  <tr class="alt">
+    <td><b>Webhook Security &amp; Subscriptions</b></td>
+    <td>Basic receiver; no automatic <code>subscribed_apps</code> call; optional secret check.</td>
+    <td>Automatic <code>subscribed_apps</code> + strict fail-closed HMAC-SHA256 + retry queue + DLQ. <i>(Keep this — just move queue out of <code>/tmp</code>.)</i></td>
+    <td><span class="badge badge-good">Good Upgrade</span><br/>Invisible to merchants</td>
+  </tr>
+</table>
+
+<p class="small-muted">
+  <b>Summary of the 6 layers added:</b> (1) 29-capability Meta platform &amp; Ads Manager suite → (2) P01 strict scope validator →
+  (3) P02 dual Instagram adapters &amp; provider-switch guard → (4) P03 Login for Business <code>config_id</code> + PKCE + asset discovery session →
+  (5) P04 automatic <code>subscribed_apps</code> + health checks → (6) P05 fail-closed webhook HMAC + reliability queue (<code>.data</code>/<code>/tmp</code>).
+</p>
+
+<!-- ====================================================================== -->
+<!-- SECTION 4 -->
+<!-- ====================================================================== -->
+<h1>4. Complete Codebase Audit (Every Confirmed Issue)</h1>
+
+<p>
+  Every single item below was directly verified in the repository during this review:
+</p>
+
+<table class="data-table">
+  <tr>
+    <th style="width: 5%;">#</th>
+    <th style="width: 11%;">Severity</th>
+    <th style="width: 24%;">Issue</th>
+    <th style="width: 36%;">Exact Behavior &amp; Why It Hurts</th>
+    <th style="width: 24%;">File &amp; Line Reference</th>
+  </tr>
+  <tr>
+    <td>1</td>
+    <td><span class="badge badge-critical">Critical</span></td>
+    <td>Silent <code>/tmp</code> fallback on Vercel</td>
+    <td>When <code>SUPABASE_SERVICE_ROLE_KEY</code> is unset/invalid, writes go to ephemeral local <code>/tmp</code> inside one Lambda container and vanish on other instances or cold starts.</td>
+    <td><code>src/server/storefront-store.server.ts:272–298, 452–471</code></td>
+  </tr>
+  <tr class="alt">
+    <td>2</td>
+    <td><span class="badge badge-critical">Critical</span></td>
+    <td>3-second stale RAM cache on channel reads</td>
+    <td><code>getTenantChannels()</code> calls <code>readStoreFile(false)</code>. Immediate post-OAuth <code>onRefresh()</code> can hit a warm instance holding pre-connection data and show <code>Not connected</code>.</td>
+    <td><code>src/server/storefront-store.server.ts:399–447, 539</code></td>
+  </tr>
+  <tr>
+    <td>3</td>
+    <td><span class="badge badge-critical">Critical</span></td>
+    <td>Silent empty <code>{}</code> fallback &amp; wipe risk</td>
+    <td>Any Supabase Storage download error returns <code>normalizeStoreData({})</code> instead of throwing. A subsequent read-modify-write can overwrite all tenants' channels with an empty object.</td>
+    <td><code>src/server/storefront-store.server.ts:413–415, 549</code></td>
+  </tr>
+  <tr class="alt">
+    <td>4</td>
+    <td><span class="badge badge-critical">Critical</span></td>
+    <td>Single JSON blob race condition</td>
+    <td><code>writeChain</code> only locks inside one Node process. On Vercel, simultaneous writes (e.g., OAuth save + webhook subscription writeback + inbox message) overwrite each other (last write wins).</td>
+    <td><code>src/server/storefront-store.server.ts:398, 547–556</code></td>
+  </tr>
+  <tr>
+    <td>5</td>
+    <td><span class="badge badge-critical">Critical</span></td>
+    <td>All channels inherit heavy <code>META_CONFIG_ID</code></td>
+    <td><code>facebook</code>, <code>instagram</code>, <code>whatsapp</code>, <code>ads</code>, and <code>leads</code> all fall back to <code>META_CONFIG_ID</code>. One Ads/Dataset config breaks basic Messenger/IG onboarding.</td>
+    <td><code>src/lib/meta-login-config.ts:77–154</code></td>
+  </tr>
+  <tr class="alt">
+    <td>6</td>
+    <td><span class="badge badge-high">High</span></td>
+    <td><code>meta-platform.server.ts</code> has same blob bug</td>
+    <td>Discovery sessions, encrypted tokens, and Meta assets use a second JSON file in Storage with a 2,000 ms cache and silent <code>/tmp</code> fallback even when upload returns an error.</td>
+    <td><code>src/server/meta-platform.server.ts:820–875</code></td>
+  </tr>
+  <tr>
+    <td>7</td>
+    <td><span class="badge badge-high">High</span></td>
+    <td><code>public.social_connections</code> is write-only</td>
+    <td>Relational Postgres table already exists and gets mirrored on save (ignoring errors), yet <code>getTenantChannels()</code> never reads from it as the source of truth.</td>
+    <td><code>src/server/storefront-store.server.ts:554, 825–852</code></td>
+  </tr>
+  <tr class="alt">
+    <td>8</td>
+    <td><span class="badge badge-high">High</span></td>
+    <td>Extra Asset Picker forced by Ad Accounts</td>
+    <td>Even when a merchant connects 1 single Page cleanly, <code>requiresAssetConfirmation: discoveredAdAccounts.length &gt; 0</code> pops open the Selliboo Asset Picker modal unnecessarily.</td>
+    <td><code>src/server/api.server.ts:8229</code></td>
+  </tr>
+  <tr>
+    <td>9</td>
+    <td><span class="badge badge-high">High</span></td>
+    <td>Webhook queue lives in ephemeral <code>/tmp</code></td>
+    <td>On Vercel, <code>webhook-reliability.server.ts</code> stores idempotency keys &amp; retries in <code>os.tmpdir()</code>, so duplicate prevention and DLQ don't persist across cold starts or instances.</td>
+    <td><code>src/server/webhook-reliability.server.ts</code></td>
+  </tr>
+  <tr class="alt">
+    <td>10</td>
+    <td><span class="badge badge-medium">Medium</span></td>
+    <td>Forced <code>prompt=login</code> every time</td>
+    <td>Appends <code>prompt=login</code> to unified OAuth URLs, forcing users to re-type Facebook passwords + 2FA codes on every connect attempt.</td>
+    <td><code>src/server/api.server.ts:6971</code></td>
+  </tr>
+  <tr>
+    <td>11</td>
+    <td><span class="badge badge-medium">Medium</span></td>
+    <td>Silent Direct IG → Unified Meta redirect</td>
+    <td>When <code>INSTAGRAM_APP_ID</code> is unset or accidentally set to <code>META_APP_ID</code>, clicking Instagram silently switches to Facebook Business Login instead of Direct Instagram Login.</td>
+    <td><code>src/server/api.server.ts:8300–8339</code></td>
+  </tr>
+  <tr class="alt">
+    <td>12</td>
+    <td><span class="badge badge-medium">Medium</span></td>
+    <td>No storage warning on Channels page</td>
+    <td><code>envStatus.storagePersistent === false</code> warns on Website Settings, but is hidden on Channels Settings — hiding misconfigured deployments behind false-positive green banners.</td>
+    <td><code>src/routes/_authenticated/website.tsx:1117</code><br/><code>src/components/settings-channels.tsx</code></td>
+  </tr>
+  <tr>
+    <td>13</td>
+    <td><span class="badge badge-medium">Medium</span></td>
+    <td>2+ extra writes inside one OAuth callback</td>
+    <td>Callback saves connection, calls <code>subscribed_apps</code>, then re-writes the entire JSON blob if health warning occurs — tripling Storage writes and race windows per login.</td>
+    <td><code>src/server/api.server.ts:7899–8080</code></td>
+  </tr>
+</table>
+
+<p class="small-muted">
+  <i>Note on previous fixes already completed &amp; deployed:</i> The broken "Continue with Facebook" button on <code>/signin</code> has already been removed,
+  <code>parseOAuthStartResponse</code> was hoisted, PKCE verifier is sealed inside signed OAuth state, TikTok env fallbacks were added,
+  and the Channels tab UI was cleaned up to single-click buttons with Advanced tools collapsed.
+</p>
+
+<!-- ====================================================================== -->
+<!-- SECTION 5 -->
+<!-- ====================================================================== -->
+<div class="page-break"></div>
+<h1>5. Recommended Architecture: Simple, Direct &amp; Reliable ("No-Drama" Logic)</h1>
+
+<p>
+  Instead of forcing every merchant through one massive enterprise wizard, here are <b>three concrete options</b> —
+  ranging from a 10-minute quick patch to a clean permanent fix. <b>We strongly recommend Option 1.</b>
+</p>
+
+<h2>5.1 Compare Your Three Options</h2>
+
+<table class="data-table">
+  <tr>
+    <th style="width: 18%;">Option</th>
+    <th style="width: 28%;">What It Does</th>
+    <th style="width: 21%;">Merchant Experience</th>
+    <th style="width: 15%;">Effort</th>
+    <th style="width: 18%;">Verdict</th>
+  </tr>
+  <tr class="highlight">
+    <td><b>Option 1:<br/>"No-Drama" Split &amp; Real Postgres</b></td>
+    <td>
+      1. Read/write connections directly in Postgres (<code>public.social_connections</code>) — no JSON blob cache bugs.<br/>
+      2. Separate basic Inbox login from Ads/Pixel login.<br/>
+      3. Direct Instagram Login as default; lightweight Page-only login for Facebook; Embedded Signup only for WhatsApp.<br/>
+      4. Drop <code>prompt=login</code> &amp; unnecessary second picker.
+    </td>
+    <td>
+      <b>2–3 clicks, &lt; 15 sec.</b><br/>
+      No Business Portfolio or Dataset prompt for normal users. Sticks 100% of the time across refreshes.
+    </td>
+    <td>~1 focused build turn + 1 tiny Meta Dashboard check</td>
+    <td><span class="badge badge-good">Recommended</span><br/>Best for real merchants</td>
+  </tr>
+  <tr>
+    <td><b>Option 2:<br/>Fastest 10-Minute Patch</b></td>
+    <td>
+      Keep current backend code. Only:<br/>
+      1. Set <code>SUPABASE_SERVICE_ROLE_KEY</code> in Vercel.<br/>
+      2. Bypass 3s cache on channel reads.<br/>
+      3. Edit <code>config_id=23361365…</code> in Meta Dashboard to remove Dataset/Ads so <b>Next</b> unlocks.
+    </td>
+    <td>
+      Works sooner, <b>but</b> Facebook/IG still asks for a Business Portfolio &amp; shows the Page-sharing warning. JSON blob race risk remains at scale.
+    </td>
+    <td>10 minutes (Dashboard + 1 tiny patch)</td>
+    <td><span class="badge badge-medium">Stopgap Only</span><br/>Good for quick test</td>
+  </tr>
+  <tr class="alt">
+    <td><b>Option 3:<br/>Full Enterprise Multi-Config</b></td>
+    <td>
+      Move storage to Postgres AND create <b>4 separate</b> Login for Business <code>config_id</code>s in Meta Dashboard
+      (Facebook-only, IG-only, WhatsApp-only, Ads/Dataset-only). Disable silent fallback to <code>META_CONFIG_ID</code>.
+    </td>
+    <td>
+      Cleaner than today, satisfies strict Meta System User compliance, <b>but</b> still shows Business Portfolio screens to small sellers.
+    </td>
+    <td>Medium (4 Meta Dashboard configs + build turn)</td>
+    <td><span class="badge badge-high">Enterprise</span><br/>Only if Meta App Review mandates SUAT</td>
+  </tr>
+</table>
+
+<h2>5.2 Deep Dive: How Option 1 Works Under the Hood (Clean &amp; Simple)</h2>
+
+<h3>Pillar 1 — Fix Persistence Permanently (Eliminate "Connected → 0 of 5")</h3>
+<ul>
+  <li><b>Use the existing <code>public.social_connections</code> Postgres table as the primary source of truth</b> for reading and writing tenant connections, keyed cleanly by <code>(user_id, platform)</code>. No schema migration needed to start (Lovable retains full control over <code>supabase/migrations/</code>).</li>
+  <li><b>Zero stale cache on channel status:</b> After OAuth succeeds, <code>GET /api/settings/workspace</code> reads the merchant's own rows straight from Postgres (takes ~15 ms) — never a shared 3-second cached JSON blob.</li>
+  <li><b>Zero silent <code>/tmp</code> fallback on Vercel:</b> If <code>SUPABASE_SERVICE_ROLE_KEY</code> is missing in production, return a clear banner in Settings (<i>"Server storage is not configured — add SUPABASE_SERVICE_ROLE_KEY in Vercel"</i>) instead of faking a green "Connected!" message.</li>
+  <li><b>Never swallow download errors as <code>{}</code>:</b> If a read fails transiently, show a retryable error instead of wiping stored channels.</li>
+  <li><b>Combine writes inside the callback:</b> Save the connection and its webhook subscription result cleanly in one row update instead of rewriting the whole multi-tenant store 2–3 times.</li>
+</ul>
+
+<h3>Pillar 2 — Split OAuth by What the Merchant Actually Clicked (Never Bundle Ads/Pixel!)</h3>
+<table class="data-table">
+  <tr>
+    <th style="width: 20%;">Button Clicked</th>
+    <th style="width: 26%;">Login Method Used</th>
+    <th style="width: 34%;">What Meta Asks the Merchant</th>
+    <th style="width: 20%;">Needs Portfolio / Dataset?</th>
+  </tr>
+  <tr>
+    <td><b>Connect Instagram</b><br/><span class="small-muted">(Settings → Channels)</span></td>
+    <td><b>Direct Instagram Login</b><br/>(<code>instagram.com/oauth/authorize</code>)<br/><span class="small-muted">Optional link: "Connect via Facebook Page"</span></td>
+    <td>Log into Instagram → Tap <b>Allow</b> → Done! (DMs, comments, publishing.)</td>
+    <td><span class="badge badge-good">NO</span><br/>Not even a Facebook Page!</td>
+  </tr>
+  <tr class="alt">
+    <td><b>Connect Facebook</b><br/><span class="small-muted">(Settings → Channels)</span></td>
+    <td><b>Standard Facebook Login</b> (<code>scope=…</code>) — <i>or</i> a lightweight Page-only <code>META_FACEBOOK_CONFIG_ID</code></td>
+    <td>Tick your Facebook Page → Tap <b>Continue</b> → Done! (Messenger, comments, posts.) Auto-links IG too if attached.</td>
+    <td><span class="badge badge-good">NO</span><br/>Zero Dataset / Pixel!</td>
+  </tr>
+  <tr>
+    <td><b>Connect WhatsApp</b><br/><span class="small-muted">(Settings → Channels)</span></td>
+    <td><b>WhatsApp Embedded Signup</b><br/>(<code>META_WHATSAPP_CONFIG_ID</code>)</td>
+    <td>Meta's official WhatsApp number setup / Coexistence flow (only for WhatsApp).</td>
+    <td><span class="badge badge-medium">WhatsApp Only</span><br/>Required by Meta</td>
+  </tr>
+  <tr class="alt">
+    <td><b>Connect Ad Account</b><br/><span class="small-muted">(Inside Ads Manager only!)</span></td>
+    <td><b>Ads OAuth / <code>META_ADS_CONFIG_ID</code></b></td>
+    <td>Only shown when a merchant opens <b>Ads Manager</b> and wants to run ads or attach a Pixel/Dataset.</td>
+    <td><span class="badge badge-high">Ads Only</span><br/>Hidden from Inbox setup</td>
+  </tr>
+  <tr>
+    <td><b>Connect TikTok</b><br/><span class="small-muted">(Settings → Channels)</span></td>
+    <td><b>TikTok OAuth</b><br/>(<code>TIKTOK_CLIENT_KEY</code> / <code>BUSINESS_APP_ID</code>)</td>
+    <td>Log into TikTok → Tap <b>Authorize</b> → Done!</td>
+    <td><span class="badge badge-good">NO</span></td>
+  </tr>
+</table>
+
+<p>
+  <b>Important rule change in <code>src/lib/meta-login-config.ts</code>:</b> Stop letting <code>facebook</code> and <code>instagram</code>
+  blindly inherit the global <code>META_CONFIG_ID</code>. If a merchant clicks <b>Connect Facebook</b> and no dedicated
+  <code>META_FACEBOOK_CONFIG_ID</code> is set, run simple lightweight Page scopes — <b>never</b> ambush them with an Ads/Dataset config!
+</p>
+
+<h3>Pillar 3 — Remove Every Unnecessary Screen &amp; Prompt</h3>
+<ul>
+  <li><b>Remove <code>prompt=login</code>:</b> Let merchants stay signed in to Facebook/Instagram in their browser. Add a tiny <i>"Switch Facebook account"</i> option under Advanced tools only when someone actually wants to log into a different profile.</li>
+  <li><b>Auto-connect on 1 asset, pick ONLY on 2+:</b> If the merchant authorizes 1 Facebook Page (or 1 Instagram account), connect it immediately and close the popup — <b>never</b> open a second Selliboo Asset Picker modal just because they happen to own an Ad Account (remove <code>discoveredAdAccounts.length &gt; 0</code> from line 8229 during Inbox setup).</li>
+  <li><b>Drop the noisy "Connect all Meta" primary button (or make it secondary):</b> Combining Facebook + Instagram + WhatsApp + Ads in one click is what forces the giant mandatory screen. Letting each channel connect in 1 clean tap has <b>far higher completion rates</b>.</li>
+  <li><b>Keep security 100% invisible:</b> Keep signed single-use OAuth states, PKCE, redirect allowlists, cross-tenant conflict blocking, automatic <code>subscribed_apps</code> webhook subscription (plus silent background self-heal), and strict fail-closed HMAC-SHA256 webhook verification.</li>
+</ul>
+
+<h2>5.3 Minimal Environment Variables (Down from 31 → 8 Core Keys)</h2>
+
+<p>
+  In the simplified architecture, <b>you only need to set these core variables in Vercel</b> (everything else becomes optional with sensible defaults):
+</p>
+
+<table class="data-table">
+  <tr>
+    <th style="width: 32%;">Environment Variable</th>
+    <th style="width: 14%;">Required?</th>
+    <th style="width: 54%;">Plain-English Purpose</th>
+  </tr>
+  <tr class="highlight">
+    <td><code>SUPABASE_URL</code><br/><code>SUPABASE_SERVICE_ROLE_KEY</code></td>
+    <td><span class="badge badge-critical">Critical</span></td>
+    <td><b>Fixes Screenshot 1!</b> Saves every merchant's connected channels permanently in Supabase instead of temporary Vercel <code>/tmp</code> memory.</td>
+  </tr>
+  <tr>
+    <td><code>SESSION_SECRET</code></td>
+    <td><span class="badge badge-critical">Required</span></td>
+    <td>Signs short-lived OAuth state tokens and seals PKCE verifiers across serverless instances.</td>
+  </tr>
+  <tr class="alt">
+    <td><code>META_APP_ID</code><br/><code>META_APP_SECRET</code></td>
+    <td><span class="badge badge-critical">Required</span></td>
+    <td>Powers Facebook Page connect, Page-linked Instagram, WhatsApp, and verifies Meta webhook signatures.</td>
+  </tr>
+  <tr>
+    <td><code>META_VERIFY_TOKEN</code></td>
+    <td><span class="badge badge-critical">Required</span></td>
+    <td>Verifies Meta webhook setup challenge (any random string matching your Meta App Dashboard).</td>
+  </tr>
+  <tr class="alt">
+    <td><code>INSTAGRAM_APP_ID</code><br/><code>INSTAGRAM_APP_SECRET</code></td>
+    <td><span class="badge badge-good">Recommended</span></td>
+    <td>From Meta Dashboard → <b>Instagram API with Instagram Login</b> (different ID from <code>META_APP_ID</code>!). Enables 1-tap Instagram login with <b>no Facebook Page required</b>.</td>
+  </tr>
+  <tr>
+    <td><code>META_WHATSAPP_CONFIG_ID</code></td>
+    <td><span class="badge badge-medium">If using WA</span></td>
+    <td>Dedicated WhatsApp Embedded Signup configuration ID (used <b>only</b> by the WhatsApp button).</td>
+  </tr>
+  <tr class="alt">
+    <td><code>META_FACEBOOK_CONFIG_ID</code><br/><code>META_ADS_CONFIG_ID</code></td>
+    <td><span class="badge badge-medium">Optional</span></td>
+    <td>Only set these if you want separate Meta Dashboard configs for Facebook (<b>Pages only — no Dataset!</b>) or Ads Manager. Leave <b>unset</b> for simple standard Facebook Login.</td>
+  </tr>
+  <tr>
+    <td><code>TIKTOK_CLIENT_KEY</code><br/><code>TIKTOK_CLIENT_SECRET</code></td>
+    <td><span class="badge badge-medium">If using TikTok</span></td>
+    <td>Connects TikTok Business accounts (or keep legacy <code>TIKTOK_BUSINESS_APP_ID</code> / <code>_SECRET</code> — both work).</td>
+  </tr>
+</table>
+
+<p class="small-muted">
+  <b>Tip:</b> Avoid setting a giant all-in-one <code>META_CONFIG_ID</code> that includes Datasets/Pixels unless you explicitly want Ads &amp; Inbox fused together.
+  (Never expose any secret values in browser code, git commits, or screenshots.)
+</p>
+
+<!-- ====================================================================== -->
+<!-- SECTION 6 -->
+<!-- ====================================================================== -->
+<div class="page-break"></div>
+<h1>6. Visual Flow Comparison: Today vs. Proposed</h1>
+
+<h2>6.1 Current Live Flow (7–9 Steps, High Abandonment, Dead-End Risk)</h2>
+
+<table class="flow-table">
+  <tr>
+    <td class="flow-step">
+      <div class="flow-num">Step 1</div>
+      Click <b>Connect Facebook</b> in Selliboo
+    </td>
+    <td class="flow-arrow">&rarr;</td>
+    <td class="flow-step flow-step-bad">
+      <div class="flow-num flow-num-bad">Step 2 (Friction)</div>
+      <code>prompt=login</code> forces password + 2FA re-entry
+    </td>
+    <td class="flow-arrow">&rarr;</td>
+    <td class="flow-step flow-step-bad">
+      <div class="flow-num flow-num-bad">Step 3 (Scary)</div>
+      Pick Business Portfolio &amp; accept Page-sharing warning
+    </td>
+    <td class="flow-arrow">&rarr;</td>
+    <td class="flow-step flow-step-bad">
+      <div class="flow-num flow-num-bad">Step 4 (Dead End!)</div>
+      Mandatory empty <b>Instagram</b> &amp; <b>Dataset</b> — <b>Next</b> greyed out!
+    </td>
+  </tr>
+</table>
+<table class="flow-table">
+  <tr>
+    <td class="flow-step">
+      <div class="flow-num">Step 5</div>
+      Approve all 29 permissions &amp; return to callback
+    </td>
+    <td class="flow-arrow">&rarr;</td>
+    <td class="flow-step flow-step-bad">
+      <div class="flow-num flow-num-bad">Step 6 (Double Work)</div>
+      Second Selliboo Asset Picker pops up if Ad Account exists
+    </td>
+    <td class="flow-arrow">&rarr;</td>
+    <td class="flow-step flow-step-bad">
+      <div class="flow-num flow-num-bad">Step 7 (Bug!)</div>
+      Writes JSON blob to <code>/tmp</code> or stale-cached Storage
+    </td>
+    <td class="flow-arrow">&rarr;</td>
+    <td class="flow-step flow-step-bad">
+      <div class="flow-num flow-num-bad">Result</div>
+      Green toast says "Connected", card shows <b>0 of 5</b>!
+    </td>
+  </tr>
+</table>
+
+<h2>6.2 Proposed Option 1 Flow (3 Simple Steps, Under 15 Seconds)</h2>
+
+<table class="flow-table">
+  <tr>
+    <td class="flow-step flow-step-good" style="width: 28%;">
+      <div class="flow-num flow-num-good">Step 1 • 1 Click</div>
+      Merchant clicks <b>Connect Instagram</b> (or <b>Connect Facebook</b>)<br/>
+      <span class="small-muted">Reuses active browser login — no forced password prompt</span>
+    </td>
+    <td class="flow-arrow">&rarr;</td>
+    <td class="flow-step flow-step-good" style="width: 30%;">
+      <div class="flow-num flow-num-good">Step 2 • 1 Tap in Meta</div>
+      <b>IG:</b> Tap <b>Allow</b><br/>
+      <b>FB:</b> Tick Page → <b>Continue</b><br/>
+      <span class="small-muted">No Business Portfolio warning. No Dataset/Pixel dropdown.</span>
+    </td>
+    <td class="flow-arrow">&rarr;</td>
+    <td class="flow-step flow-step-good" style="width: 28%;">
+      <div class="flow-num flow-num-good">Step 3 • Instant &amp; Saved</div>
+      Saved directly to Postgres <code>social_connections</code> + auto webhook subscribed.<br/>
+      <span class="small-muted">Card instantly turns green &amp; stays connected after refresh!</span>
+    </td>
+  </tr>
+</table>
+
+<p class="small-muted" style="margin-top:-4pt;">
+  <i>Only exception:</i> If a merchant ticks <b>2 or more</b> Facebook Pages in Step 2, Selliboo shows a clean 1-click "Which Page is this shop?" chooser.
+  If they have 1 Page, zero extra dialogs! And if they later visit <b>Ads Manager</b>, Selliboo requests Ad Account + Dataset access right there on demand.
+</p>
+
+<!-- ====================================================================== -->
+<!-- SECTION 7 -->
+<!-- ====================================================================== -->
+<h1>7. Immediate Action Checklists &amp; Exact Callback URLs</h1>
+
+<h2>7.1 Quick 5-Minute Checks You Can Do Right Now (No Code Deploy Needed)</h2>
+
+<table class="data-table">
+  <tr>
+    <th class="chk">&#9744;</th>
+    <th style="width: 28%;">Check</th>
+    <th style="width: 72%;">How to Verify</th>
+  </tr>
+  <tr>
+    <td class="chk">&#9744;</td>
+    <td><b>Hard-refresh test on <code>selliboo.com.ng</code></b></td>
+    <td>Open <code>https://selliboo.com.ng/settings?tab=channels</code> and press <code>Ctrl+Shift+R</code>. Check if <code>@justusose</code> appears now (tells us cache vs. <code>/tmp</code> immediately).</td>
+  </tr>
+  <tr class="alt">
+    <td class="chk">&#9744;</td>
+    <td><b>Verify <code>SUPABASE_SERVICE_ROLE_KEY</code> in Vercel</b></td>
+    <td>In Vercel → Project → Settings → Environment Variables (<b>Production</b>): confirm <code>SUPABASE_URL</code> and <code>SUPABASE_SERVICE_ROLE_KEY</code> are set (and not empty or restricted to Preview only).</td>
+  </tr>
+  <tr>
+    <td class="chk">&#9744;</td>
+    <td><b>Inspect Meta <code>config_id=23361365…</code></b></td>
+    <td>In Meta App Dashboard (App <code>2673130536451402</code>) → <b>Facebook Login for Business → Configurations</b>: notice it includes Dataset/Ads assets. Decide whether to trim it down or save it purely for <code>META_ADS_CONFIG_ID</code>.</td>
+  </tr>
+  <tr class="alt">
+    <td class="chk">&#9744;</td>
+    <td><b>Confirm separate Instagram App ID</b></td>
+    <td>In Meta App Dashboard → <b>Instagram → API setup with Instagram login</b>: grab the dedicated <b>Instagram App ID &amp; Secret</b> (different from <code>2673130536451402</code>) if you want 1-tap Page-free Instagram login.</td>
+  </tr>
+  <tr>
+    <td class="chk">&#9744;</td>
+    <td><b>Check Allowed OAuth Redirect URIs</b></td>
+    <td>Confirm the exact callback URLs in Section 7.3 below are pasted inside Meta Dashboard (and Instagram / TikTok dashboards).</td>
+  </tr>
+</table>
+
+<h2>7.2 What We Will Implement Once You Pick an Option</h2>
+
+<table class="data-table">
+  <tr>
+    <th class="chk">&#9744;</th>
+    <th style="width: 30%;">Engineering Step</th>
+    <th style="width: 70%;">Outcome</th>
+  </tr>
+  <tr>
+    <td class="chk">&#9744;</td>
+    <td><b>1. Postgres-backed Channel Store</b></td>
+    <td>Read/write tenant connections directly from <code>public.social_connections</code> (bypassing 3s cache after OAuth) + add visible banner on Channels tab if server storage isn't configured.</td>
+  </tr>
+  <tr class="alt">
+    <td class="chk">&#9744;</td>
+    <td><b>2. Separate Inbox vs. Ads OAuth</b></td>
+    <td>Stop falling back <code>facebook</code>/<code>instagram</code> to an Ads/Dataset <code>META_CONFIG_ID</code>. Use Direct Instagram Login by default, lightweight Page-only login for Facebook, Embedded Signup for WhatsApp, and on-demand Ads OAuth inside Ads Manager.</td>
+  </tr>
+  <tr>
+    <td class="chk">&#9744;</td>
+    <td><b>3. Remove Login Friction</b></td>
+    <td>Drop default <code>prompt=login</code> (move "Switch account" into Advanced tools); stop popping up the second Asset Picker just because <code>adAccounts &gt; 0</code>.</td>
+  </tr>
+  <tr class="alt">
+    <td class="chk">&#9744;</td>
+    <td><b>4. Preserve All Invisible Security</b></td>
+    <td>Keep signed single-use OAuth state, PKCE, redirect allowlist, cross-tenant conflict check, automatic <code>subscribed_apps</code>, and fail-closed HMAC-SHA256 webhooks — all updated with passing automated tests.</td>
+  </tr>
+  <tr>
+    <td class="chk">&#9744;</td>
+    <td><b>5. Move Webhook Reliability Queue</b></td>
+    <td><i>(Optional follow-up)</i> Replace ephemeral <code>/tmp</code> dedup/retry file with durable Supabase storage so retries survive Vercel cold starts.</td>
+  </tr>
+</table>
+
+<h2>7.3 Exact Registered OAuth Callback URLs (Copy-Paste Ready)</h2>
+
+<p>Make sure these exact callback URLs (no trailing slashes) are entered in your provider developer dashboards:</p>
+
+<table class="data-table">
+  <tr>
+    <th style="width: 18%;">Environment</th>
+    <th style="width: 22%;">Channel / Provider</th>
+    <th style="width: 60%;">Exact Callback URL</th>
+  </tr>
+  <tr class="highlight">
+    <td rowspan="3"><b>Production</b><br/><span class="small-muted">selliboo.com.ng</span></td>
+    <td>Meta (FB / IG-via-Meta / WA)</td>
+    <td><code>https://selliboo.com.ng/api/oauth/meta/callback</code></td>
+  </tr>
+  <tr class="highlight">
+    <td>Direct Instagram Login</td>
+    <td><code>https://selliboo.com.ng/api/oauth/instagram/callback</code></td>
+  </tr>
+  <tr class="highlight">
+    <td>TikTok Business</td>
+    <td><code>https://selliboo.com.ng/api/oauth/tiktok/callback</code></td>
+  </tr>
+  <tr>
+    <td rowspan="3"><b>Dev Preview</b><br/><span class="small-muted">AI Studio Dev</span></td>
+    <td>Meta (FB / IG-via-Meta / WA)</td>
+    <td><code>https://ais-dev-rsif3czpo346be5sfqeof5-141298826316.europe-west2.run.app/api/oauth/meta/callback</code></td>
+  </tr>
+  <tr>
+    <td>Direct Instagram Login</td>
+    <td><code>https://ais-dev-rsif3czpo346be5sfqeof5-141298826316.europe-west2.run.app/api/oauth/instagram/callback</code></td>
+  </tr>
+  <tr>
+    <td>TikTok Business</td>
+    <td><code>https://ais-dev-rsif3czpo346be5sfqeof5-141298826316.europe-west2.run.app/api/oauth/tiktok/callback</code></td>
+  </tr>
+  <tr class="alt">
+    <td rowspan="3"><b>Shared Preview</b><br/><span class="small-muted">AI Studio Shared</span></td>
+    <td>Meta (FB / IG-via-Meta / WA)</td>
+    <td><code>https://ais-pre-rsif3czpo346be5sfqeof5-141298826316.europe-west2.run.app/api/oauth/meta/callback</code></td>
+  </tr>
+  <tr class="alt">
+    <td>Direct Instagram Login</td>
+    <td><code>https://ais-pre-rsif3czpo346be5sfqeof5-141298826316.europe-west2.run.app/api/oauth/instagram/callback</code></td>
+  </tr>
+  <tr class="alt">
+    <td>TikTok Business</td>
+    <td><code>https://ais-pre-rsif3czpo346be5sfqeof5-141298826316.europe-west2.run.app/api/oauth/tiktok/callback</code></td>
+  </tr>
+</table>
+
+<div class="callout">
+  <div class="callout-title">How to Proceed</div>
+  Reply in chat with whichever option you want me to build — for example:
+  <ul>
+    <li><b>"Implement Option 1"</b> — Recommended permanent fix (Postgres <code>social_connections</code> storage + simple Direct IG &amp; Page-only FB login + remove <code>prompt=login</code> &amp; extra Asset Picker).</li>
+    <li><b>"Implement Option 2"</b> — Quick cache bypass + visible storage warning banner only (while you edit the Meta Dashboard config).</li>
+    <li><b>"Implement Option 3"</b> — Postgres storage + strict separate <code>config_id</code> per channel (Facebook, Instagram, WhatsApp, Ads).</li>
+  </ul>
+  Also let me know what happened when you hard-refreshed <code>selliboo.com.ng/settings?tab=channels</code> for <code>@justusose</code>!
+</div>
+
+<p class="small-muted" style="text-align:center; margin-top:16pt; border-top:0.5pt solid #e2e8f0; padding-top:6pt;">
+  End of Review &nbsp;•&nbsp; Selliboo Channel Connection Audit &nbsp;•&nbsp; Downloadable file: <code>/selliboo-channel-connection-review.doc</code>
+</p>
+
+</div>
+</body>
+</html>

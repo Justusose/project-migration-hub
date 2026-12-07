@@ -89,7 +89,7 @@ export const META_LOGIN_CONFIG_REGISTRY: Record<MetaLoginUseCase, MetaLoginConfi
   facebook: {
     useCase: "facebook",
     primaryEnvVar: "META_FACEBOOK_CONFIG_ID",
-    fallbackEnvVar: "META_CONFIG_ID",
+    fallbackEnvVar: null,
     tokenType: "system_user_token",
     flowIntent: "Facebook Page & linked Instagram onboarding",
     assetKinds: ["facebook_page", "instagram_account"],
@@ -100,7 +100,7 @@ export const META_LOGIN_CONFIG_REGISTRY: Record<MetaLoginUseCase, MetaLoginConfi
   instagram: {
     useCase: "instagram",
     primaryEnvVar: "META_INSTAGRAM_CONFIG_ID",
-    fallbackEnvVar: "META_CONFIG_ID",
+    fallbackEnvVar: null,
     tokenType: "system_user_token",
     flowIntent: "Instagram Business discovery (Page-linked & SUAT assigned accounts)",
     assetKinds: ["instagram_account", "facebook_page"],
@@ -111,7 +111,7 @@ export const META_LOGIN_CONFIG_REGISTRY: Record<MetaLoginUseCase, MetaLoginConfi
   whatsapp: {
     useCase: "whatsapp",
     primaryEnvVar: "META_WHATSAPP_CONFIG_ID",
-    fallbackEnvVar: "META_CONFIG_ID",
+    fallbackEnvVar: null,
     tokenType: "system_user_token",
     flowIntent: "WhatsApp Business Account (WABA) & Cloud API onboarding",
     assetKinds: ["whatsapp_waba"],
@@ -122,7 +122,7 @@ export const META_LOGIN_CONFIG_REGISTRY: Record<MetaLoginUseCase, MetaLoginConfi
   whatsapp_embedded: {
     useCase: "whatsapp_embedded",
     primaryEnvVar: "META_WHATSAPP_CONFIG_ID",
-    fallbackEnvVar: "META_CONFIG_ID",
+    fallbackEnvVar: null,
     tokenType: "system_user_token",
     flowIntent: "Official WhatsApp Embedded Signup & Coexistence",
     assetKinds: ["whatsapp_waba"],
@@ -133,7 +133,7 @@ export const META_LOGIN_CONFIG_REGISTRY: Record<MetaLoginUseCase, MetaLoginConfi
   ads: {
     useCase: "ads",
     primaryEnvVar: "META_ADS_CONFIG_ID",
-    fallbackEnvVar: "META_CONFIG_ID",
+    fallbackEnvVar: null,
     tokenType: "user_token",
     flowIntent: "Meta Ads Manager & ad account authorization",
     assetKinds: ["ad_account", "facebook_page"],
@@ -144,7 +144,7 @@ export const META_LOGIN_CONFIG_REGISTRY: Record<MetaLoginUseCase, MetaLoginConfi
   leads: {
     useCase: "leads",
     primaryEnvVar: "META_LEADS_CONFIG_ID",
-    fallbackEnvVar: "META_CONFIG_ID",
+    fallbackEnvVar: null,
     tokenType: "system_user_token",
     flowIntent: "Lead Ads forms & page comments authorization",
     assetKinds: ["facebook_page", "lead_form"],

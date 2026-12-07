@@ -138,6 +138,7 @@ function openOAuthPopupPending(name: string, label: string): Window | null {
 
 interface ChannelsSubPageProps {
   channelsStatus: TenantChannelsPublicStatus | null | undefined;
+  storagePersistent?: boolean | undefined;
   defaultPhone: string;
   onRefresh: () => Promise<void>;
   onToast: (msg: string) => void;
@@ -256,6 +257,7 @@ function HealthBadge({ health }: { health?: ChannelHealthStatus | undefined }) {
 
 export function ChannelsSubPage({
   channelsStatus,
+  storagePersistent,
   defaultPhone,
   onRefresh,
   onToast,
@@ -535,6 +537,7 @@ export function ChannelsSubPage({
       capabilities?: readonly MetaCapabilityId[] | undefined;
       rerequest?: boolean | undefined;
       confirmSwitch?: boolean | undefined;
+      switchAccount?: boolean | undefined;
     },
   ) {
     const label =
@@ -901,30 +904,45 @@ export function ChannelsSubPage({
 
   return (
     <div className="space-y-5">
-      {/* Clean Header + Single Primary CTA */}
+      {storagePersistent === false && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-xl border border-[#FDE68A] bg-[#FFFAEB] px-4 py-3 text-xs leading-relaxed text-[#92400E]"
+        >
+          <AlertTriangle size={16} className="mt-0.5 shrink-0 text-[#D97706]" aria-hidden="true" />
+          <div>
+            <p className="font-bold text-[#78350F]">
+              Temporary server storage active — connections will not persist across reloads
+            </p>
+            <p className="mt-0.5">
+              Add{" "}
+              <code className="rounded bg-white/80 px-1 py-0.5 font-mono text-[11px]">
+                SUPABASE_SERVICE_ROLE_KEY
+              </code>{" "}
+              (and{" "}
+              <code className="rounded bg-white/80 px-1 py-0.5 font-mono text-[11px]">
+                SUPABASE_URL
+              </code>
+              ) in your hosting Production environment variables, then redeploy so connected
+              channels are saved permanently.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Clean Header — Per-Channel 1-Click First */}
       <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="text-lg font-bold text-[#16132B]">Connected channels</h2>
             <p className="mt-1 text-sm text-[#524E6E]">
-              Sign in once to link your Facebook Page, Instagram, WhatsApp, and TikTok so customer
-              messages and orders land straight in your inbox.
+              Connect each channel below in one quick tap so customer DMs, comments, and orders land
+              straight in your inbox. To run paid ads later, connect your Ad Account directly inside{" "}
+              <Link to="/ads-manager" className="font-semibold text-[#6039F5] hover:underline">
+                Ads Manager
+              </Link>
+              .
             </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => void handleOneClickMeta("all")}
-              disabled={oauthBusy !== null}
-              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60 whitespace-nowrap"
-            >
-              {oauthBusy === "all" ? (
-                <Loader2 size={15} className="animate-spin" aria-hidden="true" />
-              ) : (
-                <Sparkles size={15} aria-hidden="true" />
-              )}
-              <span>{oauthBusy === "all" ? "Connecting…" : "Connect all Meta"}</span>
-            </button>
           </div>
         </div>
 
@@ -953,6 +971,27 @@ export function ChannelsSubPage({
         {showTools && (
           <div className="mt-3.5 space-y-3 border-t border-[#F2EEFE] pt-3.5">
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleOneClickMeta("all")}
+                disabled={oauthBusy !== null}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60"
+              >
+                {oauthBusy === "all" ? (
+                  <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                ) : (
+                  <Sparkles size={13} aria-hidden="true" />
+                )}
+                <span>{oauthBusy === "all" ? "Connecting…" : "Connect all Meta bundle"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleOneClickMeta("facebook", { switchAccount: true })}
+                disabled={oauthBusy !== null}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60"
+              >
+                <span>Switch Facebook account</span>
+              </button>
               <button
                 type="button"
                 onClick={() => void handleRunHealthCheck()}
@@ -988,6 +1027,12 @@ export function ChannelsSubPage({
                 <span>Callback URLs</span>
                 {showMetaUrls ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
               </button>
+              <Link
+                to="/ads-manager"
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
+              >
+                <span>Meta Ads Manager</span>
+              </Link>
               <Link
                 to="/manage-accounts"
                 className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"

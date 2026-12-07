@@ -3,6 +3,9 @@ import { createFileRoute } from "@tanstack/react-router";
 import {
   AlertTriangle,
   CheckCircle2,
+  ExternalLink,
+  Link2,
+  Loader2,
   Megaphone,
   PauseCircle,
   PlayCircle,
@@ -13,6 +16,7 @@ import {
   Users,
 } from "lucide-react";
 import { AppShell, naira } from "@/components/app-shell";
+import { startMetaOAuth } from "@/lib/storefront-sync";
 import {
   createPausedAdCampaignClient,
   fetchMetaAdsWorkspace,
@@ -58,6 +62,8 @@ function AdsManagerPage() {
   const [tab, setTab] = useState<"campaigns" | "partnerships" | "audit">("campaigns");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [connectingAds, setConnectingAds] = useState(false);
+  const [oauthFallbackUrl, setOauthFallbackUrl] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -147,6 +153,115 @@ function AdsManagerPage() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      if (!event.data || typeof event.data !== "object") return;
+      let allowed = event.origin === window.location.origin;
+      if (!allowed) {
+        try {
+          const host = new URL(event.origin).hostname.toLowerCase();
+          allowed =
+            [
+              "run.app",
+              "vercel.app",
+              "lovable.app",
+              "lovableproject.com",
+              "netlify.app",
+              "selliboo.com.ng",
+              "selliboo.ng",
+              "selliboo.app",
+              "selliboo.com",
+            ].some((d) => host === d || host.endsWith(`.${d}`)) ||
+            host === "localhost" ||
+            host === "127.0.0.1";
+        } catch {
+          allowed = false;
+        }
+      }
+      if (!allowed) return;
+
+      if (event.data?.type === "OJA_META_OAUTH_SUCCESS") {
+        setConnectingAds(false);
+        setOauthFallbackUrl(null);
+        setErrorMsg(null);
+        showToast(event.data?.message || "Meta Ad Account connected to Selliboo.");
+        void refresh();
+      } else if (event.data?.type === "OJA_META_OAUTH_ERROR") {
+        setConnectingAds(false);
+        setErrorMsg(event.data?.message || "Meta Ads sign-in did not complete.");
+      }
+    };
+    window.addEventListener("message", handleMessage);
+    return () => window.removeEventListener("message", handleMessage);
+  }, [refresh]);
+
+  async function handleConnectAdAccount() {
+    setConnectingAds(true);
+    setErrorMsg(null);
+    setOauthFallbackUrl(null);
+    let popup: Window | null = null;
+    try {
+      popup = window.open("about:blank", "oja_meta_ads_oauth", "width=620,height=740");
+      if (popup && popup.document?.body) {
+        popup.document.title = "Connecting Meta Ads · Selliboo";
+        const body = popup.document.body;
+        body.style.fontFamily = "system-ui, -apple-system, sans-serif";
+        body.style.display = "flex";
+        body.style.alignItems = "center";
+        body.style.justifyContent = "center";
+        body.style.minHeight = "100vh";
+        body.style.margin = "0";
+        body.style.background = "#F7F6FC";
+        body.style.color = "#16132B";
+        const p = popup.document.createElement("p");
+        p.textContent = "Opening Meta Ads sign-in…";
+        p.style.fontSize = "15px";
+        p.style.fontWeight = "600";
+        body.replaceChildren(p);
+      }
+    } catch {
+      popup = null;
+    }
+
+    try {
+      const res = await startMetaOAuth("ads");
+      if (!res.configured || !res.url) {
+        popup?.close();
+        setConnectingAds(false);
+        setErrorMsg(
+          res.error ||
+            "Meta Ads sign-in is not configured on this server yet. Add META_APP_ID and META_APP_SECRET in Vercel.",
+        );
+        return;
+      }
+      const parsed = new URL(res.url);
+      if (parsed.protocol !== "https:") {
+        popup?.close();
+        setConnectingAds(false);
+        setErrorMsg("Refused non-HTTPS OAuth redirect URL.");
+        return;
+      }
+      if (popup && !popup.closed) {
+        popup.location.href = parsed.toString();
+        const timer = window.setInterval(() => {
+          if (!popup || popup.closed) {
+            window.clearInterval(timer);
+            setConnectingAds(false);
+          }
+        }, 700);
+      } else {
+        setConnectingAds(false);
+        setOauthFallbackUrl(parsed.toString());
+      }
+    } catch (err) {
+      popup?.close();
+      setConnectingAds(false);
+      setErrorMsg(
+        err instanceof Error ? err.message : "Could not start Meta Ads sign-in. Please try again.",
+      );
+    }
+  }
 
   async function handleSyncAccounts() {
     setBusy(true);
@@ -314,6 +429,25 @@ function AdsManagerPage() {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            disabled={connectingAds}
+            onClick={() => void handleConnectAdAccount()}
+            className="btn btn-ghost btn-sm gap-1.5"
+          >
+            {connectingAds ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Link2 className="h-3.5 w-3.5" />
+            )}
+            <span>
+              {connectingAds
+                ? "Connecting…"
+                : adAccounts.length > 0
+                  ? "Reconnect Ad Account"
+                  : "Connect Meta Ad Account"}
+            </span>
+          </button>
+          <button
+            type="button"
             disabled={busy}
             onClick={() => void handleSyncAccounts()}
             className="btn btn-ghost btn-sm gap-1.5"
@@ -336,6 +470,24 @@ function AdsManagerPage() {
         <div className="mb-4 flex items-center gap-2 rounded-xl border border-[#BBF7D0] bg-[#ECFDF3] px-4 py-3 text-sm font-medium text-[#166534]">
           <CheckCircle2 className="h-4 w-4 shrink-0" />
           <span>{toastMsg}</span>
+        </div>
+      )}
+
+      {oauthFallbackUrl && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#DDD6FE] bg-[#F5F3FF] px-4 py-3 text-sm text-[#312E81]">
+          <span>
+            Your browser blocked the sign-in popup. Continue Meta Ads authorization directly in a
+            new tab:
+          </span>
+          <a
+            href={oauthFallbackUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#6039F5] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#4C26DC]"
+          >
+            <span>Open Meta Ads sign-in</span>
+            <ExternalLink className="h-3.5 w-3.5" />
+          </a>
         </div>
       )}
 
@@ -374,11 +526,49 @@ function AdsManagerPage() {
           <div className="mt-1 text-lg font-bold text-[#16132B] tabular-nums">
             {adAccounts.length}
           </div>
-          <p className="mt-1 truncate text-xs text-[#524E6E]">
-            {adAccounts[0]
-              ? `${adAccounts[0].name} (${adAccounts[0].currency})`
-              : "Connect Business Ads in Settings → Channels"}
-          </p>
+          {adAccounts.length === 0 ? (
+            <div className="mt-2 space-y-1.5">
+              <p className="text-xs text-[#524E6E]">
+                Connect your Meta Ad Account only when you are ready to run ads. Your inbox channels
+                stay untouched.
+              </p>
+              <button
+                type="button"
+                disabled={connectingAds}
+                onClick={() => void handleConnectAdAccount()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#6039F5] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+              >
+                {connectingAds ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Link2 className="h-3 w-3" />
+                )}
+                <span>{connectingAds ? "Connecting…" : "Connect Meta Ad Account"}</span>
+              </button>
+            </div>
+          ) : adAccounts.length === 1 ? (
+            <p className="mt-1 truncate text-xs text-[#524E6E]">
+              {adAccounts[0]!.name} ({adAccounts[0]!.currency})
+            </p>
+          ) : (
+            <div className="mt-1.5">
+              <label htmlFor="active-ad-account-select" className="sr-only">
+                Active Ad Account
+              </label>
+              <select
+                id="active-ad-account-select"
+                value={wAdAccountId || adAccounts[0]!.adAccountId}
+                onChange={(e) => setWAdAccountId(e.target.value)}
+                className="w-full rounded-lg border border-[#C6C0DE] bg-white px-2.5 py-1.5 text-xs font-medium text-[#16132B]"
+              >
+                {adAccounts.map((acc) => (
+                  <option key={acc.adAccountId} value={acc.adAccountId}>
+                    {acc.name} ({acc.currency})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
         <div className="card p-4">

@@ -1796,7 +1796,7 @@ describe("Meta OAuth deauthorize & data deletion callbacks", () => {
     expect(authUrl.searchParams.get("config_id")).toBe("977269761933823");
     expect(authUrl.searchParams.get("override_default_response_type")).toBe("true");
     expect(authUrl.searchParams.get("redirect_uri")).toBe(META_REDIRECT_URI);
-    expect(authUrl.searchParams.get("prompt")).toBe("login");
+    expect(authUrl.searchParams.get("prompt")).toBeNull();
     expect(authUrl.searchParams.get("scope")).toBeNull();
     const state = authUrl.searchParams.get("state") || "";
     expect(state.length).toBeGreaterThan(10);
