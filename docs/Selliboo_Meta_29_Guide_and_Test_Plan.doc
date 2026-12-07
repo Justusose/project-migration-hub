@@ -1,0 +1,736 @@
+{\rtf1\ansi\ansicpg1252\deff0\nouicompat
+{\fonttbl{\f0\fswiss\fcharset0 Calibri;}{\f1\fmodern\fcharset0 Consolas;}}
+{\colortbl ;\red22\green19\blue43;\red96\green57\blue245;\red76\green38\blue220;\red82\green78\blue110;\red242\green238\blue254;\red247\green246\blue252;\red223\green216\blue252;\red22\green101\blue52;\red236\green253\blue243;\red153\green27\blue27;\red255\green255\blue255;}
+\paperw12240\paperh15840\margl1080\margr1080\margt1080\margb1080
+{\header\pard\qr\f0\fs16\cf4 Selliboo Meta 29 Capabilities Integration  |  Implementation & Self-Test Guide\par}
+{\footer\pard\qc\f0\fs16\cf4 Impulse Studio Limited (Selliboo)  \bullet  Confidential Testing Documentation  \bullet  Page {\field{\*\fldinst PAGE}} of {\field{\*\fldinst NUMPAGES}}\par}
+\pard\sa80\f0\fs40\b\cf2 Selliboo Meta 29 Capabilities Integration\b0\par
+\pard\sa140\f0\fs24\b\cf1 Complete Implementation Report, Page Guide, Logic Overview & Self-Test Plan\b0\par
+\pard\sa220\brdrb\brdrs\brdrw20\brdrcf2\f0\fs19\cf4 Prepared for: Selliboo Product & Engineering Review  |  Scope: Waves 1-4 (Modules M01-M10)  |  Stack: React + TanStack Router + Vite + Node/Express + Supabase PostgreSQL\par
+\pard\sa120\li120\ri120\box\brdrs\brdrw15\brdrcf7\cbpat5\sl260\slmult1\f0\fs19\b\cf3 Executive Summary\b0\line\cf1 All four delivery waves (Waves 1 to 4) and all ten product modules (M01 to M10) covering Meta's 29 platform capabilities (25 OAuth/Graph/Marketing/WhatsApp/Identity permissions, 3 App Review features [Human Agent, Page Mentions, Business Asset User Profile Access], and 1 Marketing API Access Tier) have been implemented, type-checked (0 TypeScript errors), compiled cleanly, and verified with 103 automated tests passing across 14 test suites.\par
+\pard\sb320\sa120\keepn\brdrb\brdrs\brdrw15\brdrcf7\f0\fs30\b\cf2 1. What Was Built (Implementation Scope Summary)\b0\cf1\par
+\pard\sa100\sl276\slmult1\f0\fs20\cf1 The Meta 29 integration upgrades Selliboo from basic single-channel OAuth hooks into an enterprise-grade, policy-enforced Meta commerce and messaging platform. Key pillars delivered:\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 29-Capability Governance Registry & Live Gates:\b0  Every Graph, Marketing, Messenger Utility, Instagram, WhatsApp, and Facebook Identity workflow checks live OAuth scopes, confirmed Business/Asset tasks, app feature approval flags, and Marketing API access tier before calling Meta Graph API v21.0. Unmet prerequisites return structured remediation codes (MISSING_SCOPE, ASSET_NOT_AUTHORIZED, FEATURE_NOT_APPROVED, POLICY_BLOCKED, RATE_LIMIT, PROVIDER_UNAVAILABLE, VALIDATION_FAILED).\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 25-Table Supabase PostgreSQL DDL + Encrypted Fallback:\b0  Defined full multi-tenant SQL DDL (META_PLATFORM_POSTGRES_SCHEMA_SQL) covering token vaults, asset discovery, webhook subscriptions, messaging policy windows, consents, utility templates, scheduled posts, page mentions, lead forms, encrypted paid leads, ad hierarchy/audits, creator partnerships, IG conversions outbox, social insights, Facebook identity links, deletion requests, and the Meta 29 readiness registry. Until you apply the SQL in Supabase, the backend operates via an AES-256-GCM-protected durable store fallback.\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 AES-256-GCM Token Vault & Paid Lead PII Protection:\b0  Access tokens and Lead Ads buyer phone/email/city payloads are encrypted at rest using AES-256-GCM. Secrets never reach browser responses; Paid Lead contact details remain masked by default until a merchant explicitly reveals or converts a lead into the CRM.\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 Safety & Compliance Guardrails:\b0  Includes strict PAUSED-first Ads creation with an Owner Spend Confirmation Modal, immutable ad spend audit diffs, 24h vs 7-day Human Agent vs non-promotional Utility Messenger gating, isolated Social Insights metrics (never mixed with Paystack sales revenue), IG Conversions API event_id deduplication with lawful consent tracking, and Meta Deauthorize / Signed-Request Data Deletion callbacks with public confirmation code verification.\par
+\pard\sb320\sa120\keepn\brdrb\brdrs\brdrw15\brdrcf7\f0\fs30\b\cf2 2. New & Updated Pages and How to Access Them\b0\cf1\par
+\pard\sa100\sl276\slmult1\f0\fs20\cf1 Below is every new page, tab, drawer, and public route added or upgraded for Meta 29, along with the exact navigation path from the Selliboo workspace.\par
+\trowd\trgaph108\trleft0
+\trhdr
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat2\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat2\cellx3950
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat2\cellx6700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat2\cellx10080
+\pard\intbl\sa40\sb40\f0\fs18\b\cf11 Page / UI Surface\b0\cell
+\pard\intbl\sa40\sb40\f0\fs18\b\cf11 Exact URL Route\b0\cell
+\pard\intbl\sa40\sb40\f0\fs18\b\cf11 How to Access in the App\b0\cell
+\pard\intbl\sa40\sb40\f0\fs18\b\cf11 Key Purpose\b0\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3950
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Ads Manager (NEW PAGE)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 /ads-manager\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Left Sidebar -> Growth & CRM -> Ads Manager\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Sync Ad Accounts, launch PAUSED Campaigns/AdSets/Ads, approve spend activation modal, boost Creator Partnerships, inspect immutable Ad Audit Log.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3950
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Admin Meta 29 Readiness Console (NEW TAB)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 /admin/channels\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Super Admin Sidebar -> Channels -> click 'Meta 29 App Review & Postgres Readiness' tab\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Inspect all 29 capability checklists, Code/Meta review statuses, live 25-table Postgres probe grid, copy Meta SQL DDL, export sanitized Evidence Bundle JSON.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3950
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Meta Assets, Embedded Signup, Diagnostics & IG CAPI\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 /settings?tab=channels\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Left Sidebar -> Settings -> Channels tab\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 1-Click Meta Connect, open Meta Assets Picker modal, WhatsApp Embedded Signup wizard, Diagnostics & Rate Limit drawer, and IG Conversions API setup card.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3950
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Facebook Identity Linking Card\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 /settings?tab=profile\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Left Sidebar -> Settings -> Business profile tab\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Link or unlink an optional Facebook Identity (public_profile + email) independently of Page/IG store channels.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3950
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Messenger Utility Templates Library\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 /settings?tab=templates\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Left Sidebar -> Settings -> Message templates tab\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Create custom UTILITY templates, adopt non-promotional Meta Library presets, configure order/payment auto-dispatch triggers, sync with Meta.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3950
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Self-Serve Meta Data Deletion\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 /settings?tab=privacy\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Left Sidebar -> Settings -> Data & privacy tab -> 'Request Meta Data Deletion'\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Purges Meta vault tokens, asset selections, and linked Facebook identity, returning a trackable public confirmation code.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3950
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Inbox Policy Windows, Human Agent & Scoped Profile\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 /inbox\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Left Sidebar -> Operations -> Inbox (open any IG or Messenger thread)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Shows 24h/7d policy window strip, 'Human Agent (7d)' manual support modal, Utility Template modal, and Scoped Contact Card fallback.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3950
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Social Studio Scheduled Queue & Page Mentions\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 /manage-accounts\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Left Sidebar -> Growth & CRM -> Social Studio -> Scheduled / Mentions tabs\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Schedule Facebook/Instagram posts with queue runner and reply to incoming Page Mentions using @[PAGE_ID] token helpers.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3950
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Lead Forms & Masked Paid Leads Drawer\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 /social-leads\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Left Sidebar -> Growth & CRM -> Social Leads -> Lead Forms / Paid Leads section\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Sync Instant Forms, map fields + privacy notice, simulate/ingest encrypted Paid Leads, explicitly reveal PII, and convert to CRM customers.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3950
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Meta Social Insights (Isolated Organic Metrics)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 /insights\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Left Sidebar -> Growth & CRM -> Insights (scroll below Paystack sales)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Sync Page/IG organic metrics, inspect capability availability badges (available/zero/unavailable), view Metric Catalog, export non-PII CSV.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3950
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Order CAPI & Utility Dispatch Panel\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 /orders (Order Drawer)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Left Sidebar -> Orders -> click any order row -> scroll to 'Meta Conversions & Utility Dispatch'\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Send Purchase or InitiateCheckout CAPI events for Instagram attribution and send non-promotional Messenger order updates.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3950
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Optional Facebook Login Button\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 /signin\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Sign-out or open /signin in incognito browser -> click 'Continue with Facebook (Optional)'\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Initiates Supabase Facebook OAuth (public_profile, email) alongside standard email/password login.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3950
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Data Deletion Status Lookup\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 /data-deletion?code=...\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Open /data-deletion directly or click 'Check status' link after logging deletion\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Public page displaying Meta deletion confirmation status, source, timestamp, and purged domains without exposing secrets.\cell
+\row
+\pard\sa120\par
+\pard\sb320\sa120\keepn\brdrb\brdrs\brdrw15\brdrcf7\f0\fs30\b\cf2 3. Functions & Logic Implemented (How Everything Works)\b0\cf1\par
+\pard\sb240\sa80\keepn\f0\fs24\b\cf3 Module M01: Multi-Asset OAuth Discovery, Asset Picker, Vault & Diagnostics\b0\cf1\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 Capability Registry (src/lib/meta-capabilities.ts):\b0  Catalogs all 29 capabilities across Waves 1-4 (indices #1-#29), defining required OAuth scopes, Page asset tasks (MANAGE, CREATE_CONTENT, MODERATE, MESSAGING, ANALYZE), dependencies, business purpose, and reviewer verification steps.\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 Explicit Asset Selection & Task Validation (POST /api/meta/assets/confirm):\b0  Instead of silently binding the first Page/IG/WABA/Ad Account returned by Graph API, OAuth discovery writes candidate assets and opens the Meta Asset Picker modal. Confirmation verifies required asset tasks and subscribes confirmed Pages to webhooks via /\{page-id\}/subscribed_apps.\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 AES-256-GCM Token Vault (storeMetaVaultToken / getMetaVaultToken):\b0  Encrypts raw OAuth tokens using SHA-256 derived keys from META_TOKEN_ENCRYPTION_KEY (or fallback secret) with random 12-byte IVs and GCM auth tags. Diagnostics drawer and Admin APIs call redactSensitiveDiagnosticText to scrub EAA/Bearer strings.\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 Rate-Limit Telemetry (parseMetaRateLimitHeaders):\b0  Parses Meta's X-Business-Use-Case-Usage, X-App-Usage, and X-Ad-Account-Usage headers on Graph calls, exposing headroom percentages and throttling warnings in Diagnostics and Ads Manager.\par
+\pard\sb240\sa80\keepn\f0\fs24\b\cf3 Module M02: Inbox Messaging Policy Engine, 7-Day Human Agent & Contact Cards\b0\cf1\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 Messaging Policy Window Evaluator (evaluateMessagingPolicyWindow):\b0  Computes exact eligibility for every Messenger/Instagram DM thread: Standard Window (<= 24 hours from last customer message), 7-Day Human Agent Window (> 24h and <= 7 days, strictly gated by META_FEATURE_HUMAN_AGENT_APPROVED='true' and manual support reason), Utility Template eligibility, and Customer Opt-Out suppression.\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 Human Agent Reply Gate (POST /api/meta/inbox/human-agent-reply):\b0  Rejects requests with FEATURE_NOT_APPROVED if the Human Agent app feature is unapproved, POLICY_BLOCKED if outside 7 days or customer opted out, or VALIDATION_FAILED if marketing/promotional terms are detected or support reason is missing.\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 Business Asset User Profile Access Fallback (GET /api/meta/inbox/profile):\b0  When META_FEATURE_BUSINESS_PROFILE_APPROVED is approved, exposes enriched verified customer profile attributes; otherwise seamlessly returns a clean Scoped Contact Card fallback (display name, handle/PSID, policy status) without crashing.\par
+\pard\sb240\sa80\keepn\f0\fs24\b\cf3 Module M03: Scheduled Social Publishing & Page Mentions\b0\cf1\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 Scheduled Posts Queue (GET/POST /api/meta/scheduled-posts & POST /api/meta/scheduled-posts/run-due):\b0  Stores scheduled Facebook Page and Instagram Business posts with media validation, publishes due items on trigger, and records terminal status (published / failed) without double-posting.\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 Page Mentions Ingestion & Reply (GET /api/meta/mentions & POST /api/meta/mentions/reply):\b0  Ingests Facebook webhook mention events, validates @[PAGE_ID] formatting tokens via formatPageMentionToken / extractPageMentionIds, and enforces approval of the Page Mentions app feature (META_FEATURE_PAGE_MENTIONS_APPROVED='true') before posting live replies.\par
+\pard\sb240\sa80\keepn\f0\fs24\b\cf3 Module M04: Paid Lead Ads, Field Mapping & Encrypted PII Handling\b0\cf1\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 Webhook & Manual Ingestion (ingestPaidLeadRecord):\b0  Deduplicates by leadgenId, captures form answers (capped safely), creates a masked contactPreview (e.g., \u8226?\u8226?\u8226?\u8226?5566, a***@example.com), and encrypts raw phone/email/city inside encryptedContactPayload using AES-256-GCM.\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 Form Mapping & Privacy Gate (PUT /api/meta/lead-forms/mapping & POST /api/meta/lead-forms/backfill):\b0  Requires explicit fieldMappings plus retentionNoticeConfirmed=true before backfilling or bulk-converting leads into CRM customers.\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 Explicit Reveal & CRM Conversion (POST /api/meta/paid-leads/reveal & /convert):\b0  Decrypts contact details only upon authenticated merchant action and converts verified leads into CRM customers with marketing consent preserved.\par
+\pard\sb240\sa80\keepn\f0\fs24\b\cf3 Module M05: Messenger Utility Templates & Transactional Dispatch\b0\cf1\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 Non-Promotional Validator (isNonPromotionalUtilityTemplate):\b0  Scans template body and header text against promotional keywords (discount, promo, flash sale, limited time, buy now, coupon, % off, etc.) and enforces category='UTILITY' before creating local presets or submitting to Meta.\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 Transactional Send Gate (POST /api/meta/utility-templates/send):\b0  Verifies pages_utility_messaging scope, Page MESSAGING task, customer opt-out consent, and valid transactional context (order number, payment/shipment update) before dispatching.\par
+\pard\sb240\sa80\keepn\f0\fs24\b\cf3 Module M06: Social Insights (Organic Analytics Separated from Sales)\b0\cf1\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 Metric Catalog & Availability States (GET /api/meta/insights & POST /api/meta/insights/sync):\b0  Tracks curated Page & Instagram metrics (reach, impressions, profile views, engaged users, follower trends) with explicit availability badges: available (numeric metric present), zero (legitimate 0 count), or unavailable (missing metric/insufficient follower threshold). Strictly isolated from Paystack revenue figures.\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 Non-PII CSV Export (GET /api/meta/insights/export):\b0  Generates aggregate daily/period metric CSV downloads containing zero customer names, emails, phones, PSIDs, or tokens.\par
+\pard\sb240\sa80\keepn\f0\fs24\b\cf3 Module M07: Ads Manager with Spend Safeguards & Access Tier Enforcement\b0\cf1\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 PAUSED-First Hierarchy Creation (POST /api/meta/ads/campaigns):\b0  Always provisions Campaign -> AdSet -> Ad in initial status='PAUSED', verifying ad_account asset confirmation, ads_management scope, and Marketing API access tier limits.\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 Owner Spend Confirmation Gate (POST /api/meta/ads/mutate):\b0  Blocks activation (PAUSED -> ACTIVE) or daily budget increases unless confirmedSpendModal=true is explicitly submitted from the Spend Confirmation modal. Every state transition records a before/after diff in the immutable MetaAdAuditAction log.\par
+\pard\sb240\sa80\keepn\f0\fs24\b\cf3 Module M08: Creator Partnerships & Branded Content Boosts\b0\cf1\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 Eligibility Gate (checkPartnershipBoostEligibility & /api/meta/partnerships/*):\b0  Verifies an active creator partnership grant exists and is marked boostEligible=true before permitting boosted partnership ad creation, keeping campaigns PAUSED initially.\par
+\pard\sb240\sa80\keepn\f0\fs24\b\cf3 Module M09: Instagram Conversions API (IG CAPI) & Consent Enforcement\b0\cf1\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 Config & Consent Validation (PUT /api/meta/conversions/config & POST /api/meta/conversions/dispatch):\b0  Requires a saved Pixel/Dataset ID, verified Instagram/Meta business asset, and explicit marketing/tracking consent for the buyer contact. Deduplicates events by eventId (e.g., Purchase_<orderId>) so duplicate clicks in the Order Drawer cannot double-send Purchase events.\par
+\pard\sb240\sa80\keepn\f0\fs24\b\cf3 Module M10: Optional Facebook Identity, Deauthorize & Data Deletion\b0\cf1\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 Optional Facebook OAuth (/signin & /settings?tab=profile):\b0  Offers Continue with Facebook using public_profile and email scopes, while handling declined email permissions gracefully with synthetic/fallback merchant email prompts.\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 Meta Deauthorize & Signed-Request Callbacks (POST /api/webhooks/meta/deauthorize & /data-deletion):\b0  Verifies Meta's HMAC-SHA256 signed_request, resolves affected merchants across BOTH channel stores and meta_linked_identities, purges encrypted tokens and OAuth grants, unlinks identity records, records an auditable confirmationCode, and returns Meta's required \{ url, confirmation_code \} JSON pointing to /data-deletion?code=...\par
+\pard\sb320\sa120\keepn\brdrb\brdrs\brdrw15\brdrcf7\f0\fs30\b\cf2 4. Pre-Testing Environment Setup (Before Manual Live Tests)\b0\cf1\par
+\pard\sa100\sl276\slmult1\f0\fs20\cf1 Your automated unit tests work out of the box with no external credentials. To test live OAuth, live Graph API calls, and live PostgreSQL storage yourself, complete these 3 setup steps first:\par
+\pard\sb160\sa60\keepn\f0\fs20\b\cf1 Step A: Apply the 25-Table Meta PostgreSQL Schema in Supabase\b0\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 1.\b0  Sign in as a Super Admin (email listed in SUPER_ADMIN_EMAILS) and open /admin/channels.\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 2.\b0  Click the 'Meta 29 App Review & Postgres Readiness' tab.\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 3.\b0  Verify the 25-table Postgres Status Grid at the top. If tables show red/missing, click 'Copy 25-Table Meta SQL DDL'.\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 4.\b0  Open your Supabase Dashboard -> SQL Editor -> paste the copied SQL -> click Run. Return to Selliboo and click 'Refresh Registry & DB Probe' \u8212? all 25 tables should turn green.\par
+\pard\sb160\sa60\keepn\f0\fs20\b\cf1 Step B: Configure Required Server Secrets / Environment Variables\b0\par
+\trowd\trgaph108\trleft0
+\trhdr
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat2\cellx2800
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat2\cellx5800
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat2\cellx10080
+\pard\intbl\sa40\sb40\f0\fs18\b\cf11 Variable Name\b0\cell
+\pard\intbl\sa40\sb40\f0\fs18\b\cf11 Required For\b0\cell
+\pard\intbl\sa40\sb40\f0\fs18\b\cf11 Recommended Test / Live Value\b0\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2800
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5800
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 META_APP_ID & META_APP_SECRET\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 1-Click Meta Connect, OAuth token exchange, signed_request verification\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Your Meta App ID & App Secret from Meta App Dashboard.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2800
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5800
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 META_TOKEN_ENCRYPTION_KEY\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 AES-256-GCM encryption for Vault tokens & Paid Lead PII\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Any strong 32+ character random secret string (keep persistent across restarts).\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2800
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5800
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 META_REDIRECT_URI\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Facebook/Meta OAuth callback\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 https://<your-domain>/api/oauth/meta/callback\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2800
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5800
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 META_FEATURE_HUMAN_AGENT_APPROVED\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 M02 7-day Human Agent replies\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Set to 'false' to test blocked gate; set to 'true' after Meta approves Human Agent.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2800
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5800
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 META_FEATURE_PAGE_MENTIONS_APPROVED\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 M03 Page Mentions live replies\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Set to 'false' to test blocked gate; set to 'true' after Meta approves Page Mentions.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2800
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5800
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 META_FEATURE_BUSINESS_PROFILE_APPROVED\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 M02 Enriched Profile vs Scoped Fallback\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Set to 'false' for fallback card; 'true' once Business Asset User Profile Access is approved.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2800
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5800
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 META_MARKETING_API_TIER\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 M07 Ads Manager write/scale limits\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 'development' (restricted sandbox tests) or 'standard' (full tier once approved by Meta).\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2800
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5800
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 META_CONVERSIONS_DATASET_ID / IG CAPI\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 M09 Live Instagram CAPI dispatch\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Can also be configured per-merchant inside Settings -> Channels -> IG Conversions API card.\cell
+\row
+\pard\sa120\par
+\pard\sb160\sa60\keepn\f0\fs20\b\cf1 Step C: Run the Built-In Automated Test Suite First\b0\par
+\pard\li240\sa60\cbpat6\f1\fs17\cf3 npx tsc --noEmit\par
+\pard\li240\sa60\cbpat6\f1\fs17\cf3 npx vitest run\par
+\pard\sa100\sl276\slmult1\f0\fs20\cf1 Expected Automated Result: TypeScript exits with 0 errors. Vitest passes 14 test files and 103 tests (including all 10 tests in src/test/meta-29-platform.test.ts) in ~15 seconds.\par
+\pard\sb320\sa120\keepn\brdrb\brdrs\brdrw15\brdrcf7\f0\fs30\b\cf2 5. Step-by-Step Self-Test Plan & Expected Results\b0\cf1\par
+\pard\sa100\sl276\slmult1\f0\fs20\cf1 Follow each test scenario below in sequence. Each test includes both the happy path and the negative/safety guardrail check so you can confirm Selliboo blocks unsafe or unapproved actions exactly as designed.\par
+\trowd\trgaph108\trleft0
+\trhdr
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat2\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat2\cellx6100
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat2\cellx10080
+\pard\intbl\sa40\sb40\f0\fs18\b\cf11 ID & Area\b0\cell
+\pard\intbl\sa40\sb40\f0\fs18\b\cf11 How to Test (Exact Steps)\b0\cell
+\pard\intbl\sa40\sb40\f0\fs18\b\cf11 Expected Result (Pass Criteria)\b0\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6100
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 T01: Admin Meta 29 Readiness & 25-Table Probe\line (/admin/channels)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 1. Open /admin/channels -> 'Meta 29 App Review & Postgres Readiness'.\line 2. Filter by Wave 1-4 and Kind (Permission / Feature / Access Tier).\line 3. Toggle a verification checkbox and enter a reviewer note.\line 4. Click 'Download Sanitized Evidence Bundle JSON'.\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 - All 29 capabilities #01-#29 display with Wave badges and readiness scores (e.g. 5/5 Ready).\line - Postgres grid turns green after running SQL DDL.\line - Downloaded JSON contains capability evidence & metrics and ZERO EAA/secret tokens.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6100
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 T02: 1-Click Meta Connect & Explicit Asset Picker\line (/settings?tab=channels)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 1. Click '1-Click Meta Connect' or 'Meta Assets'.\line 2. Inspect discovered Pages, IG accounts, WABAs, and Ad Accounts.\line 3. Confirm only the intended Page & IG account -> click 'Confirm Selected Assets'.\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 - Selliboo does NOT blindly auto-bind unrelated assets.\line - Unselected assets remain inactive; selected assets confirm with task badges and transition to subscribed_healthy.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6100
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 T03: Vault Security & Diagnostics Drawer\line (/settings?tab=channels)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 1. Click 'Diagnostics' (or 'Inspect Permissions') on Channels.\line 2. Inspect rate-limit usage bars, webhook subscriptions, and recent error logs.\line 3. Check browser DevTools Network response for /api/meta/overview.\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 - Diagnostics shows Business/App/Ad rate usage and subscription fields.\line - Network JSON NEVER returns raw accessToken or decrypted vault keys.\line - Any logged EAA tokens appear redacted.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6100
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 T04: WhatsApp Embedded Signup Wizard\line (/settings?tab=channels)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 1. Click 'Embedded Signup' on the WhatsApp Business card.\line 2. Complete/submit WABA ID + Phone Number ID + Business verification status.\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 - Links WhatsApp Business phone cleanly, updates tenant channel state, and logs subscription metadata without exposing the token.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6100
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 T05: 24h Standard Window vs 7-Day Human Agent Gate\line (/inbox)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 1. Open an older (>24h, <7d) Messenger/IG thread.\line 2. Verify Policy Strip indicates Standard 24h window closed.\line 3. With META_FEATURE_HUMAN_AGENT_APPROVED='false', try 'Human Agent (7d)' reply.\line 4. Set flag='true', enter a support reason, try promotional word 'discount' (negative), then valid support message (positive).\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 - Standard reply is blocked past 24h.\line - Unapproved feature returns FEATURE_NOT_APPROVED.\line - Promotional word triggers POLICY_BLOCKED.\line - Approved + non-promotional + support reason succeeds and logs audit entry.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6100
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 T06: Business Asset User Profile Scoped Card\line (/inbox)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 1. Open any Messenger/IG conversation.\line 2. Inspect the right-hand customer profile card with META_FEATURE_BUSINESS_PROFILE_APPROVED='false' vs 'true'.\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 - When unapproved, renders clean 'Standard Scoped Fallback' card with name/handle/policy state and no UI errors.\line - When approved, unlocks enriched profile attributes.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6100
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 T07: Scheduled Social Posts Queue\line (/manage-accounts)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 1. Go to Social Studio -> open Scheduled Posts tab.\line 2. Create a scheduled post for a connected Page/IG account.\line 3. Trigger 'Run Due Posts' for a past/current timestamp.\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 - Post enters scheduled queue, runs once on trigger, updates to published (or records structured API error if sandbox token lacks publish scope) without duplicate posts.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6100
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 T08: Page Mentions @[PAGE_ID] Validation & Gate\line (/manage-accounts)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 1. Open Social Studio -> Page Mentions tab.\line 2. Attempt to reply when Page Mentions feature is unapproved (negative).\line 3. With feature approved, insert @[PAGE_ID] token and reply (positive).\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 - Unapproved state blocks with FEATURE_NOT_APPROVED.\line - Malformed mention syntax fails validation.\line - Valid @[PAGE_ID] reply succeeds when feature is approved.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6100
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 T09: Lead Forms Sync, Mapping & Privacy Gate\line (/social-leads)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 1. Open Social Leads -> Lead Forms panel -> click Sync Forms.\line 2. Map questions to CRM fields (Name, Phone, Email).\line 3. Try Backfill BEFORE checking the Meta Leads Privacy Retention confirmation box, then check it and retry.\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 - Backfill is blocked until retentionNoticeConfirmed is checked.\line - Once confirmed, form mappings persist and lead backfill proceeds.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6100
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 T10: Encrypted Paid Leads Masking, Reveal & CRM Convert\line (/social-leads)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 1. Click 'Simulate Lead' (or ingest webhook lead).\line 2. Inspect the Paid Leads table immediately.\line 3. Click 'Reveal Contact', then 'Convert to CRM Customer'.\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 - Initial row shows masked phone/email (e.g. \u8226?\u8226?\u8226?\u8226?5566, a***@example.com).\line - Raw DB/store holds AES-256-GCM ciphertext (3 dot-separated segments).\line - Clicking Reveal decrypts full contact; Convert creates CRM customer.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6100
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 T11: Messenger Utility Template Non-Promotional Gate\line (/settings?tab=templates & /orders)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 1. Open Settings -> Message templates -> Messenger tab.\line 2. Try creating a template containing '50% flash sale discount' (negative).\line 3. Adopt a Meta Order Update preset (positive).\line 4. Open an Order in /orders -> 'Meta Conversions & Utility Dispatch' -> send utility update.\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 - Promotional template is rejected with POLICY_BLOCKED.\line - Non-promotional UTILITY template saves cleanly.\line - Order utility dispatch succeeds only when pages_utility_messaging + MESSAGING task + non-opted-out customer rules pass.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6100
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 T12: Meta Social Insights & Revenue Isolation\line (/insights)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 1. Open /insights -> scroll to 'Meta Social Insights'.\line 2. Click 'Sync Social Insights', toggle Facebook Page / Instagram tabs, inspect Metric Catalog.\line 3. Click 'Export Non-PII CSV'.\line 4. Compare Paystack Total Revenue card vs Insights metrics.\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 - Displays metrics with available / zero / unavailable badges.\line - CSV exports aggregate dates & metrics with ZERO buyer PII.\line - Paystack revenue cards remain completely unchanged and isolated from social metrics.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6100
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 T13: Ads Manager PAUSED-First & Spend Modal Guard\line (/ads-manager)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 1. Open /ads-manager -> sync Ad Accounts -> open Campaign Wizard -> create Campaign + AdSet + Ad.\line 2. Verify newly created entities show status=PAUSED.\line 3. Try activating via API without confirmedSpendModal=true (negative).\line 4. Click Activate in UI -> check acknowledgment checkbox in Spend Confirmation modal -> confirm.\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 - All created campaigns, ad sets, and ads start strictly PAUSED.\line - Unconfirmed activation is rejected.\line - Modal-confirmed activation updates status to ACTIVE and appends a before/after diff entry in the Immutable Ad Audit tab.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6100
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 T14: Creator Partnerships Boost Gate\line (/ads-manager)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 1. Go to Ads Manager -> Creator Partnerships tab.\line 2. Request a partnership grant (status pending/ineligible) and attempt to launch a boosted partnership ad.\line 3. Approve grant & mark eligible, then launch boost.\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 - Ineligible/pending partnership grant blocks boost creation.\line - Active + eligible grant allows creating a PAUSED partnership ad and logs audit entry.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6100
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 T15: IG Conversions API (CAPI) Deduplication & Consent\line (/settings?tab=channels & /orders)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 1. Configure Dataset ID in Settings -> Channels -> IG Conversions API.\line 2. Open an Order Drawer -> uncheck consent / test opted-out contact -> dispatch Purchase (negative).\line 3. With consent confirmed, click 'Send Purchase Event' TWICE for the same order.\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 - Missing consent returns POLICY_BLOCKED.\line - First Purchase click queues/dispatches Purchase_<orderId>.\line - Second click deduplicates by eventId instead of sending a duplicate Purchase conversion.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6100
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 T16: Optional Continue with Facebook Login & Linking\line (/signin & /settings?tab=profile)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 1. On /signin, inspect 'Continue with Facebook (Optional)' button.\line 2. In /settings?tab=profile, inspect Facebook Identity linking card (requires Supabase Facebook provider & META_APP_ID).\line 3. Link and then Unlink Facebook identity.\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 - Email/password login remains unaffected.\line - Linking stores public_profile/email identity (with declined-email fallback if email withheld) and Unlinking clears it cleanly without deleting the Selliboo account.\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx2200
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx6100
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 T17: Meta Deauthorize & Signed Data Deletion Callback\line (/data-deletion?code=...)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 1. In /settings?tab=privacy, click 'Request Meta Data Deletion' (or run signed POST to /api/webhooks/meta/data-deletion).\line 2. Copy the returned confirmationCode and click 'Check status' to open /data-deletion?code=... in an incognito tab.\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 - Meta token vault entries, OAuth grants, and linked Facebook identity are immediately purged.\line - /data-deletion?code=... publicly displays status=completed, source, timestamp, and purgedDomains without exposing any personal email, phone, or token.\cell
+\row
+\pard\sa120\par
+\pard\sb320\sa120\keepn\brdrb\brdrs\brdrw15\brdrcf7\f0\fs30\b\cf2 6. Appendix: 29 Meta Capabilities & Key API Endpoints\b0\cf1\par
+\pard\sb240\sa80\keepn\f0\fs24\b\cf3 A. All 29 Tracked Meta Capabilities (Waves 1-4)\b0\cf1\par
+\trowd\trgaph108\trleft0
+\trhdr
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat2\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat2\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat2\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat2\cellx10080
+\pard\intbl\sa40\sb40\f0\fs18\b\cf11 #\b0\cell
+\pard\intbl\sa40\sb40\f0\fs18\b\cf11 Capability Code\b0\cell
+\pard\intbl\sa40\sb40\f0\fs18\b\cf11 Wave / Module\b0\cell
+\pard\intbl\sa40\sb40\f0\fs18\b\cf11 Primary Workflow Surface\b0\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 01\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 pages_show_list\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 1 \u183? M01\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Asset Picker Page Discovery (/settings?tab=channels)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 02\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 pages_manage_metadata\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 1 \u183? M01\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Page Webhook Subscription & Health (/settings?tab=channels)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 03\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 pages_utility_messaging\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 2 \u183? M05\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Messenger Utility Templates & Order Dispatch (/settings & /orders)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 04\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 pages_messaging\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 1 \u183? M02\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Messenger DM Inbox Replies & 24h Window (/inbox)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 05\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 pages_read_engagement\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 1 \u183? M01/M06\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Page Feed Comments & Organic Engagement Read (/social-leads & /insights)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 06\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 pages_read_user_content\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 1 \u183? M01\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Buyer Comments on Owned Page Posts (/social-leads)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 07\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 pages_manage_engagement\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 1 \u183? M01\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Public Comment Replies & Moderation (/social-leads)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 08\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 pages_manage_posts\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 2 \u183? M03\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Scheduled Page Publishing (/manage-accounts)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 09\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 pages_manage_ads\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 3 \u183? M07\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Page Promotion & Lead Form Ad Association (/ads-manager)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 10\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 instagram_basic\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 1 \u183? M01/M06\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 IG Professional Profile & Media Metadata (/settings & /insights)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 11\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 instagram_manage_messages\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 1 \u183? M02\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Instagram DM Replies & Private Comment DMs (/inbox)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 12\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 instagram_manage_comments\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 1 \u183? M01\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Instagram Comment Sync & Public Replies (/social-leads)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 13\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 instagram_content_publish\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 2 \u183? M03\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Scheduled IG Posts, Carousels & Reels (/manage-accounts)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 14\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 instagram_manage_insights\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 2 \u183? M06\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Instagram Organic Reach/Impressions/Profile Views (/insights)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 15\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 instagram_shopping_tag_products\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 4 \u183? M08\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 IG Product Tagging & Shoppable Media Metadata (/manage-accounts)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 16\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 instagram_branded_content\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 4 \u183? M08\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Creator Partnerships & Branded Content Boosts (/ads-manager)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 17\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 whatsapp_business_management\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 1 \u183? M01\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 WABA, Phone Number & Template Discovery (/settings?tab=channels)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 18\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 whatsapp_business_messaging\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 1 \u183? M02/M05\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 WhatsApp Cloud API Inbox & Order Updates (/inbox & /orders)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 19\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 business_management\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 1 \u183? M01\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Business Portfolio, WABA & Dataset Enumeration (/settings?tab=channels)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 20\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 leads_retrieval\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 2 \u183? M04\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Instant Form Sync & Encrypted Lead Ads Ingestion (/social-leads)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 21\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 ads_read\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 3 \u183? M07\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Ad Account, Campaign, AdSet & Ad Read Telemetry (/ads-manager)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 22\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 ads_management\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 3 \u183? M07\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 PAUSED-First Campaign Creation & Spend Activation (/ads-manager)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 23\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 catalog_management\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 4 \u183? M09\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Commerce Product Catalog Sync for CAPI & Ads (/catalog & /settings)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 24\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 public_profile\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 4 \u183? M10\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Optional Continue with Facebook Profile Linking (/signin & /settings)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 25\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 email\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 4 \u183? M10\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Optional Facebook Identity Email with Declined Fallback (/signin)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 26\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 human_agent (App Feature)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 2 \u183? M02\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 7-Day Manual Support Reply Window in Inbox (/inbox)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 27\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 page_mentions (App Feature)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 2 \u183? M03\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Webhook Page Mentions & @[PAGE_ID] Replies (/manage-accounts)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 28\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 business_asset_user_profile_access (App Feature)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 2 \u183? M02\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Enriched Profile vs Scoped Fallback Card (/inbox)\cell
+\row
+\trowd\trgaph108\trleft0
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat6\cellx600
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx3700
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx5480
+\clbrdrt\brdrs\brdrw8\brdrcf7\clbrdrl\brdrs\brdrw8\brdrcf7\clbrdrb\brdrs\brdrw8\brdrcf7\clbrdrr\brdrs\brdrw8\brdrcf7\clcbpat11\cellx10080
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 29\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 marketing_api_access_tier (Access Tier)\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Wave 3 \u183? M07\cell
+\pard\intbl\sa40\sb40\sl240\slmult1\f0\fs18\cf1 Development vs Standard Ads Scaling Enforcement (/ads-manager)\cell
+\row
+\pard\sa120\par
+\pard\sb240\sa80\keepn\f0\fs24\b\cf3 B. Remaining External Actions Before Live Production Traffic\b0\cf1\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 1. Run Supabase SQL DDL:\b0  Copy the 25-table SQL from /admin/channels -> Meta 29 Readiness and execute in Supabase SQL Editor.\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 2. Set Hosting Secrets:\b0  Populate META_APP_ID, META_APP_SECRET, META_TOKEN_ENCRYPTION_KEY, webhook verify token, and feature/tier flags; enable Facebook Auth provider in Supabase if using Continue with Facebook.\par
+\pard\li360\fi-180\sa70\sl260\slmult1\f0\fs19\cf2 \bullet  \b\cf1 3. Complete Meta App Review:\b0  Export the sanitized Evidence Bundle JSON from /admin/channels and submit Screencasts to Meta for Advanced Access, the 3 App Features, and Standard Marketing API Tier.\par
+}

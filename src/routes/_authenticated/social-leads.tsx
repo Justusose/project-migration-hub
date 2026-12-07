@@ -1409,12 +1409,28 @@ function SocialLeadsPage() {
                         >
                           {meta.label}
                         </span>
-                        {lead.status !== "pending" && (
-                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#16A34A]">
-                            <CheckCircle2 size={13} aria-hidden="true" />
-                            {statusLabel(lead.status)}
-                          </span>
-                        )}
+                        {lead.status !== "pending" &&
+                          (() => {
+                            const isManualOnly =
+                              (lead.status === "replied_dm" &&
+                                Boolean(lead.dmDeliveryProvider?.endsWith("_manual"))) ||
+                              (lead.status === "replied_public" &&
+                                Boolean(lead.publicDeliveryProvider?.endsWith("_manual")));
+                            return (
+                              <span
+                                className={`inline-flex items-center gap-1 text-xs font-semibold ${
+                                  isManualOnly ? "text-[#B45309]" : "text-[#16A34A]"
+                                }`}
+                              >
+                                <CheckCircle2 size={13} aria-hidden="true" />
+                                {lead.status === "replied_dm" && isManualOnly
+                                  ? "DM logged manually"
+                                  : lead.status === "replied_public" && isManualOnly
+                                    ? "Public reply logged"
+                                    : statusLabel(lead.status)}
+                              </span>
+                            );
+                          })()}
                       </div>
                     </div>
 
@@ -1469,7 +1485,13 @@ function SocialLeadsPage() {
                     {(lead.dmReplyText || lead.publicReplyText) && (
                       <p className="mt-2.5 truncate text-xs text-[#524E6E]">
                         <span className="font-semibold text-[#16132B]">
-                          {lead.dmReplyText ? "DM sent:" : "Reply:"}
+                          {lead.dmReplyText
+                            ? lead.dmDeliveryProvider?.endsWith("_manual")
+                              ? "DM logged manually:"
+                              : "DM sent:"
+                            : lead.publicDeliveryProvider?.endsWith("_manual")
+                              ? "Reply logged manually:"
+                              : "Reply:"}
                         </span>{" "}
                         {lead.dmReplyText || lead.publicReplyText}
                       </p>
@@ -1645,6 +1667,97 @@ function SocialLeadsPage() {
   );
 }
 
+type ReplyFeedbackState = {
+  kind: "error" | "warning";
+  message: string;
+  remedialAction?: string | undefined;
+  reconnectUrl?: string | undefined;
+  missingPermissions?: string[] | undefined;
+  canSaveManualFallback?: boolean | undefined;
+};
+
+function parseSettingsReconnectSearch(reconnectUrl?: string): {
+  tab: "channels";
+  permissions?: "facebook" | "instagram" | "whatsapp" | undefined;
+  reconnect?: string | undefined;
+  capabilities?: string | undefined;
+} {
+  if (!reconnectUrl) return { tab: "channels" };
+  try {
+    const u = new URL(reconnectUrl, "https://selliboo.local");
+    const perm = u.searchParams.get("permissions");
+    const permissions: "facebook" | "instagram" | "whatsapp" | undefined =
+      perm === "facebook" || perm === "instagram" || perm === "whatsapp" ? perm : undefined;
+    const reconnect = u.searchParams.get("reconnect") ?? undefined;
+    const capabilities = u.searchParams.get("capabilities") ?? undefined;
+    return {
+      tab: "channels",
+      ...(permissions ? { permissions } : {}),
+      ...(reconnect ? { reconnect } : {}),
+      ...(capabilities ? { capabilities } : {}),
+    };
+  } catch {
+    return { tab: "channels" };
+  }
+}
+
+function ReplyDeliveryFeedback({
+  feedback,
+  manualLabel,
+  submitting,
+  onManualConfirm,
+}: {
+  feedback: ReplyFeedbackState;
+  manualLabel: string;
+  submitting: boolean;
+  onManualConfirm: () => void;
+}) {
+  const isError = feedback.kind === "error";
+  return (
+    <div
+      role="alert"
+      className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+        isError
+          ? "border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]"
+          : "border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]"
+      }`}
+    >
+      <p className="font-semibold">{feedback.message}</p>
+      {feedback.remedialAction && (
+        <p className="mt-1 text-[11px] leading-relaxed opacity-90">{feedback.remedialAction}</p>
+      )}
+      {feedback.missingPermissions && feedback.missingPermissions.length > 0 && (
+        <p className="mt-1 font-mono text-[11px] opacity-85">
+          Missing permissions: {feedback.missingPermissions.join(", ")}
+        </p>
+      )}
+      {(feedback.reconnectUrl || feedback.canSaveManualFallback) && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          {feedback.reconnectUrl && (
+            <Link
+              to="/settings"
+              search={parseSettingsReconnectSearch(feedback.reconnectUrl)}
+              className="btn btn-ghost btn-sm !h-7 !min-h-0 !bg-white !px-2.5 !text-[11px]"
+            >
+              Reconnect in Settings
+            </Link>
+          )}
+          {feedback.canSaveManualFallback && (
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={onManualConfirm}
+              className="btn btn-ghost btn-sm !h-7 !min-h-0 !bg-white !px-2.5 !text-[11px]"
+            >
+              {manualLabel}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function SendDmModal({
   lead,
   businessName,
@@ -1677,7 +1790,7 @@ function SendDmModal({
   );
   const [submitting, setSubmitting] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [err, setErr] = useState("");
+  const [feedback, setFeedback] = useState<ReplyFeedbackState | null>(null);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1706,36 +1819,63 @@ function SendDmModal({
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
-      setErr("Could not copy to clipboard.");
+      setFeedback({ kind: "error", message: "Could not copy to clipboard." });
     }
   }
 
-  async function handleSubmit(e: FormEvent) {
-    e.preventDefault();
+  async function submitDm(manualConfirm: boolean) {
     if (!message.trim()) {
-      setErr("Write a message before sending.");
+      setFeedback({ kind: "error", message: "Write a message before sending." });
       return;
     }
+    if (manualConfirm) {
+      try {
+        await navigator.clipboard.writeText(message.trim());
+        setCopied(true);
+      } catch {
+        // Clipboard permission is optional during manual confirmation
+      }
+    }
     setSubmitting(true);
-    setErr("");
+    setFeedback(null);
     const res = await sendSocialLeadDm({
       leadId: lead.id,
       message: message.trim(),
       productId: selectedProductId || null,
+      ...(manualConfirm ? { manualConfirm: true } : {}),
     });
     setSubmitting(false);
     if (res.error) {
-      setErr(res.error);
+      setFeedback({
+        kind: "error",
+        message: res.error,
+        ...(res.remedialAction ? { remedialAction: res.remedialAction } : {}),
+        ...(res.reconnectUrl ? { reconnectUrl: res.reconnectUrl } : {}),
+        ...(res.missingPermissions ? { missingPermissions: res.missingPermissions } : {}),
+        ...(res.canSaveManualFallback ? { canSaveManualFallback: res.canSaveManualFallback } : {}),
+      });
       return;
     }
     if (res.delivered) {
-      await onSent(`Private DM sent to ${lead.commenterHandle}.`);
-    } else {
-      await onSent(
-        res.reason ||
-          `DM saved for ${lead.commenterHandle}. Copy and paste it into ${lead.platform} DM.`,
-      );
+      await onSent(`Private DM delivered to ${lead.commenterHandle}.`);
+      return;
     }
+    if (manualConfirm) {
+      await onSent(`DM copied and logged manually for ${lead.commenterHandle}.`);
+      return;
+    }
+    setFeedback({
+      kind: "warning",
+      message:
+        res.reason ||
+        `${lead.platform} automatic DM delivery is not active. Copy this DM and paste it in ${lead.platform}, or mark it sent manually.`,
+      canSaveManualFallback: res.canSaveManualFallback ?? true,
+    });
+  }
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    await submitDm(false);
   }
 
   return (
@@ -1813,7 +1953,14 @@ function SendDmModal({
             />
           </div>
 
-          {err && <p className="text-xs font-semibold text-[#DC2626]">{err}</p>}
+          {feedback && (
+            <ReplyDeliveryFeedback
+              feedback={feedback}
+              manualLabel="Copy & Mark Sent Manually"
+              submitting={submitting}
+              onManualConfirm={() => void submitDm(true)}
+            />
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
             <button
@@ -1862,7 +2009,7 @@ function PublicReplyModal({
     () => lead.publicReplyText || buildSocialLeadPublicReplyDraft(lead),
   );
   const [submitting, setSubmitting] = useState(false);
-  const [err, setErr] = useState("");
+  const [feedback, setFeedback] = useState<ReplyFeedbackState | null>(null);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1878,28 +2025,50 @@ function PublicReplyModal({
     "We deliver! Sent you a quick DM now.",
   ];
 
-  async function handleSubmit(e: FormEvent) {
-    e.preventDefault();
+  async function submitPublicReply(manualConfirm: boolean) {
     if (!message.trim()) {
-      setErr("Write a reply before posting.");
+      setFeedback({ kind: "error", message: "Write a reply before posting." });
       return;
     }
     setSubmitting(true);
-    setErr("");
+    setFeedback(null);
     const res = await sendSocialLeadPublicReply({
       leadId: lead.id,
       message: message.trim(),
+      ...(manualConfirm ? { manualConfirm: true } : {}),
     });
     setSubmitting(false);
     if (res.error) {
-      setErr(res.error);
+      setFeedback({
+        kind: "error",
+        message: res.error,
+        ...(res.remedialAction ? { remedialAction: res.remedialAction } : {}),
+        ...(res.reconnectUrl ? { reconnectUrl: res.reconnectUrl } : {}),
+        ...(res.missingPermissions ? { missingPermissions: res.missingPermissions } : {}),
+        ...(res.canSaveManualFallback ? { canSaveManualFallback: res.canSaveManualFallback } : {}),
+      });
       return;
     }
-    await onSent(
-      res.delivered
-        ? `Public reply posted under ${lead.commenterHandle}'s comment.`
-        : res.reason || `Public reply recorded for ${lead.commenterHandle}.`,
-    );
+    if (res.delivered) {
+      await onSent(`Public reply posted under ${lead.commenterHandle}'s comment.`);
+      return;
+    }
+    if (manualConfirm) {
+      await onSent(`Public reply logged manually for ${lead.commenterHandle}.`);
+      return;
+    }
+    setFeedback({
+      kind: "warning",
+      message:
+        res.reason ||
+        `${lead.platform} automatic comment reply is not active. Post this reply on ${lead.platform} or mark it posted manually.`,
+      canSaveManualFallback: res.canSaveManualFallback ?? true,
+    });
+  }
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    await submitPublicReply(false);
   }
 
   return (
@@ -1963,7 +2132,14 @@ function PublicReplyModal({
             />
           </div>
 
-          {err && <p className="text-xs font-semibold text-[#DC2626]">{err}</p>}
+          {feedback && (
+            <ReplyDeliveryFeedback
+              feedback={feedback}
+              manualLabel="Mark Posted Manually"
+              submitting={submitting}
+              onManualConfirm={() => void submitPublicReply(true)}
+            />
+          )}
 
           <div className="flex items-center justify-end gap-2 pt-2">
             <button type="button" onClick={onClose} className="btn btn-ghost btn-sm">

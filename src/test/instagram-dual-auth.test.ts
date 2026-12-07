@@ -1500,4 +1500,250 @@ describe("Dual Instagram Authorization & Provider Isolation (P02)", () => {
       }
     });
   });
+
+  describe("P02.4 — Social Leads Public Reply Encoding, Private Reply Fallbacks & Honest Error Handling", () => {
+    it("sends form-urlencoded bodies on Instagram replyToComment and retries linkedPageId / accountId / recipientId for Private Replies", async () => {
+      const now = new Date().toISOString();
+      const recorded: Array<{ url: string; contentType: string; body: string }> = [];
+
+      globalThis.fetch = vi.fn(async (input, init) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const headers = new Headers(init?.headers);
+        const contentType = headers.get("content-type") || "";
+        const body = typeof init?.body === "string" ? init.body : "";
+        recorded.push({ url, contentType, body });
+
+        if (url.endsWith("/cmt_enc_1/replies") || url.endsWith("/cmt_enc_2/replies")) {
+          return new Response(JSON.stringify({ id: "ig_reply_form_1" }), { status: 200 });
+        }
+
+        // Meta FB Login adapter: /{igAccountId}/messages fails, linkedPageId /{pageId}/messages succeeds
+        if (url === `https://graph.facebook.com/${META_GRAPH_API_VERSION}/ig_fb_1/messages`) {
+          return new Response(
+            JSON.stringify({
+              error: { code: 100, message: "Unsupported post request on IG ID for Private Reply" },
+            }),
+            { status: 400 },
+          );
+        }
+        if (url === `https://graph.facebook.com/${META_GRAPH_API_VERSION}/pg_fb_1/messages`) {
+          return new Response(
+            JSON.stringify({ recipient_id: "igsid_fb_1", message_id: "mid_page_fallback" }),
+            { status: 200 },
+          );
+        }
+
+        // Direct IG Login adapter: comment_id expired (2534025), falls back to { id: recipientId }
+        if (url.includes("graph.instagram.com") && body.includes("comment_id")) {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 100,
+                error_subcode: 2534025,
+                message: "Cannot reply to comment outside 7-day window",
+              },
+            }),
+            { status: 400 },
+          );
+        }
+        if (
+          url === `https://graph.instagram.com/${META_GRAPH_API_VERSION}/me/messages` &&
+          body.includes("igsid_dir_fallback")
+        ) {
+          return new Response(
+            JSON.stringify({ recipient_id: "igsid_dir_fallback", message_id: "mid_igsid_1" }),
+            { status: 200 },
+          );
+        }
+
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }) as typeof fetch;
+
+      const fbAdapter = createInstagramAdapter({
+        connected: true,
+        connectionMode: "oauth",
+        authProvider: "meta",
+        accountId: "ig_fb_1",
+        linkedPageId: "pg_fb_1",
+        handle: "fb.shop",
+        accessToken: "EAA_FB_PAGE_TOK",
+        grantedScopes: [...FACEBOOK_LOGIN_INSTAGRAM_SCOPES],
+        updatedAt: now,
+      });
+
+      const pubFb = await fbAdapter.replyToComment({
+        commentId: "cmt_enc_1",
+        message: "Check DM!",
+      });
+      expect(pubFb.ok).toBe(true);
+      expect(recorded[0]!.contentType).toContain("application/x-www-form-urlencoded");
+      expect(new URLSearchParams(recorded[0]!.body).get("message")).toBe("Check DM!");
+
+      const dmFb = await fbAdapter.sendDirectMessage({
+        commentId: "cmt_enc_1",
+        text: "Hello via Page fallback",
+      });
+      expect(dmFb.ok).toBe(true);
+      expect(dmFb.endpointUsed).toBe(
+        `https://graph.facebook.com/${META_GRAPH_API_VERSION}/pg_fb_1/messages`,
+      );
+
+      const directAdapter = createInstagramAdapter({
+        connected: true,
+        connectionMode: "oauth",
+        authProvider: "instagram_login",
+        accountId: "ig_dir_1",
+        handle: "dir.shop",
+        accessToken: "IGAA_DIR_TOK",
+        grantedScopes: [...DIRECT_INSTAGRAM_LOGIN_SCOPES],
+        updatedAt: now,
+      });
+
+      const pubDir = await directAdapter.replyToComment({
+        commentId: "cmt_enc_2",
+        message: "DM sent!",
+      });
+      expect(pubDir.ok).toBe(true);
+      expect(recorded.find((r) => r.url.endsWith("/cmt_enc_2/replies"))?.contentType).toContain(
+        "application/x-www-form-urlencoded",
+      );
+
+      const dmDir = await directAdapter.sendDirectMessage({
+        commentId: "cmt_enc_2",
+        recipientId: "igsid_dir_fallback",
+        text: "Hi! Following up in DM",
+      });
+      expect(dmDir.ok).toBe(true);
+      expect(dmDir.messageId).toBe("mid_igsid_1");
+    });
+
+    it("never marks Social Leads as sent when Meta delivery fails and persists manual fallback only when manualConfirm is true", async () => {
+      const userId = `p02-honest-err-${crypto.randomUUID().slice(0, 6)}`;
+      const authFetch = mockSupabaseAuth(userId);
+      const now = new Date().toISOString();
+
+      await upsertTenantChannels(userId, () => ({
+        userId,
+        instagram: {
+          connected: true,
+          connectionMode: "oauth",
+          authProvider: "instagram_login",
+          accountId: "ig_honest_1",
+          handle: "honest.shop",
+          accessToken: "IGAA_HONEST_TOK",
+          grantedScopes: [...DIRECT_INSTAGRAM_LOGIN_SCOPES],
+          updatedAt: now,
+        },
+      }));
+
+      await updateTenantSocialLeadsWorkspace(userId, (cur) => ({
+        ...cur,
+        leads: [
+          {
+            id: "lead_honest_1",
+            userId,
+            platform: "instagram",
+            postId: "post_honest_1",
+            postCaption: "Ankara Tote",
+            commentId: "cmt_honest_1",
+            commenterHandle: "@buyer_honest",
+            commenterName: "Buyer Honest",
+            commenterId: "igsid_buyer_honest",
+            commentText: "How much?",
+            intentCategory: "price",
+            secondaryCategories: [],
+            matchedKeywords: ["how much"],
+            confidence: "high",
+            status: "pending",
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+      }));
+
+      globalThis.fetch = vi.fn(async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const mocked = authFetch(url);
+        if (mocked) return mocked;
+        if (url.includes("/cmt_honest_1/replies")) {
+          return new Response(
+            JSON.stringify({ error: { code: 100, message: "Comment has been deleted" } }),
+            { status: 400 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 10,
+              error_subcode: 2534041,
+              message: "User cannot receive message because connected tools setting is disabled",
+            },
+          }),
+          { status: 400 },
+        );
+      }) as typeof fetch;
+
+      const failedPub = await callApi(
+        makeAuthRequest("https://selliboo.com.ng/api/social-leads/reply-public", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ leadId: "lead_honest_1", message: "Check DM!" }),
+        }),
+      );
+      expect(failedPub.status).toBe(400);
+      const failedPubJson = (await failedPub.json()) as {
+        delivered: boolean;
+        canSaveManualFallback: boolean;
+        error: string;
+      };
+      expect(failedPubJson.delivered).toBe(false);
+      expect(failedPubJson.canSaveManualFallback).toBe(true);
+
+      const failedDm = await callApi(
+        makeAuthRequest("https://selliboo.com.ng/api/social-leads/reply-dm", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ leadId: "lead_honest_1", message: "Price is 15,000 NGN" }),
+        }),
+      );
+      expect(failedDm.status).toBe(400);
+      const failedDmJson = (await failedDm.json()) as {
+        delivered: boolean;
+        canSaveManualFallback: boolean;
+        remedialAction?: string;
+      };
+      expect(failedDmJson.delivered).toBe(false);
+      expect(failedDmJson.canSaveManualFallback).toBe(true);
+      expect(failedDmJson.remedialAction).toContain("Connected Tools");
+
+      // Lead status must STILL be "pending" (never falsely marked "replied_dm")
+      const afterFail = await getTenantSocialLeadsWorkspace(userId);
+      expect(afterFail.leads[0]?.status).toBe("pending");
+      expect(afterFail.leads[0]?.dmReplyText).toBeUndefined();
+      expect(afterFail.leads[0]?.publicReplyText).toBeUndefined();
+
+      // Explicit manualConfirm logs it honestly under instagram_manual
+      const manualDm = await callApi(
+        makeAuthRequest("https://selliboo.com.ng/api/social-leads/reply-dm", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            leadId: "lead_honest_1",
+            message: "Price is 15,000 NGN",
+            manualConfirm: true,
+          }),
+        }),
+      );
+      expect(manualDm.status).toBe(200);
+      const manualDmJson = (await manualDm.json()) as {
+        delivered: boolean;
+        provider: string;
+        lead: { status: string; dmDeliveryProvider?: string };
+      };
+      expect(manualDmJson.delivered).toBe(false);
+      expect(manualDmJson.provider).toBe("instagram_manual");
+      expect(manualDmJson.lead.status).toBe("replied_dm");
+      expect(manualDmJson.lead.dmDeliveryProvider).toBe("instagram_manual");
+    });
+  });
 });

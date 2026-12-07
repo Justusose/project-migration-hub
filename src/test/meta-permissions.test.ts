@@ -805,7 +805,7 @@ describe("Meta OAuth Enterprise Capability & Permission Registry (P01)", () => {
           );
         }
         if (
-          url === `https://graph.facebook.com/${META_GRAPH_API_VERSION}/fb_c_e2e_88/replies` &&
+          url === `https://graph.facebook.com/${META_GRAPH_API_VERSION}/fb_c_e2e_88/comments` &&
           method === "POST"
         ) {
           return new Response(JSON.stringify({ id: "fb_reply_e2e_99" }), {

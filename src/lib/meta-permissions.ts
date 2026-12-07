@@ -1111,13 +1111,18 @@ export function classifyMetaGraphError(err: {
     }
   }
 
+  const nonOAuthDeliverySubcodes = new Set([2534041, 2534022, 2534025, 2534014, 2018278]);
+  const isDeliveryConstraintSubcode =
+    typeof subcode === "number" && nonOAuthDeliverySubcodes.has(subcode);
+
   const isPermissionError =
-    code === 10 ||
-    code === 200 ||
-    lower.includes("permission") ||
-    lower.includes("requires the 'pages_") ||
-    lower.includes("requires the 'instagram_") ||
-    missingPermissions.length > 0;
+    !isDeliveryConstraintSubcode &&
+    (code === 10 ||
+      code === 200 ||
+      lower.includes("permission") ||
+      lower.includes("requires the 'pages_") ||
+      lower.includes("requires the 'instagram_") ||
+      missingPermissions.length > 0);
 
   return {
     ...(tokenStatus ? { tokenStatus } : {}),

@@ -72,11 +72,13 @@ const ReplyDmSchema = z.object({
   leadId: z.string().min(1).max(120),
   message: z.string().trim().min(2, "Enter a DM reply").max(2000),
   productId: z.string().trim().max(120).nullable().optional(),
+  manualConfirm: z.boolean().optional(),
 });
 
 const ReplyPublicSchema = z.object({
   leadId: z.string().min(1).max(120),
   message: z.string().trim().min(2, "Enter a public reply").max(1000),
+  manualConfirm: z.boolean().optional(),
 });
 
 const ConvertCustomerSchema = z.object({
@@ -425,6 +427,17 @@ type GraphErrorPayload = {
   message?: string | undefined;
 };
 
+function isRealSocialCommentId(commentId?: string | null): boolean {
+  const clean = (commentId || "").trim();
+  if (!clean) return false;
+  return (
+    !clean.startsWith("manual_") &&
+    !clean.startsWith("test_") &&
+    !clean.startsWith("meta_c_") &&
+    !clean.startsWith("tt_c_")
+  );
+}
+
 async function sendFacebookPrivateDm(params: {
   pageAccessToken: string;
   pageId: string;
@@ -437,26 +450,24 @@ async function sendFacebookPrivateDm(params: {
   reason?: string | undefined;
   code?: string | undefined;
   remedialAction?: string | undefined;
+  reconnectUrl?: string | undefined;
   graphError?: GraphErrorPayload | undefined;
 }> {
-  const isRealCommentId =
-    params.commentId &&
-    !params.commentId.startsWith("manual_") &&
-    !params.commentId.startsWith("test_");
+  const hasRealCommentId = isRealSocialCommentId(params.commentId);
 
-  if (!isRealCommentId && !params.commenterId) {
+  if (!hasRealCommentId && !params.commenterId) {
     return {
       delivered: false,
       provider: "facebook_manual",
       reason:
-        "Saved DM reply. Connect a live post comment webhook to auto-deliver private replies.",
+        "No live Facebook comment ID or Messenger PSID was captured for this comment. Sync comments or reply after a live webhook event.",
     };
   }
 
   const res = await sendFacebookPageMessengerMessage({
     pageId: params.pageId,
     pageAccessToken: params.pageAccessToken,
-    commentId: isRealCommentId ? params.commentId : undefined,
+    commentId: hasRealCommentId ? params.commentId : undefined,
     recipientId: params.commenterId,
     text: params.message,
   });
@@ -471,6 +482,7 @@ async function sendFacebookPrivateDm(params: {
       "Meta Facebook API did not accept this private reply. Copy the DM below to send directly.",
     ...(res.code ? { code: res.code } : {}),
     ...(res.remedialAction ? { remedialAction: res.remedialAction } : {}),
+    ...(res.reconnectUrl ? { reconnectUrl: res.reconnectUrl } : {}),
     ...(res.graphError ? { graphError: res.graphError } : {}),
   };
 }
@@ -485,34 +497,33 @@ async function sendFacebookPublicReply(params: {
   reason?: string | undefined;
   code?: string | undefined;
   remedialAction?: string | undefined;
+  reconnectUrl?: string | undefined;
   graphError?: GraphErrorPayload | undefined;
 }> {
-  const isRealCommentId =
-    params.commentId &&
-    !params.commentId.startsWith("manual_") &&
-    !params.commentId.startsWith("test_");
-  if (!isRealCommentId) {
+  if (!isRealSocialCommentId(params.commentId)) {
     return {
       delivered: false,
       provider: "facebook_manual",
-      reason: "Public reply saved. Automatic comment replies require a live webhook comment ID.",
+      reason: "Automatic public comment replies require a live Facebook comment ID.",
     };
   }
 
   try {
-    const res = await fetch(
-      `https://graph.facebook.com/v21.0/${encodeURIComponent(params.commentId)}/replies`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${params.accessToken}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ message: params.message }),
+    // Facebook Page comment replies MUST hit /{comment-id}/comments (not /replies).
+    const endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(params.commentId)}/comments`;
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+        "content-type": "application/x-www-form-urlencoded",
       },
-    );
-    const json = (await res.json()) as { error?: GraphErrorPayload };
-    if (res.ok) {
+      body: new URLSearchParams({ message: params.message.trim() }).toString(),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      id?: string;
+      error?: GraphErrorPayload;
+    };
+    if (res.ok && !json.error) {
       return { delivered: true, provider: "facebook_graph_api" };
     }
     return {
@@ -521,12 +532,17 @@ async function sendFacebookPublicReply(params: {
       reason:
         json.error?.message ||
         "Meta Facebook comment reply failed. Copy the reply below to post manually.",
+      remedialAction:
+        json.error?.code === 100
+          ? "Confirm this Facebook comment still exists and your Page access token has pages_manage_engagement."
+          : "Reconnect your Facebook Page with pages_manage_engagement and MODERATE/MANAGE task.",
       ...(json.error ? { graphError: json.error } : {}),
     };
   } catch {
     return {
       delivered: false,
       provider: "facebook_manual",
+      code: "graph_unreachable",
       reason: "Could not reach Meta Facebook comment API.",
     };
   }
@@ -1407,137 +1423,179 @@ export async function handleSocialLeadsRoute(
             ? catalogInfo.products.find((p) => p.id === target.productId)
             : undefined;
 
-    let delivery: { delivered: boolean; provider: string; reason?: string } = {
+    let delivery: {
+      delivered: boolean;
+      provider: string;
+      reason?: string;
+      code?: string;
+      remedialAction?: string;
+      reconnectUrl?: string;
+    } = {
       delivered: false,
       provider: `${target.platform}_manual`,
-      reason: `DM draft recorded. Connect ${platformDisplayName(target.platform)} in Settings to send automatically, or copy & send now.`,
+      reason: `${platformDisplayName(target.platform)} is not connected with an OAuth access token. Connect it in Settings > Channels to send DMs automatically, or copy & send manually.`,
     };
+    let liveAttempted = false;
 
-    if (target.platform === "instagram" || target.platform === "facebook") {
-      const ch = target.platform === "instagram" ? channels?.instagram : channels?.facebook;
-      if (ch?.connected && ch.accessToken) {
-        const capId: MetaCapabilityId =
-          target.platform === "facebook"
-            ? "fb_messaging"
-            : channels?.instagram?.authProvider === "instagram_login"
-              ? "ig_direct_messaging"
-              : "ig_fb_messaging";
-        const dmGate = checkMetaCapabilityAccess({
-          snapshot: ch.capabilitiesSnapshot,
-          channel: target.platform,
-          capability: capId,
-        });
-        if (!dmGate.allowed) {
-          return jsonResponse(dmGate.details, 403);
-        }
+    if (!input.manualConfirm) {
+      if (target.platform === "instagram" || target.platform === "facebook") {
+        const ch = target.platform === "instagram" ? channels?.instagram : channels?.facebook;
+        if (ch?.connected && ch.accessToken) {
+          liveAttempted = true;
+          const capId: MetaCapabilityId =
+            target.platform === "facebook"
+              ? "fb_messaging"
+              : channels?.instagram?.authProvider === "instagram_login"
+                ? "ig_direct_messaging"
+                : "ig_fb_messaging";
+          const dmGate = checkMetaCapabilityAccess({
+            snapshot: ch.capabilitiesSnapshot,
+            channel: target.platform,
+            capability: capId,
+          });
+          if (!dmGate.allowed) {
+            return jsonResponse({ ...dmGate.details, canSaveManualFallback: true }, 403);
+          }
 
-        const igChannelForDm = target.platform === "instagram" ? channels?.instagram : undefined;
-        const dmRes: {
-          delivered: boolean;
-          provider: string;
-          reason?: string | undefined;
-          code?: string | undefined;
-          remedialAction?: string | undefined;
-          graphError?: GraphErrorPayload | undefined;
-        } = igChannelForDm
-          ? await (async () => {
-              const isRealCommentId =
-                target.commentId &&
-                !target.commentId.startsWith("manual_") &&
-                !target.commentId.startsWith("test_");
-              if (!isRealCommentId && !target.commenterId) {
+          const igChannelForDm = target.platform === "instagram" ? channels?.instagram : undefined;
+          const dmRes: {
+            delivered: boolean;
+            provider: string;
+            reason?: string | undefined;
+            code?: string | undefined;
+            remedialAction?: string | undefined;
+            reconnectUrl?: string | undefined;
+            graphError?: GraphErrorPayload | undefined;
+          } = igChannelForDm
+            ? await (async () => {
+                const hasRealCommentId = isRealSocialCommentId(target.commentId);
+                if (!hasRealCommentId && !target.commenterId) {
+                  return {
+                    delivered: false,
+                    provider: "instagram_manual",
+                    code: "missing_comment_context",
+                    reason:
+                      "No live Instagram comment ID or sender IGSID is linked to this comment. Sync live comments or copy & send manually.",
+                  };
+                }
+                const igOutcome = await createInstagramAdapter(igChannelForDm).sendDirectMessage({
+                  commentId: hasRealCommentId ? target.commentId : undefined,
+                  recipientId: target.commenterId,
+                  text: input.message,
+                });
+                if (igOutcome.ok) {
+                  return { delivered: true, provider: "instagram_graph_api" };
+                }
                 return {
                   delivered: false,
                   provider: "instagram_manual",
-                  reason:
-                    "Saved DM reply. Connect a live post comment webhook to auto-deliver private replies.",
+                  ...(igOutcome.error ? { reason: igOutcome.error } : {}),
+                  ...(igOutcome.code ? { code: igOutcome.code } : {}),
+                  ...(igOutcome.remedialAction ? { remedialAction: igOutcome.remedialAction } : {}),
+                  ...(igOutcome.reconnectUrl ? { reconnectUrl: igOutcome.reconnectUrl } : {}),
+                  ...(igOutcome.graphError ? { graphError: igOutcome.graphError } : {}),
                 };
-              }
-              const igOutcome = await createInstagramAdapter(igChannelForDm).sendDirectMessage({
-                commentId: isRealCommentId ? target.commentId : undefined,
-                recipientId: target.commenterId,
-                text: input.message,
+              })()
+            : await sendFacebookPrivateDm({
+                pageAccessToken: ch.accessToken,
+                pageId: channels?.facebook?.pageId ?? "",
+                commentId: target.commentId,
+                commenterId: target.commenterId,
+                message: input.message,
               });
-              if (igOutcome.ok) {
-                return { delivered: true, provider: "instagram_graph_api" };
-              }
-              return {
-                delivered: false,
-                provider: "instagram_manual",
-                ...(igOutcome.error ? { reason: igOutcome.error } : {}),
-                ...(igOutcome.code ? { code: igOutcome.code } : {}),
-                ...(igOutcome.remedialAction ? { remedialAction: igOutcome.remedialAction } : {}),
-                ...(igOutcome.graphError ? { graphError: igOutcome.graphError } : {}),
-              };
-            })()
-          : await sendFacebookPrivateDm({
-              pageAccessToken: ch.accessToken,
-              pageId: channels?.facebook?.pageId ?? "",
-              commentId: target.commentId,
-              commenterId: target.commenterId,
-              message: input.message,
+          if (
+            !dmRes.delivered &&
+            (dmRes.code === "cross_provider_token" ||
+              dmRes.code === "cross_provider_scope" ||
+              dmRes.code === "ig_invalid_binding")
+          ) {
+            return jsonResponse(
+              {
+                error: dmRes.reason || "Instagram provider binding mismatch.",
+                code: dmRes.code,
+                remedialAction:
+                  dmRes.remedialAction || "Reconnect Instagram in Settings > Channels.",
+                reconnectUrl: buildMetaReconnectUrl("instagram", [capId]),
+              },
+              400,
+            );
+          }
+          if (!dmRes.delivered && dmRes.graphError) {
+            await recordMetaGraphErrorIntoSnapshot({
+              userId: user.id,
+              channel: target.platform,
+              error: dmRes.graphError,
             });
-        if (
-          !dmRes.delivered &&
-          (dmRes.code === "cross_provider_token" ||
-            dmRes.code === "cross_provider_scope" ||
-            dmRes.code === "ig_invalid_binding")
-        ) {
-          return jsonResponse(
-            {
-              error: dmRes.reason || "Instagram provider binding mismatch.",
-              code: dmRes.code,
-              remedialAction: dmRes.remedialAction || "Reconnect Instagram in Settings > Channels.",
-              reconnectUrl: buildMetaReconnectUrl("instagram", [capId]),
-            },
-            400,
-          );
+            const issue = toPermissionIssue(
+              target.platform,
+              capId,
+              dmRes.reason || "Meta messaging permission is required.",
+              dmRes.graphError,
+            );
+            if (issue) {
+              return jsonResponse({ ...issue, canSaveManualFallback: true }, 403);
+            }
+          }
+          delivery = {
+            delivered: dmRes.delivered,
+            provider: dmRes.provider,
+            ...(dmRes.reason ? { reason: dmRes.reason } : {}),
+            ...(dmRes.code ? { code: dmRes.code } : {}),
+            ...(dmRes.remedialAction ? { remedialAction: dmRes.remedialAction } : {}),
+            ...(dmRes.reconnectUrl ? { reconnectUrl: dmRes.reconnectUrl } : {}),
+          };
         }
-        if (!dmRes.delivered && dmRes.graphError) {
-          await recordMetaGraphErrorIntoSnapshot({
-            userId: user.id,
-            channel: target.platform,
-            error: dmRes.graphError,
+      } else if (target.platform === "tiktok") {
+        const bizTt = getTenantBusinessTikTok(channels);
+        if (bizTt?.connected && bizTt.accessToken) {
+          liveAttempted = true;
+          const ttDelivery = await sendTikTokBusinessDirectMessage({
+            channel: bizTt,
+            recipientId: target.commenterId,
+            text: input.message,
           });
-          const issue = toPermissionIssue(
-            target.platform,
-            capId,
-            dmRes.reason || "Meta messaging permission is required.",
-            dmRes.graphError,
-          );
-          if (issue) {
-            return jsonResponse(issue, 403);
+          delivery = {
+            delivered: ttDelivery.delivered,
+            provider: ttDelivery.provider,
+            ...(ttDelivery.reason ? { reason: ttDelivery.reason } : {}),
+          };
+          if (ttDelivery.updatedChannel) {
+            await upsertTenantChannels(user.id, (cur) => ({
+              ...cur,
+              tiktokBusiness: ttDelivery.updatedChannel,
+              ...(cur.tiktok?.accountType === "business" || cur.tiktok?.apiMode === "business_v1_3"
+                ? { tiktok: ttDelivery.updatedChannel }
+                : {}),
+            }));
           }
         }
-        delivery = {
-          delivered: dmRes.delivered,
-          provider: dmRes.provider,
-          ...(dmRes.reason ? { reason: dmRes.reason } : {}),
-        };
       }
-    } else if (target.platform === "tiktok") {
-      const bizTt = getTenantBusinessTikTok(channels);
-      if (bizTt?.connected && bizTt.accessToken) {
-        const ttDelivery = await sendTikTokBusinessDirectMessage({
-          channel: bizTt,
-          recipientId: target.commenterId,
-          text: input.message,
-        });
-        delivery = {
-          delivered: ttDelivery.delivered,
-          provider: ttDelivery.provider,
-          ...(ttDelivery.reason ? { reason: ttDelivery.reason } : {}),
-        };
-        if (ttDelivery.updatedChannel) {
-          await upsertTenantChannels(user.id, (cur) => ({
-            ...cur,
-            tiktokBusiness: ttDelivery.updatedChannel,
-            ...(cur.tiktok?.accountType === "business" || cur.tiktok?.apiMode === "business_v1_3"
-              ? { tiktok: ttDelivery.updatedChannel }
-              : {}),
-          }));
-        }
+    }
+
+    // Never mark a lead as "DM sent" when live social delivery failed.
+    if (!delivery.delivered && !input.manualConfirm) {
+      if (liveAttempted) {
+        return jsonResponse(
+          {
+            error: delivery.reason || "Private DM could not be delivered on the social platform.",
+            reason: delivery.reason,
+            delivered: false,
+            provider: delivery.provider,
+            code: delivery.code || "social_delivery_failed",
+            ...(delivery.remedialAction ? { remedialAction: delivery.remedialAction } : {}),
+            ...(delivery.reconnectUrl ? { reconnectUrl: delivery.reconnectUrl } : {}),
+            canSaveManualFallback: true,
+          },
+          400,
+        );
       }
+      return jsonResponse({
+        lead: target,
+        delivered: false,
+        provider: delivery.provider,
+        reason: delivery.reason,
+        canSaveManualFallback: true,
+      });
     }
 
     const nowIso = new Date().toISOString();
@@ -1562,7 +1620,7 @@ export async function handleSocialLeadsRoute(
           ...base,
           status: nextStatus,
           dmReplyText: input.message,
-          dmDeliveryProvider: delivery.provider,
+          dmDeliveryProvider: delivery.delivered ? delivery.provider : `${target.platform}_manual`,
           repliedAt: l.repliedAt || nowIso,
           updatedAt: nowIso,
         };
@@ -1573,7 +1631,7 @@ export async function handleSocialLeadsRoute(
     return jsonResponse({
       lead: updatedLead,
       delivered: delivery.delivered,
-      provider: delivery.provider,
+      provider: delivery.delivered ? delivery.provider : `${target.platform}_manual`,
       reason: delivery.reason,
     });
   }
@@ -1605,137 +1663,175 @@ export async function handleSocialLeadsRoute(
     const target = workspace.leads.find((l) => l.id === input.leadId);
     if (!target) return jsonResponse({ error: "Lead not found." }, 404);
 
-    let delivery: { delivered: boolean; provider: string; reason?: string } = {
+    let delivery: {
+      delivered: boolean;
+      provider: string;
+      reason?: string;
+      code?: string;
+      remedialAction?: string;
+      reconnectUrl?: string;
+    } = {
       delivered: false,
       provider: `${target.platform}_manual`,
-      reason: `Reply saved. Connect ${platformDisplayName(target.platform)} in Settings to auto-post under comments.`,
+      reason: `${platformDisplayName(target.platform)} is not connected with an OAuth access token. Connect it in Settings > Channels to post public replies automatically.`,
     };
+    let liveAttempted = false;
 
-    if (target.platform === "instagram" || target.platform === "facebook") {
-      const ch = target.platform === "instagram" ? channels?.instagram : channels?.facebook;
-      if (ch?.connected && ch.accessToken) {
-        const capId: MetaCapabilityId =
-          target.platform === "facebook"
-            ? "fb_comments_reply"
-            : channels?.instagram?.authProvider === "instagram_login"
-              ? "ig_direct_comments"
-              : "ig_fb_comments";
-        const pubGate = checkMetaCapabilityAccess({
-          snapshot: ch.capabilitiesSnapshot,
-          channel: target.platform,
-          capability: capId,
-        });
-        if (!pubGate.allowed) {
-          return jsonResponse(pubGate.details, 403);
-        }
+    if (!input.manualConfirm) {
+      if (target.platform === "instagram" || target.platform === "facebook") {
+        const ch = target.platform === "instagram" ? channels?.instagram : channels?.facebook;
+        if (ch?.connected && ch.accessToken) {
+          liveAttempted = true;
+          const capId: MetaCapabilityId =
+            target.platform === "facebook"
+              ? "fb_comments_reply"
+              : channels?.instagram?.authProvider === "instagram_login"
+                ? "ig_direct_comments"
+                : "ig_fb_comments";
+          const pubGate = checkMetaCapabilityAccess({
+            snapshot: ch.capabilitiesSnapshot,
+            channel: target.platform,
+            capability: capId,
+          });
+          if (!pubGate.allowed) {
+            return jsonResponse({ ...pubGate.details, canSaveManualFallback: true }, 403);
+          }
 
-        const igChannelForPublic =
-          target.platform === "instagram" ? channels?.instagram : undefined;
-        const pubRes: {
-          delivered: boolean;
-          provider: string;
-          reason?: string | undefined;
-          code?: string | undefined;
-          remedialAction?: string | undefined;
-          graphError?: GraphErrorPayload | undefined;
-        } = igChannelForPublic
-          ? await (async () => {
-              const isRealCommentId =
-                target.commentId &&
-                !target.commentId.startsWith("manual_") &&
-                !target.commentId.startsWith("test_");
-              if (!isRealCommentId) {
+          const igChannelForPublic =
+            target.platform === "instagram" ? channels?.instagram : undefined;
+          const pubRes: {
+            delivered: boolean;
+            provider: string;
+            reason?: string | undefined;
+            code?: string | undefined;
+            remedialAction?: string | undefined;
+            reconnectUrl?: string | undefined;
+            graphError?: GraphErrorPayload | undefined;
+          } = igChannelForPublic
+            ? await (async () => {
+                if (!isRealSocialCommentId(target.commentId)) {
+                  return {
+                    delivered: false,
+                    provider: "instagram_manual",
+                    code: "missing_comment_context",
+                    reason: "Automatic public comment replies require a live Instagram comment ID.",
+                  };
+                }
+                const igOutcome = await createInstagramAdapter(igChannelForPublic).replyToComment({
+                  commentId: target.commentId,
+                  message: input.message,
+                });
+                if (igOutcome.ok) {
+                  return { delivered: true, provider: "instagram_graph_api" };
+                }
                 return {
                   delivered: false,
                   provider: "instagram_manual",
-                  reason:
-                    "Public reply saved. Automatic comment replies require a live webhook comment ID.",
+                  ...(igOutcome.error ? { reason: igOutcome.error } : {}),
+                  ...(igOutcome.code ? { code: igOutcome.code } : {}),
+                  ...(igOutcome.remedialAction ? { remedialAction: igOutcome.remedialAction } : {}),
+                  ...(igOutcome.reconnectUrl ? { reconnectUrl: igOutcome.reconnectUrl } : {}),
+                  ...(igOutcome.graphError ? { graphError: igOutcome.graphError } : {}),
                 };
-              }
-              const igOutcome = await createInstagramAdapter(igChannelForPublic).replyToComment({
+              })()
+            : await sendFacebookPublicReply({
+                accessToken: ch.accessToken,
                 commentId: target.commentId,
                 message: input.message,
               });
-              if (igOutcome.ok) {
-                return { delivered: true, provider: "instagram_graph_api" };
-              }
-              return {
-                delivered: false,
-                provider: "instagram_manual",
-                ...(igOutcome.error ? { reason: igOutcome.error } : {}),
-                ...(igOutcome.code ? { code: igOutcome.code } : {}),
-                ...(igOutcome.remedialAction ? { remedialAction: igOutcome.remedialAction } : {}),
-                ...(igOutcome.graphError ? { graphError: igOutcome.graphError } : {}),
-              };
-            })()
-          : await sendFacebookPublicReply({
-              accessToken: ch.accessToken,
-              commentId: target.commentId,
-              message: input.message,
+          if (
+            !pubRes.delivered &&
+            (pubRes.code === "cross_provider_token" ||
+              pubRes.code === "cross_provider_scope" ||
+              pubRes.code === "ig_invalid_binding")
+          ) {
+            return jsonResponse(
+              {
+                error: pubRes.reason || "Instagram provider binding mismatch.",
+                code: pubRes.code,
+                remedialAction:
+                  pubRes.remedialAction || "Reconnect Instagram in Settings > Channels.",
+                reconnectUrl: buildMetaReconnectUrl("instagram", [capId]),
+              },
+              400,
+            );
+          }
+          if (!pubRes.delivered && pubRes.graphError) {
+            await recordMetaGraphErrorIntoSnapshot({
+              userId: user.id,
+              channel: target.platform,
+              error: pubRes.graphError,
             });
-        if (
-          !pubRes.delivered &&
-          (pubRes.code === "cross_provider_token" ||
-            pubRes.code === "cross_provider_scope" ||
-            pubRes.code === "ig_invalid_binding")
-        ) {
-          return jsonResponse(
-            {
-              error: pubRes.reason || "Instagram provider binding mismatch.",
-              code: pubRes.code,
-              remedialAction:
-                pubRes.remedialAction || "Reconnect Instagram in Settings > Channels.",
-              reconnectUrl: buildMetaReconnectUrl("instagram", [capId]),
-            },
-            400,
-          );
+            const issue = toPermissionIssue(
+              target.platform,
+              capId,
+              pubRes.reason || "Meta comment reply permission is required.",
+              pubRes.graphError,
+            );
+            if (issue) {
+              return jsonResponse({ ...issue, canSaveManualFallback: true }, 403);
+            }
+          }
+          delivery = {
+            delivered: pubRes.delivered,
+            provider: pubRes.provider,
+            ...(pubRes.reason ? { reason: pubRes.reason } : {}),
+            ...(pubRes.code ? { code: pubRes.code } : {}),
+            ...(pubRes.remedialAction ? { remedialAction: pubRes.remedialAction } : {}),
+            ...(pubRes.reconnectUrl ? { reconnectUrl: pubRes.reconnectUrl } : {}),
+          };
         }
-        if (!pubRes.delivered && pubRes.graphError) {
-          await recordMetaGraphErrorIntoSnapshot({
-            userId: user.id,
-            channel: target.platform,
-            error: pubRes.graphError,
+      } else if (target.platform === "tiktok") {
+        const bizTt = getTenantBusinessTikTok(channels);
+        if (bizTt?.connected && bizTt.accessToken) {
+          liveAttempted = true;
+          const ttReply = await sendTikTokBusinessCommentReply({
+            channel: bizTt,
+            videoId: target.postId,
+            commentId: target.commentId,
+            text: input.message,
           });
-          const issue = toPermissionIssue(
-            target.platform,
-            capId,
-            pubRes.reason || "Meta comment reply permission is required.",
-            pubRes.graphError,
-          );
-          if (issue) {
-            return jsonResponse(issue, 403);
+          delivery = {
+            delivered: ttReply.delivered,
+            provider: ttReply.provider,
+            ...(ttReply.reason ? { reason: ttReply.reason } : {}),
+          };
+          if (ttReply.updatedChannel) {
+            await upsertTenantChannels(user.id, (cur) => ({
+              ...cur,
+              tiktokBusiness: ttReply.updatedChannel,
+              ...(cur.tiktok?.accountType === "business" || cur.tiktok?.apiMode === "business_v1_3"
+                ? { tiktok: ttReply.updatedChannel }
+                : {}),
+            }));
           }
         }
-        delivery = {
-          delivered: pubRes.delivered,
-          provider: pubRes.provider,
-          ...(pubRes.reason ? { reason: pubRes.reason } : {}),
-        };
       }
-    } else if (target.platform === "tiktok") {
-      const bizTt = getTenantBusinessTikTok(channels);
-      if (bizTt?.connected && bizTt.accessToken) {
-        const ttReply = await sendTikTokBusinessCommentReply({
-          channel: bizTt,
-          videoId: target.postId,
-          commentId: target.commentId,
-          text: input.message,
-        });
-        delivery = {
-          delivered: ttReply.delivered,
-          provider: ttReply.provider,
-          ...(ttReply.reason ? { reason: ttReply.reason } : {}),
-        };
-        if (ttReply.updatedChannel) {
-          await upsertTenantChannels(user.id, (cur) => ({
-            ...cur,
-            tiktokBusiness: ttReply.updatedChannel,
-            ...(cur.tiktok?.accountType === "business" || cur.tiktok?.apiMode === "business_v1_3"
-              ? { tiktok: ttReply.updatedChannel }
-              : {}),
-          }));
-        }
+    }
+
+    if (!delivery.delivered && !input.manualConfirm) {
+      if (liveAttempted) {
+        return jsonResponse(
+          {
+            error: delivery.reason || "Public reply could not be posted on the social platform.",
+            reason: delivery.reason,
+            delivered: false,
+            provider: delivery.provider,
+            code: delivery.code || "social_delivery_failed",
+            ...(delivery.remedialAction ? { remedialAction: delivery.remedialAction } : {}),
+            ...(delivery.reconnectUrl ? { reconnectUrl: delivery.reconnectUrl } : {}),
+            canSaveManualFallback: true,
+          },
+          400,
+        );
       }
+      return jsonResponse({
+        lead: target,
+        delivered: false,
+        provider: delivery.provider,
+        reason: delivery.reason,
+        canSaveManualFallback: true,
+      });
     }
 
     const nowIso = new Date().toISOString();
@@ -1750,7 +1846,9 @@ export async function handleSocialLeadsRoute(
           ...l,
           status: nextStatus,
           publicReplyText: input.message,
-          publicDeliveryProvider: delivery.provider,
+          publicDeliveryProvider: delivery.delivered
+            ? delivery.provider
+            : `${target.platform}_manual`,
           repliedAt: l.repliedAt || nowIso,
           updatedAt: nowIso,
         };
@@ -1761,7 +1859,7 @@ export async function handleSocialLeadsRoute(
     return jsonResponse({
       lead: updatedLead,
       delivered: delivery.delivered,
-      provider: delivery.provider,
+      provider: delivery.delivered ? delivery.provider : `${target.platform}_manual`,
       reason: delivery.reason,
     });
   }

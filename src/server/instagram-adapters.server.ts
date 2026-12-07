@@ -130,6 +130,8 @@ export interface InstagramCommentsListResult {
 export interface InstagramActionResult {
   ok: boolean;
   endpointUsed?: string | undefined;
+  messageId?: string | undefined;
+  recipientId?: string | undefined;
   code?: string | undefined;
   error?: string | undefined;
   missingPermissions?: string[] | undefined;
@@ -1034,28 +1036,45 @@ class BaseInstagramAdapter implements InstagramProviderAdapter {
 
     const endpoint = `${this.apiBase}/${encodeURIComponent(params.commentId)}/replies`;
     try {
+      const formBody = new URLSearchParams({ message: params.message.trim() }).toString();
       const res = await fetch(endpoint, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${this.accessToken}`,
-          "content-type": "application/json",
+          "content-type": "application/x-www-form-urlencoded",
         },
-        body: JSON.stringify({ message: params.message }),
+        body: formBody,
       });
-      const json = (await res.json()) as { error?: InstagramGraphErrorPayload };
-      if (res.ok) {
-        return { ok: true, endpointUsed: endpoint };
+      const json = (await res.json().catch(() => ({}))) as {
+        id?: string;
+        error?: InstagramGraphErrorPayload;
+      };
+      if (res.ok && !json.error) {
+        return {
+          ok: true,
+          endpointUsed: endpoint,
+          ...(json.id ? { messageId: json.id } : {}),
+        };
       }
+      const errMsg = json.error?.message || "Instagram comment reply failed.";
+      const lowerMsg = errMsg.toLowerCase();
+      const defaultAction =
+        json.error?.code === 2 || lowerMsg.includes("spam")
+          ? "Edit the reply wording slightly and avoid sending identical comment replies back-to-back."
+          : json.error?.code === 100
+            ? "Confirm this is a valid, non-deleted comment ID on your connected Instagram media (Live video comments cannot receive public replies)."
+            : "Reconnect Instagram to grant comment moderation permissions.";
       const errMeta = buildPermissionErrorFields({
         graphError: json.error,
         capability: capId,
-        fallbackAction: "Reconnect Instagram to grant comment moderation permissions.",
+        fallbackAction: defaultAction,
       });
       return {
         ok: false,
         endpointUsed: endpoint,
-        error: json.error?.message || "Instagram comment reply failed.",
+        error: errMsg,
         ...(json.error ? { graphError: json.error } : {}),
+        ...(errMeta.code ? {} : { remedialAction: defaultAction }),
         ...errMeta,
       };
     } catch {
@@ -1098,13 +1117,9 @@ class BaseInstagramAdapter implements InstagramProviderAdapter {
       };
     }
 
-    const recipient = params.commentId?.trim()
-      ? { comment_id: params.commentId.trim() }
-      : params.recipientId?.trim()
-        ? { id: params.recipientId.trim() }
-        : null;
-
-    if (!recipient) {
+    const cleanCommentId = params.commentId?.trim() || "";
+    const cleanRecipientId = params.recipientId?.trim() || "";
+    if (!cleanCommentId && !cleanRecipientId) {
       return {
         ok: false,
         error: "Instagram recipient ID or comment ID is required to send a DM.",
@@ -1130,8 +1145,8 @@ class BaseInstagramAdapter implements InstagramProviderAdapter {
       "content-type": "application/json",
     };
 
-    try {
-      const res = await fetch(this.dmEndpointUrl, {
+    const attemptSend = async (endpoint: string, recipient: Record<string, string>) => {
+      const res = await fetch(endpoint, {
         method: "POST",
         headers,
         body: JSON.stringify({
@@ -1139,21 +1154,99 @@ class BaseInstagramAdapter implements InstagramProviderAdapter {
           message: messagePayload,
         }),
       });
-      const json = (await res.json()) as { error?: InstagramGraphErrorPayload };
-      if (res.ok) {
-        return { ok: true, endpointUsed: this.dmEndpointUrl };
+      const json = (await res.json().catch(() => ({}))) as {
+        message_id?: string;
+        id?: string;
+        recipient_id?: string;
+        error?: InstagramGraphErrorPayload;
+      };
+      const messageId = (json.message_id || json.id || "").trim() || undefined;
+      if (res.ok && !json.error && (messageId || json.recipient_id)) {
+        return {
+          ok: true as const,
+          endpointUsed: endpoint,
+          ...(messageId ? { messageId } : {}),
+          ...(json.recipient_id ? { recipientId: json.recipient_id } : {}),
+        };
+      }
+      return {
+        ok: false as const,
+        endpointUsed: endpoint,
+        graphError: json.error,
+        error:
+          json.error?.message ||
+          (res.ok
+            ? "Instagram API accepted the request without returning a message ID (delivery not confirmed)."
+            : "Instagram DM delivery failed."),
+      };
+    };
+
+    try {
+      const attempts: Array<{ endpoint: string; recipient: Record<string, string> }> = [];
+      if (cleanCommentId) {
+        attempts.push({ endpoint: this.dmEndpointUrl, recipient: { comment_id: cleanCommentId } });
+        if (this.provider === "meta" && this.linkedPageId && this.linkedPageId !== this.accountId) {
+          attempts.push({
+            endpoint: `${FB_GRAPH_BASE}/${encodeURIComponent(this.linkedPageId)}/messages`,
+            recipient: { comment_id: cleanCommentId },
+          });
+        } else if (this.provider === "instagram_login" && this.accountId) {
+          attempts.push({
+            endpoint: `${IG_GRAPH_BASE}/${encodeURIComponent(this.accountId)}/messages`,
+            recipient: { comment_id: cleanCommentId },
+          });
+        }
+      }
+      if (cleanRecipientId) {
+        attempts.push({ endpoint: this.dmEndpointUrl, recipient: { id: cleanRecipientId } });
       }
 
+      let primaryFailure: {
+        endpointUsed: string;
+        graphError?: InstagramGraphErrorPayload | undefined;
+        error: string;
+      } | null = null;
+
+      for (let idx = 0; idx < attempts.length; idx++) {
+        const attempt = attempts[idx]!;
+        const outcome = await attemptSend(attempt.endpoint, attempt.recipient);
+        if (outcome.ok) {
+          return {
+            ok: true,
+            endpointUsed: outcome.endpointUsed,
+            ...(outcome.messageId ? { messageId: outcome.messageId } : {}),
+            ...(outcome.recipientId ? { recipientId: outcome.recipientId } : {}),
+          };
+        }
+        if (!primaryFailure) {
+          primaryFailure = outcome;
+        }
+        // Stop retrying immediately if token is invalid/revoked/expired
+        const classified = outcome.graphError ? classifyMetaGraphError(outcome.graphError) : null;
+        if (classified?.tokenStatus) {
+          break;
+        }
+      }
+
+      const finalFailure = primaryFailure!;
+      const gErr = finalFailure.graphError;
+      const fallbackAction =
+        gErr?.error_subcode === 2534041
+          ? "In Instagram mobile app, go to Settings > Messages and story replies > Message controls > Connected Tools and enable 'Allow access to messages'."
+          : gErr?.error_subcode === 2534025 || gErr?.error_subcode === 2534022
+            ? "Instagram allows only 1 Private Reply per comment within 7 days of the comment. Copy the DM and send manually once the buyer replies."
+            : "Reconnect Instagram to grant DM messaging permissions and confirm Connected Tools access is turned on.";
       const errMeta = buildPermissionErrorFields({
-        graphError: json.error,
+        graphError: gErr,
         capability: capId,
-        fallbackAction: "Reconnect Instagram to grant DM messaging permissions.",
+        fallbackAction,
       });
       return {
         ok: false,
-        endpointUsed: this.dmEndpointUrl,
-        error: json.error?.message || "Instagram DM delivery failed.",
-        ...(json.error ? { graphError: json.error } : {}),
+        endpointUsed: finalFailure.endpointUsed,
+        error: finalFailure.error,
+        ...(gErr ? { graphError: gErr } : {}),
+        ...(errMeta.code ? {} : { remedialAction: fallbackAction }),
         ...errMeta,
       };
     } catch {
@@ -1473,13 +1566,9 @@ export async function sendFacebookPageMessengerMessage(params: {
     };
   }
 
-  const recipient = params.commentId?.trim()
-    ? { comment_id: params.commentId.trim() }
-    : params.recipientId?.trim()
-      ? { id: params.recipientId.trim() }
-      : null;
-
-  if (!recipient) {
+  const cleanCommentId = params.commentId?.trim() || "";
+  const cleanRecipientId = params.recipientId?.trim() || "";
+  if (!cleanCommentId && !cleanRecipientId) {
     return {
       ok: false,
       error: "Facebook Messenger recipient ID or comment ID is required.",
@@ -1501,7 +1590,7 @@ export async function sendFacebookPageMessengerMessage(params: {
       }
     : { text: (params.text || "").trim() };
 
-  try {
+  const attemptFbSend = async (recipient: Record<string, string>) => {
     const res = await fetch(endpoint, {
       method: "POST",
       headers: {
@@ -1513,16 +1602,67 @@ export async function sendFacebookPageMessengerMessage(params: {
         message: messagePayload,
       }),
     });
-    const json = (await res.json()) as { error?: InstagramGraphErrorPayload };
-    if (res.ok) {
-      return { ok: true, endpointUsed: endpoint };
+    const json = (await res.json().catch(() => ({}))) as {
+      message_id?: string;
+      id?: string;
+      recipient_id?: string;
+      error?: InstagramGraphErrorPayload;
+    };
+    const messageId = (json.message_id || json.id || "").trim() || undefined;
+    if (res.ok && !json.error && (messageId || json.recipient_id)) {
+      return {
+        ok: true as const,
+        ...(messageId ? { messageId } : {}),
+        ...(json.recipient_id ? { recipientId: json.recipient_id } : {}),
+      };
     }
-    const classified = json.error ? classifyMetaGraphError(json.error) : null;
+    return {
+      ok: false as const,
+      graphError: json.error,
+      error:
+        json.error?.message ||
+        (res.ok
+          ? "Facebook Messenger accepted the request without confirming a message ID."
+          : "Facebook Messenger API rejected this message."),
+    };
+  };
+
+  try {
+    const candidates: Array<Record<string, string>> = [];
+    if (cleanCommentId) candidates.push({ comment_id: cleanCommentId });
+    if (cleanRecipientId) candidates.push({ id: cleanRecipientId });
+
+    let primaryFailure: {
+      graphError?: InstagramGraphErrorPayload | undefined;
+      error: string;
+    } | null = null;
+
+    for (const recipient of candidates) {
+      const outcome = await attemptFbSend(recipient);
+      if (outcome.ok) {
+        return {
+          ok: true,
+          endpointUsed: endpoint,
+          ...(outcome.messageId ? { messageId: outcome.messageId } : {}),
+          ...(outcome.recipientId ? { recipientId: outcome.recipientId } : {}),
+        };
+      }
+      if (!primaryFailure) primaryFailure = outcome;
+      const classified = outcome.graphError ? classifyMetaGraphError(outcome.graphError) : null;
+      if (classified?.tokenStatus) break;
+    }
+
+    const gErr = primaryFailure?.graphError;
+    const classified = gErr ? classifyMetaGraphError(gErr) : null;
+    const fallbackAction =
+      gErr?.error_subcode === 2534025 || gErr?.error_subcode === 2534022
+        ? "Facebook Page allows 1 Private Reply per comment within 7 days. Copy the DM and send once the buyer replies."
+        : "Reconnect Facebook Page to restore Messenger access.";
     return {
       ok: false,
       endpointUsed: endpoint,
-      error: json.error?.message || "Facebook Messenger API rejected this message.",
-      ...(json.error ? { graphError: json.error } : {}),
+      error: primaryFailure?.error || "Facebook Messenger API rejected this message.",
+      ...(gErr ? { graphError: gErr } : {}),
       ...(classified && (classified.isPermissionError || classified.tokenStatus)
         ? {
             code:
@@ -1533,9 +1673,9 @@ export async function sendFacebookPageMessengerMessage(params: {
                   : "meta_permission_missing",
             missingPermissions: classified.missingPermissions,
             reconnectUrl: buildMetaReconnectUrl("facebook", ["fb_messaging"]),
-            remedialAction: "Reconnect Facebook Page to restore Messenger access.",
+            remedialAction: fallbackAction,
           }
-        : {}),
+        : { remedialAction: fallbackAction }),
     };
   } catch {
     return {

@@ -2504,16 +2504,77 @@ export async function ingestManualSocialComment(payload: {
   };
 }
 
+export type SocialLeadReplyResult = {
+  lead?: SocialLeadRecord | undefined;
+  delivered?: boolean | undefined;
+  provider?: string | undefined;
+  reason?: string | undefined;
+  error?: string | undefined;
+  code?: string | undefined;
+  remedialAction?: string | undefined;
+  reconnectUrl?: string | undefined;
+  missingPermissions?: string[] | undefined;
+  missingTasks?: string[] | undefined;
+  canSaveManualFallback?: boolean | undefined;
+};
+
+type RawSocialLeadReplyJson = {
+  lead?: SocialLeadRecord;
+  delivered?: boolean;
+  provider?: string;
+  reason?: string;
+  error?: string;
+  code?: string;
+  remedialAction?: string;
+  reconnectUrl?: string;
+  missingPermissions?: string[];
+  missingTasks?: string[];
+  canSaveManualFallback?: boolean;
+};
+
+function parseSocialLeadReplyJson(
+  ok: boolean,
+  json: RawSocialLeadReplyJson,
+  fallbackError: string,
+): SocialLeadReplyResult {
+  const metaFields: Partial<SocialLeadReplyResult> = {
+    ...(json.provider ? { provider: json.provider } : {}),
+    ...(json.reason ? { reason: json.reason } : {}),
+    ...(json.code ? { code: json.code } : {}),
+    ...(json.remedialAction ? { remedialAction: json.remedialAction } : {}),
+    ...(json.reconnectUrl ? { reconnectUrl: json.reconnectUrl } : {}),
+    ...(Array.isArray(json.missingPermissions) && json.missingPermissions.length > 0
+      ? { missingPermissions: json.missingPermissions }
+      : {}),
+    ...(Array.isArray(json.missingTasks) && json.missingTasks.length > 0
+      ? { missingTasks: json.missingTasks }
+      : {}),
+    ...(json.canSaveManualFallback !== undefined
+      ? { canSaveManualFallback: Boolean(json.canSaveManualFallback) }
+      : {}),
+  };
+
+  if (!ok) {
+    return {
+      error: json.error || json.reason || fallbackError,
+      delivered: Boolean(json.delivered),
+      ...metaFields,
+    };
+  }
+
+  return {
+    ...(json.lead ? { lead: json.lead } : {}),
+    delivered: Boolean(json.delivered),
+    ...metaFields,
+  };
+}
+
 export async function sendSocialLeadDm(payload: {
   leadId: string;
   message: string;
   productId?: string | null | undefined;
-}): Promise<{
-  lead?: SocialLeadRecord | undefined;
-  delivered?: boolean | undefined;
-  reason?: string | undefined;
-  error?: string | undefined;
-}> {
+  manualConfirm?: boolean | undefined;
+}): Promise<SocialLeadReplyResult> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to send DM replies." };
   const res = await withImpersonationFetch("/api/social-leads/reply-dm", {
@@ -2524,29 +2585,15 @@ export async function sendSocialLeadDm(payload: {
     },
     body: JSON.stringify(payload),
   });
-  const json = (await res.json()) as {
-    lead?: SocialLeadRecord;
-    delivered?: boolean;
-    reason?: string;
-    error?: string;
-  };
-  if (!res.ok) return { error: json.error || "Could not send DM reply." };
-  return {
-    lead: json.lead,
-    delivered: json.delivered,
-    reason: json.reason,
-  };
+  const json = (await res.json()) as RawSocialLeadReplyJson;
+  return parseSocialLeadReplyJson(res.ok, json, "Could not send DM reply.");
 }
 
 export async function sendSocialLeadPublicReply(payload: {
   leadId: string;
   message: string;
-}): Promise<{
-  lead?: SocialLeadRecord | undefined;
-  delivered?: boolean | undefined;
-  reason?: string | undefined;
-  error?: string | undefined;
-}> {
+  manualConfirm?: boolean | undefined;
+}): Promise<SocialLeadReplyResult> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to post public replies." };
   const res = await withImpersonationFetch("/api/social-leads/reply-public", {
@@ -2557,18 +2604,8 @@ export async function sendSocialLeadPublicReply(payload: {
     },
     body: JSON.stringify(payload),
   });
-  const json = (await res.json()) as {
-    lead?: SocialLeadRecord;
-    delivered?: boolean;
-    reason?: string;
-    error?: string;
-  };
-  if (!res.ok) return { error: json.error || "Could not post public reply." };
-  return {
-    lead: json.lead,
-    delivered: json.delivered,
-    reason: json.reason,
-  };
+  const json = (await res.json()) as RawSocialLeadReplyJson;
+  return parseSocialLeadReplyJson(res.ok, json, "Could not post public reply.");
 }
 
 export async function convertSocialLeadToCustomer(leadId: string): Promise<{
