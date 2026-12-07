@@ -7470,38 +7470,51 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       connected_instagram_account?: MetaIgNode;
     };
 
+    const isBundleChannel = verifiedState.channel === "all" || verifiedState.channel === "full_29";
+    const isIncrementalAdsFlow = verifiedState.channel === "ads";
+    const isWhatsAppChannel =
+      verifiedState.channel === "whatsapp" || verifiedState.channel === "whatsapp_embedded";
+    const isFacebookOnlyChannel =
+      verifiedState.channel === "facebook" || verifiedState.channel === "leads";
+    const isInstagramOnlyChannel = verifiedState.channel === "instagram";
+    const shouldCheckPages = !isIncrementalAdsFlow && !isWhatsAppChannel;
+    const shouldCheckInstagram = isBundleChannel || isInstagramOnlyChannel;
+    const shouldCheckWhatsApp = isBundleChannel || isWhatsAppChannel;
+
     let pages: MetaPageNode[] = [];
-    const primaryPages = await fetchAllMetaGraphPages<MetaPageNode>(
-      "https://graph.facebook.com/v21.0/me/accounts?fields=id,name,access_token,tasks,instagram_business_account{id,username},connected_instagram_account{id,username}&limit=50",
-      accessToken,
-      10,
-    );
-    if (primaryPages.ok) {
-      pages = primaryPages.items;
-    } else {
-      const basicPages = await fetchAllMetaGraphPages<MetaPageNode>(
-        "https://graph.facebook.com/v21.0/me/accounts?fields=id,name,access_token&limit=50",
+    if (shouldCheckPages) {
+      const primaryPages = await fetchAllMetaGraphPages<MetaPageNode>(
+        "https://graph.facebook.com/v21.0/me/accounts?fields=id,name,access_token,tasks,instagram_business_account{id,username},connected_instagram_account{id,username}&limit=50",
         accessToken,
         10,
       );
-      if (basicPages.ok) {
-        pages = basicPages.items;
-      }
-    }
-
-    // Fallback for Business Portfolio / SUAT tokens where Pages live under /me/assigned_pages
-    if (pages.length === 0) {
-      try {
-        const assignedPages = await fetchAllMetaGraphPages<MetaPageNode>(
-          "https://graph.facebook.com/v21.0/me/assigned_pages?fields=id,name,access_token,tasks,instagram_business_account{id,username},connected_instagram_account{id,username}&limit=50",
+      if (primaryPages.ok) {
+        pages = primaryPages.items;
+      } else {
+        const basicPages = await fetchAllMetaGraphPages<MetaPageNode>(
+          "https://graph.facebook.com/v21.0/me/accounts?fields=id,name,access_token&limit=50",
           accessToken,
-          5,
+          10,
         );
-        if (assignedPages.ok && assignedPages.items.length > 0) {
-          pages = assignedPages.items;
+        if (basicPages.ok) {
+          pages = basicPages.items;
         }
-      } catch {
-        // Non-fatal fallback
+      }
+
+      // Fallback for Business Portfolio / SUAT tokens where Pages live under /me/assigned_pages
+      if (pages.length === 0) {
+        try {
+          const assignedPages = await fetchAllMetaGraphPages<MetaPageNode>(
+            "https://graph.facebook.com/v21.0/me/assigned_pages?fields=id,name,access_token,tasks,instagram_business_account{id,username},connected_instagram_account{id,username}&limit=50",
+            accessToken,
+            5,
+          );
+          if (assignedPages.ok && assignedPages.items.length > 0) {
+            pages = assignedPages.items;
+          }
+        } catch {
+          // Non-fatal fallback
+        }
       }
     }
 
@@ -7511,8 +7524,8 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       if (page.business?.name) page.businessName = page.business.name;
     }
 
-    // Enrich any Page missing inline Instagram linkage via a direct Page lookup
-    for (const page of pages) {
+    // Enrich any Page missing inline Instagram linkage via a direct Page lookup (only when IG is needed)
+    for (const page of shouldCheckInstagram ? pages : []) {
       if (!page.id) continue;
       if (page.instagram_business_account?.id || page.connected_instagram_account?.id) continue;
       const pToken = page.access_token || accessToken;
@@ -7564,9 +7577,9 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       if (ig?.id) linkedIgIds.add(ig.id);
     }
 
-    // Discover standalone SUAT / Business assigned Instagram accounts (paginated)
+    // Discover standalone SUAT / Business assigned Instagram accounts (only for Instagram or bundle connect)
     const assignedIgList: MetaIgNode[] = [];
-    if (Boolean(verifiedState.configId) || linkedIgIds.size === 0) {
+    if (shouldCheckInstagram && (Boolean(verifiedState.configId) || linkedIgIds.size === 0)) {
       try {
         const assignedPages = await fetchAllMetaGraphPages<MetaIgNode>(
           "https://graph.facebook.com/v21.0/me/assigned_instagram_accounts?fields=id,username",
@@ -7628,54 +7641,60 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       phone_numbers?: WaPhoneNode[];
     }> = [];
 
-    try {
-      const bizPages = await fetchAllMetaGraphPages<MetaBusinessNode>(
-        "https://graph.facebook.com/v21.0/me/businesses?fields=id,name,owned_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating}}",
-        accessToken,
-        10,
-      );
-      if (bizPages.ok) {
-        for (const b of bizPages.items) {
-          if (b.id && !discoveredBusinesses.some((x) => x.id === b.id)) {
-            discoveredBusinesses.push({ id: b.id, name: b.name || `Business ${b.id}` });
-          }
-          const wabaNodes: WaWabaNode[] = [
-            ...(b.owned_whatsapp_business_accounts?.data ?? []),
-            ...(b.client_whatsapp_business_accounts?.data ?? []),
-          ];
-          const ownedNext = sanitizeSafeMetaGraphNextUrl(
-            b.owned_whatsapp_business_accounts?.paging?.next,
-          );
-          if (ownedNext) {
-            const extraWabas = await fetchAllMetaGraphPages<WaWabaNode>(ownedNext, accessToken, 5);
-            if (extraWabas.ok) wabaNodes.push(...extraWabas.items);
-          }
-          for (const w of wabaNodes) {
-            const phoneNodes: WaPhoneNode[] = [...(w.phone_numbers?.data ?? [])];
-            const phoneNext = sanitizeSafeMetaGraphNextUrl(w.phone_numbers?.paging?.next);
-            if (phoneNext) {
-              const extraPhones = await fetchAllMetaGraphPages<WaPhoneNode>(
-                phoneNext,
+    if (shouldCheckWhatsApp) {
+      try {
+        const bizPages = await fetchAllMetaGraphPages<MetaBusinessNode>(
+          "https://graph.facebook.com/v21.0/me/businesses?fields=id,name,owned_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating}}",
+          accessToken,
+          10,
+        );
+        if (bizPages.ok) {
+          for (const b of bizPages.items) {
+            if (b.id && !discoveredBusinesses.some((x) => x.id === b.id)) {
+              discoveredBusinesses.push({ id: b.id, name: b.name || `Business ${b.id}` });
+            }
+            const wabaNodes: WaWabaNode[] = [
+              ...(b.owned_whatsapp_business_accounts?.data ?? []),
+              ...(b.client_whatsapp_business_accounts?.data ?? []),
+            ];
+            const ownedNext = sanitizeSafeMetaGraphNextUrl(
+              b.owned_whatsapp_business_accounts?.paging?.next,
+            );
+            if (ownedNext) {
+              const extraWabas = await fetchAllMetaGraphPages<WaWabaNode>(
+                ownedNext,
                 accessToken,
                 5,
               );
-              if (extraPhones.ok) phoneNodes.push(...extraPhones.items);
+              if (extraWabas.ok) wabaNodes.push(...extraWabas.items);
             }
-            discoveredWabas.push({
-              ...(b.id ? { businessId: b.id } : {}),
-              ...(b.name ? { businessName: b.name } : {}),
-              ...(w.id ? { id: w.id } : {}),
-              ...(w.name ? { name: w.name } : {}),
-              phone_numbers: phoneNodes,
-            });
+            for (const w of wabaNodes) {
+              const phoneNodes: WaPhoneNode[] = [...(w.phone_numbers?.data ?? [])];
+              const phoneNext = sanitizeSafeMetaGraphNextUrl(w.phone_numbers?.paging?.next);
+              if (phoneNext) {
+                const extraPhones = await fetchAllMetaGraphPages<WaPhoneNode>(
+                  phoneNext,
+                  accessToken,
+                  5,
+                );
+                if (extraPhones.ok) phoneNodes.push(...extraPhones.items);
+              }
+              discoveredWabas.push({
+                ...(b.id ? { businessId: b.id } : {}),
+                ...(b.name ? { businessName: b.name } : {}),
+                ...(w.id ? { id: w.id } : {}),
+                ...(w.name ? { name: w.name } : {}),
+                phone_numbers: phoneNodes,
+              });
+            }
           }
         }
+      } catch {
+        // Non-fatal
       }
-    } catch {
-      // Non-fatal
     }
 
-    // Discover Ad Accounts only when ads_read/ads_management scope granted or ads channel selected
+    // Discover Ad Accounts only when Ads channel (or full bundle with ads scope) is requested
     const discoveredAdAccounts: Array<{
       id?: string;
       name?: string;
@@ -7683,10 +7702,10 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       timezone_name?: string;
     }> = [];
     const shouldCheckAds =
-      verifiedState.channel === "ads" ||
+      isIncrementalAdsFlow ||
       verifiedState.channel === "full_29" ||
-      grantedScopesList.includes("ads_read") ||
-      grantedScopesList.includes("ads_management");
+      (isBundleChannel &&
+        (grantedScopesList.includes("ads_read") || grantedScopesList.includes("ads_management")));
     if (shouldCheckAds) {
       try {
         const adPages = await fetchAllMetaGraphPages<{
@@ -7745,17 +7764,21 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       allWaPhones.length === 0 &&
       discoveredAdAccounts.length === 0;
 
-    const isIncrementalAdsFlow = verifiedState.channel === "ads";
-
     const requiresSelection =
       totalAssetCandidates > 0 &&
-      (isIncrementalAdsFlow
-        ? Boolean(verifiedState.explicitSelection)
-        : Boolean(verifiedState.explicitSelection) ||
-          uniqueIgIds.size > 1 ||
-          allWaPhones.length > 1 ||
-          (pagesWithId.length > 1 && !isLegacySingleIgSecondaryPage) ||
-          (Boolean(verifiedState.configId) && discoveredAdAccounts.length > 1));
+      (Boolean(verifiedState.explicitSelection) ||
+        (isIncrementalAdsFlow
+          ? false
+          : isFacebookOnlyChannel
+            ? pagesWithId.length > 1 && !isLegacySingleIgSecondaryPage
+            : isInstagramOnlyChannel
+              ? uniqueIgIds.size > 1
+              : isWhatsAppChannel
+                ? allWaPhones.length > 1
+                : uniqueIgIds.size > 1 ||
+                  allWaPhones.length > 1 ||
+                  (pagesWithId.length > 1 && !isLegacySingleIgSecondaryPage) ||
+                  (Boolean(verifiedState.configId) && discoveredAdAccounts.length > 1)));
 
     const effectiveTokenType: MetaLoginTokenType =
       verifiedState.tokenType ?? (verifiedState.configId ? "system_user_token" : "user_token");
@@ -7779,17 +7802,24 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
           : {}),
         requiresSelection: true,
         businesses: discoveredBusinesses,
-        pages: pagesWithId,
-        assignedInstagram: assignedIgList,
-        wabas: discoveredWabas,
-        adAccounts: discoveredAdAccounts,
+        pages: isWhatsAppChannel || isIncrementalAdsFlow ? [] : pagesWithId,
+        assignedInstagram: shouldCheckInstagram ? assignedIgList : [],
+        wabas: shouldCheckWhatsApp ? discoveredWabas : [],
+        adAccounts: shouldCheckAds ? discoveredAdAccounts : [],
       });
 
       const foundCount = discoveryRes.assets.length;
+      const pickMessage = isFacebookOnlyChannel
+        ? `Found ${foundCount} Facebook Pages. Pick the Page to connect in Selliboo, then click Connect selected.`
+        : isInstagramOnlyChannel
+          ? `Found ${foundCount} Instagram accounts. Pick the account to connect in Selliboo, then click Connect selected.`
+          : isWhatsAppChannel
+            ? `Found ${foundCount} WhatsApp Business numbers. Pick the number to connect in Selliboo, then click Connect selected.`
+            : `Found ${foundCount} Meta accounts. Tick the ones you want to connect, then click Connect selected.`;
       return oauthPopupHtml({
         ok: true,
         channel: verifiedState.channel,
-        message: `Found ${foundCount} authorized Meta business assets. Choose which Page, Instagram, or WhatsApp account to activate in Selliboo Settings—your existing connections stay unchanged until confirmed.`,
+        message: pickMessage,
         targetOrigin: verifiedState.returnOrigin,
         grantedScopes: effectiveGranted,
         requiresAssetConfirmation: true,
@@ -7806,20 +7836,22 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       Boolean(p.instagram_business_account?.id || p.connected_instagram_account?.id),
     );
     const selectedPage = pageWithIg ?? pagesWithId[0];
-    // Incremental Ads authorization leaves already-connected Inbox channels untouched
-    if (!isIncrementalAdsFlow && selectedPage?.id) {
-      const dupPage = await findOtherTenantUsingFacebookPage(selectedPage.id, verifiedState.userId);
-      if (dupPage) {
+    const shouldSaveFacebook = shouldCheckPages && !isInstagramOnlyChannel;
+    const shouldSaveLinkedIg = shouldCheckInstagram;
+
+    // Single-channel auto-connect leaves unrelated already-connected channels untouched
+    if (shouldCheckPages && selectedPage?.id) {
+      const pageToken = selectedPage.access_token || accessToken;
+      const igNode =
+        selectedPage.instagram_business_account ?? selectedPage.connected_instagram_account;
+      const dupPage = shouldSaveFacebook
+        ? await findOtherTenantUsingFacebookPage(selectedPage.id, verifiedState.userId)
+        : null;
+      if (shouldSaveFacebook && dupPage) {
         conflictWarnings.push(
           `Facebook Page "${selectedPage.name || selectedPage.id}" is already connected to another Selliboo workspace.`,
         );
       } else {
-        const pageToken = selectedPage.access_token || accessToken;
-        const igNode =
-          selectedPage.instagram_business_account ?? selectedPage.connected_instagram_account;
-        connectedFbName = selectedPage.name || selectedPage.id;
-        confirmedAssetIds.push(selectedPage.id);
-
         const inlineTasks = Array.isArray(selectedPage.tasks)
           ? selectedPage.tasks
               .filter((t): t is string => typeof t === "string" && t.trim().length > 0)
@@ -7830,30 +7862,38 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
             ? inlineTasks
             : await inspectMetaPageTasks(selectedPage.id, pageToken);
 
-        const fbSnapshot = evaluateMetaChannelCapabilitySnapshot({
-          channel: "facebook",
-          provider: "meta",
-          assetId: selectedPage.id,
-          assetName: selectedPage.name || "Facebook Page",
-          tokenStatus: introspected.tokenStatus === "missing" ? "valid" : introspected.tokenStatus,
-          tokenExpiresAt: introspected.tokenExpiresAt,
-          dataAccessExpiresAt: introspected.dataAccessExpiresAt,
-          grantedScopes: effectiveGranted,
-          declinedScopes: declinedScopesList,
-          assetTasks: pageTasks,
-          optedInCapabilities: verifiedState.capabilities as MetaCapabilityId[] | undefined,
-          checkedAt: now,
-        });
+        let fbSnapshot: ReturnType<typeof evaluateMetaChannelCapabilitySnapshot> | undefined;
+        if (shouldSaveFacebook) {
+          connectedFbName = selectedPage.name || selectedPage.id;
+          confirmedAssetIds.push(selectedPage.id);
+          fbSnapshot = evaluateMetaChannelCapabilitySnapshot({
+            channel: "facebook",
+            provider: "meta",
+            assetId: selectedPage.id,
+            assetName: selectedPage.name || "Facebook Page",
+            tokenStatus:
+              introspected.tokenStatus === "missing" ? "valid" : introspected.tokenStatus,
+            tokenExpiresAt: introspected.tokenExpiresAt,
+            dataAccessExpiresAt: introspected.dataAccessExpiresAt,
+            grantedScopes: effectiveGranted,
+            declinedScopes: declinedScopesList,
+            assetTasks: pageTasks,
+            optedInCapabilities: verifiedState.capabilities as MetaCapabilityId[] | undefined,
+            checkedAt: now,
+          });
+        }
 
         let igChannelToSave: TenantInstagramChannel | undefined;
-        if (igNode?.id) {
+        if (shouldSaveLinkedIg && igNode?.id) {
           const dupIg = await findOtherTenantUsingInstagramAccount(igNode.id, verifiedState.userId);
-          const existingTenant = await getTenantChannels(verifiedState.userId);
+          const existingTenant = await getTenantChannels(verifiedState.userId, {
+            bypassCache: true,
+          });
           const prevIg = existingTenant?.instagram;
           const keepExistingDirect =
             prevIg?.connected &&
             prevIg.authProvider === "instagram_login" &&
-            verifiedState.channel === "facebook" &&
+            !isInstagramOnlyChannel &&
             !verifiedState.confirmSwitch;
 
           if (dupIg) {
@@ -7927,63 +7967,72 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
           }
         }
 
-        await upsertTenantChannels(verifiedState.userId, (cur) => ({
-          ...cur,
-          ...(metaUserId ? { metaUserId } : {}),
-          facebook: {
-            connected: true,
-            connectionMode: "oauth",
-            pageId: selectedPage.id,
-            pageName: selectedPage.name || "Facebook Page",
-            appId: metaAppId,
-            ...(verifiedState.configId ? { configId: verifiedState.configId } : {}),
-            ...(selectedPage.businessId ? { businessId: selectedPage.businessId } : {}),
-            tokenType: "facebook_page_token",
-            accessToken: pageToken,
-            capabilitiesSnapshot: fbSnapshot,
-            lastHealthCheck: {
-              status: declinedScopesList.length > 0 ? "warning" : "healthy",
-              detail:
-                declinedScopesList.length > 0
-                  ? `Connected via Meta (${selectedPage.name || selectedPage.id}) with declined permissions: ${declinedScopesList.join(", ")}`
-                  : `Connected via Meta (${selectedPage.name || selectedPage.id})`,
-              checkedAt: now,
-            },
-            updatedAt: now,
-          },
-          ...(igChannelToSave ? { instagram: igChannelToSave } : {}),
-        }));
-
-        // Automatic verified webhook subscriptions (with allowlisted fields, readback & drift state)
-        const fbSubRes = await ensureMetaAssetWebhookSubscription({
-          userId: verifiedState.userId,
-          asset: {
-            assetId: selectedPage.id,
-            assetType: "facebook_page",
-            provider: "facebook_business",
-            grantedScopes: effectiveGranted,
-            appId: metaAppId,
-            apiVersion: META_GRAPH_API_VERSION,
-          },
-          token: pageToken,
-          enableLeadgen: effectiveGranted.includes("leads_retrieval"),
-        }).catch(() => null);
-        if (fbSubRes && !fbSubRes.ok && fbSubRes.record?.lastProviderResponse?.httpStatus) {
+        if (shouldSaveFacebook || igChannelToSave) {
           await upsertTenantChannels(verifiedState.userId, (cur) => ({
             ...cur,
-            ...(cur.facebook
+            ...(metaUserId ? { metaUserId } : {}),
+            ...(shouldSaveFacebook && fbSnapshot
               ? {
                   facebook: {
-                    ...cur.facebook,
+                    connected: true,
+                    connectionMode: "oauth",
+                    pageId: selectedPage.id,
+                    pageName: selectedPage.name || "Facebook Page",
+                    appId: metaAppId,
+                    ...(verifiedState.configId ? { configId: verifiedState.configId } : {}),
+                    ...(selectedPage.businessId ? { businessId: selectedPage.businessId } : {}),
+                    tokenType: "facebook_page_token",
+                    accessToken: pageToken,
+                    capabilitiesSnapshot: fbSnapshot,
                     lastHealthCheck: {
-                      status: "warning",
-                      detail: `Connected (${selectedPage.name || selectedPage.id}), but webhook subscription needs repair: ${fbSubRes.error || "failed"}`,
+                      status: declinedScopesList.length > 0 ? "warning" : "healthy",
+                      detail:
+                        declinedScopesList.length > 0
+                          ? `Connected via Meta (${selectedPage.name || selectedPage.id}) with declined permissions: ${declinedScopesList.join(", ")}`
+                          : `Connected via Meta (${selectedPage.name || selectedPage.id})`,
                       checkedAt: now,
                     },
+                    updatedAt: now,
                   },
                 }
               : {}),
+            ...(igChannelToSave ? { instagram: igChannelToSave } : {}),
           }));
+        }
+
+        // Automatic verified webhook subscriptions (with allowlisted fields, readback & drift state)
+        if (shouldSaveFacebook) {
+          const fbSubRes = await ensureMetaAssetWebhookSubscription({
+            userId: verifiedState.userId,
+            asset: {
+              assetId: selectedPage.id,
+              assetType: "facebook_page",
+              provider: "facebook_business",
+              grantedScopes: effectiveGranted,
+              appId: metaAppId,
+              apiVersion: META_GRAPH_API_VERSION,
+            },
+            token: pageToken,
+            enableLeadgen: effectiveGranted.includes("leads_retrieval"),
+          }).catch(() => null);
+          if (fbSubRes && !fbSubRes.ok && fbSubRes.record?.lastProviderResponse?.httpStatus) {
+            await upsertTenantChannels(verifiedState.userId, (cur) => ({
+              ...cur,
+              ...(cur.facebook
+                ? {
+                    facebook: {
+                      ...cur.facebook,
+                      lastHealthCheck: {
+                        status: "warning",
+                        detail: `Connected (${selectedPage.name || selectedPage.id}), but webhook subscription needs repair: ${fbSubRes.error || "failed"}`,
+                        checkedAt: now,
+                      },
+                    },
+                  }
+                : {}),
+            }));
+          }
+          discoveredCount++;
         }
         if (igChannelToSave) {
           const igSubRes = await ensureMetaAssetWebhookSubscription({
@@ -8015,15 +8064,14 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
                 : {}),
             }));
           }
+          if (!shouldSaveFacebook) discoveredCount++;
         }
-
-        discoveredCount++;
       }
     }
 
     // Single standalone SUAT assigned Instagram account (without a linked Facebook Page)
     if (
-      !isIncrementalAdsFlow &&
+      shouldSaveLinkedIg &&
       !connectedIgHandle &&
       assignedIgList.length === 1 &&
       assignedIgList[0]?.id
@@ -8118,7 +8166,7 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
     }
 
     // Single unambiguous WhatsApp phone number
-    if (!isIncrementalAdsFlow && allWaPhones.length === 1 && allWaPhones[0]) {
+    if (shouldCheckWhatsApp && allWaPhones.length === 1 && allWaPhones[0]) {
       const { waba, phone: firstPhone } = allWaPhones[0];
       const dupWa = await findOtherTenantUsingWhatsAppPhone(firstPhone.id, verifiedState.userId);
       if (dupWa) {
@@ -8291,7 +8339,7 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
             : verifiedState.channel === "instagram"
               ? "Meta sign-in completed, but no Instagram Professional account was returned. Make sure your Instagram account is switched to Business/Creator, linked to your Facebook Page, and ticked in Meta's permission screen."
               : "Meta sign-in completed, but Meta returned 0 active Facebook Pages, Instagram accounts, or WhatsApp numbers. Try again and make sure your business asset checkboxes are ticked.";
-    if (connectedFbName && !connectedIgHandle) {
+    if (isBundleChannel && connectedFbName && !connectedIgHandle) {
       finalMessage +=
         " No linked Instagram Business account was returned yet—ensure your Instagram Professional account is linked to your Facebook Page or use Direct Instagram Login.";
     }

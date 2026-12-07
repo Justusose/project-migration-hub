@@ -923,4 +923,201 @@ describe("OAuth & channel connection regressions", () => {
     expect(deleteCalls[0]).toContain("platform=in.(instagram)");
     expect(deleteCalls[0]).not.toContain("not.in.");
   });
+
+  it("auto-connects single Facebook Page and single Instagram immediately even when merchant has 2 WhatsApp numbers and 3 Ad Accounts, and scopes WhatsApp picker to WhatsApp only", async () => {
+    process.env["META_APP_ID"] = "2673130536451402";
+    process.env["META_APP_SECRET"] = "meta_secret_scoped_channels";
+    const userId = `u_scoped_7_${crypto.randomUUID().slice(0, 6)}`;
+
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input);
+      const r = mockSupabaseForUser(userId)(url);
+      if (r) return r;
+      if (url.includes("/oauth/access_token")) {
+        return new Response(JSON.stringify({ access_token: "tok_scoped_7", expires_in: 5184000 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/debug_token")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              is_valid: true,
+              user_id: "meta_u_scoped_7",
+              scopes: [
+                "pages_show_list",
+                "pages_read_engagement",
+                "pages_messaging",
+                "instagram_basic",
+                "instagram_manage_messages",
+                "whatsapp_business_messaging",
+                "ads_read",
+                "ads_management",
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/me?")) {
+        return new Response(JSON.stringify({ id: "meta_u_scoped_7", name: "Impulse Studio" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/me/accounts")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "657213564147378",
+                name: "Selliboo",
+                access_token: "pg_tok_selliboo",
+                tasks: ["MANAGE", "CREATE_CONTENT", "MODERATE", "MESSAGING"],
+                instagram_business_account: {
+                  id: "17841475602380796",
+                  username: "official_selliboo",
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/me/businesses")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "biz_impulse",
+                name: "Impulse Studio Limited",
+                owned_whatsapp_business_accounts: {
+                  data: [
+                    {
+                      id: "waba_1",
+                      name: "Test Messaging Account",
+                      phone_numbers: {
+                        data: [
+                          {
+                            id: "wa_phone_1",
+                            display_phone_number: "+1 555-159-7271",
+                            verified_name: "Test Number",
+                          },
+                        ],
+                      },
+                    },
+                    {
+                      id: "waba_2",
+                      name: "Impulse Studio Limited",
+                      phone_numbers: {
+                        data: [
+                          {
+                            id: "wa_phone_2",
+                            display_phone_number: "+234 704 668 3389",
+                            verified_name: "Impulse Studio Limited",
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/me/adaccounts")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { id: "act_1", name: "Ad Account 1" },
+              { id: "act_2", name: "Ad Account 2" },
+              { id: "act_3", name: "Ad Account 3" },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/subscribed_apps")) {
+        return new Response(JSON.stringify({ success: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    // 1. Connect Facebook -> immediately connects ONLY Selliboo Page (NO picker!)
+    const fbStart = await handleApiRequest(
+      makeAuthRequest("https://selliboo.com.ng/api/oauth/meta/start?channel=facebook"),
+    );
+    const fbState = new URL(((await fbStart!.json()) as { url: string }).url).searchParams.get(
+      "state",
+    )!;
+    const fbCb = await handleApiRequest(
+      new Request(
+        `https://selliboo.com.ng/api/oauth/meta/callback?code=c_fb&state=${encodeURIComponent(fbState)}`,
+      ),
+    );
+    const fbHtml = await fbCb!.text();
+    expect(fbHtml).toContain("OJA_META_OAUTH_SUCCESS");
+    expect(fbHtml).not.toContain('"requiresAssetConfirmation":true');
+    expect(fbHtml).toContain("Connected Facebook (Selliboo) to Selliboo.");
+    const afterFb = await getTenantChannels(userId, { bypassCache: true });
+    expect(afterFb?.facebook?.connected).toBe(true);
+    expect(afterFb?.facebook?.pageId).toBe("657213564147378");
+    expect(afterFb?.instagram?.connected).not.toBe(true);
+
+    // 2. Connect Instagram -> immediately connects @official_selliboo (NO picker!) and keeps Facebook
+    const igStart = await handleApiRequest(
+      makeAuthRequest("https://selliboo.com.ng/api/oauth/meta/start?channel=instagram"),
+    );
+    const igState = new URL(((await igStart!.json()) as { url: string }).url).searchParams.get(
+      "state",
+    )!;
+    const igCb = await handleApiRequest(
+      new Request(
+        `https://selliboo.com.ng/api/oauth/meta/callback?code=c_ig&state=${encodeURIComponent(igState)}`,
+      ),
+    );
+    const igHtml = await igCb!.text();
+    expect(igHtml).toContain("OJA_META_OAUTH_SUCCESS");
+    expect(igHtml).not.toContain('"requiresAssetConfirmation":true');
+    expect(igHtml).toContain("Connected Instagram (@official_selliboo) to Selliboo.");
+    const afterIg = await getTenantChannels(userId, { bypassCache: true });
+    expect(afterIg?.facebook?.connected).toBe(true);
+    expect(afterIg?.instagram?.connected).toBe(true);
+    expect(afterIg?.instagram?.handle).toBe("official_selliboo");
+
+    // 3. Connect WhatsApp -> has 2 numbers, so picker opens with ONLY the 2 WhatsApp numbers
+    const waStart = await handleApiRequest(
+      makeAuthRequest("https://selliboo.com.ng/api/oauth/meta/start?channel=whatsapp"),
+    );
+    const waState = new URL(((await waStart!.json()) as { url: string }).url).searchParams.get(
+      "state",
+    )!;
+    const waCb = await handleApiRequest(
+      new Request(
+        `https://selliboo.com.ng/api/oauth/meta/callback?code=c_wa&state=${encodeURIComponent(waState)}`,
+      ),
+    );
+    const waHtml = await waCb!.text();
+    expect(waHtml).toContain('"requiresAssetConfirmation":true');
+    expect(waHtml).toContain("Found 2 WhatsApp Business numbers.");
+    const sessionMatch = /"discoverySessionId":"([^"]+)"/.exec(waHtml);
+    expect(sessionMatch?.[1]).toBeTruthy();
+    const sessRes = await handleApiRequest(
+      makeAuthRequest(`https://selliboo.com.ng/api/meta/discovery/session/${sessionMatch![1]}`),
+    );
+    const sessJson = (await sessRes!.json()) as {
+      session: { assets: Array<{ assetType: string; assetId: string }> };
+    };
+    expect(sessJson.session.assets).toHaveLength(2);
+    expect(sessJson.session.assets.every((a) => a.assetType === "whatsapp_waba")).toBe(true);
+  });
 });

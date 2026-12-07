@@ -41,12 +41,14 @@ export function MetaAssetPickerModal({
   sessionId,
   onClose,
   onConfirmed,
+  onCancelled,
   onToast,
 }: {
   open: boolean;
   sessionId?: string | null;
   onClose: () => void;
-  onConfirmed: () => Promise<void>;
+  onConfirmed: (summaryMessage: string) => Promise<void>;
+  onCancelled?: (message: string) => void;
   onToast: (msg: string) => void;
 }) {
   const qc = useQueryClient();
@@ -62,7 +64,6 @@ export function MetaAssetPickerModal({
   });
 
   const [selectedIds, setSelectedIds] = useState<string[] | null>(null);
-  const [subscribeWebhooks, setSubscribeWebhooks] = useState(true);
   const [saving, setSaving] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -85,14 +86,14 @@ export function MetaAssetPickerModal({
         : null;
   const sessionExpiredError =
     sessionResp && !sessionResp.ok && sessionResp.status === 410
-      ? sessionResp.error || "This discovery session expired. Please reconnect Meta."
+      ? sessionResp.error || "This selection expired. Please click Connect again."
       : null;
 
   const displayAssets: Array<MetaAssetRecord | MetaDiscoverySessionAsset> = activeSession
     ? activeSession.assets
     : (overview?.assets ?? []);
 
-  // When a pending multi-asset discovery session is active, never pre-select first asset silently!
+  // When a pending multi-asset discovery session is active, let the merchant explicitly tick what to connect.
   const defaultSelected = activeSession
     ? []
     : (overview?.assets ?? []).filter((a) => a.selected).map((a) => a.assetId);
@@ -109,13 +110,15 @@ export function MetaAssetPickerModal({
   }
 
   async function handleCancel() {
+    const cancelMsg = "Selection cancelled — nothing was changed.";
     if (activeSession) {
       setCancelling(true);
       try {
         await cancelMetaDiscoverySessionClient(activeSession.id);
         await qc.invalidateQueries({ queryKey: ["metaOverview"] });
         await qc.invalidateQueries({ queryKey: ["metaDiscoverySession"] });
-        onToast("Asset selection cancelled. Your existing connections were left untouched.");
+        onCancelled?.(cancelMsg);
+        onToast(cancelMsg);
       } finally {
         setCancelling(false);
       }
@@ -125,39 +128,37 @@ export function MetaAssetPickerModal({
 
   async function handleConfirm() {
     if (activeSelectedIds.length === 0) {
-      setErrorBanner("Select at least one authorized Meta asset to connect.");
+      setErrorBanner("Tick at least one account above before clicking Connect.");
       return;
     }
     setSaving(true);
     setErrorBanner(null);
     try {
-      const res = await confirmSelectedMetaAssetsClient(
-        activeSelectedIds,
-        subscribeWebhooks,
-        activeSession?.id,
-      );
+      const res = await confirmSelectedMetaAssetsClient(activeSelectedIds, true, activeSession?.id);
       if (!res.ok) {
-        const msg = res.error || "Could not confirm Meta assets.";
+        const msg = res.error || "Could not connect the selected account. Please try again.";
         setErrorBanner(msg);
         onToast(msg);
         return;
       }
       await qc.invalidateQueries({ queryKey: ["metaOverview"] });
       await qc.invalidateQueries({ queryKey: ["metaDiscoverySession"] });
-      await onConfirmed();
+      const chosenNames = displayAssets
+        .filter((a) => activeSelectedIds.includes(a.assetId))
+        .map((a) => a.name || a.handle || a.assetId);
+      const summaryNames =
+        chosenNames.length > 0 && chosenNames.length <= 3
+          ? chosenNames.join(", ")
+          : `${activeSelectedIds.length} account${activeSelectedIds.length === 1 ? "" : "s"}`;
       const warnings = (res.data?.healthProof ?? []).filter(
-        (h) =>
-          (subscribeWebhooks && !h.subscribed) ||
-          h.declinedScopes.length > 0 ||
-          h.missingTasks.length > 0,
+        (h) => !h.subscribed || h.declinedScopes.length > 0 || h.missingTasks.length > 0,
       );
-      onToast(
+      const successMsg =
         warnings.length > 0
-          ? `Confirmed ${activeSelectedIds.length} asset${activeSelectedIds.length === 1 ? "" : "s"} with ${warnings.length} health warning${warnings.length === 1 ? "" : "s"}—check Settings permissions.`
-          : `Confirmed ${activeSelectedIds.length} Meta asset${activeSelectedIds.length === 1 ? "" : "s"}${
-              subscribeWebhooks ? " & subscribed webhooks" : ""
-            }.`,
-      );
+          ? `Connected ${summaryNames} to Selliboo (some permissions need review).`
+          : `Connected ${summaryNames} to Selliboo.`;
+      await onConfirmed(successMsg);
+      onToast(successMsg);
       onClose();
     } finally {
       setSaving(false);
@@ -169,104 +170,56 @@ export function MetaAssetPickerModal({
       case "facebook_page":
         return "Facebook Page";
       case "instagram_account":
-        return "Instagram Professional";
+        return "Instagram";
       case "whatsapp_waba":
-        return "WhatsApp Business (WABA)";
+        return "WhatsApp Business";
       case "whatsapp_phone":
         return "WhatsApp Number";
       case "ad_account":
         return "Meta Ad Account";
       case "business_portfolio":
-        return "Business Portfolio";
+        return "Business";
     }
   };
 
-  const expiresLabel = activeSession
-    ? new Date(activeSession.expiresAt).toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-      })
-    : null;
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#16132B]/50 p-4 backdrop-blur-[2px]"
-      onClick={() => void handleCancel()}
-    >
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#16132B]/50 p-4 backdrop-blur-[2px]">
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Business and Meta Asset Picker"
-        onClick={(e) => e.stopPropagation()}
-        className="max-h-[90vh] w-full max-w-[660px] overflow-y-auto rounded-2xl border border-[#E5E2F5] bg-white p-6 shadow-xl"
+        aria-label="Choose which account to connect"
+        className="flex max-h-[85vh] w-full max-w-[560px] flex-col overflow-hidden rounded-2xl border border-[#E5E2F5] bg-white shadow-xl"
       >
-        <div className="flex items-start justify-between gap-4 border-b border-[#F2EEFE] pb-4">
+        {/* Fixed header */}
+        <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[#F2EEFE] px-6 py-4">
           <div>
-            <h3 className="text-lg font-bold text-[#16132B]">Business &amp; Meta Asset Picker</h3>
+            <h3 className="text-lg font-bold text-[#16132B]">Choose which account to connect</h3>
             <p className="mt-1 text-xs text-[#524E6E]">
-              Explicitly choose which Facebook Pages, Instagram accounts, WhatsApp Business numbers,
-              and Ad Accounts this Selliboo store controls. Unselected assets stay isolated, and
-              cancelling keeps your previous connection unchanged.
+              We found multiple accounts on your Meta profile. Tick the one(s) you want for this
+              store, then click <strong>Connect selected</strong> below.
             </p>
           </div>
           <button
             type="button"
             aria-label="Close modal"
+            disabled={cancelling || saving}
             onClick={() => void handleCancel()}
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E2F5] text-[#524E6E] hover:bg-[#F7F6FC]"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#E5E2F5] text-[#524E6E] hover:bg-[#F7F6FC]"
           >
             <X size={16} />
           </button>
         </div>
 
-        <div className="mt-4 space-y-3">
-          {activeSession && (
-            <div className="rounded-xl border border-[#D8CEFD] bg-[#F6F3FF] p-3 text-xs text-[#2B1F5C]">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 font-semibold">
-                  <ShieldCheck size={14} className="text-[#6039F5]" />
-                  <span>
-                    Pending Meta Login for Business session ({activeSession.assets.length}{" "}
-                    discovered)
-                  </span>
-                </span>
-                {expiresLabel && (
-                  <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[#524E6E]">
-                    <Clock size={12} />
-                    Expires {expiresLabel}
-                  </span>
-                )}
-              </div>
-              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#524E6E]">
-                {activeSession.configId && (
-                  <span>
-                    Config:{" "}
-                    <strong className="font-mono text-[#16132B]">{activeSession.configId}</strong>
-                  </span>
-                )}
-                <span>
-                  Token mode:{" "}
-                  <strong className="text-[#16132B]">
-                    {activeSession.tokenType === "system_user_token"
-                      ? "System User (SUAT)"
-                      : "User OAuth"}
-                  </strong>
-                </span>
-                {activeSession.businesses.length > 0 && (
-                  <span>
-                    Businesses:{" "}
-                    <strong className="text-[#16132B]">
-                      {activeSession.businesses.map((b) => b.name).join(", ")}
-                    </strong>
-                  </span>
-                )}
-              </div>
-              {activeSession.declinedScopes.length > 0 && (
-                <p className="mt-1.5 flex items-center gap-1 text-[11px] font-medium text-[#92400E]">
-                  <AlertTriangle size={12} />
-                  Declined permissions: {activeSession.declinedScopes.join(", ")}
-                </p>
-              )}
+        {/* Scrollable body */}
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-6 py-4">
+          {activeSession && activeSession.declinedScopes.length > 0 && (
+            <div className="flex items-start gap-2 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] p-3 text-xs text-[#92400E]">
+              <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+              <span>
+                Some permissions were unchecked during sign-in (
+                {activeSession.declinedScopes.join(", ")}). You can still connect and grant them
+                later.
+              </span>
             </div>
           )}
 
@@ -280,83 +233,55 @@ export function MetaAssetPickerModal({
           {isLoading ? (
             <div className="flex items-center gap-2 py-8 text-sm text-[#524E6E]">
               <Loader2 size={16} className="animate-spin text-[#6039F5]" />
-              <span>Loading discovered Meta assets…</span>
+              <span>Loading your accounts…</span>
             </div>
           ) : displayAssets.length === 0 ? (
             <div className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-4 text-xs text-[#524E6E]">
-              No Meta assets have been discovered yet. Click <strong>1-Click Meta Connect</strong>{" "}
-              first or connect a Page / Instagram / WhatsApp channel to populate this asset picker.
+              No accounts found yet. Close this window and click a channel&apos;s Connect button to
+              try again.
             </div>
           ) : (
             <div className="divide-y divide-[#F2EEFE] rounded-xl border border-[#E5E2F5]">
               {displayAssets.map((asset) => {
                 const checked = activeSelectedIds.includes(asset.assetId);
                 const missingTasks = asset.missingTasks ?? [];
-                const stateLabel =
-                  "state" in asset ? asset.state.replace(/_/g, " ") : "awaiting confirmation";
                 return (
                   <label
                     key={asset.id}
-                    className={`flex cursor-pointer items-start gap-3 p-3.5 transition-colors ${
-                      checked ? "bg-[#FAF9FE]" : "bg-white hover:bg-[#F7F6FC]"
+                    className={`flex cursor-pointer items-center gap-3.5 p-3.5 transition-colors ${
+                      checked ? "bg-[#F6F3FF]" : "bg-white hover:bg-[#F7F6FC]"
                     }`}
                   >
                     <input
                       type="checkbox"
                       checked={checked}
                       onChange={() => toggleAsset(asset.assetId)}
-                      className="mt-1 h-4 w-4 accent-[#6039F5]"
+                      className="h-4 w-4 shrink-0 accent-[#6039F5]"
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-bold text-[#16132B]">{asset.name}</span>
+                        <span className="text-sm font-semibold text-[#16132B]">{asset.name}</span>
                         <span className="rounded bg-[#F2EEFE] px-1.5 py-0.5 text-[10px] font-semibold text-[#4C26DC]">
                           {assetTypeLabel(asset.assetType)}
                         </span>
-                        {asset.isAssignedOnly && (
-                          <span className="rounded bg-[#E0F2FE] px-1.5 py-0.5 text-[10px] font-semibold text-[#075985]">
-                            Assigned IG (No Page required)
-                          </span>
-                        )}
-                        <span className="font-mono text-[11px] text-[#524E6E]">
-                          {asset.assetId}
-                        </span>
                       </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#524E6E]">
-                        {(asset.businessName || asset.parentBusinessId) && (
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-[#524E6E]">
+                        {asset.handle && <span>{asset.handle}</span>}
+                        {asset.linkedPageName && <span>Page: {asset.linkedPageName}</span>}
+                        {asset.verifiedName && asset.verifiedName !== asset.name && (
+                          <span>{asset.verifiedName}</span>
+                        )}
+                        {asset.businessName && (
                           <span className="inline-flex items-center gap-1">
                             <Building2 size={11} />
-                            <strong className="text-[#16132B]">
-                              {asset.businessName || asset.parentBusinessId}
-                            </strong>
+                            {asset.businessName}
                           </span>
                         )}
-                        {asset.linkedPageName && (
-                          <span>
-                            Page: <strong className="text-[#16132B]">{asset.linkedPageName}</strong>
-                          </span>
-                        )}
-                        {asset.wabaId && <span className="font-mono">WABA: {asset.wabaId}</span>}
-                        {asset.verifiedName && (
-                          <span>
-                            Verified:{" "}
-                            <strong className="text-[#16132B]">{asset.verifiedName}</strong>
-                          </span>
-                        )}
-                        {asset.handle && <span className="font-mono">{asset.handle}</span>}
-                        <span>
-                          Status: <strong className="text-[#16132B]">{stateLabel}</strong>
-                        </span>
                       </div>
-                      {asset.tasks.length > 0 && (
-                        <p className="mt-1 text-[11px] text-[#6B6686]">
-                          Tasks: {asset.tasks.join(", ")}
-                        </p>
-                      )}
                       {missingTasks.length > 0 && (
                         <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-[#92400E]">
                           <AlertTriangle size={11} />
-                          Missing Page tasks: {missingTasks.join(", ")}
+                          Limited access — make sure you have Full Control on this Page in Meta.
                         </p>
                       )}
                     </div>
@@ -365,46 +290,43 @@ export function MetaAssetPickerModal({
               })}
             </div>
           )}
-
-          <label className="flex cursor-pointer items-center justify-between rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] px-4 py-3 text-xs">
-            <div>
-              <p className="font-semibold text-[#16132B]">
-                Subscribe selected Pages &amp; WABAs to live Meta webhooks
-              </p>
-              <p className="text-[#524E6E]">
-                Enables real-time Messenger, IG DMs, leadgen, and WhatsApp event delivery.
-              </p>
-            </div>
-            <input
-              type="checkbox"
-              checked={subscribeWebhooks}
-              onChange={(e) => setSubscribeWebhooks(e.target.checked)}
-              className="h-4 w-4 accent-[#6039F5]"
-            />
-          </label>
         </div>
 
-        <div className="mt-5 flex justify-end gap-2 border-t border-[#F2EEFE] pt-4">
-          <button
-            type="button"
-            disabled={cancelling || saving}
-            onClick={() => void handleCancel()}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B] disabled:opacity-60"
-          >
-            {cancelling && <Loader2 size={14} className="animate-spin" />}
-            <span>{activeSession ? "Cancel & Keep Existing" : "Cancel"}</span>
-          </button>
-          <button
-            type="button"
-            disabled={
-              saving || cancelling || displayAssets.length === 0 || activeSelectedIds.length === 0
-            }
-            onClick={() => void handleConfirm()}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-5 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
-          >
-            {saving && <Loader2 size={14} className="animate-spin" />}
-            <span>Confirm Selected Assets ({activeSelectedIds.length})</span>
-          </button>
+        {/* Sticky footer — always visible */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-[#F2EEFE] bg-[#FAF9FE] px-6 py-4">
+          <span className="text-xs text-[#524E6E]">
+            {activeSelectedIds.length === 0
+              ? "Tick an account above to continue"
+              : `${activeSelectedIds.length} selected`}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={cancelling || saving}
+              onClick={() => void handleCancel()}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60"
+            >
+              {cancelling && <Loader2 size={14} className="animate-spin" />}
+              <span>Cancel</span>
+            </button>
+            <button
+              type="button"
+              disabled={
+                saving || cancelling || displayAssets.length === 0 || activeSelectedIds.length === 0
+              }
+              onClick={() => void handleConfirm()}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-5 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-50"
+            >
+              {saving && <Loader2 size={14} className="animate-spin" />}
+              <span>
+                {saving
+                  ? "Connecting…"
+                  : activeSelectedIds.length > 0
+                    ? `Connect selected (${activeSelectedIds.length})`
+                    : "Connect selected"}
+              </span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

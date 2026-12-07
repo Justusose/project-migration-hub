@@ -1200,7 +1200,9 @@ export function ChannelsSubPage({
                           ? `Linked to ${channelsStatus.instagram.linkedPageName}`
                           : "Connected via Facebook"
                     }`
-                  : "Reply to DMs, sync comments, and publish posts straight from Selliboo."}
+                  : channelsStatus?.instagramOAuthAvailable
+                    ? "Reply to DMs, sync comments, and publish posts straight from Selliboo."
+                    : "Reply to DMs, sync comments, and publish posts — signs in via your linked Facebook Page."}
               </p>
               {channelsStatus?.instagram.connected && channelsStatus.instagram.expiringSoon && (
                 <p className="mt-1 flex items-center gap-1.5 text-xs font-medium text-[#8A5300]">
@@ -2801,9 +2803,14 @@ export function ChannelsSubPage({
           setAssetPickerOpen(false);
           setPendingDiscoverySessionId(null);
         }}
-        onConfirmed={async () => {
+        onConfirmed={async (summaryMessage) => {
           setPendingDiscoverySessionId(null);
+          setBannerFeedback({ tone: "success", message: summaryMessage });
           await onRefresh();
+        }}
+        onCancelled={(cancelMessage) => {
+          setPendingDiscoverySessionId(null);
+          setBannerFeedback({ tone: "info", message: cancelMessage });
         }}
         onToast={onToast}
       />

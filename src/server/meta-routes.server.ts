@@ -3611,6 +3611,30 @@ export async function completeMetaAssetDiscoveryFromOAuth(params: {
     });
   }
 
+  const pickerAssets = (() => {
+    if (!pendingSelection) return discovered;
+    const uc = (params.useCase || "all").toLowerCase();
+    if (uc === "facebook" || uc === "leads") {
+      const onlyFb = discovered.filter((a) => a.assetType === "facebook_page");
+      return onlyFb.length > 0 ? onlyFb : discovered;
+    }
+    if (uc === "instagram") {
+      const onlyIg = discovered.filter((a) => a.assetType === "instagram_account");
+      return onlyIg.length > 0 ? onlyIg : discovered;
+    }
+    if (uc === "whatsapp" || uc === "whatsapp_embedded") {
+      const onlyWa = discovered.filter(
+        (a) => a.assetType === "whatsapp_waba" || a.assetType === "whatsapp_phone",
+      );
+      return onlyWa.length > 0 ? onlyWa : discovered;
+    }
+    if (uc === "ads") {
+      const onlyAds = discovered.filter((a) => a.assetType === "ad_account");
+      return onlyAds.length > 0 ? onlyAds : discovered;
+    }
+    return discovered;
+  })();
+
   const discoverySession = await createMetaDiscoverySession({
     userId: params.userId,
     useCase: params.useCase || "all",
@@ -3629,7 +3653,7 @@ export async function completeMetaAssetDiscoveryFromOAuth(params: {
     ...(!pendingSelection
       ? { confirmedAssetIds: discovered.filter((a) => a.selected).map((a) => a.assetId) }
       : {}),
-    assets: discovered.map((a) => ({
+    assets: pickerAssets.map((a) => ({
       id: a.id,
       assetId: a.assetId,
       assetType: a.assetType,
