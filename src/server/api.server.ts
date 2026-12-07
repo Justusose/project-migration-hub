@@ -7088,8 +7088,8 @@ async function handleMetaOAuthStart(request: Request): Promise<Response> {
   }
 
   // Login for Business (config_id) pulls permissions from the Meta Dashboard configuration
-  // and does not emit scope=, so skip env scope parsing before returning the unified flow.
-  if (configDesc.configId && !rerequest && !requestedCapabilities) {
+  // and does not emit scope=, so keep config_id active unless explicitly re-requesting declined scopes.
+  if (configDesc.configId && !rerequest) {
     return buildMetaUnifiedOAuthResponse({
       userId: user.id,
       channel,
@@ -7681,12 +7681,17 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       }
     }
 
-    const effectiveGranted =
-      grantedScopesList.length > 0
-        ? grantedScopesList
-        : resolveMetaOAuthScopes(verifiedState.channel, verifiedState.capabilities)
-            .split(",")
-            .filter(Boolean);
+    let fallbackScopes: string[] = [];
+    if (grantedScopesList.length === 0) {
+      try {
+        fallbackScopes = resolveMetaOAuthScopes(verifiedState.channel, verifiedState.capabilities)
+          .split(",")
+          .filter(Boolean);
+      } catch {
+        fallbackScopes = [];
+      }
+    }
+    const effectiveGranted = grantedScopesList.length > 0 ? grantedScopesList : fallbackScopes;
 
     const uniqueIgIds = new Set<string>([...linkedIgIds]);
     for (const ig of assignedIgList) {

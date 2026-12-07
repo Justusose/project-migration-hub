@@ -51,6 +51,7 @@ interface SettingsSearch {
   tiktok_msg?: string | undefined;
   meta?: "connected" | "error" | undefined;
   meta_msg?: string | undefined;
+  meta_session?: string | undefined;
   permissions?: "facebook" | "instagram" | "whatsapp" | undefined;
   reconnect?: string | undefined;
   capabilities?: string | undefined;
@@ -119,6 +120,9 @@ export const Route = createFileRoute("/_authenticated/settings")({
     if (typeof search["meta_msg"] === "string" && search["meta_msg"].trim()) {
       out.meta_msg = search["meta_msg"].trim();
     }
+    if (typeof search["meta_session"] === "string" && search["meta_session"].trim()) {
+      out.meta_session = search["meta_session"].trim();
+    }
     if (isPermissionChannel(search["permissions"])) {
       out.permissions = search["permissions"];
     }
@@ -150,13 +154,27 @@ export const Route = createFileRoute("/_authenticated/settings")({
 });
 
 function SettingsPage() {
-  const { tab, reference, tiktok, tiktok_msg, meta, meta_msg, permissions, capabilities } =
-    Route.useSearch();
+  const {
+    tab,
+    reference,
+    tiktok,
+    tiktok_msg,
+    meta,
+    meta_msg,
+    meta_session,
+    permissions,
+    capabilities,
+  } = Route.useSearch();
   const navigate = useNavigate();
   const qc = useQueryClient();
 
   const activeTab: SettingsTabId = tab ?? (permissions ? "channels" : "profile");
   const [toast, setToast] = useState("");
+  const [channelFeedback, setChannelFeedback] = useState<{
+    tone: "success" | "error";
+    message: string;
+  } | null>(null);
+  const [pendingMetaSession, setPendingMetaSession] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -221,12 +239,13 @@ function SettingsPage() {
     if (handledTikTokReturnRef.current === signature) return;
     handledTikTokReturnRef.current = signature;
 
-    showToast(
+    const msg =
       tiktok_msg ||
-        (tiktok === "connected"
-          ? "TikTok account connected to Selliboo."
-          : "TikTok connection did not complete."),
-    );
+      (tiktok === "connected"
+        ? "TikTok account connected to Selliboo."
+        : "TikTok connection did not complete.");
+    setChannelFeedback({ tone: tiktok === "connected" ? "success" : "error", message: msg });
+    showToast(msg);
     void handleRefreshWorkspace();
     void navigate({
       to: "/settings",
@@ -237,24 +256,30 @@ function SettingsPage() {
 
   const handledMetaReturnRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!meta) return;
-    const signature = `${meta}:${meta_msg ?? ""}`;
+    if (!meta && !meta_session) return;
+    const signature = `${meta ?? ""}:${meta_msg ?? ""}:${meta_session ?? ""}`;
     if (handledMetaReturnRef.current === signature) return;
     handledMetaReturnRef.current = signature;
 
-    showToast(
-      meta_msg ||
+    if (meta_session) {
+      setPendingMetaSession(meta_session);
+    }
+    if (meta) {
+      const msg =
+        meta_msg ||
         (meta === "connected"
-          ? "Meta business account connected to Selliboo."
-          : "Meta connection did not complete."),
-    );
+          ? "Meta account connected to Selliboo."
+          : "Meta connection did not complete.");
+      setChannelFeedback({ tone: meta === "connected" ? "success" : "error", message: msg });
+      showToast(msg);
+    }
     void handleRefreshWorkspace();
     void navigate({
       to: "/settings",
       search: { tab: "channels" },
       replace: true,
     });
-  }, [meta, meta_msg, showToast, handleRefreshWorkspace, navigate]);
+  }, [meta, meta_msg, meta_session, showToast, handleRefreshWorkspace, navigate]);
 
   const activeNavMeta = FLAT_NAV_ITEMS.find((i) => i.id === activeTab) ?? FLAT_NAV_ITEMS[0];
 
@@ -403,6 +428,10 @@ function SettingsPage() {
                   onToast={showToast}
                   initialPermissionsChannel={permissions}
                   initialReconnectCapabilities={capabilities}
+                  initialDiscoverySessionId={pendingMetaSession}
+                  onConsumedDiscoverySession={() => setPendingMetaSession(null)}
+                  externalFeedback={channelFeedback}
+                  onClearExternalFeedback={() => setChannelFeedback(null)}
                   onClearPermissionSearch={() => {
                     void navigate({
                       to: "/settings",

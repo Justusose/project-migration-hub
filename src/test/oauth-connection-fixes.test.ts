@@ -278,6 +278,16 @@ describe("OAuth & channel connection regressions", () => {
     expect(withConfigJson.configured).toBe(true);
     expect(new URL(withConfigJson.url!).searchParams.get("config_id")).toBe("888777666555444");
 
+    const withCapsRes = await handleApiRequest(
+      makeAuthRequest(
+        "https://selliboo.com.ng/api/oauth/meta/start?channel=instagram&capabilities=ig_fb_connect,ig_fb_messaging",
+      ),
+    );
+    expect(withCapsRes?.status).toBe(200);
+    const withCapsJson = (await withCapsRes!.json()) as { configured: boolean; url?: string };
+    expect(withCapsJson.configured).toBe(true);
+    expect(new URL(withCapsJson.url!).searchParams.get("config_id")).toBe("888777666555444");
+
     delete process.env["META_CONFIG_ID"];
     const withoutConfigRes = await handleApiRequest(
       makeAuthRequest("https://selliboo.com.ng/api/oauth/meta/start?channel=facebook"),

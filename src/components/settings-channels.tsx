@@ -91,6 +91,51 @@ function formatTikTokCapability(scope: string): string {
   return TIKTOK_CAPABILITY_LABELS[clean] ?? clean;
 }
 
+interface ChannelBannerFeedback {
+  tone: "success" | "error" | "info";
+  message: string;
+  actionLabel?: string | undefined;
+  actionHref?: string | undefined;
+}
+
+function isSafeHttpsOAuthUrl(raw?: string): raw is string {
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function openOAuthPopupPending(name: string, label: string): Window | null {
+  try {
+    const popup = window.open("about:blank", name, "width=620,height=740");
+    if (popup && popup.document) {
+      popup.document.title = `Connecting ${label} · Selliboo`;
+      const body = popup.document.body;
+      if (body) {
+        body.style.fontFamily = "system-ui, -apple-system, sans-serif";
+        body.style.display = "flex";
+        body.style.alignItems = "center";
+        body.style.justifyContent = "center";
+        body.style.minHeight = "100vh";
+        body.style.margin = "0";
+        body.style.background = "#F7F6FC";
+        body.style.color = "#16132B";
+        const p = popup.document.createElement("p");
+        p.textContent = `Opening ${label} sign-in…`;
+        p.style.fontSize = "15px";
+        p.style.fontWeight = "600";
+        body.replaceChildren(p);
+      }
+    }
+    return popup;
+  } catch {
+    return null;
+  }
+}
+
 interface ChannelsSubPageProps {
   channelsStatus: TenantChannelsPublicStatus | null | undefined;
   defaultPhone: string;
@@ -98,6 +143,10 @@ interface ChannelsSubPageProps {
   onToast: (msg: string) => void;
   initialPermissionsChannel?: SocialKey | undefined;
   initialReconnectCapabilities?: string | undefined;
+  initialDiscoverySessionId?: string | null | undefined;
+  onConsumedDiscoverySession?: (() => void) | undefined;
+  externalFeedback?: { tone: "success" | "error"; message: string } | null | undefined;
+  onClearExternalFeedback?: (() => void) | undefined;
   onClearPermissionSearch?: (() => void) | undefined;
 }
 
@@ -212,6 +261,10 @@ export function ChannelsSubPage({
   onToast,
   initialPermissionsChannel,
   initialReconnectCapabilities,
+  initialDiscoverySessionId,
+  onConsumedDiscoverySession,
+  externalFeedback,
+  onClearExternalFeedback,
   onClearPermissionSearch,
 }: ChannelsSubPageProps) {
   const [checkingHealth, setCheckingHealth] = useState(false);
@@ -220,10 +273,12 @@ export function ChannelsSubPage({
   const [modalChannel, setModalChannel] = useState<SocialKey | null>(null);
   const [disconnectTarget, setDisconnectTarget] = useState<DisconnectKey | null>(null);
   const [tiktokModalOpen, setTiktokModalOpen] = useState(false);
+  const [showTools, setShowTools] = useState(false);
   const [showMetaUrls, setShowMetaUrls] = useState(false);
   const [showTikTokUrls, setShowTikTokUrls] = useState(false);
   const [tiktokBusy, setTiktokBusy] = useState(false);
   const [tiktokConfigNotice, setTiktokConfigNotice] = useState<string | null>(null);
+  const [bannerFeedback, setBannerFeedback] = useState<ChannelBannerFeedback | null>(null);
   const [saving, setSaving] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [assetPickerOpen, setAssetPickerOpen] = useState(false);
@@ -237,9 +292,7 @@ export function ChannelsSubPage({
   const [loadingPermissions, setLoadingPermissions] = useState(false);
   const [selectedReconnectCaps, setSelectedReconnectCaps] = useState<MetaCapabilityId[]>([]);
 
-  // P02 Dual Instagram chooser & explicit switch confirmation state
-  const [igIncludeDirectInsights, setIgIncludeDirectInsights] = useState(false);
-  const [igIncludeFbInsights, setIgIncludeFbInsights] = useState(false);
+  // P02 Dual Instagram manual mode & explicit switch confirmation state
   const [igManualProvider, setIgManualProvider] = useState<MetaAuthProvider>("meta");
   const [igLinkedPageId, setIgLinkedPageId] = useState("");
   const [igLinkedPageName, setIgLinkedPageName] = useState("");
@@ -362,12 +415,16 @@ export function ChannelsSubPage({
         if (event.data?.requiresAssetConfirmation) {
           setAssetPickerOpen(true);
         }
-        onToast(event.data?.message || "Channel connected automatically.");
+        const okMsg = event.data?.message || "Channel connected.";
+        setBannerFeedback({ tone: "success", message: okMsg });
+        onToast(okMsg);
         void onRefresh();
       } else if (event.data?.type === "OJA_META_OAUTH_ERROR") {
         setOauthBusy(null);
         setTiktokBusy(false);
-        onToast(event.data?.message || "Channel sign-in did not complete.");
+        const errMsg = event.data?.message || "Channel sign-in did not complete.";
+        setBannerFeedback({ tone: "error", message: errMsg });
+        onToast(errMsg);
       }
     };
     window.addEventListener("message", handleMessage);
@@ -375,6 +432,12 @@ export function ChannelsSubPage({
   }, [onRefresh, onToast]);
 
   useEffect(() => {
+    if (initialDiscoverySessionId) {
+      setPendingDiscoverySessionId(initialDiscoverySessionId);
+      setAssetPickerOpen(true);
+      onConsumedDiscoverySession?.();
+      return;
+    }
     try {
       const url = new URL(window.location.href);
       const metaSession = url.searchParams.get("meta_session");
@@ -387,7 +450,13 @@ export function ChannelsSubPage({
     } catch {
       // Ignore URL parse issues in restricted environments
     }
-  }, []);
+  }, [initialDiscoverySessionId, onConsumedDiscoverySession]);
+
+  useEffect(() => {
+    if (externalFeedback) {
+      setBannerFeedback({ tone: externalFeedback.tone, message: externalFeedback.message });
+    }
+  }, [externalFeedback]);
 
   const openModal = (ch: SocialKey) => {
     setShowAdvanced(false);
@@ -416,6 +485,50 @@ export function ChannelsSubPage({
     }
   };
 
+  function navigateOrFallbackPopup(
+    popup: Window | null,
+    url: string,
+    providerLabel: string,
+    onDone: () => void,
+  ) {
+    if (!isSafeHttpsOAuthUrl(url)) {
+      popup?.close();
+      onDone();
+      const msg = `${providerLabel} returned an invalid sign-in link. Check server settings.`;
+      setBannerFeedback({ tone: "error", message: msg });
+      onToast(msg);
+      return;
+    }
+    if (popup && !popup.closed) {
+      try {
+        popup.location.replace(url);
+        popup.focus();
+      } catch {
+        popup.location.href = url;
+      }
+      const watch = window.setInterval(() => {
+        if (popup.closed) {
+          window.clearInterval(watch);
+          onDone();
+        }
+      }, 600);
+      return;
+    }
+    if (window.self === window.top) {
+      window.location.assign(url);
+      return;
+    }
+    onDone();
+    const msg = `Your browser blocked the ${providerLabel} popup window. Click the button below to continue.`;
+    setBannerFeedback({
+      tone: "info",
+      message: msg,
+      actionLabel: `Open ${providerLabel} sign-in`,
+      actionHref: url,
+    });
+    onToast(msg);
+  }
+
   async function handleOneClickMeta(
     target: SocialKey | "all",
     options?: {
@@ -424,10 +537,31 @@ export function ChannelsSubPage({
       confirmSwitch?: boolean | undefined;
     },
   ) {
+    const label =
+      target === "facebook"
+        ? "Facebook"
+        : target === "instagram"
+          ? "Instagram"
+          : target === "whatsapp"
+            ? "WhatsApp"
+            : "Meta";
+    setBannerFeedback(null);
+    onClearExternalFeedback?.();
     setOauthBusy(target);
+    // Open popup synchronously inside user click so Safari/mobile/Chrome don't block it after await
+    const shouldPreopenPopup =
+      channelsStatus?.metaOAuthAvailable !== false &&
+      !(
+        target === "instagram" &&
+        !options?.confirmSwitch &&
+        channelsStatus?.instagram.connected &&
+        channelsStatus.instagram.authProvider === "instagram_login"
+      );
+    const popup = shouldPreopenPopup ? openOAuthPopupPending("oja_meta_oauth", label) : null;
     try {
       const res = await startMetaOAuth(target, options);
       if (res.code === "ig_switch_confirmation_required") {
+        popup?.close();
         setOauthBusy(null);
         setPendingIgSwitch({
           kind: "meta_oauth",
@@ -440,37 +574,27 @@ export function ChannelsSubPage({
         return;
       }
       if (!res.configured || !res.url) {
+        popup?.close();
         setOauthBusy(null);
-        if (target === "all") {
-          openModal("whatsapp");
-        }
-        onToast(
+        const msg =
           res.error ||
-            "One-click Meta login needs META_APP_ID on the server. Use Quick Connect right below—no technical IDs needed.",
-        );
+          "Automatic Meta sign-in isn't enabled on this server yet. Add META_APP_ID and META_APP_SECRET in your deployment environment, or enter your handle/page manually.";
+        setBannerFeedback({ tone: "error", message: msg });
+        onToast(msg);
+        if (target !== "all" && !modalChannel) {
+          openModal(target);
+        }
         return;
       }
 
-      const popup = window.open(res.url, "oja_meta_oauth", "width=620,height=720");
-      if (!popup) {
-        if (window.self === window.top) {
-          window.location.assign(res.url);
-          return;
-        }
-        setOauthBusy(null);
-        onToast("Please allow popups for this site so you can sign in with Meta.");
-        return;
-      }
-      const watch = window.setInterval(() => {
-        if (popup.closed) {
-          window.clearInterval(watch);
-          setOauthBusy(null);
-        }
-      }, 600);
+      navigateOrFallbackPopup(popup, res.url, label, () => setOauthBusy(null));
     } catch (err) {
+      popup?.close();
       setOauthBusy(null);
       const detail = err instanceof Error && err.message ? ` (${err.message})` : "";
-      onToast(`Could not start Meta sign-in${detail}. Try Quick Connect below.`);
+      const msg = `Could not start ${label} sign-in${detail}. Please try again.`;
+      setBannerFeedback({ tone: "error", message: msg });
+      onToast(msg);
     }
   }
 
@@ -478,17 +602,34 @@ export function ChannelsSubPage({
     capabilities?: readonly MetaCapabilityId[] | undefined;
     confirmSwitch?: boolean | undefined;
   }) {
-    if (!channelsStatus?.instagramOAuthAvailable && channelsStatus?.metaUnifiedInstagramAvailable) {
+    if (
+      !channelsStatus?.instagramOAuthAvailable &&
+      (channelsStatus?.metaUnifiedInstagramAvailable || channelsStatus?.metaOAuthAvailable)
+    ) {
+      const fbCaps = options?.capabilities?.filter((c) => c.startsWith("ig_fb_"));
       await handleOneClickMeta("instagram", {
-        capabilities: options?.capabilities?.filter((c) => c.startsWith("ig_fb_")),
+        ...(fbCaps && fbCaps.length > 0 ? { capabilities: fbCaps } : {}),
         confirmSwitch: options?.confirmSwitch,
       });
       return;
     }
+    setBannerFeedback(null);
+    onClearExternalFeedback?.();
     setOauthBusy("instagram");
+    const shouldPreopenPopup =
+      channelsStatus?.instagramOAuthAvailable !== false &&
+      !(
+        !options?.confirmSwitch &&
+        channelsStatus?.instagram.connected &&
+        channelsStatus.instagram.authProvider !== "instagram_login"
+      );
+    const popup = shouldPreopenPopup
+      ? openOAuthPopupPending("selliboo_instagram_oauth", "Instagram")
+      : null;
     try {
       const res = await startInstagramOAuth(options);
       if (res.code === "ig_switch_confirmation_required") {
+        popup?.close();
         setOauthBusy(null);
         setPendingIgSwitch({
           kind: "instagram_oauth",
@@ -500,36 +641,45 @@ export function ChannelsSubPage({
         return;
       }
       if (!res.configured || !res.url) {
+        popup?.close();
         setOauthBusy(null);
-        setShowMetaUrls(true);
-        onToast(
+        const msg =
           res.error ||
-            "To connect Direct Instagram Login, add INSTAGRAM_APP_ID & INSTAGRAM_APP_SECRET to server Secrets.",
-        );
+          "Automatic Instagram sign-in isn't enabled on this server yet. Add INSTAGRAM_APP_ID & INSTAGRAM_APP_SECRET (or META_APP_ID & META_APP_SECRET) in your deployment environment.";
+        setBannerFeedback({ tone: "error", message: msg });
+        onToast(msg);
+        if (!modalChannel) {
+          openModal("instagram");
+        }
         return;
       }
 
-      const popup = window.open(res.url, "selliboo_instagram_oauth", "width=620,height=740");
-      if (!popup) {
-        if (window.self === window.top) {
-          window.location.assign(res.url);
-          return;
-        }
-        setOauthBusy(null);
-        onToast("Please allow popups for this site so you can sign in with Instagram.");
-        return;
-      }
-      const watch = window.setInterval(() => {
-        if (popup.closed) {
-          window.clearInterval(watch);
-          setOauthBusy(null);
-        }
-      }, 600);
+      navigateOrFallbackPopup(popup, res.url, "Instagram", () => setOauthBusy(null));
     } catch (err) {
+      popup?.close();
       setOauthBusy(null);
       const detail = err instanceof Error && err.message ? ` (${err.message})` : "";
-      onToast(`Could not start Instagram sign-in${detail}. Try Quick Connect below.`);
+      const msg = `Could not start Instagram sign-in${detail}. Please try again.`;
+      setBannerFeedback({ tone: "error", message: msg });
+      onToast(msg);
     }
+  }
+
+  function handleSmartInstagramConnect() {
+    if (channelsStatus?.instagramOAuthAvailable) {
+      void handleDirectInstagramOAuth();
+      return;
+    }
+    if (channelsStatus?.metaUnifiedInstagramAvailable || channelsStatus?.metaOAuthAvailable) {
+      void handleOneClickMeta("instagram");
+      return;
+    }
+    setBannerFeedback({
+      tone: "info",
+      message:
+        "Automatic Instagram sign-in isn't enabled on this server yet. You can save your @handle below for now, or enable Instagram/Meta keys on your live deployment.",
+    });
+    openModal("instagram");
   }
 
   async function handleRefreshInstagramToken() {
@@ -537,7 +687,7 @@ export function ChannelsSubPage({
     try {
       const res = await refreshDirectInstagramToken();
       if (!res.ok) {
-        onToast(res.error || "Could not refresh Direct Instagram token. Reconnect Instagram.");
+        onToast(res.error || "Could not refresh Instagram token. Please reconnect Instagram.");
         await onRefresh();
         if (permissionsChannel === "instagram") {
           await loadPermissionsSnapshot(true);
@@ -548,47 +698,43 @@ export function ChannelsSubPage({
         setPermissionsData(res.channels);
       }
       await onRefresh();
-      onToast("Direct Instagram Login token refreshed successfully.");
+      onToast("Instagram token refreshed.");
     } finally {
       setRefreshingIgToken(false);
     }
   }
 
   async function handleConnectTikTok(options?: { forcePrompt?: boolean }) {
+    setBannerFeedback(null);
+    onClearExternalFeedback?.();
     setTiktokBusy(true);
     setTiktokConfigNotice(null);
+    const shouldPreopenPopup = channelsStatus?.tiktokBusinessOAuthAvailable !== false;
+    const popup = shouldPreopenPopup
+      ? openOAuthPopupPending("selliboo_tiktok_oauth", "TikTok")
+      : null;
     try {
       const res = await startTikTokOAuth("business", options);
       if (!res.configured || !res.url) {
+        popup?.close();
         setTiktokBusy(false);
         setTiktokModalOpen(true);
         setShowTikTokUrls(true);
-        setTiktokConfigNotice(
+        const msg =
           res.error ||
-            "1-click TikTok Business sign-in is waiting on server environment variables. Add TIKTOK_BUSINESS_APP_ID and TIKTOK_BUSINESS_APP_SECRET to server Secrets.",
-        );
+          "Automatic TikTok sign-in isn't enabled on this server yet. Add TIKTOK_BUSINESS_APP_ID and TIKTOK_BUSINESS_APP_SECRET in server environment variables.";
+        setTiktokConfigNotice(msg);
+        setBannerFeedback({ tone: "error", message: msg });
         return;
       }
-      const popup = window.open(res.url, "selliboo_tiktok_oauth", "width=620,height=760");
-      if (!popup) {
-        if (window.self === window.top) {
-          window.location.assign(res.url);
-          return;
-        }
-        setTiktokBusy(false);
-        onToast("Please allow popups for this site so you can sign in with TikTok.");
-        return;
-      }
-      const watch = window.setInterval(() => {
-        if (popup.closed) {
-          window.clearInterval(watch);
-          setTiktokBusy(false);
-        }
-      }, 600);
+      navigateOrFallbackPopup(popup, res.url, "TikTok", () => setTiktokBusy(false));
     } catch (err) {
+      popup?.close();
       setTiktokBusy(false);
       const detail = err instanceof Error && err.message ? ` (${err.message})` : "";
-      onToast(`Could not start TikTok Business sign-in${detail}. Please try again.`);
+      const msg = `Could not start TikTok sign-in${detail}. Please try again.`;
+      setBannerFeedback({ tone: "error", message: msg });
+      onToast(msg);
     }
   }
 
@@ -745,270 +891,242 @@ export function ChannelsSubPage({
     channelsStatus?.websiteChat.connected,
   ].filter(Boolean).length;
 
+  const canMetaOAuth = Boolean(channelsStatus?.metaOAuthAvailable);
+  const canIgOAuth = Boolean(
+    channelsStatus?.instagramOAuthAvailable ||
+    channelsStatus?.metaUnifiedInstagramAvailable ||
+    channelsStatus?.metaOAuthAvailable,
+  );
+  const canTikTokOAuth = Boolean(channelsStatus?.tiktokBusinessOAuthAvailable);
+
   return (
-    <div className="space-y-6">
-      {/* Header + 1-click Meta bar */}
+    <div className="space-y-5">
+      {/* Clean Header + Single Primary CTA */}
       <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 className="text-lg font-bold text-[#16132B]">Channels & connection health</h2>
+            <h2 className="text-lg font-bold text-[#16132B]">Connected channels</h2>
             <p className="mt-1 text-sm text-[#524E6E]">
-              Connect your business WhatsApp and Instagram in seconds so replies go out under your
-              own brand and number.
+              Sign in once to link your Facebook Page, Instagram, WhatsApp, and TikTok so customer
+              messages and orders land straight in your inbox.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <Link
-              to="/manage-accounts"
-              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
-            >
-              <Share2 size={15} aria-hidden="true" />
-              <span>Social Studio</span>
-            </Link>
-            <button
-              type="button"
-              onClick={() => void handleRunHealthCheck()}
-              disabled={checkingHealth}
-              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60 whitespace-nowrap"
-            >
-              {checkingHealth ? (
-                <Loader2 size={15} className="animate-spin" aria-hidden="true" />
-              ) : (
-                <RefreshCw size={15} aria-hidden="true" />
-              )}
-              <span>{checkingHealth ? "Checking…" : "Run health check"}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setAssetPickerOpen(true)}
-              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
-            >
-              <span>Meta Assets</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setDiagnosticsOpen(true)}
-              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
-            >
-              <span>Diagnostics</span>
-            </button>
             <button
               type="button"
               onClick={() => void handleOneClickMeta("all")}
               disabled={oauthBusy !== null}
               className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60 whitespace-nowrap"
             >
-              <Sparkles size={15} aria-hidden="true" />
-              <span>{oauthBusy === "all" ? "Opening Meta…" : "1-Click Meta Connect"}</span>
+              {oauthBusy === "all" ? (
+                <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+              ) : (
+                <Sparkles size={15} aria-hidden="true" />
+              )}
+              <span>{oauthBusy === "all" ? "Connecting…" : "Connect all Meta"}</span>
             </button>
           </div>
         </div>
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-[#F2EEFE] pt-3.5 text-xs text-[#524E6E]">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="font-semibold text-[#16132B] tabular-nums">
-              {connectedCount} of 5 channels active
+              {connectedCount} of 5 connected
             </span>
             <span aria-hidden="true">·</span>
             <span>
-              {channelsStatus?.metaOAuthAvailable
-                ? "Meta 1-click sign-in ready"
-                : "Quick Connect ready (no technical IDs required)"}
+              {canMetaOAuth
+                ? "1-click sign-in ready"
+                : "Manual link mode ready (automatic sign-in keys not set on this server)"}
             </span>
-            <span aria-hidden="true">·</span>
-            <span>Strict workspace isolation per business</span>
           </div>
           <button
             type="button"
-            onClick={() => setShowMetaUrls((v) => !v)}
-            className="inline-flex items-center gap-1 font-semibold text-[#6039F5] hover:text-[#4C26DC]"
+            onClick={() => setShowTools((v) => !v)}
+            className="inline-flex items-center gap-1 font-semibold text-[#524E6E] hover:text-[#16132B]"
           >
-            <span>Meta OAuth &amp; Callback URLs</span>
-            {showMetaUrls ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            <span>Advanced tools</span>
+            {showTools ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
           </button>
         </div>
 
-        {showMetaUrls && (
-          <div className="mt-3.5 space-y-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-4">
-            <p className="text-xs leading-relaxed text-[#28234A]">
-              In <strong>Meta App Dashboard → Facebook Login → Settings</strong> (or{" "}
-              <strong>Use cases → Customize → Settings</strong>), keep{" "}
-              <strong>Client OAuth login</strong>, <strong>Web OAuth login</strong>, and{" "}
-              <strong>Enforce HTTPS</strong> turned <strong>Yes</strong>, add{" "}
-              <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] text-[#16132B]">
-                selliboo.com.ng
-              </code>{" "}
-              to <strong>App Domains</strong>, and paste these exact URLs. Using Meta{" "}
-              <strong>Instagram API (Unified Login)</strong>? Paste the{" "}
-              <strong>Valid OAuth Redirect URI (Facebook / Meta)</strong> below into Meta, copy only
-              your numeric <strong>Configuration ID</strong> (the{" "}
-              <code className="rounded bg-white px-1 py-0.5 font-mono text-[10px] text-[#16132B]">
-                config_id
-              </code>{" "}
-              from Meta&apos;s generated Login URL) into server Secret{" "}
-              <code className="rounded bg-white px-1 py-0.5 font-mono text-[10px] text-[#16132B]">
-                META_INSTAGRAM_CONFIG_ID
-              </code>{" "}
-              — do not open Meta&apos;s raw{" "}
-              <code className="rounded bg-white px-1 py-0.5 font-mono text-[10px] text-[#16132B]">
-                state=&lt;STATE&gt;
-              </code>{" "}
-              link directly, because Selliboo signs{" "}
-              <code className="rounded bg-white px-1 py-0.5 font-mono text-[10px] text-[#16132B]">
-                state
-              </code>{" "}
-              automatically when you click <strong>Continue with Instagram</strong>.
-            </p>
-            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-              {[
-                {
-                  label: "Valid OAuth Redirect URI (Facebook / Meta)",
-                  value: channelsStatus?.metaRedirectUri || META_PRODUCTION_REDIRECT_URI,
-                  toast: "Meta OAuth Redirect URI copied",
-                },
-                {
-                  label: "Direct Instagram Login Redirect URI",
-                  value: channelsStatus?.instagramRedirectUri || INSTAGRAM_PRODUCTION_REDIRECT_URI,
-                  toast: "Instagram OAuth Redirect URI copied",
-                },
-                {
-                  label: "Deauthorize Callback URL (Facebook / Meta)",
-                  value: META_DEAUTHORIZE_URI,
-                  toast: "Meta Deauthorize URL copied",
-                },
-                {
-                  label: "Direct Instagram Deauthorize Callback URL",
-                  value: INSTAGRAM_DEAUTHORIZE_URI,
-                  toast: "Instagram Deauthorize URL copied",
-                },
-                {
-                  label: "Data Deletion Request URL (API)",
-                  value: META_DATA_DELETION_URI,
-                  toast: "Meta Data Deletion API URL copied",
-                },
-                {
-                  label: "Data Deletion Instructions URL",
-                  value: META_DATA_DELETION_INFO_URI,
-                  toast: "Data Deletion Instructions URL copied",
-                },
-              ].map((row) => (
-                <div key={row.label}>
-                  <span className="block text-[11px] font-semibold text-[#28234A]">
-                    {row.label}
-                  </span>
-                  <div className="mt-1 flex items-center gap-2">
-                    <code className="flex-1 truncate rounded border border-[#E5E2F5] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#16132B]">
-                      {row.value}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (navigator.clipboard) {
-                          void navigator.clipboard.writeText(row.value);
-                          onToast(row.toast);
-                        }
-                      }}
-                      className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B]"
-                    >
-                      <Copy size={12} />
-                      <span>Copy</span>
-                    </button>
-                  </div>
-                </div>
-              ))}
+        {showTools && (
+          <div className="mt-3.5 space-y-3 border-t border-[#F2EEFE] pt-3.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleRunHealthCheck()}
+                disabled={checkingHealth}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60"
+              >
+                {checkingHealth ? (
+                  <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                ) : (
+                  <RefreshCw size={13} aria-hidden="true" />
+                )}
+                <span>{checkingHealth ? "Checking…" : "Run health check"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setAssetPickerOpen(true)}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
+              >
+                <span>Choose Meta assets</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDiagnosticsOpen(true)}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
+              >
+                <span>Webhook diagnostics</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowMetaUrls((v) => !v)}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
+              >
+                <span>Callback URLs</span>
+                {showMetaUrls ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+              </button>
+              <Link
+                to="/manage-accounts"
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
+              >
+                <Share2 size={13} aria-hidden="true" />
+                <span>Social Studio</span>
+              </Link>
             </div>
+
+            {showMetaUrls && (
+              <div className="space-y-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-4">
+                <p className="text-xs leading-relaxed text-[#28234A]">
+                  Paste these callback URLs inside your Meta App Dashboard (with{" "}
+                  <strong>HTTPS</strong> enforced and{" "}
+                  <code className="rounded bg-white px-1 py-0.5 font-mono text-[11px]">
+                    selliboo.com.ng
+                  </code>{" "}
+                  in App Domains).
+                </p>
+                <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+                  {[
+                    {
+                      label: "Facebook / Meta Callback URL",
+                      value: channelsStatus?.metaRedirectUri || META_PRODUCTION_REDIRECT_URI,
+                      toast: "Meta OAuth Redirect URI copied",
+                    },
+                    {
+                      label: "Direct Instagram Callback URL",
+                      value:
+                        channelsStatus?.instagramRedirectUri || INSTAGRAM_PRODUCTION_REDIRECT_URI,
+                      toast: "Instagram OAuth Redirect URI copied",
+                    },
+                    {
+                      label: "Deauthorize Callback URL (Meta)",
+                      value: META_DEAUTHORIZE_URI,
+                      toast: "Meta Deauthorize URL copied",
+                    },
+                    {
+                      label: "Deauthorize Callback URL (Instagram)",
+                      value: INSTAGRAM_DEAUTHORIZE_URI,
+                      toast: "Instagram Deauthorize URL copied",
+                    },
+                    {
+                      label: "Data Deletion Request URL (API)",
+                      value: META_DATA_DELETION_URI,
+                      toast: "Meta Data Deletion API URL copied",
+                    },
+                    {
+                      label: "Data Deletion Instructions URL",
+                      value: META_DATA_DELETION_INFO_URI,
+                      toast: "Data Deletion Instructions URL copied",
+                    },
+                  ].map((row) => (
+                    <div key={row.label}>
+                      <span className="block text-[11px] font-semibold text-[#28234A]">
+                        {row.label}
+                      </span>
+                      <div className="mt-1 flex items-center gap-2">
+                        <code className="flex-1 truncate rounded border border-[#E5E2F5] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#16132B]">
+                          {row.value}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (navigator.clipboard) {
+                              void navigator.clipboard.writeText(row.value);
+                              onToast(row.toast);
+                            }
+                          }}
+                          className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B]"
+                        >
+                          <Copy size={12} />
+                          <span>Copy</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
 
-      {/* Channel List */}
-      <div className="rounded-xl border border-[#E5E2F5] bg-white divide-y divide-[#F2EEFE]">
-        {/* WhatsApp Business */}
-        <div className="p-5 sm:p-6 flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-          <div className="flex items-start gap-3.5 min-w-0">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#F2EEFE] text-[#6039F5]">
-              <MessageSquare size={20} aria-hidden="true" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                <h3 className="text-base font-semibold text-[#16132B]">WhatsApp Business</h3>
-                <span aria-hidden="true" className="text-[#C6C0DE]">
-                  ·
-                </span>
-                <HealthBadge health={channelsStatus?.whatsapp.health} />
-              </div>
-              <p className="mt-1 text-sm text-[#524E6E]">
-                {channelsStatus?.whatsapp.connected
-                  ? `${channelsStatus.whatsapp.displayPhone || "WhatsApp connected"} · ${
-                      channelsStatus.whatsapp.connectionMode === "oauth"
-                        ? "Connected with Meta"
-                        : channelsStatus.whatsapp.hasAccessToken
-                          ? "Cloud API active"
-                          : "Easy Link Mode"
-                    }`
-                  : "Receive orders, send Paystack payment links, and reply from Inbox."}
-              </p>
-              {channelsStatus?.whatsapp.health?.detail && channelsStatus.whatsapp.connected && (
-                <p className="mt-1 text-xs text-[#524E6E]">
-                  {channelsStatus.whatsapp.health.detail}
-                  {channelsStatus.whatsapp.health.checkedAt && (
-                    <span className="ml-2 font-mono tabular-nums text-[#524E6E]">
-                      · Checked{" "}
-                      {new Date(channelsStatus.whatsapp.health.checkedAt).toLocaleTimeString([], {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </span>
-                  )}
-                </p>
-              )}
-              {channelsStatus?.whatsapp.connected &&
-                summarizeSnapshotIssues(channelsStatus.whatsapp.capabilitiesSnapshot) && (
-                  <p className="mt-1 flex items-center gap-1.5 text-xs font-medium text-[#B42318]">
-                    <ShieldAlert size={13} aria-hidden="true" />
-                    <span>
-                      {summarizeSnapshotIssues(channelsStatus.whatsapp.capabilitiesSnapshot)}
-                    </span>
-                  </p>
-                )}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => openPermissionsDrawer("whatsapp")}
-              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
-            >
-              <KeyRound size={13} aria-hidden="true" />
-              <span>Permissions</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setEmbeddedSignupOpen(true)}
-              className="min-h-[42px] rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
-            >
-              Embedded Signup / Coexistence
-            </button>
-            <button
-              type="button"
-              onClick={() => openModal("whatsapp")}
-              className="min-h-[42px] rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] whitespace-nowrap"
-            >
-              {channelsStatus?.whatsapp.connected ? "Manage" : "Connect WhatsApp"}
-            </button>
-            {channelsStatus?.whatsapp.connected && (
-              <button
-                type="button"
-                onClick={() => setDisconnectTarget("whatsapp")}
-                className="min-h-[42px] rounded-lg border border-[#E5B8B2] bg-white px-3.5 text-sm font-semibold text-[#B42318] hover:bg-[#FEF3F2] whitespace-nowrap"
-              >
-                Disconnect
-              </button>
+      {/* Inline Connection Status / Error / Popup Fallback Banner */}
+      {bannerFeedback && (
+        <div
+          role={bannerFeedback.tone === "error" ? "alert" : "status"}
+          className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
+            bannerFeedback.tone === "error"
+              ? "border-[#FECDCA] bg-[#FEF3F2] text-[#B42318]"
+              : bannerFeedback.tone === "success"
+                ? "border-[#ABEFC6] bg-[#ECFDF3] text-[#027A48]"
+                : "border-[#DFD8FC] bg-[#F7F6FC] text-[#16132B]"
+          }`}
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            {bannerFeedback.tone === "error" ? (
+              <XCircle size={17} className="mt-0.5 shrink-0" aria-hidden="true" />
+            ) : bannerFeedback.tone === "success" ? (
+              <CheckCircle2 size={17} className="mt-0.5 shrink-0" aria-hidden="true" />
+            ) : (
+              <AlertTriangle
+                size={17}
+                className="mt-0.5 shrink-0 text-[#6039F5]"
+                aria-hidden="true"
+              />
             )}
+            <div className="min-w-0 space-y-2">
+              <p className="leading-relaxed">{bannerFeedback.message}</p>
+              {bannerFeedback.actionHref && bannerFeedback.actionLabel && (
+                <a
+                  href={bannerFeedback.actionHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC]"
+                >
+                  <span>{bannerFeedback.actionLabel}</span>
+                  <ExternalLink size={13} aria-hidden="true" />
+                </a>
+              )}
+            </div>
           </div>
+          <button
+            type="button"
+            aria-label="Dismiss message"
+            onClick={() => {
+              setBannerFeedback(null);
+              onClearExternalFeedback?.();
+            }}
+            className="shrink-0 rounded-md p-1 opacity-75 hover:opacity-100"
+          >
+            <X size={15} />
+          </button>
         </div>
+      )}
 
+      {/* Simple 1-Click Channel List */}
+      <div className="rounded-xl border border-[#E5E2F5] bg-white divide-y divide-[#F2EEFE]">
         {/* Instagram */}
         <div className="p-5 sm:p-6 flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
           <div className="flex items-start gap-3.5 min-w-0">
@@ -1017,23 +1135,11 @@ export function ChannelsSubPage({
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                <h3 className="text-base font-semibold text-[#16132B]">Instagram DMs</h3>
+                <h3 className="text-base font-semibold text-[#16132B]">Instagram</h3>
                 <span aria-hidden="true" className="text-[#C6C0DE]">
                   ·
                 </span>
                 <HealthBadge health={channelsStatus?.instagram.health} />
-                {channelsStatus?.instagram.connected && (
-                  <>
-                    <span aria-hidden="true" className="text-[#C6C0DE]">
-                      ·
-                    </span>
-                    <span className="text-xs font-semibold text-[#4C26DC]">
-                      {channelsStatus.instagram.authProvider === "instagram_login"
-                        ? "Direct IG Login"
-                        : "Facebook Login"}
-                    </span>
-                  </>
-                )}
               </div>
               <p className="mt-1 text-sm text-[#524E6E]">
                 {channelsStatus?.instagram.connected
@@ -1043,24 +1149,17 @@ export function ChannelsSubPage({
                         : channelsStatus.instagram.accountId
                     } · ${
                       channelsStatus.instagram.authProvider === "instagram_login"
-                        ? "graph.instagram.com (no Page required)"
-                        : channelsStatus.instagram.linkedPageName ||
-                            channelsStatus.instagram.linkedPageId
-                          ? `Linked Page: ${channelsStatus.instagram.linkedPageName || channelsStatus.instagram.linkedPageId}`
-                          : "graph.facebook.com"
+                        ? "Instagram Login"
+                        : channelsStatus.instagram.linkedPageName
+                          ? `Linked to ${channelsStatus.instagram.linkedPageName}`
+                          : "Connected via Facebook"
                     }`
-                  : "Bring Instagram direct messages, comments, and publishing straight into Selliboo via Direct Login or Facebook Login."}
+                  : "Reply to DMs, sync comments, and publish posts straight from Selliboo."}
               </p>
               {channelsStatus?.instagram.connected && channelsStatus.instagram.expiringSoon && (
                 <p className="mt-1 flex items-center gap-1.5 text-xs font-medium text-[#8A5300]">
                   <AlertTriangle size={13} aria-hidden="true" />
-                  <span>
-                    Token expires{" "}
-                    {channelsStatus.instagram.tokenExpiresAt
-                      ? new Date(channelsStatus.instagram.tokenExpiresAt).toLocaleDateString()
-                      : "soon"}{" "}
-                    — refresh before expiry to prevent interruption.
-                  </span>
+                  <span>Connection expiring soon — click Refresh to keep syncing.</span>
                 </p>
               )}
               {channelsStatus?.instagram.connected &&
@@ -1072,86 +1171,84 @@ export function ChannelsSubPage({
                     </span>
                   </p>
                 )}
-              {channelsStatus?.instagram.health?.detail && channelsStatus.instagram.connected && (
-                <p className="mt-1 text-xs text-[#524E6E]">
-                  {channelsStatus.instagram.health.detail}
-                  {channelsStatus.instagram.tokenRef && (
-                    <span className="ml-2 font-mono text-[11px] text-[#524E6E]">
-                      · ref {channelsStatus.instagram.tokenRef}
-                    </span>
-                  )}
-                </p>
-              )}
-              {!channelsStatus?.instagram.connected && channelsStatus?.facebook.connected && (
-                <p className="mt-1 text-xs text-[#524E6E]">
-                  Facebook is connected. Connect Instagram via its linked Facebook Page or choose
-                  Direct Instagram Login (independent mode).
-                </p>
-              )}
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {channelsStatus?.instagram.connected &&
-              channelsStatus.instagram.authProvider === "instagram_login" &&
-              channelsStatus.instagram.hasAccessToken && (
+            {channelsStatus?.instagram.connected ? (
+              <>
+                {channelsStatus.instagram.authProvider === "instagram_login" &&
+                  channelsStatus.instagram.hasAccessToken &&
+                  channelsStatus.instagram.expiringSoon && (
+                    <button
+                      type="button"
+                      disabled={refreshingIgToken}
+                      onClick={() => void handleRefreshInstagramToken()}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60 whitespace-nowrap"
+                    >
+                      <RefreshCw
+                        size={13}
+                        className={refreshingIgToken ? "animate-spin" : ""}
+                        aria-hidden="true"
+                      />
+                      <span>{refreshingIgToken ? "Refreshing…" : "Refresh"}</span>
+                    </button>
+                  )}
+                {(channelsStatus.instagram.capabilitiesSnapshot?.tokenStatus === "revoked" ||
+                  channelsStatus.instagram.capabilitiesSnapshot?.tokenStatus === "expired" ||
+                  channelsStatus.instagram.health?.status === "error") && (
+                  <button
+                    type="button"
+                    disabled={oauthBusy !== null}
+                    onClick={() => {
+                      if (channelsStatus.instagram.authProvider === "instagram_login") {
+                        void handleDirectInstagramOAuth();
+                      } else {
+                        void handleOneClickMeta("instagram", { rerequest: true });
+                      }
+                    }}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#FECDCA] bg-[#FEF3F2] px-3 text-xs font-semibold text-[#B42318] hover:bg-[#FEE4E2] whitespace-nowrap"
+                  >
+                    <Wrench size={13} aria-hidden="true" />
+                    <span>Reconnect</span>
+                  </button>
+                )}
                 <button
                   type="button"
-                  disabled={refreshingIgToken}
-                  onClick={() => void handleRefreshInstagramToken()}
-                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60 whitespace-nowrap"
+                  onClick={() => openModal("instagram")}
+                  className="min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
                 >
-                  {refreshingIgToken ? (
-                    <Loader2 size={13} className="animate-spin" aria-hidden="true" />
-                  ) : (
-                    <RefreshCw size={13} aria-hidden="true" />
-                  )}
-                  <span>{refreshingIgToken ? "Refreshing…" : "Refresh token"}</span>
+                  Manage
                 </button>
-              )}
-            {channelsStatus?.instagram.connected &&
-              (channelsStatus.instagram.capabilitiesSnapshot?.tokenStatus === "revoked" ||
-                channelsStatus.instagram.capabilitiesSnapshot?.tokenStatus === "expired" ||
-                channelsStatus.instagram.health?.status === "error") && (
+                <button
+                  type="button"
+                  onClick={() => setDisconnectTarget("instagram")}
+                  className="min-h-[40px] rounded-lg border border-[#E5B8B2] bg-white px-3.5 text-sm font-semibold text-[#B42318] hover:bg-[#FEF3F2] whitespace-nowrap"
+                >
+                  Disconnect
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => openModal("instagram")}
+                  className="min-h-[40px] rounded-lg px-3 text-xs font-semibold text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B] whitespace-nowrap"
+                >
+                  Options
+                </button>
                 <button
                   type="button"
                   disabled={oauthBusy !== null}
-                  onClick={() => {
-                    if (channelsStatus.instagram.authProvider === "instagram_login") {
-                      void handleDirectInstagramOAuth();
-                    } else {
-                      void handleOneClickMeta("instagram", { rerequest: true });
-                    }
-                  }}
-                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-[#FECDCA] bg-[#FEF3F2] px-3 text-xs font-semibold text-[#B42318] hover:bg-[#FEE4E2] whitespace-nowrap"
+                  onClick={handleSmartInstagramConnect}
+                  className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60 whitespace-nowrap"
                 >
-                  <Wrench size={13} aria-hidden="true" />
-                  <span>Repair connection</span>
+                  {oauthBusy === "instagram" && (
+                    <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                  )}
+                  <span>{oauthBusy === "instagram" ? "Connecting…" : "Connect Instagram"}</span>
                 </button>
-              )}
-            <button
-              type="button"
-              onClick={() => openPermissionsDrawer("instagram")}
-              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
-            >
-              <KeyRound size={13} aria-hidden="true" />
-              <span>Permissions</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openModal("instagram")}
-              className="min-h-[42px] rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
-            >
-              {channelsStatus?.instagram.connected ? "Manage / Switch" : "Connect Instagram"}
-            </button>
-            {channelsStatus?.instagram.connected && (
-              <button
-                type="button"
-                onClick={() => setDisconnectTarget("instagram")}
-                className="min-h-[42px] rounded-lg border border-[#E5B8B2] bg-white px-3.5 text-sm font-semibold text-[#B42318] hover:bg-[#FEF3F2] whitespace-nowrap"
-              >
-                Disconnect
-              </button>
+              </>
             )}
           </div>
         </div>
@@ -1173,7 +1270,7 @@ export function ChannelsSubPage({
               <p className="mt-1 text-sm text-[#524E6E]">
                 {channelsStatus?.facebook.connected
                   ? `${channelsStatus.facebook.pageName || channelsStatus.facebook.pageId}`
-                  : "Reply to Messenger questions, sync comments, and publish posts on your Facebook Page."}
+                  : "Reply to Messenger chats, sync Page comments, and publish posts."}
               </p>
               {channelsStatus?.facebook.connected &&
                 summarizeSnapshotIssues(channelsStatus.facebook.capabilitiesSnapshot) && (
@@ -1184,57 +1281,163 @@ export function ChannelsSubPage({
                     </span>
                   </p>
                 )}
-              {channelsStatus?.facebook.health?.detail && channelsStatus.facebook.connected && (
-                <p className="mt-1 text-xs text-[#524E6E]">
-                  {channelsStatus.facebook.health.detail}
-                </p>
-              )}
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {channelsStatus?.facebook.connected &&
-              (channelsStatus.facebook.capabilitiesSnapshot?.tokenStatus === "revoked" ||
-                channelsStatus.facebook.capabilitiesSnapshot?.tokenStatus === "expired" ||
-                channelsStatus.facebook.health?.status === "error") && (
+            {channelsStatus?.facebook.connected ? (
+              <>
+                {(channelsStatus.facebook.capabilitiesSnapshot?.tokenStatus === "revoked" ||
+                  channelsStatus.facebook.capabilitiesSnapshot?.tokenStatus === "expired" ||
+                  channelsStatus.facebook.health?.status === "error") && (
+                  <button
+                    type="button"
+                    disabled={oauthBusy !== null}
+                    onClick={() => void handleOneClickMeta("facebook", { rerequest: true })}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#FECDCA] bg-[#FEF3F2] px-3 text-xs font-semibold text-[#B42318] hover:bg-[#FEE4E2] whitespace-nowrap"
+                  >
+                    <Wrench size={13} aria-hidden="true" />
+                    <span>Reconnect</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => openModal("facebook")}
+                  className="min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
+                >
+                  Manage
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDisconnectTarget("facebook")}
+                  className="min-h-[40px] rounded-lg border border-[#E5B8B2] bg-white px-3.5 text-sm font-semibold text-[#B42318] hover:bg-[#FEF3F2] whitespace-nowrap"
+                >
+                  Disconnect
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => openModal("facebook")}
+                  className="min-h-[40px] rounded-lg px-3 text-xs font-semibold text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B] whitespace-nowrap"
+                >
+                  Manual
+                </button>
                 <button
                   type="button"
                   disabled={oauthBusy !== null}
-                  onClick={() => void handleOneClickMeta("facebook", { rerequest: true })}
-                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-[#FECDCA] bg-[#FEF3F2] px-3 text-xs font-semibold text-[#B42318] hover:bg-[#FEE4E2] whitespace-nowrap"
+                  onClick={() => {
+                    if (canMetaOAuth) {
+                      void handleOneClickMeta("facebook");
+                    } else {
+                      setBannerFeedback({
+                        tone: "info",
+                        message:
+                          "Automatic Facebook sign-in isn't enabled on this server yet. You can save your Page name below for now, or enable Meta keys on your live deployment.",
+                      });
+                      openModal("facebook");
+                    }
+                  }}
+                  className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60 whitespace-nowrap"
                 >
-                  <Wrench size={13} aria-hidden="true" />
-                  <span>Repair connection</span>
+                  {oauthBusy === "facebook" && (
+                    <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                  )}
+                  <span>{oauthBusy === "facebook" ? "Connecting…" : "Connect Facebook"}</span>
                 </button>
-              )}
-            <button
-              type="button"
-              onClick={() => openPermissionsDrawer("facebook")}
-              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
-            >
-              <KeyRound size={13} aria-hidden="true" />
-              <span>Permissions</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openModal("facebook")}
-              className="min-h-[42px] rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
-            >
-              {channelsStatus?.facebook.connected ? "Manage" : "Connect Facebook"}
-            </button>
-            {channelsStatus?.facebook.connected && (
-              <button
-                type="button"
-                onClick={() => setDisconnectTarget("facebook")}
-                className="min-h-[42px] rounded-lg border border-[#E5B8B2] bg-white px-3.5 text-sm font-semibold text-[#B42318] hover:bg-[#FEF3F2] whitespace-nowrap"
-              >
-                Disconnect
-              </button>
+              </>
             )}
           </div>
         </div>
 
-        {/* TikTok Business API (Primary TikTok Integration — Social Leads & Business Messaging) */}
+        {/* WhatsApp Business */}
+        <div className="p-5 sm:p-6 flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+          <div className="flex items-start gap-3.5 min-w-0">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#F2EEFE] text-[#6039F5]">
+              <MessageSquare size={20} aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                <h3 className="text-base font-semibold text-[#16132B]">WhatsApp Business</h3>
+                <span aria-hidden="true" className="text-[#C6C0DE]">
+                  ·
+                </span>
+                <HealthBadge health={channelsStatus?.whatsapp.health} />
+              </div>
+              <p className="mt-1 text-sm text-[#524E6E]">
+                {channelsStatus?.whatsapp.connected
+                  ? `${channelsStatus.whatsapp.displayPhone || "WhatsApp connected"} · ${
+                      channelsStatus.whatsapp.connectionMode === "oauth"
+                        ? "Connected with Meta"
+                        : channelsStatus.whatsapp.hasAccessToken
+                          ? "Cloud API active"
+                          : "Link mode"
+                    }`
+                  : "Receive orders, send payment links, and reply from one inbox."}
+              </p>
+              {channelsStatus?.whatsapp.connected &&
+                summarizeSnapshotIssues(channelsStatus.whatsapp.capabilitiesSnapshot) && (
+                  <p className="mt-1 flex items-center gap-1.5 text-xs font-medium text-[#B42318]">
+                    <ShieldAlert size={13} aria-hidden="true" />
+                    <span>
+                      {summarizeSnapshotIssues(channelsStatus.whatsapp.capabilitiesSnapshot)}
+                    </span>
+                  </p>
+                )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {channelsStatus?.whatsapp.connected ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => openModal("whatsapp")}
+                  className="min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
+                >
+                  Manage
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDisconnectTarget("whatsapp")}
+                  className="min-h-[40px] rounded-lg border border-[#E5B8B2] bg-white px-3.5 text-sm font-semibold text-[#B42318] hover:bg-[#FEF3F2] whitespace-nowrap"
+                >
+                  Disconnect
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => openModal("whatsapp")}
+                  className="min-h-[40px] rounded-lg px-3 text-xs font-semibold text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B] whitespace-nowrap"
+                >
+                  Use number
+                </button>
+                <button
+                  type="button"
+                  disabled={oauthBusy !== null}
+                  onClick={() => {
+                    if (canMetaOAuth) {
+                      void handleOneClickMeta("whatsapp");
+                    } else {
+                      openModal("whatsapp");
+                    }
+                  }}
+                  className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60 whitespace-nowrap"
+                >
+                  {oauthBusy === "whatsapp" && (
+                    <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                  )}
+                  <span>{oauthBusy === "whatsapp" ? "Connecting…" : "Connect WhatsApp"}</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* TikTok Business */}
         <div className="p-5 sm:p-6 flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
           <div className="flex items-start gap-3.5 min-w-0">
             <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#16132B] text-white">
@@ -1242,17 +1445,11 @@ export function ChannelsSubPage({
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                <h3 className="text-base font-semibold text-[#16132B]">
-                  TikTok (Business Account)
-                </h3>
+                <h3 className="text-base font-semibold text-[#16132B]">TikTok Business</h3>
                 <span aria-hidden="true" className="text-[#C6C0DE]">
                   ·
                 </span>
                 <HealthBadge health={businessTikTok?.health} />
-                <span aria-hidden="true" className="text-[#C6C0DE]">
-                  ·
-                </span>
-                <span className="text-xs font-semibold text-[#4C26DC]">Social Leads &amp; DMs</span>
               </div>
               <p className="mt-1 text-sm text-[#524E6E]">
                 {businessTikTok?.connected
@@ -1261,77 +1458,77 @@ export function ChannelsSubPage({
                       businessTikTok.displayName !== `@${businessTikTok.username}`
                         ? ` (@${businessTikTok.username})`
                         : ""
-                    } · Connected with TikTok Business API`
-                  : channelsStatus?.tiktokBusinessOAuthAvailable === false
-                    ? "Waiting on TIKTOK_BUSINESS_APP_ID & TIKTOK_BUSINESS_APP_SECRET on server Secrets for Social Leads & Business DMs."
-                    : "Requires a free TikTok Business Account to sync buyer comments to Social Leads, reply publicly, and send TikTok DMs inside Selliboo."}
+                    }`
+                  : "Sync buyer comments, publish videos, and reply to DMs with a free TikTok Business account."}
               </p>
-              {!businessTikTok?.connected && (
-                <p className="mt-1 text-xs text-[#524E6E]">
-                  On a Personal TikTok account? Open TikTok →{" "}
-                  <strong className="text-[#16132B]">
-                    Settings and privacy → Account → Switch to Business Account
-                  </strong>{" "}
-                  (free), then connect here.
-                </p>
-              )}
               {businessTikTok?.connected &&
                 businessTikTok.scopes &&
                 businessTikTok.scopes.length > 0 && (
-                  <p
-                    className="mt-1.5 text-xs text-[#524E6E]"
-                    aria-label="Granted TikTok Business capabilities"
-                  >
-                    <span className="font-semibold text-[#16132B]">Capabilities: </span>
+                  <p className="mt-1 text-xs text-[#524E6E]">
                     {businessTikTok.scopes.map((s) => formatTikTokCapability(s)).join(" · ")}
                   </p>
                 )}
-              {businessTikTok?.health?.detail && businessTikTok.connected && (
-                <p className="mt-1 text-xs text-[#524E6E]">
-                  {businessTikTok.health.detail}
-                  {businessTikTok.health.checkedAt && (
-                    <span className="ml-2 font-mono tabular-nums text-[#524E6E]">
-                      · Checked{" "}
-                      {new Date(businessTikTok.health.checkedAt).toLocaleTimeString([], {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </span>
-                  )}
-                </p>
-              )}
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              disabled={tiktokBusy}
-              onClick={() => {
-                setTiktokConfigNotice(null);
-                setShowTikTokUrls(channelsStatus?.tiktokBusinessOAuthAvailable === false);
-                setTiktokModalOpen(true);
-              }}
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] whitespace-nowrap disabled:opacity-60"
-            >
-              {tiktokBusy && <Loader2 size={16} className="animate-spin" aria-hidden="true" />}
-              <span>
-                {businessTikTok?.connected ? "Manage Business" : "Connect TikTok Business"}
-              </span>
-            </button>
-            {businessTikTok?.connected && (
-              <button
-                type="button"
-                onClick={() => setDisconnectTarget("tiktok_business")}
-                className="min-h-[42px] rounded-lg border border-[#E5B8B2] bg-white px-3.5 text-sm font-semibold text-[#B42318] hover:bg-[#FEF3F2] whitespace-nowrap"
-              >
-                Disconnect
-              </button>
+            {businessTikTok?.connected ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTiktokConfigNotice(null);
+                    setShowTikTokUrls(false);
+                    setTiktokModalOpen(true);
+                  }}
+                  className="min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
+                >
+                  Manage
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDisconnectTarget("tiktok_business")}
+                  className="min-h-[40px] rounded-lg border border-[#E5B8B2] bg-white px-3.5 text-sm font-semibold text-[#B42318] hover:bg-[#FEF3F2] whitespace-nowrap"
+                >
+                  Disconnect
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTiktokConfigNotice(null);
+                    setShowTikTokUrls(false);
+                    setTiktokModalOpen(true);
+                  }}
+                  className="min-h-[40px] rounded-lg px-3 text-xs font-semibold text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B] whitespace-nowrap"
+                >
+                  Guide
+                </button>
+                <button
+                  type="button"
+                  disabled={tiktokBusy}
+                  onClick={() => {
+                    if (canTikTokOAuth) {
+                      void handleConnectTikTok();
+                    } else {
+                      setTiktokConfigNotice(null);
+                      setShowTikTokUrls(true);
+                      setTiktokModalOpen(true);
+                    }
+                  }}
+                  className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60 whitespace-nowrap"
+                >
+                  {tiktokBusy && <Loader2 size={14} className="animate-spin" aria-hidden="true" />}
+                  <span>{tiktokBusy ? "Connecting…" : "Connect TikTok"}</span>
+                </button>
+              </>
             )}
           </div>
         </div>
 
-        {/* Storefront */}
+        {/* Website Storefront */}
         <div className="p-5 sm:p-6 flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
           <div className="flex items-start gap-3.5 min-w-0">
             <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#F7F6FC] text-[#16132B]">
@@ -1353,22 +1550,22 @@ export function ChannelsSubPage({
               </div>
               <p className="mt-1 text-sm text-[#524E6E]">
                 {channelsStatus?.websiteChat.connected
-                  ? `Receiving orders and inquiry forms at ${channelsStatus.websiteChat.shopPath}`
-                  : "Publish your storefront in Storefront Settings to accept online orders."}
+                  ? `Live at ${channelsStatus.websiteChat.shopPath}`
+                  : "Publish your storefront to take online orders."}
               </p>
             </div>
           </div>
 
           <Link
             to="/website"
-            className="inline-flex min-h-[42px] items-center justify-center rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[40px] items-center justify-center rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap shrink-0"
           >
-            Open Storefront Settings
+            Open Storefront
           </Link>
         </div>
       </div>
 
-      {/* Easy Connect Modal */}
+      {/* Simple Manage / Options Modal */}
       {modalChannel && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
@@ -1379,16 +1576,17 @@ export function ChannelsSubPage({
             aria-modal="true"
             aria-label={`Connect ${channelLabel(modalChannel)}`}
             onClick={(e) => e.stopPropagation()}
-            className="max-h-[90vh] w-full max-w-[520px] overflow-y-auto rounded-2xl border border-[#E5E2F5] bg-white p-6 shadow-xl"
+            className="max-h-[90vh] w-full max-w-[480px] overflow-y-auto rounded-2xl border border-[#E5E2F5] bg-white p-6 shadow-xl"
           >
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h3 className="text-xl font-bold text-[#16132B]">
-                  Connect {channelLabel(modalChannel)}
+                  {channelsStatus?.[modalChannel].connected
+                    ? `Manage ${channelLabel(modalChannel)}`
+                    : `Connect ${channelLabel(modalChannel)}`}
                 </h3>
                 <p className="mt-1 text-sm text-[#524E6E]">
-                  No technical codes needed — connect in one click or enter your public business
-                  contact below.
+                  Sign in automatically, or save your public handle below.
                 </p>
               </div>
               <button
@@ -1401,203 +1599,157 @@ export function ChannelsSubPage({
               </button>
             </div>
 
-            {/* Step 1: Dual-mode Instagram chooser OR 1-Click Meta OAuth */}
+            {/* Automatic 1-click sign-in */}
             {modalChannel === "instagram" ? (
-              <div className="mt-5 space-y-3">
-                {channelsStatus?.instagram.connected && (
-                  <div className="rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3.5 py-2.5 text-xs text-[#28234A]">
-                    Active mode:{" "}
-                    <strong>{formatProviderName(channelsStatus.instagram.authProvider)}</strong>
-                    {channelsStatus.instagram.handle
-                      ? ` · @${channelsStatus.instagram.handle}`
-                      : ""}
-                    . Switching modes requires confirmation and preserves your Inbox &amp; Leads
-                    history.
-                  </div>
-                )}
-
-                {/* Mode A: Direct Instagram Login */}
-                <div className="rounded-xl border border-[#C6C0DE] bg-[#F7F6FC] p-4">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-semibold text-[#16132B]">
-                        Option A: Direct Instagram Login
-                      </p>
-                      <p className="mt-0.5 text-[11px] font-mono text-[#524E6E]">
-                        graph.instagram.com · No Facebook Page required
-                      </p>
-                    </div>
-                    {channelsStatus?.instagram.connected &&
-                      channelsStatus.instagram.authProvider === "instagram_login" && (
-                        <span className="shrink-0 rounded border border-[#ABEFC6] bg-[#ECFDF3] px-2 py-0.5 text-[11px] font-semibold text-[#027A48]">
-                          Active
-                        </span>
-                      )}
-                  </div>
-                  <p className="mt-2 text-xs leading-relaxed text-[#28234A]">
-                    Uses{" "}
-                    <code className="rounded bg-white px-1 font-mono text-[10px]">
-                      instagram_business_*
-                    </code>{" "}
-                    scopes with 60-day refreshable tokens. Ideal for Professional accounts without a
-                    linked Facebook Page.
-                  </p>
-                  <label className="mt-2.5 flex items-center gap-2 text-xs text-[#28234A]">
-                    <input
-                      type="checkbox"
-                      checked={igIncludeDirectInsights}
-                      onChange={(e) => setIgIncludeDirectInsights(e.target.checked)}
-                      className="h-4 w-4 rounded border-[#7A7499] text-[#6039F5]"
-                    />
-                    <span>
-                      Include optional{" "}
-                      <code className="font-mono text-[10px]">
-                        instagram_business_manage_insights
-                      </code>
-                    </span>
-                  </label>
-                  <div className="mt-3">
+              <div className="mt-5 space-y-2.5">
+                {canIgOAuth ? (
+                  <>
                     <button
                       type="button"
-                      onClick={() => {
-                        const caps: MetaCapabilityId[] = [
-                          "ig_direct_connect",
-                          "ig_direct_messaging",
-                          "ig_direct_comments",
-                          "ig_direct_publishing",
-                          ...(igIncludeDirectInsights ? (["ig_direct_insights"] as const) : []),
-                        ];
-                        void handleDirectInstagramOAuth({ capabilities: caps });
-                      }}
+                      onClick={() => void handleDirectInstagramOAuth()}
                       disabled={oauthBusy !== null}
-                      className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+                      className="flex min-h-[48px] w-full items-center justify-between gap-3 rounded-xl bg-[#6039F5] px-4 py-3 text-left text-white hover:bg-[#4C26DC] disabled:opacity-60"
                     >
-                      <Instagram size={15} aria-hidden="true" />
-                      <span>
-                        {oauthBusy === "instagram"
-                          ? "Connecting Instagram…"
-                          : channelsStatus?.instagram.authProvider === "meta" &&
-                              channelsStatus.instagram.connected
-                            ? "Switch to Direct Instagram Login"
-                            : "Continue with Instagram (Direct)"}
-                      </span>
+                      <div className="flex items-center gap-3 min-w-0">
+                        <Instagram size={18} className="shrink-0" aria-hidden="true" />
+                        <div className="min-w-0">
+                          <span className="block text-sm font-semibold">
+                            {oauthBusy === "instagram"
+                              ? "Opening sign-in…"
+                              : channelsStatus?.instagram.connected &&
+                                  channelsStatus.instagram.authProvider === "meta"
+                                ? "Switch to Instagram Login"
+                                : "Continue with Instagram"}
+                          </span>
+                          <span className="block text-xs text-white/80">
+                            {channelsStatus?.instagramOAuthAvailable
+                              ? "No Facebook Page required"
+                              : "Automatic sign-in via Meta"}
+                          </span>
+                        </div>
+                      </div>
+                      {channelsStatus?.instagram.connected &&
+                        channelsStatus.instagram.authProvider === "instagram_login" && (
+                          <span className="shrink-0 rounded bg-white/20 px-2 py-0.5 text-[11px] font-semibold">
+                            Active
+                          </span>
+                        )}
                     </button>
-                  </div>
-                </div>
 
-                {/* Mode B: Facebook Login (Linked Page) */}
-                <div className="rounded-xl border border-[#E5E2F5] bg-white p-4">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-semibold text-[#16132B]">
-                        Option B: Instagram via Facebook Login
-                      </p>
-                      <p className="mt-0.5 text-[11px] font-mono text-[#524E6E]">
-                        graph.facebook.com · Requires linked Facebook Page
-                      </p>
-                    </div>
-                    {channelsStatus?.instagram.connected &&
-                      channelsStatus.instagram.authProvider !== "instagram_login" && (
-                        <span className="shrink-0 rounded border border-[#ABEFC6] bg-[#ECFDF3] px-2 py-0.5 text-[11px] font-semibold text-[#027A48]">
-                          Active
-                        </span>
-                      )}
-                  </div>
-                  <p className="mt-2 text-xs leading-relaxed text-[#28234A]">
-                    Uses{" "}
-                    <code className="rounded bg-[#F7F6FC] px-1 font-mono text-[10px]">
-                      instagram_basic
-                    </code>
-                    ,{" "}
-                    <code className="rounded bg-[#F7F6FC] px-1 font-mono text-[10px]">
-                      instagram_manage_messages
-                    </code>
-                    ,{" "}
-                    <code className="rounded bg-[#F7F6FC] px-1 font-mono text-[10px]">
-                      instagram_manage_comments
-                    </code>
-                    , and{" "}
-                    <code className="rounded bg-[#F7F6FC] px-1 font-mono text-[10px]">
-                      instagram_content_publish
-                    </code>{" "}
-                    alongside Page permissions.
-                  </p>
-                  <label className="mt-2.5 flex items-center gap-2 text-xs text-[#28234A]">
-                    <input
-                      type="checkbox"
-                      checked={igIncludeFbInsights}
-                      onChange={(e) => setIgIncludeFbInsights(e.target.checked)}
-                      className="h-4 w-4 rounded border-[#7A7499] text-[#6039F5]"
-                    />
-                    <span>
-                      Include optional{" "}
-                      <code className="font-mono text-[10px]">instagram_manage_insights</code>
-                    </span>
-                  </label>
-                  <div className="mt-3">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const caps: MetaCapabilityId[] = [
-                          "ig_fb_connect",
-                          "ig_fb_messaging",
-                          "ig_fb_comments",
-                          "ig_fb_publishing",
-                          ...(igIncludeFbInsights ? (["ig_fb_insights"] as const) : []),
-                        ];
-                        void handleOneClickMeta("instagram", { capabilities: caps });
-                      }}
-                      disabled={oauthBusy !== null}
-                      className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60"
-                    >
-                      <Sparkles size={15} aria-hidden="true" />
-                      <span>
-                        {channelsStatus?.instagram.authProvider === "instagram_login" &&
-                        channelsStatus.instagram.connected
-                          ? "Switch to Facebook Login"
-                          : "Continue via Facebook Page"}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-
-                <p className="rounded-lg border border-[#FEDF89] bg-[#FFFAEB] px-3 py-2 text-[11px] leading-relaxed text-[#7A4A00]">
-                  <strong>Meta App Review note:</strong> Direct Instagram Login scopes (
-                  <code className="font-mono">instagram_business_*</code>) and Facebook Login scopes
-                  (<code className="font-mono">instagram_basic</code> /{" "}
-                  <code className="font-mono">instagram_manage_*</code>) are separate scope families
-                  and do not cross-satisfy App Review. Tokens are never reused across hosts.
-                </p>
-              </div>
-            ) : (
-              <div className="mt-5 rounded-xl border border-[#C6C0DE] bg-[#F7F6FC] p-4">
-                <div className="flex items-start gap-3">
-                  <ShieldCheck size={18} className="mt-0.5 shrink-0 text-[#6039F5]" />
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-semibold text-[#16132B]">
-                      Recommended: Continue with Meta (Automatic)
-                    </p>
-                    <p className="mt-1 text-xs leading-relaxed text-[#28234A]">
-                      Sign in with your Facebook/Meta business account to request only the
-                      allowlisted permissions needed for {channelLabel(modalChannel)}.
-                    </p>
-                    <div className="mt-3 flex flex-wrap gap-2">
+                    {channelsStatus?.instagramOAuthAvailable && canMetaOAuth && (
                       <button
                         type="button"
-                        onClick={() => void handleOneClickMeta(modalChannel)}
+                        onClick={() => void handleOneClickMeta("instagram")}
                         disabled={oauthBusy !== null}
-                        className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+                        className="flex min-h-[48px] w-full items-center justify-between gap-3 rounded-xl border border-[#C6C0DE] bg-white px-4 py-3 text-left text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60"
                       >
-                        <Sparkles size={15} aria-hidden="true" />
-                        <span>
-                          {oauthBusy === modalChannel
-                            ? "Connecting with Meta…"
-                            : `Continue with Meta for ${channelLabel(modalChannel)}`}
-                        </span>
+                        <div className="flex items-center gap-3 min-w-0">
+                          <Globe size={18} className="shrink-0 text-[#1D4ED8]" aria-hidden="true" />
+                          <div className="min-w-0">
+                            <span className="block text-sm font-semibold">
+                              {channelsStatus?.instagram.connected &&
+                              channelsStatus.instagram.authProvider === "instagram_login"
+                                ? "Switch to Facebook Page Login"
+                                : "Continue via Facebook Page"}
+                            </span>
+                            <span className="block text-xs text-[#524E6E]">
+                              Use an Instagram account linked to your Facebook Page
+                            </span>
+                          </div>
+                        </div>
+                        {channelsStatus?.instagram.connected &&
+                          channelsStatus.instagram.authProvider !== "instagram_login" && (
+                            <span className="shrink-0 rounded border border-[#ABEFC6] bg-[#ECFDF3] px-2 py-0.5 text-[11px] font-semibold text-[#027A48]">
+                              Active
+                            </span>
+                          )}
                       </button>
-                    </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="rounded-xl border border-[#FEDF89] bg-[#FFFAEB] p-3.5 text-xs leading-relaxed text-[#7A4A00]">
+                    Automatic Instagram sign-in isn&apos;t turned on for this server yet. Save your{" "}
+                    <strong>@handle</strong> below, or add{" "}
+                    <code className="font-mono">INSTAGRAM_APP_ID</code> /{" "}
+                    <code className="font-mono">META_APP_ID</code> in your live server environment.
                   </div>
-                </div>
+                )}
+              </div>
+            ) : (
+              <div className="mt-5 space-y-2.5">
+                {canMetaOAuth ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleOneClickMeta(modalChannel)}
+                    disabled={oauthBusy !== null}
+                    className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+                  >
+                    {oauthBusy === modalChannel ? (
+                      <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Sparkles size={15} aria-hidden="true" />
+                    )}
+                    <span>
+                      {oauthBusy === modalChannel
+                        ? "Opening Meta…"
+                        : `Continue with ${modalChannel === "facebook" ? "Facebook" : "Meta"}`}
+                    </span>
+                  </button>
+                ) : (
+                  <div className="rounded-xl border border-[#FEDF89] bg-[#FFFAEB] p-3.5 text-xs leading-relaxed text-[#7A4A00]">
+                    Automatic Meta sign-in isn&apos;t turned on for this server yet. Save your{" "}
+                    {modalChannel === "whatsapp" ? "phone number" : "Page name"} below, or add{" "}
+                    <code className="font-mono">META_APP_ID</code> &amp;{" "}
+                    <code className="font-mono">META_APP_SECRET</code> in your live server
+                    environment.
+                  </div>
+                )}
+                {modalChannel === "whatsapp" && canMetaOAuth && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModalChannel(null);
+                      setEmbeddedSignupOpen(true);
+                    }}
+                    className="inline-flex min-h-[40px] w-full items-center justify-center rounded-xl border border-[#C6C0DE] bg-white px-4 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
+                  >
+                    WhatsApp Embedded Signup / Coexistence
+                  </button>
+                )}
+              </div>
+            )}
+
+            {channelsStatus?.[modalChannel].connected && (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const ch = modalChannel;
+                    setModalChannel(null);
+                    openPermissionsDrawer(ch);
+                  }}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 text-xs font-semibold text-[#16132B] hover:bg-[#EFEBFB]"
+                >
+                  <KeyRound size={12} aria-hidden="true" />
+                  <span>Check permissions &amp; status</span>
+                </button>
+                {modalChannel === "instagram" &&
+                  channelsStatus.instagram.authProvider === "instagram_login" &&
+                  channelsStatus.instagram.hasAccessToken && (
+                    <button
+                      type="button"
+                      disabled={refreshingIgToken}
+                      onClick={() => void handleRefreshInstagramToken()}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 text-xs font-semibold text-[#16132B] hover:bg-[#EFEBFB] disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        size={12}
+                        className={refreshingIgToken ? "animate-spin" : ""}
+                        aria-hidden="true"
+                      />
+                      <span>{refreshingIgToken ? "Refreshing…" : "Refresh token"}</span>
+                    </button>
+                  )}
               </div>
             )}
 
@@ -2592,8 +2744,8 @@ export function ChannelsSubPage({
         </div>
       )}
 
-      {/* Instagram Conversions API (M09) */}
-      <IgConversionsApiCard onToast={onToast} />
+      {/* Instagram Conversions API (shown inside Advanced tools so main page stays focused) */}
+      {showTools && <IgConversionsApiCard onToast={onToast} />}
 
       {/* Meta 29 Asset Picker, Embedded Signup & Diagnostics Modals */}
       <MetaAssetPickerModal
