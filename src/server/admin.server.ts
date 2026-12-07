@@ -11,6 +11,15 @@ import {
   type OrderPipelineStage,
   type PaymentRecord,
 } from "../lib/storefront-types";
+import { redactWebhookAuditPayload, type WebhookJobStatus } from "../lib/webhook-security";
+import {
+  drainWebhookQueue,
+  getWebhookReliabilityMetrics,
+  listRedactedWebhookQueueJobs,
+  purgeExpiredWebhookPayloads,
+  recoverStuckWebhookJobs,
+  replayVerifiedWebhookJob,
+} from "./webhook-reliability.server";
 import {
   appendEnterpriseAuditDiff,
   appendCreditLedgerEntry,
@@ -60,6 +69,7 @@ import {
   type StoredAdminAuditEntry,
   type StoredWorkspaceControlSnapshot,
 } from "./storefront-store.server";
+import { isTikTokOAuthConfigured } from "./tiktok.server";
 
 export type AdminRole = "admin" | "moderator";
 
@@ -2576,9 +2586,7 @@ export async function handleAdminRoute(
         process.env["META_APP_ID"]?.trim() && process.env["META_APP_SECRET"]?.trim(),
       ),
       whatsappVerifyConfigured: Boolean(process.env["WHATSAPP_VERIFY_TOKEN"]?.trim()),
-      tiktokOAuthConfigured: Boolean(
-        process.env["TIKTOK_CLIENT_KEY"]?.trim() && process.env["TIKTOK_CLIENT_SECRET"]?.trim(),
-      ),
+      tiktokOAuthConfigured: isTikTokOAuthConfigured(),
       persistentStorageConfigured: isPersistentStorageConfigured(),
       sessionSigningConfigured: Boolean(
         process.env["SESSION_SECRET"]?.trim() || process.env["DOCUMENT_SIGNING_SECRET"]?.trim(),
@@ -2668,6 +2676,100 @@ export async function handleAdminRoute(
     );
   }
 
+  if (pathname === "/api/admin/webhooks/metrics" && method === "GET") {
+    const metrics = await getWebhookReliabilityMetrics();
+    return jsonResponse({ ok: true, metrics });
+  }
+
+  if (pathname === "/api/admin/webhooks/queue" && method === "GET") {
+    const rawStatus = (reqUrl.searchParams.get("status") || "all").trim();
+    const allowedStatuses = new Set([
+      "all",
+      "pending",
+      "processing",
+      "retry_scheduled",
+      "completed",
+      "dead_letter",
+    ]);
+    const status = (allowedStatuses.has(rawStatus) ? rawStatus : "all") as WebhookJobStatus | "all";
+    const rawEp = (reqUrl.searchParams.get("endpoint") || "all").trim();
+    const endpoint =
+      rawEp === "meta" || rawEp === "instagram" || rawEp === "whatsapp" ? rawEp : "all";
+    const items = await listRedactedWebhookQueueJobs({ status, endpoint, limit: 500 });
+    const paged = paginateItems(items, reqUrl);
+    return jsonResponse({ ok: true, items: paged.items, pagination: paged.pagination });
+  }
+
+  if (pathname === "/api/admin/webhooks/queue/drain" && method === "POST") {
+    if (actor.role !== "admin") {
+      return jsonResponse(
+        { error: "Super Admin permission required to drain webhook queue." },
+        403,
+      );
+    }
+    const recovered = await recoverStuckWebhookJobs();
+    const drained = await drainWebhookQueue({ limit: 200 });
+    await writeAdminAudit(
+      actor,
+      "drain_webhook_queue",
+      "webhook_queue",
+      "global",
+      `Recovered=${recovered.recoveredIds.length} processed=${drained.processed} completed=${drained.completed} dlq=${drained.deadLettered}`,
+      { severity: "standard", request },
+    );
+    return jsonResponse({ ok: true, recovered, drained });
+  }
+
+  if (pathname === "/api/admin/webhooks/retention/purge" && method === "POST") {
+    if (actor.role !== "admin") {
+      return jsonResponse(
+        { error: "Super Admin permission required to purge expired webhook payloads." },
+        403,
+      );
+    }
+    const result = await purgeExpiredWebhookPayloads();
+    await writeAdminAudit(
+      actor,
+      "purge_webhook_payloads",
+      "webhook_queue",
+      "retention",
+      `Purged rawPayloads=${result.purgedRawPayloads} idempotencyKeys=${result.prunedIdempotencyKeys}`,
+      { severity: "high", request },
+    );
+    return jsonResponse({ ok: true, ...result });
+  }
+
+  const queueReplayMatch = /^\/api\/admin\/webhooks\/queue\/([^/]+)\/replay$/.exec(pathname);
+  if (queueReplayMatch?.[1] && method === "POST") {
+    if (actor.role !== "admin") {
+      return jsonResponse(
+        { error: "Super Admin permission required to replay queued webhooks." },
+        403,
+      );
+    }
+    const jobId = decodeURIComponent(queueReplayMatch[1]);
+    let force = false;
+    try {
+      const text = await request.text();
+      if (text.trim()) {
+        const parsed = JSON.parse(text) as { force?: unknown };
+        force = parsed.force === true;
+      }
+    } catch {
+      return jsonResponse({ error: "Invalid JSON payload." }, 400);
+    }
+    const result = await replayVerifiedWebhookJob({
+      jobId,
+      actorEmail: actor.email,
+      allowCompletedReprocess: force,
+    });
+    await writeAdminAudit(actor, "replay_webhook_job", "webhook_queue", jobId, result.detail, {
+      severity: "high",
+      request,
+    });
+    return jsonResponse(result, result.ok ? 200 : result.httpStatus);
+  }
+
   if (pathname === "/api/admin/webhooks" && method === "GET") {
     const providerFilter = (reqUrl.searchParams.get("provider") || "all").trim();
     const statusFilter = (reqUrl.searchParams.get("status") || "all").trim();
@@ -2684,7 +2786,12 @@ export async function handleAdminRoute(
       return true;
     });
     const paged = paginateItems(filtered, reqUrl);
-    return jsonResponse({ events: paged.items, pagination: paged.pagination });
+    // Always redact rawPayload in admin API responses so customer message bodies & secrets never appear in UI/screenshots
+    const redactedItems = paged.items.map((w) => ({
+      ...w,
+      rawPayload: redactWebhookAuditPayload(w.rawPayload, 2000),
+    }));
+    return jsonResponse({ events: redactedItems, pagination: paged.pagination });
   }
 
   const webhookReplayMatch = /^\/api\/admin\/webhooks\/([^/]+)\/replay$/.exec(pathname);
@@ -2701,7 +2808,7 @@ export async function handleAdminRoute(
       severity: "high",
       request,
     });
-    return jsonResponse(result, result.ok ? 200 : 400);
+    return jsonResponse(result, result.ok ? 200 : result.httpStatus || 400);
   }
 
   // Platform Broadcasts & Appeals

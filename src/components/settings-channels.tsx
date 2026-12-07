@@ -467,9 +467,10 @@ export function ChannelsSubPage({
           setOauthBusy(null);
         }
       }, 600);
-    } catch {
+    } catch (err) {
       setOauthBusy(null);
-      onToast("Could not start Meta sign-in. Try Quick Connect below.");
+      const detail = err instanceof Error && err.message ? ` (${err.message})` : "";
+      onToast(`Could not start Meta sign-in${detail}. Try Quick Connect below.`);
     }
   }
 
@@ -524,9 +525,10 @@ export function ChannelsSubPage({
           setOauthBusy(null);
         }
       }, 600);
-    } catch {
+    } catch (err) {
       setOauthBusy(null);
-      onToast("Could not start Instagram sign-in. Try Quick Connect below.");
+      const detail = err instanceof Error && err.message ? ` (${err.message})` : "";
+      onToast(`Could not start Instagram sign-in${detail}. Try Quick Connect below.`);
     }
   }
 
@@ -583,9 +585,10 @@ export function ChannelsSubPage({
           setTiktokBusy(false);
         }
       }, 600);
-    } catch {
+    } catch (err) {
       setTiktokBusy(false);
-      onToast("Could not start TikTok Business sign-in. Please try again.");
+      const detail = err instanceof Error && err.message ? ` (${err.message})` : "";
+      onToast(`Could not start TikTok Business sign-in${detail}. Please try again.`);
     }
   }
 

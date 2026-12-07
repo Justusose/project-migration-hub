@@ -663,6 +663,36 @@ export async function fetchInstagramInsights(params?: {
   };
 }
 
+async function parseOAuthStartResponse<
+  T extends { configured: boolean; error?: string | undefined },
+>(res: Response, providerLabel: string): Promise<T> {
+  const raw = await res.text();
+  if (raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw) as Partial<T> & { error?: string };
+      if (parsed && typeof parsed === "object") {
+        if (!res.ok && !parsed.error) {
+          return {
+            configured: false,
+            ...parsed,
+            error: `${providerLabel} sign-in failed (HTTP ${res.status}).`,
+          } as T;
+        }
+        return {
+          configured: Boolean(parsed.configured),
+          ...parsed,
+        } as T;
+      }
+    } catch {
+      // Non-JSON response (e.g. proxy HTML error page)
+    }
+  }
+  return {
+    configured: false,
+    error: `${providerLabel} sign-in server returned HTTP ${res.status}. Please check server logs and environment variables.`,
+  } as T;
+}
+
 export async function startMetaOAuth(
   channel: "whatsapp" | "instagram" | "facebook" | "all" | "identity" | "ads" | "leads" | "full_29",
   options?: {
@@ -694,7 +724,7 @@ export async function startMetaOAuth(
   const res = await withImpersonationFetch(`/api/oauth/meta/start?${params.toString()}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
-  return (await res.json()) as {
+  return parseOAuthStartResponse<{
     configured: boolean;
     url?: string;
     callbackUrl?: string;
@@ -705,7 +735,7 @@ export async function startMetaOAuth(
     currentHandle?: string;
     historyPreserved?: boolean;
     error?: string;
-  };
+  }>(res, "Meta");
 }
 
 export async function startInstagramOAuth(options?: {
@@ -735,7 +765,7 @@ export async function startInstagramOAuth(options?: {
   const res = await withImpersonationFetch(`/api/oauth/instagram/start?${params.toString()}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
-  return (await res.json()) as {
+  return parseOAuthStartResponse<{
     configured: boolean;
     provider?: "instagram_login";
     url?: string;
@@ -747,7 +777,7 @@ export async function startInstagramOAuth(options?: {
     currentHandle?: string;
     historyPreserved?: boolean;
     error?: string;
-  };
+  }>(res, "Instagram");
 }
 
 export async function startTikTokOAuth(
@@ -770,13 +800,13 @@ export async function startTikTokOAuth(
   const res = await withImpersonationFetch(`/api/oauth/tiktok/start?${params.toString()}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
-  return (await res.json()) as {
+  return parseOAuthStartResponse<{
     configured: boolean;
     accountType?: "business";
     url?: string;
     callbackUrl?: string;
     error?: string;
-  };
+  }>(res, "TikTok");
 }
 
 export async function syncWhatsAppTemplates(): Promise<{

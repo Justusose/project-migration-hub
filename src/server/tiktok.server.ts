@@ -37,14 +37,18 @@ export function getTikTokRuntimeConfig(): TikTokRuntimeConfig {
     "TIKTOK_BUSINESS_APP_ID",
     "TIKTOK_BUSINESS_CLIENT_KEY",
     "TIKTOK_BUSINESS_CLIENT_ID",
+    "TIKTOK_CLIENT_KEY",
   ]);
   const businessAppSecret = readFirstEnv([
     "TIKTOK_BUSINESS_APP_SECRET",
     "TIKTOK_BUSINESS_CLIENT_SECRET",
     "TIKTOK_BUSINESS_SECRET",
+    "TIKTOK_CLIENT_SECRET",
   ]);
   const businessScopes =
-    process.env["TIKTOK_BUSINESS_SCOPES"]?.trim() || DEFAULT_TIKTOK_BUSINESS_SCOPES;
+    process.env["TIKTOK_BUSINESS_SCOPES"]?.trim() ||
+    process.env["TIKTOK_SCOPES"]?.trim() ||
+    DEFAULT_TIKTOK_BUSINESS_SCOPES;
   const businessAuthUrl =
     process.env["TIKTOK_BUSINESS_AUTH_URL"]?.trim() || TIKTOK_ACCOUNT_HOLDER_AUTH_URL;
 
@@ -130,7 +134,22 @@ export function resolveTikTokAuthorizeUrl(params: {
     };
   }
 
-  const businessAuthUrl = new URL(TIKTOK_ACCOUNT_HOLDER_AUTH_URL);
+  let authorizeBase = TIKTOK_ACCOUNT_HOLDER_AUTH_URL;
+  if (cfg.businessAuthUrl) {
+    try {
+      const candidate = new URL(cfg.businessAuthUrl);
+      const isTikTokHost =
+        candidate.protocol === "https:" &&
+        (candidate.hostname === "www.tiktok.com" || candidate.hostname === "tiktok.com");
+      const isLegacyPortal = candidate.pathname.toLowerCase().includes("/portal/auth");
+      if (isTikTokHost && !isLegacyPortal) {
+        authorizeBase = `${candidate.origin}${candidate.pathname}`;
+      }
+    } catch {
+      // Fall back to canonical Account Holder Authorization URL
+    }
+  }
+  const businessAuthUrl = new URL(authorizeBase);
   businessAuthUrl.searchParams.set("client_key", cfg.businessAppId);
   businessAuthUrl.searchParams.set("redirect_uri", redirectUri);
   businessAuthUrl.searchParams.set("state", params.state);

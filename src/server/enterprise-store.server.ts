@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { redactPiiAndTokensFromText, redactWebhookAuditPayload } from "../lib/webhook-security";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -113,6 +114,8 @@ export interface WebhookEventRecord {
   errorMessage?: string | undefined;
   replayCount: number;
   lastReplayedAt?: string | undefined;
+  signatureVerified?: boolean | undefined;
+  receiptId?: string | undefined;
   createdAt: string;
 }
 
@@ -1133,11 +1136,23 @@ export async function getActiveBroadcastsForMerchant(params: {
 export async function recordWebhookEvent(
   event: Omit<WebhookEventRecord, "id" | "replayCount" | "createdAt">,
 ): Promise<WebhookEventRecord> {
+  const isUnverified = event.signatureVerified === false || event.eventType === "signature_error";
+  const safeSummary = redactPiiAndTokensFromText(event.payloadSummary).slice(0, 400);
+  const safeError = event.errorMessage
+    ? redactPiiAndTokensFromText(event.errorMessage).slice(0, 400)
+    : undefined;
+  const storedRaw = isUnverified
+    ? redactWebhookAuditPayload(event.rawPayload, 2000)
+    : event.provider === "paystack"
+      ? event.rawPayload.slice(0, 12000)
+      : redactWebhookAuditPayload(event.rawPayload, 4000);
   const record: WebhookEventRecord = {
     ...event,
     id: `whk_${crypto.randomUUID().slice(0, 12)}`,
-    payloadSummary: event.payloadSummary.slice(0, 400),
-    rawPayload: event.rawPayload.slice(0, 12000),
+    payloadSummary: safeSummary,
+    rawPayload: storedRaw,
+    ...(safeError ? { errorMessage: safeError } : {}),
+    signatureVerified: isUnverified ? false : (event.signatureVerified ?? true),
     replayCount: 0,
     createdAt: new Date().toISOString(),
   };

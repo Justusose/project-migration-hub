@@ -1282,7 +1282,7 @@ describe("Dual Instagram Authorization & Provider Isolation (P02)", () => {
         ],
       });
       const whRes = await callApi(
-        new Request("https://selliboo.com.ng/api/webhooks/meta", {
+        new Request("https://selliboo.com.ng/api/webhooks/instagram", {
           method: "POST",
           headers: {
             "content-type": "application/json",

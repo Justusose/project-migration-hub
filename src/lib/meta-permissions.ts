@@ -364,6 +364,48 @@ export const ALLOWLISTED_SCOPES_BY_CONFIG: Record<MetaLoginConfigKey, readonly s
   instagram_login: [...DIRECT_INSTAGRAM_LOGIN_SCOPES, "instagram_business_manage_insights"],
 };
 
+/**
+ * Additional official Meta Facebook Login scopes that operators legitimately include in
+ * environment variable allowlists (e.g. META_SCOPES / META_FACEBOOK_SCOPES / META_ALL_SCOPES)
+ * without expanding the default least-privilege capability scopes requested by resolveScopesForCapabilities.
+ */
+export const EXTENDED_ENV_ALLOWLIST_SCOPES_BY_CONFIG: Record<
+  MetaLoginConfigKey,
+  readonly string[]
+> = {
+  facebook: [
+    ...ALLOWLISTED_SCOPES_BY_CONFIG.facebook,
+    "public_profile",
+    "email",
+    "business_management",
+    "pages_utility_messaging",
+    "pages_manage_ads",
+    "read_insights",
+    "leads_retrieval",
+  ],
+  instagram: [
+    ...ALLOWLISTED_SCOPES_BY_CONFIG.instagram,
+    "public_profile",
+    "email",
+    "instagram_manage_events",
+  ],
+  whatsapp: [...ALLOWLISTED_SCOPES_BY_CONFIG.whatsapp, "public_profile", "email"],
+  all: [
+    ...ALLOWLISTED_SCOPES_BY_CONFIG.all,
+    "public_profile",
+    "email",
+    "pages_utility_messaging",
+    "pages_manage_ads",
+    "read_insights",
+    "leads_retrieval",
+    "instagram_manage_events",
+    "ads_read",
+    "ads_management",
+    "facebook_branded_content_ads_brand",
+  ],
+  instagram_login: [...ALLOWLISTED_SCOPES_BY_CONFIG.instagram_login],
+};
+
 export const CAPABILITY_IDS_BY_CHANNEL: Record<MetaChannelKey, readonly MetaCapabilityId[]> = {
   facebook: [
     "fb_connect",
@@ -521,7 +563,8 @@ export function parseValidatedMetaScopes(params: {
   const result: string[] = [];
   const seen = new Set<string>();
 
-  const allowlist = new Set(ALLOWLISTED_SCOPES_BY_CONFIG[configKey]);
+  const allowlist = new Set(EXTENDED_ENV_ALLOWLIST_SCOPES_BY_CONFIG[configKey]);
+  const allMetaScopesSet = new Set(EXTENDED_ENV_ALLOWLIST_SCOPES_BY_CONFIG.all);
   const directIgSet = new Set<string>([
     ...DIRECT_INSTAGRAM_LOGIN_SCOPES,
     "instagram_business_manage_insights",
@@ -551,7 +594,7 @@ export function parseValidatedMetaScopes(params: {
       if (
         configKey === "instagram_login" &&
         !directIgSet.has(token) &&
-        ALLOWLISTED_SCOPES_BY_CONFIG.all.includes(token)
+        allMetaScopesSet.has(token)
       ) {
         crossProviderHits.push(token);
         continue;
@@ -595,7 +638,7 @@ export function parseValidatedMetaScopes(params: {
       code: "unknown_scope",
       configKey,
       invalidTokens: unknownHits,
-      message: `Unknown or unauthorized scope(s) for ${configKey}: ${unknownHits.join(", ")}. Allowed: ${ALLOWLISTED_SCOPES_BY_CONFIG[configKey].join(", ")}.`,
+      message: `Unknown or unauthorized scope(s) for ${configKey}: ${unknownHits.join(", ")}. Allowed: ${EXTENDED_ENV_ALLOWLIST_SCOPES_BY_CONFIG[configKey].join(", ")}.`,
     });
   }
 

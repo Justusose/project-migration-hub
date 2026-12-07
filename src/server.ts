@@ -107,6 +107,18 @@ export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     try {
       const url = new URL(request.url);
+      if (
+        url.pathname === "/api/health" &&
+        (request.method === "GET" || request.method === "HEAD")
+      ) {
+        return new Response(request.method === "HEAD" ? null : JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: {
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "no-store",
+          },
+        });
+      }
       if (url.pathname.startsWith("/api/")) {
         const { handleApiRequest } = await import("./server/api.server");
         const apiResponse = await handleApiRequest(request);

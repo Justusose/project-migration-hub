@@ -131,7 +131,7 @@ export const META_WEBHOOK_PROVIDER_REGISTRY: Readonly<
     callbackPath: "/api/webhooks/instagram",
     tenantCallbackPathTemplate: "/api/webhooks/instagram/:slug",
     verifyTokenEnvVars: ["INSTAGRAM_VERIFY_TOKEN", "META_VERIFY_TOKEN"],
-    appSecretEnvVars: ["INSTAGRAM_APP_SECRET", "META_APP_SECRET"],
+    appSecretEnvVars: ["INSTAGRAM_APP_SECRET"],
     supportedFields: [
       "messages",
       "comments",
@@ -164,7 +164,7 @@ export const META_WEBHOOK_PROVIDER_REGISTRY: Readonly<
     callbackPath: "/api/webhooks/whatsapp",
     tenantCallbackPathTemplate: "/api/webhooks/whatsapp/:slug",
     verifyTokenEnvVars: ["WHATSAPP_VERIFY_TOKEN"],
-    appSecretEnvVars: ["WHATSAPP_APP_SECRET", "META_APP_SECRET"],
+    appSecretEnvVars: ["WHATSAPP_APP_SECRET"],
     supportedFields: [
       "messages",
       "message_template_status_update",

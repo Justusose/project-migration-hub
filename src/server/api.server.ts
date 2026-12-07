@@ -242,6 +242,25 @@ import {
   safeUnsubscribeMetaAssetOnDisconnect,
 } from "./meta-webhook-lifecycle.server";
 import {
+  StrictInstagramDirectWebhookPayloadSchema,
+  StrictMetaWebhookPayloadSchema,
+  StrictWhatsAppWebhookPayloadSchema,
+  redactWebhookAuditPayload,
+} from "../lib/webhook-security";
+import {
+  drainWebhookQueue,
+  enqueueVerifiedWebhookBatch,
+  readBoundedRawBodyBytes,
+  recordWebhookSecurityReject,
+  registerWebhookJobExecutor,
+  replayVerifiedWebhookJob,
+  resolveExpectedWebhookSecrets,
+  sha256Hex,
+  validateWebhookContentType,
+  verifyXHubSignature256RawBytes,
+  type EnqueueVerifiedWebhookItemInput,
+} from "./webhook-reliability.server";
+import {
   assertRegisteredTikTokRedirectUri,
   checkTikTokChannelHealth,
   exchangeTikTokOAuthCode,
@@ -3132,26 +3151,47 @@ async function processPaystackWebhookPayload(rawBody: string): Promise<{
 async function handlePaystackWebhook(request: Request): Promise<Response> {
   const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
   if (!paystackKey) {
+    await recordWebhookSecurityReject({
+      endpoint: "paystack",
+      reason: "missing_secret",
+      detail: "PAYSTACK_SECRET_KEY is not configured.",
+    });
     return jsonResponse({ error: "PAYSTACK_SECRET_KEY is not configured." }, 503);
   }
 
-  const signature = request.headers.get("x-paystack-signature") ?? "";
-  const rawBody = await request.text();
-  const expected = crypto.createHmac("sha512", paystackKey).update(rawBody).digest("hex");
+  const bodyRead = await readBoundedRawBodyBytes(request);
+  if (!bodyRead.ok || !bodyRead.bytes) {
+    await recordWebhookSecurityReject({
+      endpoint: "paystack",
+      reason: "oversized_body",
+      detail: `Payload exceeded ${bodyRead.maxBytes} bytes.`,
+    });
+    return jsonResponse({ error: "Webhook payload too large." }, 413);
+  }
+
+  const signature = (request.headers.get("x-paystack-signature") ?? "").trim();
+  const expected = crypto.createHmac("sha512", paystackKey).update(bodyRead.bytes).digest("hex");
 
   if (!signature || !safeTimingEqual(signature, expected)) {
+    await recordWebhookSecurityReject({
+      endpoint: "paystack",
+      reason: signature ? "invalid_signature" : "missing_signature",
+      detail: "Invalid Paystack HMAC-SHA512 signature.",
+    });
     await recordWebhookEvent({
       provider: "paystack",
       eventType: "signature_error",
       status: "failed",
       httpStatus: 401,
+      signatureVerified: false,
       payloadSummary: "Invalid Paystack signature",
-      rawPayload: rawBody,
+      rawPayload: "",
       errorMessage: "Signature verification failed",
     });
     return jsonResponse({ error: "Invalid Paystack signature." }, 401);
   }
 
+  const rawBody = bodyRead.bytes.toString("utf8");
   try {
     const result = await processPaystackWebhookPayload(rawBody);
     await recordWebhookEvent({
@@ -3160,6 +3200,7 @@ async function handlePaystackWebhook(request: Request): Promise<Response> {
       ...(result.tenantUserId ? { tenantUserId: result.tenantUserId } : {}),
       status: "ok",
       httpStatus: 200,
+      signatureVerified: true,
       payloadSummary: result.summary,
       rawPayload: rawBody,
     });
@@ -3170,8 +3211,9 @@ async function handlePaystackWebhook(request: Request): Promise<Response> {
       eventType: "parse_error",
       status: "failed",
       httpStatus: 400,
+      signatureVerified: true,
       payloadSummary: "Invalid webhook JSON",
-      rawPayload: rawBody,
+      rawPayload: "",
       errorMessage: err instanceof Error ? err.message : "Invalid JSON",
     });
     return jsonResponse({ error: "Invalid webhook JSON." }, 400);
@@ -3477,21 +3519,331 @@ async function extractWhatsAppMessageBody(
   return "";
 }
 
-async function handleWhatsAppWebhookPost(request: Request, tenantSlug?: string): Promise<Response> {
-  const rawBody = await request.text();
+function isAsyncWebhookMode(request: Request): boolean {
+  const hdr = (request.headers.get("x-webhook-mode") ?? "").trim().toLowerCase();
+  if (hdr === "async") return true;
+  if (hdr === "sync") return false;
+  const envFlag = (process.env["WEBHOOK_ASYNC_INGEST"] ?? "").trim().toLowerCase();
+  return envFlag === "1" || envFlag === "true";
+}
+
+function phoneTail10(raw?: string | null): string {
+  const digits = (raw ?? "").replace(/\D/g, "");
+  return digits.length >= 10 ? digits.slice(-10) : "";
+}
+
+async function executeVerifiedWebhookJob(params: {
+  job: {
+    provider: "facebook_page" | "instagram_via_meta" | "instagram_direct" | "whatsapp_waba";
+    assetId: string;
+    tenantUserId: string;
+    tenantSlug: string;
+    eventKind: string;
+    field: string;
+  };
+  payload: Record<string, unknown>;
+}): Promise<{ ingested: number }> {
+  const { job, payload } = params;
+
+  if (job.eventKind === "wa.message") {
+    const msg = payload["msg"] as WhatsAppWebhookMessage;
+    const senderName = String(payload["senderName"] || msg.from || "WhatsApp Customer");
+    const wabaId = typeof payload["wabaId"] === "string" ? payload["wabaId"] : undefined;
+    const tenantChannels = await getTenantChannels(job.tenantUserId);
+    const mediaAccessToken =
+      tenantChannels?.whatsapp?.accessToken?.trim() ||
+      process.env["WHATSAPP_ACCESS_TOKEN"]?.trim() ||
+      "";
+    const textBody = await extractWhatsAppMessageBody(msg, {
+      userId: job.tenantUserId,
+      accessToken: mediaAccessToken,
+    });
+    let ingested = 0;
+    if (textBody) {
+      const senderPhone = msg.from ? normalizeNigerianWhatsApp(msg.from) : "";
+      const inquiry: PendingStorefrontInquiry = {
+        id: `wa_${crypto.randomUUID()}`,
+        slug: job.tenantSlug,
+        userId: job.tenantUserId,
+        customerName: senderName,
+        ...(senderPhone ? { customerPhone: senderPhone } : {}),
+        channel: "WhatsApp",
+        sectionTitle: "WhatsApp message",
+        body: textBody,
+        createdAt: new Date().toISOString(),
+        syncedToSupabase: false,
+      };
+      if (msg.from) {
+        await saveTenantExternalContact(job.tenantUserId, "WhatsApp", senderName, msg.from);
+      }
+      inquiry.syncedToSupabase = await tryMirrorInquiryToSupabaseAdmin(inquiry);
+      await addPendingInquiry(inquiry);
+      ingested = 1;
+    }
+    await recordInboundWebhookAssetEvent({
+      userId: job.tenantUserId,
+      assetId: job.assetId,
+      assetType: "whatsapp_waba",
+      providerKey: "whatsapp_waba",
+      targetId: wabaId || tenantChannels?.whatsapp?.wabaId || undefined,
+      eventType: "whatsapp.message",
+      field: job.field || "messages",
+    }).catch(() => undefined);
+    return { ingested };
+  }
+
+  if (job.eventKind === "wa.change") {
+    const wabaId = typeof payload["wabaId"] === "string" ? payload["wabaId"] : undefined;
+    const tenantChannels = await getTenantChannels(job.tenantUserId);
+    await recordInboundWebhookAssetEvent({
+      userId: job.tenantUserId,
+      assetId: job.assetId,
+      assetType: "whatsapp_waba",
+      providerKey: "whatsapp_waba",
+      targetId: wabaId || tenantChannels?.whatsapp?.wabaId || undefined,
+      eventType: `whatsapp.${job.field || "messages"}`,
+      field: job.field || "messages",
+    }).catch(() => undefined);
+    return { ingested: 0 };
+  }
+
+  const isInstagram = job.provider === "instagram_via_meta" || job.provider === "instagram_direct";
+  const channelKind: "Instagram" | "Facebook" = isInstagram ? "Instagram" : "Facebook";
+  const storeChannelKey: "instagram" | "facebook" = isInstagram ? "instagram" : "facebook";
+
+  const recordMetaAssetEvent = async () => {
+    await recordInboundWebhookAssetEvent({
+      userId: job.tenantUserId,
+      assetId: job.assetId,
+      assetType: isInstagram ? "instagram_account" : "facebook_page",
+      providerKey: job.provider,
+      targetId: job.assetId,
+      eventType: `${storeChannelKey}.${job.field}`,
+      field: job.field,
+    }).catch(() => undefined);
+  };
+
+  if (job.eventKind === "meta.dm") {
+    const ev = payload["ev"] as {
+      sender?: { id?: string; username?: string; name?: string };
+      optin?: { ref?: string; notification_messages_token?: string };
+      message?: {
+        text?: string;
+        is_echo?: boolean;
+        attachments?: Array<{ type?: string; payload?: { url?: string } }>;
+      };
+    };
+    if (ev.optin && ev.sender?.id) {
+      await setMessagingConsentRecord({
+        userId: job.tenantUserId,
+        channel: isInstagram ? "instagram" : "messenger",
+        contactKey: ev.sender.id,
+        purpose: "transactional_utility",
+        source: "meta_webhook_optin",
+        granted: true,
+      }).catch(() => undefined);
+    }
+    let ingested = 0;
+    const senderId = ev.sender?.id ?? "";
+    if (!ev.message?.is_echo && senderId && senderId !== job.assetId) {
+      const mediaTokens: string[] = [];
+      for (const att of ev.message?.attachments ?? []) {
+        const attUrl = att.payload?.url?.trim() ?? "";
+        if (attUrl && isSafeHttpOrLocalUrl(attUrl)) {
+          if (att.type === "image") {
+            mediaTokens.push(
+              serializeMediaToken({
+                kind: "image",
+                url: attUrl,
+                mimeType: "image/jpeg",
+                label: `${channelKind} image`,
+              }),
+            );
+          } else if (att.type === "audio") {
+            mediaTokens.push(
+              serializeMediaToken({
+                kind: "audio",
+                url: attUrl,
+                mimeType: "audio/mp4",
+                label: `${channelKind} voice note`,
+              }),
+            );
+          }
+        }
+      }
+      const rawText = ev.message?.text?.trim() || "";
+      const fallbackAtt =
+        !rawText && mediaTokens.length === 0 && ev.message?.attachments?.length
+          ? `[${ev.message.attachments[0]?.type || "media"} sent on ${channelKind}]`
+          : "";
+      const textBody = [...mediaTokens, rawText || fallbackAtt].filter(Boolean).join("\n");
+      if (textBody) {
+        const customerName =
+          ev.sender?.name?.trim() ||
+          (ev.sender?.username ? `@${ev.sender.username.replace(/^@/, "")}` : "") ||
+          `${channelKind} ${senderId.slice(-6)}`;
+        await saveTenantExternalContact(job.tenantUserId, channelKind, customerName, senderId);
+        const inquiry: PendingStorefrontInquiry = {
+          id: `meta_${crypto.randomUUID()}`,
+          slug: job.tenantSlug,
+          userId: job.tenantUserId,
+          customerName,
+          channel: channelKind,
+          sectionTitle: `${channelKind} message`,
+          body: textBody,
+          createdAt: new Date().toISOString(),
+          syncedToSupabase: false,
+        };
+        inquiry.syncedToSupabase = await tryMirrorInquiryToSupabaseAdmin(inquiry);
+        await addPendingInquiry(inquiry);
+        ingested = 1;
+      }
+    }
+    await recordMetaAssetEvent();
+    return { ingested };
+  }
+
+  if (job.eventKind === "meta.template_status") {
+    const tplVal = payload["val"] as {
+      event?: string;
+      message_template_id?: string | number;
+      message_template_name?: string;
+      reason?: string;
+    };
+    const status =
+      tplVal.event === "APPROVED"
+        ? "APPROVED"
+        : tplVal.event === "REJECTED"
+          ? "REJECTED"
+          : "PENDING";
+    await updateMessengerTemplateReviewStatus({
+      pageId: job.assetId,
+      templateName: tplVal.message_template_name,
+      metaTemplateId: tplVal.message_template_id ? String(tplVal.message_template_id) : undefined,
+      status,
+      rejectionReason: tplVal.reason,
+    });
+    await recordMetaAssetEvent();
+    return { ingested: 0 };
+  }
+
+  if (job.eventKind === "meta.leadgen") {
+    const lgVal = payload["val"] as {
+      leadgen_id?: string;
+      form_id?: string;
+      page_id?: string;
+      ad_id?: string;
+    };
+    let ingested = 0;
+    if (lgVal.leadgen_id) {
+      await ingestPaidLeadRecord({
+        userId: job.tenantUserId,
+        pageId: lgVal.page_id || job.assetId,
+        formId: lgVal.form_id || "instant_form",
+        formName: `Instant Form ${lgVal.form_id || ""}`.trim(),
+        leadgenId: lgVal.leadgen_id,
+        adId: lgVal.ad_id,
+        fullName: `Meta Lead ${lgVal.leadgen_id.slice(-4)}`,
+        answers: [],
+        marketingConsentGranted: true,
+      });
+      ingested = 1;
+    }
+    await recordMetaAssetEvent();
+    return { ingested };
+  }
+
+  if (job.eventKind === "meta.mention") {
+    const mVal = payload["val"] as {
+      post_id?: string;
+      sender_id?: string;
+      sender_name?: string;
+      message?: string;
+      permalink_url?: string;
+    };
+    const pageName =
+      typeof payload["pageName"] === "string" ? payload["pageName"] : "Connected Page";
+    let ingested = 0;
+    if (mVal.post_id || mVal.message) {
+      await upsertIncomingPageMention({
+        userId: job.tenantUserId,
+        pageId: job.assetId,
+        pageName,
+        mentionPostId: mVal.post_id || `mention_${crypto.randomUUID().slice(0, 8)}`,
+        authorName: mVal.sender_name || mVal.sender_id || "Facebook Page",
+        message: mVal.message || "(Page mention)",
+        ...(mVal.permalink_url ? { permalinkUrl: mVal.permalink_url } : {}),
+        replied: false,
+      });
+      ingested = 1;
+    }
+    await recordMetaAssetEvent();
+    return { ingested };
+  }
+
+  if (job.eventKind === "meta.comment") {
+    const leadArgs = payload["leadArgs"] as Parameters<typeof ingestSocialCommentWebhook>[0];
+    const leadResult = await ingestSocialCommentWebhook(leadArgs);
+    await recordMetaAssetEvent();
+    return { ingested: leadResult.stored && leadResult.inserted ? 1 : 0 };
+  }
+
+  await recordMetaAssetEvent();
+  return { ingested: 0 };
+}
+
+registerWebhookJobExecutor(executeVerifiedWebhookJob);
+
+async function handleWhatsAppWebhookPost(
+  request: Request,
+  tenantSlug?: string,
+  explicitAppId?: string,
+): Promise<Response> {
+  const reqUrl = new URL(request.url);
+  const appIdParam = (explicitAppId ?? reqUrl.searchParams.get("app_id") ?? "").trim() || undefined;
+
   const globalSettings = await getPlatformGlobalSettings();
   if (!globalSettings.whatsappWebhooksEnabled) {
+    await recordWebhookSecurityReject({
+      endpoint: "whatsapp",
+      reason: "paused_kill_switch",
+      detail: "WhatsApp webhooks paused by platform kill switch.",
+    });
     await recordWebhookEvent({
       provider: "whatsapp",
       eventType: "message.paused",
       ...(tenantSlug ? { tenantSlug } : {}),
       status: "skipped",
       httpStatus: 503,
+      signatureVerified: false,
       payloadSummary: "WhatsApp webhooks paused by platform kill switch",
-      rawPayload: rawBody,
+      rawPayload: "",
     });
     return jsonResponse({ error: "WhatsApp webhooks are paused by platform operations." }, 503);
   }
+
+  if (!validateWebhookContentType(request)) {
+    await recordWebhookSecurityReject({
+      endpoint: "whatsapp",
+      reason: "unsupported_content_type",
+      detail: "Unsupported Content-Type header on WhatsApp webhook.",
+    });
+    return jsonResponse({ error: "Content-Type must be application/json." }, 415);
+  }
+
+  const bodyRead = await readBoundedRawBodyBytes(request);
+  if (!bodyRead.ok || !bodyRead.bytes) {
+    await recordWebhookSecurityReject({
+      endpoint: "whatsapp",
+      reason: "oversized_body",
+      detail: `Payload exceeded max limit of ${bodyRead.maxBytes} bytes.`,
+    });
+    return jsonResponse(
+      { error: "Webhook payload exceeds maximum allowed size.", code: "webhook_payload_too_large" },
+      413,
+    );
+  }
+
   let scopedTenant: {
     userId: string;
     slug: string;
@@ -3501,154 +3853,388 @@ async function handleWhatsAppWebhookPost(request: Request, tenantSlug?: string):
   if (tenantSlug) {
     scopedTenant = await resolveTenantBySlug(tenantSlug.toLowerCase().trim());
     if (!scopedTenant) {
+      await recordWebhookSecurityReject({
+        endpoint: "whatsapp",
+        reason: "tenant_not_found",
+        detail: "Unknown WhatsApp tenant webhook route.",
+      });
       return jsonResponse({ error: "Business webhook route not found." }, 404);
     }
   }
 
-  const candidateWaSecrets = Array.from(
-    new Set(
-      [
-        scopedTenant?.channels?.whatsapp?.appSecret?.trim(),
-        process.env["WHATSAPP_APP_SECRET"]?.trim(),
-        process.env["META_APP_SECRET"]?.trim(),
-      ].filter((s): s is string => Boolean(s)),
-    ),
-  );
-  if (candidateWaSecrets.length > 0) {
-    const signature = request.headers.get("x-hub-signature-256") ?? "";
-    const sigValid =
-      Boolean(signature) &&
-      candidateWaSecrets.some((secret) => {
-        const expected = `sha256=${crypto.createHmac("sha256", secret).update(rawBody).digest("hex")}`;
-        return safeTimingEqual(signature, expected);
-      });
-    if (!sigValid) {
-      await recordWebhookEvent({
-        provider: "whatsapp",
-        eventType: "signature_error",
-        ...(scopedTenant
-          ? { tenantUserId: scopedTenant.userId, tenantSlug: scopedTenant.slug }
-          : {}),
-        status: "failed",
-        httpStatus: 401,
-        payloadSummary: "Invalid WhatsApp webhook signature",
-        rawPayload: rawBody,
-      });
-      return jsonResponse({ error: "Invalid WhatsApp webhook signature." }, 401);
-    }
-  }
+  // Fail closed: select ONLY dedicated WhatsApp secret (no silent cross-provider fallback)
+  const secretResolution = resolveExpectedWebhookSecrets({
+    endpoint: "whatsapp",
+    explicitAppId: appIdParam,
+    tenantSecrets: scopedTenant?.channels?.whatsapp?.appSecret
+      ? [
+          {
+            secret: scopedTenant.channels.whatsapp.appSecret,
+            appId: scopedTenant.channels.whatsapp.appId,
+            label: "tenant.whatsapp.appSecret",
+          },
+        ]
+      : [],
+  });
 
-  try {
-    const payload = JSON.parse(rawBody) as {
-      entry?: Array<{
-        changes?: Array<{
-          value?: {
-            metadata?: { phone_number_id?: string; display_phone_number?: string };
-            contacts?: Array<{ wa_id?: string; profile?: { name?: string } }>;
-            messages?: WhatsAppWebhookMessage[];
-          };
-        }>;
-      }>;
-    };
-
-    let ingested = 0;
-
-    for (const entry of payload.entry ?? []) {
-      for (const change of entry.changes ?? []) {
-        const val = change.value;
-        const bizPhone = val?.metadata?.display_phone_number ?? "";
-        const phoneNumberId = val?.metadata?.phone_number_id ?? "";
-
-        const matched =
-          scopedTenant ??
-          (await findTenantByWhatsAppMetadata({ phoneNumberId, displayPhone: bizPhone })) ??
-          (await lookupTenantByPhoneFromSupabasePostgres(bizPhone));
-
-        // Strict SaaS isolation + suspension enforcement: never fall back or ingest when suspended
-        if (!matched || (await isWorkspaceSuspended(matched.userId))) continue;
-
-        const tenantChannels =
-          "channels" in matched ? matched.channels : await getTenantChannels(matched.userId);
-        const mediaAccessToken =
-          tenantChannels?.whatsapp?.accessToken?.trim() ||
-          process.env["WHATSAPP_ACCESS_TOKEN"]?.trim() ||
-          "";
-
-        const contactMap = new Map(
-          (val?.contacts ?? []).map((c) => [c.wa_id ?? "", c.profile?.name ?? "WhatsApp Customer"]),
-        );
-
-        for (const msg of val?.messages ?? []) {
-          const textBody = await extractWhatsAppMessageBody(msg, {
-            userId: matched.userId,
-            accessToken: mediaAccessToken,
-          });
-          if (!textBody) continue;
-          const senderPhone = msg.from ? normalizeNigerianWhatsApp(msg.from) : "";
-          const senderName = contactMap.get(msg.from ?? "") || msg.from || "WhatsApp Customer";
-          const inquiry: PendingStorefrontInquiry = {
-            id: `wa_${crypto.randomUUID()}`,
-            slug: matched.slug,
-            userId: matched.userId,
-            customerName: senderName,
-            ...(senderPhone ? { customerPhone: senderPhone } : {}),
-            channel: "WhatsApp",
-            sectionTitle: "WhatsApp message",
-            body: textBody,
-            createdAt: new Date().toISOString(),
-            syncedToSupabase: false,
-          };
-          if (msg.from) {
-            await saveTenantExternalContact(matched.userId, "WhatsApp", senderName, msg.from);
-          }
-          inquiry.syncedToSupabase = await tryMirrorInquiryToSupabaseAdmin(inquiry);
-          await addPendingInquiry(inquiry);
-          ingested++;
-        }
-
-        const observedAssetId =
-          phoneNumberId || tenantChannels?.whatsapp?.phoneNumberId?.trim() || "";
-        if (observedAssetId) {
-          const changeField =
-            typeof (change as { field?: unknown }).field === "string"
-              ? String((change as { field?: string }).field)
-              : "messages";
-          await recordInboundWebhookAssetEvent({
-            userId: matched.userId,
-            assetId: observedAssetId,
-            assetType: "whatsapp_waba",
-            providerKey: "whatsapp_waba",
-            targetId: tenantChannels?.whatsapp?.wabaId || undefined,
-            eventType:
-              (val?.messages?.length ?? 0) > 0 ? "whatsapp.message" : `whatsapp.${changeField}`,
-            field: changeField,
-          }).catch(() => undefined);
-        }
-      }
-    }
-
+  if (!secretResolution.ok) {
+    const isBadAppId = secretResolution.errorCode === "invalid_app_id";
+    await recordWebhookSecurityReject({
+      endpoint: "whatsapp",
+      reason: isBadAppId ? "unauthorized_app" : "missing_secret",
+      detail: secretResolution.errorMessage || "Missing WhatsApp webhook signing secret.",
+    });
     await recordWebhookEvent({
       provider: "whatsapp",
-      eventType: "message",
+      eventType: isBadAppId ? "invalid_app_id" : "missing_secret",
       ...(scopedTenant ? { tenantUserId: scopedTenant.userId, tenantSlug: scopedTenant.slug } : {}),
-      status: "ok",
-      httpStatus: 200,
-      payloadSummary: `WhatsApp webhook ingested=${ingested}`,
-      rawPayload: rawBody,
+      status: "failed",
+      httpStatus: isBadAppId ? 400 : 503,
+      signatureVerified: false,
+      payloadSummary: secretResolution.errorMessage || "Missing WhatsApp webhook secret",
+      rawPayload: "",
     });
-    return jsonResponse({ ok: true, ingested });
+    return jsonResponse(
+      {
+        error: secretResolution.errorMessage || "WhatsApp webhook signing secret not configured.",
+        code: isBadAppId ? "webhook_invalid_app_id" : "webhook_secret_missing",
+      },
+      isBadAppId ? 400 : 503,
+    );
+  }
+
+  // Verify HMAC-SHA256 over exact raw bytes BEFORE any JSON parsing
+  const sigCheck = verifyXHubSignature256RawBytes(
+    bodyRead.bytes,
+    request.headers.get("x-hub-signature-256"),
+    secretResolution.candidates,
+  );
+  if (!sigCheck.ok || !sigCheck.matched) {
+    const reason = sigCheck.reason ?? "invalid_signature";
+    await recordWebhookSecurityReject({
+      endpoint: "whatsapp",
+      reason,
+      detail: `WhatsApp webhook failed signature check (${reason}).`,
+    });
+    await recordWebhookEvent({
+      provider: "whatsapp",
+      eventType: "signature_error",
+      ...(scopedTenant ? { tenantUserId: scopedTenant.userId, tenantSlug: scopedTenant.slug } : {}),
+      status: "failed",
+      httpStatus: 401,
+      signatureVerified: false,
+      payloadSummary: `Rejected WhatsApp webhook (${reason})`,
+      rawPayload: "",
+    });
+    return jsonResponse(
+      { error: "Invalid WhatsApp webhook signature.", code: `webhook_${reason}` },
+      401,
+    );
+  }
+
+  const rawBody = bodyRead.bytes.toString("utf8");
+  const rawBytesSha256 = sha256Hex(bodyRead.bytes);
+
+  let rawParsed: unknown;
+  try {
+    rawParsed = JSON.parse(rawBody);
   } catch (err) {
+    await recordWebhookSecurityReject({
+      endpoint: "whatsapp",
+      reason: "malformed_json",
+      detail: "Invalid JSON after WhatsApp signature verification.",
+    });
     await recordWebhookEvent({
       provider: "whatsapp",
       eventType: "parse_error",
+      ...(scopedTenant ? { tenantUserId: scopedTenant.userId, tenantSlug: scopedTenant.slug } : {}),
       status: "failed",
       httpStatus: 400,
+      signatureVerified: true,
       payloadSummary: "Invalid WhatsApp webhook JSON",
-      rawPayload: rawBody,
+      rawPayload: "",
       errorMessage: err instanceof Error ? err.message : "Invalid JSON",
     });
     return jsonResponse({ error: "Invalid WhatsApp webhook JSON." }, 400);
   }
+
+  const schemaParsed = StrictWhatsAppWebhookPayloadSchema.safeParse(rawParsed);
+  if (!schemaParsed.success) {
+    await recordWebhookSecurityReject({
+      endpoint: "whatsapp",
+      reason: "invalid_schema",
+      detail: schemaParsed.error.issues[0]?.message || "WhatsApp webhook schema validation failed.",
+    });
+    return jsonResponse(
+      { error: "Invalid WhatsApp webhook payload schema.", code: "webhook_invalid_schema" },
+      400,
+    );
+  }
+
+  const verifiedSecret = sigCheck.matched;
+  const itemsToEnqueue: EnqueueVerifiedWebhookItemInput[] = [];
+  let ignoredCount = 0;
+
+  for (const entry of schemaParsed.data.entry) {
+    const entryWabaId = entry.id?.trim() || "";
+    for (const change of entry.changes) {
+      const val = change.value;
+      const changeField = (change.field ?? "messages").trim() || "messages";
+      const bizPhone = val?.metadata?.display_phone_number?.trim() ?? "";
+      const phoneNumberId = val?.metadata?.phone_number_id?.trim() ?? "";
+
+      // Authoritative asset lookup: never trust slug alone or sender-supplied tenant claims
+      const assetTenant = phoneNumberId
+        ? await findTenantByWhatsAppMetadata({ phoneNumberId })
+        : bizPhone
+          ? ((await findTenantByWhatsAppMetadata({ displayPhone: bizPhone })) ??
+            (await lookupTenantByPhoneFromSupabasePostgres(bizPhone)))
+          : null;
+
+      let matched: {
+        userId: string;
+        slug: string;
+        channels: TenantSocialChannels | null;
+      } | null = null;
+
+      if (scopedTenant) {
+        const scopedWa = scopedTenant.channels?.whatsapp;
+        const scopedPhoneId = scopedWa?.phoneNumberId?.trim() || "";
+        const scopedWabaId = scopedWa?.wabaId?.trim() || "";
+        const phoneIdMatches = Boolean(phoneNumberId && scopedPhoneId === phoneNumberId);
+        const displayPhoneMatches =
+          !phoneNumberId &&
+          Boolean(bizPhone) &&
+          phoneTail10(scopedWa?.displayPhone) !== "" &&
+          phoneTail10(scopedWa?.displayPhone) === phoneTail10(bizPhone);
+        const wabaMismatch = Boolean(entryWabaId && scopedWabaId && entryWabaId !== scopedWabaId);
+        const crossTenantOwner = Boolean(assetTenant && assetTenant.userId !== scopedTenant.userId);
+
+        if (
+          !scopedWa?.connected ||
+          crossTenantOwner ||
+          wabaMismatch ||
+          (!phoneIdMatches && !displayPhoneMatches)
+        ) {
+          await recordWebhookSecurityReject({
+            endpoint: "whatsapp",
+            reason: "tenant_mismatch",
+            detail: `slug=${scopedTenant.slug} target mismatch`,
+          });
+          await recordWebhookEvent({
+            provider: "whatsapp",
+            eventType: "tenant_mismatch",
+            tenantUserId: scopedTenant.userId,
+            tenantSlug: scopedTenant.slug,
+            status: "failed",
+            httpStatus: 403,
+            signatureVerified: true,
+            payloadSummary: `Blocked cross-tenant/unauthorized WhatsApp asset event on slug=${scopedTenant.slug}`,
+            rawPayload: "",
+          });
+          return jsonResponse(
+            {
+              error: "Webhook asset does not belong to this business endpoint.",
+              code: "webhook_tenant_mismatch",
+            },
+            403,
+          );
+        }
+        matched = scopedTenant;
+      } else {
+        if (!assetTenant) {
+          ignoredCount++;
+          continue;
+        }
+        const channels =
+          "channels" in assetTenant
+            ? assetTenant.channels
+            : await getTenantChannels(assetTenant.userId);
+        const boundWabaId = channels?.whatsapp?.wabaId?.trim() || "";
+        if (entryWabaId && boundWabaId && entryWabaId !== boundWabaId) {
+          ignoredCount++;
+          continue;
+        }
+        if (
+          appIdParam &&
+          channels?.whatsapp?.appId?.trim() &&
+          channels.whatsapp.appId.trim() !== appIdParam
+        ) {
+          await recordWebhookSecurityReject({
+            endpoint: "whatsapp",
+            reason: "unauthorized_app",
+            detail: `WhatsApp asset app mismatch for app_id=${appIdParam}`,
+          });
+          ignoredCount++;
+          continue;
+        }
+        matched = { userId: assetTenant.userId, slug: assetTenant.slug, channels };
+      }
+
+      if (await isWorkspaceSuspended(matched.userId)) {
+        ignoredCount++;
+        continue;
+      }
+
+      const observedAssetId =
+        phoneNumberId || matched.channels?.whatsapp?.phoneNumberId?.trim() || entryWabaId || "wa";
+      const effectiveAppId =
+        appIdParam ||
+        matched.channels?.whatsapp?.appId?.trim() ||
+        verifiedSecret.appId ||
+        "whatsapp_default";
+
+      const contactMap = new Map(
+        (val?.contacts ?? []).map((c) => [c.wa_id ?? "", c.profile?.name ?? "WhatsApp Customer"]),
+      );
+
+      const messages = val?.messages ?? [];
+      if (messages.length > 0) {
+        for (const msg of messages) {
+          const senderName = contactMap.get(msg.from ?? "") || msg.from || "WhatsApp Customer";
+          itemsToEnqueue.push({
+            provider: "whatsapp_waba",
+            endpoint: "whatsapp",
+            appId: effectiveAppId,
+            assetId: observedAssetId,
+            tenantUserId: matched.userId,
+            tenantSlug: matched.slug,
+            eventKind: "wa.message",
+            field: changeField,
+            remoteEventId: msg.id?.trim() || undefined,
+            fallbackFingerprintSource: {
+              from: msg.from ?? "",
+              timestamp: msg.timestamp ?? "",
+              type: msg.type ?? "",
+              text: msg.text?.body ?? "",
+              button: msg.button?.text ?? "",
+              interactive: msg.interactive ?? null,
+              imageId: msg.image?.id ?? "",
+              audioId: msg.audio?.id ?? "",
+              document: msg.document?.filename ?? "",
+            },
+            conversationKey: `${matched.userId}:whatsapp:${
+              msg.from?.trim()
+                ? `peer_${crypto.createHash("sha256").update(msg.from.trim()).digest("hex").slice(0, 16)}`
+                : observedAssetId
+            }`,
+            verifiedSecretSource: verifiedSecret.source,
+            itemPayload: {
+              msg,
+              senderName,
+              wabaId: entryWabaId || matched.channels?.whatsapp?.wabaId || "",
+            },
+            payloadSummary: `whatsapp.message asset=${observedAssetId} type=${msg.type || "text"}`,
+          });
+        }
+      } else {
+        itemsToEnqueue.push({
+          provider: "whatsapp_waba",
+          endpoint: "whatsapp",
+          appId: effectiveAppId,
+          assetId: observedAssetId,
+          tenantUserId: matched.userId,
+          tenantSlug: matched.slug,
+          eventKind: "wa.change",
+          field: changeField,
+          fallbackFingerprintSource: {
+            entryWabaId,
+            observedAssetId,
+            changeField,
+            statuses: val?.statuses ?? null,
+          },
+          conversationKey: `${matched.userId}:whatsapp:change:${observedAssetId}`,
+          verifiedSecretSource: verifiedSecret.source,
+          itemPayload: {
+            wabaId: entryWabaId || matched.channels?.whatsapp?.wabaId || "",
+          },
+          payloadSummary: `whatsapp.${changeField} asset=${observedAssetId}`,
+        });
+      }
+    }
+  }
+
+  // Durably persist verified batch BEFORE returning HTTP 2xx
+  let batch: Awaited<ReturnType<typeof enqueueVerifiedWebhookBatch>>;
+  try {
+    batch = await enqueueVerifiedWebhookBatch({
+      signatureVerified: true,
+      rawBytesSha256,
+      items: itemsToEnqueue,
+      ignoredCount,
+    });
+  } catch (err) {
+    return jsonResponse(
+      {
+        error: "Could not durably persist webhook receipt; please retry.",
+        code: "webhook_persist_failed",
+        detail: err instanceof Error ? err.message : "Persistence error",
+      },
+      500,
+    );
+  }
+
+  const jobIds = batch.enqueuedJobs.map((j) => j.id);
+  const asyncMode = isAsyncWebhookMode(request);
+
+  if (asyncMode) {
+    if (jobIds.length > 0) {
+      setImmediate(() => {
+        void drainWebhookQueue({ jobIds });
+      });
+    }
+    await recordWebhookEvent({
+      provider: "whatsapp",
+      eventType: "message.queued",
+      ...(scopedTenant ? { tenantUserId: scopedTenant.userId, tenantSlug: scopedTenant.slug } : {}),
+      status: "ok",
+      httpStatus: 202,
+      signatureVerified: true,
+      receiptId: batch.receiptId,
+      payloadSummary: `WhatsApp queued=${jobIds.length} duplicates=${batch.duplicateCount} ignored=${ignoredCount}`,
+      rawPayload: redactWebhookAuditPayload(rawBody, 2000),
+    });
+    return jsonResponse(
+      {
+        ok: true,
+        accepted: jobIds.length,
+        ingested: 0,
+        queued: jobIds.length,
+        duplicates: batch.duplicateCount,
+        ignored: ignoredCount,
+        receiptId: batch.receiptId,
+        jobIds,
+      },
+      202,
+    );
+  }
+
+  const drained =
+    jobIds.length > 0
+      ? await drainWebhookQueue({ jobIds })
+      : { ingested: 0, completed: 0, retried: 0, deadLettered: 0, crashed: 0 };
+
+  await recordWebhookEvent({
+    provider: "whatsapp",
+    eventType: "message",
+    ...(scopedTenant ? { tenantUserId: scopedTenant.userId, tenantSlug: scopedTenant.slug } : {}),
+    status: "ok",
+    httpStatus: 200,
+    signatureVerified: true,
+    receiptId: batch.receiptId,
+    payloadSummary: `WhatsApp ingested=${drained.ingested} queued=${jobIds.length} duplicates=${batch.duplicateCount} ignored=${ignoredCount}`,
+    rawPayload: redactWebhookAuditPayload(rawBody, 2000),
+  });
+
+  return jsonResponse({
+    ok: true,
+    ingested: drained.ingested,
+    queued: jobIds.length,
+    duplicates: batch.duplicateCount,
+    ignored: ignoredCount,
+    receiptId: batch.receiptId,
+    jobIds,
+  });
 }
 
 async function handleMetaWebhookGet(request: Request, tenantSlug?: string): Promise<Response> {
@@ -3700,21 +4286,57 @@ async function handleInstagramWebhookGet(request: Request, tenantSlug?: string):
   return new Response("Verification failed", { status: 403 });
 }
 
-async function handleMetaWebhookPost(request: Request, tenantSlug?: string): Promise<Response> {
-  const rawBody = await request.text();
+async function handleMetaWebhookPost(
+  request: Request,
+  endpoint: "meta" | "instagram" = "meta",
+  tenantSlug?: string,
+  explicitAppId?: string,
+): Promise<Response> {
+  const reqUrl = new URL(request.url);
+  const appIdParam = (explicitAppId ?? reqUrl.searchParams.get("app_id") ?? "").trim() || undefined;
+
   const globalSettings = await getPlatformGlobalSettings();
   if (!globalSettings.metaWebhooksEnabled) {
+    await recordWebhookSecurityReject({
+      endpoint,
+      reason: "paused_kill_switch",
+      detail: `${endpoint} webhooks paused by platform kill switch.`,
+    });
     await recordWebhookEvent({
       provider: "meta",
-      eventType: "meta.paused",
+      eventType: `${endpoint}.paused`,
       ...(tenantSlug ? { tenantSlug } : {}),
       status: "skipped",
       httpStatus: 503,
-      payloadSummary: "Meta webhooks paused by platform kill switch",
-      rawPayload: rawBody,
+      signatureVerified: false,
+      payloadSummary: `${endpoint} webhooks paused by platform kill switch`,
+      rawPayload: "",
     });
     return jsonResponse({ error: "Meta webhooks are paused by platform operations." }, 503);
   }
+
+  if (!validateWebhookContentType(request)) {
+    await recordWebhookSecurityReject({
+      endpoint,
+      reason: "unsupported_content_type",
+      detail: `Unsupported Content-Type on ${endpoint} webhook.`,
+    });
+    return jsonResponse({ error: "Content-Type must be application/json." }, 415);
+  }
+
+  const bodyRead = await readBoundedRawBodyBytes(request);
+  if (!bodyRead.ok || !bodyRead.bytes) {
+    await recordWebhookSecurityReject({
+      endpoint,
+      reason: "oversized_body",
+      detail: `Payload exceeded max limit of ${bodyRead.maxBytes} bytes.`,
+    });
+    return jsonResponse(
+      { error: "Webhook payload exceeds maximum allowed size.", code: "webhook_payload_too_large" },
+      413,
+    );
+  }
+
   let scopedTenant: {
     userId: string;
     slug: string;
@@ -3724,335 +4346,617 @@ async function handleMetaWebhookPost(request: Request, tenantSlug?: string): Pro
   if (tenantSlug) {
     scopedTenant = await resolveTenantBySlug(tenantSlug.toLowerCase().trim());
     if (!scopedTenant) {
+      await recordWebhookSecurityReject({
+        endpoint,
+        reason: "tenant_not_found",
+        detail: `Unknown ${endpoint} tenant webhook route.`,
+      });
       return jsonResponse({ error: "Business webhook route not found." }, 404);
     }
   }
 
-  const candidateSecrets = Array.from(
-    new Set(
-      [
-        scopedTenant?.channels?.instagram?.appSecret?.trim(),
-        scopedTenant?.channels?.facebook?.appSecret?.trim(),
-        process.env["META_APP_SECRET"]?.trim(),
-        process.env["INSTAGRAM_APP_SECRET"]?.trim(),
-        process.env["WHATSAPP_APP_SECRET"]?.trim(),
-      ].filter((s): s is string => Boolean(s)),
-    ),
-  );
-
-  if (candidateSecrets.length > 0) {
-    const signature = request.headers.get("x-hub-signature-256") ?? "";
-    const sigValid =
-      Boolean(signature) &&
-      candidateSecrets.some((secret) => {
-        const expected = `sha256=${crypto.createHmac("sha256", secret).update(rawBody).digest("hex")}`;
-        return safeTimingEqual(signature, expected);
-      });
-    if (!sigValid) {
-      await recordWebhookEvent({
-        provider: "meta",
-        eventType: "signature_error",
-        ...(scopedTenant
-          ? { tenantUserId: scopedTenant.userId, tenantSlug: scopedTenant.slug }
-          : {}),
-        status: "failed",
-        httpStatus: 401,
-        payloadSummary: "Invalid Meta webhook signature",
-        rawPayload: rawBody,
-      });
-      return jsonResponse({ error: "Invalid Meta webhook signature." }, 401);
+  // Strictly select secrets ONLY for this provider endpoint (never WHATSAPP_APP_SECRET; never mix Meta & Direct IG!)
+  const tenantSecrets: Array<{
+    secret?: string | undefined;
+    appId?: string | undefined;
+    label: string;
+  }> = [];
+  if (scopedTenant?.channels) {
+    if (endpoint === "instagram") {
+      if (
+        scopedTenant.channels.instagram?.authProvider === "instagram_login" &&
+        scopedTenant.channels.instagram.appSecret
+      ) {
+        tenantSecrets.push({
+          secret: scopedTenant.channels.instagram.appSecret,
+          appId: scopedTenant.channels.instagram.appId,
+          label: "tenant.instagram_direct.appSecret",
+        });
+      }
+    } else {
+      if (scopedTenant.channels.facebook?.appSecret) {
+        tenantSecrets.push({
+          secret: scopedTenant.channels.facebook.appSecret,
+          appId: scopedTenant.channels.facebook.appId,
+          label: "tenant.facebook.appSecret",
+        });
+      }
+      if (
+        scopedTenant.channels.instagram?.authProvider !== "instagram_login" &&
+        scopedTenant.channels.instagram?.appSecret
+      ) {
+        tenantSecrets.push({
+          secret: scopedTenant.channels.instagram.appSecret,
+          appId: scopedTenant.channels.instagram.appId,
+          label: "tenant.instagram_meta.appSecret",
+        });
+      }
     }
   }
 
+  const secretResolution = resolveExpectedWebhookSecrets({
+    endpoint,
+    explicitAppId: appIdParam,
+    tenantSecrets,
+  });
+
+  if (!secretResolution.ok) {
+    const isBadAppId = secretResolution.errorCode === "invalid_app_id";
+    await recordWebhookSecurityReject({
+      endpoint,
+      reason: isBadAppId ? "unauthorized_app" : "missing_secret",
+      detail: secretResolution.errorMessage || `Missing ${endpoint} webhook signing secret.`,
+    });
+    await recordWebhookEvent({
+      provider: "meta",
+      eventType: isBadAppId ? "invalid_app_id" : "missing_secret",
+      ...(scopedTenant ? { tenantUserId: scopedTenant.userId, tenantSlug: scopedTenant.slug } : {}),
+      status: "failed",
+      httpStatus: isBadAppId ? 400 : 503,
+      signatureVerified: false,
+      payloadSummary: secretResolution.errorMessage || `Missing ${endpoint} webhook secret`,
+      rawPayload: "",
+    });
+    return jsonResponse(
+      {
+        error:
+          secretResolution.errorMessage || `${endpoint} webhook signing secret not configured.`,
+        code: isBadAppId ? "webhook_invalid_app_id" : "webhook_secret_missing",
+      },
+      isBadAppId ? 400 : 503,
+    );
+  }
+
+  // Verify HMAC-SHA256 over exact raw bytes BEFORE parsing JSON
+  const sigCheck = verifyXHubSignature256RawBytes(
+    bodyRead.bytes,
+    request.headers.get("x-hub-signature-256"),
+    secretResolution.candidates,
+  );
+  if (!sigCheck.ok || !sigCheck.matched) {
+    const reason = sigCheck.reason ?? "invalid_signature";
+    await recordWebhookSecurityReject({
+      endpoint,
+      reason,
+      detail: `${endpoint} webhook failed signature check (${reason}).`,
+    });
+    await recordWebhookEvent({
+      provider: "meta",
+      eventType: "signature_error",
+      ...(scopedTenant ? { tenantUserId: scopedTenant.userId, tenantSlug: scopedTenant.slug } : {}),
+      status: "failed",
+      httpStatus: 401,
+      signatureVerified: false,
+      payloadSummary: `Rejected ${endpoint} webhook (${reason})`,
+      rawPayload: "",
+    });
+    return jsonResponse(
+      { error: "Invalid Meta webhook signature.", code: `webhook_${reason}` },
+      401,
+    );
+  }
+
+  const rawBody = bodyRead.bytes.toString("utf8");
+  const rawBytesSha256 = sha256Hex(bodyRead.bytes);
+
+  let rawParsed: unknown;
   try {
-    const payload = JSON.parse(rawBody) as {
-      object?: string;
-      entry?: Array<{
-        id?: string;
-        time?: number;
-        messaging?: Array<{
-          sender?: { id?: string; username?: string; name?: string };
-          recipient?: { id?: string };
-          message?: {
-            text?: string;
-            is_echo?: boolean;
-            attachments?: Array<{ type?: string; payload?: { url?: string } }>;
-          };
-        }>;
-        changes?: Array<{
-          field?: string;
-          value?: {
-            id?: string;
-            comment_id?: string;
-            parent_id?: string;
-            post_id?: string;
-            item?: string;
-            verb?: string;
-            text?: string;
-            message?: string;
-            created_time?: number;
-            photo_url?: string;
-            from?: { id?: string; username?: string; name?: string };
-            media?: {
-              id?: string;
-              media_product_type?: string;
-              caption?: string;
-              media_url?: string;
-            };
-          };
-        }>;
-      }>;
-    };
-
-    const channelKind: "Instagram" | "Facebook" =
-      payload.object === "instagram" ? "Instagram" : "Facebook";
-    const storeChannelKey: "instagram" | "facebook" =
-      payload.object === "instagram" ? "instagram" : "facebook";
-
-    let ingested = 0;
-
-    for (const entry of payload.entry ?? []) {
-      const targetId = entry.id ?? "";
-      const matched = scopedTenant ?? (await findTenantByMetaChannelId(storeChannelKey, targetId));
-      if (!matched || (await isWorkspaceSuspended(matched.userId))) continue;
-
-      for (const ev of entry.messaging ?? []) {
-        const optinPayload = (
-          ev as { optin?: { ref?: string; notification_messages_token?: string } }
-        ).optin;
-        if (optinPayload && ev.sender?.id) {
-          await setMessagingConsentRecord({
-            userId: matched.userId,
-            channel: storeChannelKey === "instagram" ? "instagram" : "messenger",
-            contactKey: ev.sender.id,
-            purpose: "transactional_utility",
-            source: "meta_webhook_optin",
-            granted: true,
-          }).catch(() => undefined);
-        }
-        if (ev.message?.is_echo) continue;
-        const senderId = ev.sender?.id ?? "";
-        if (!senderId || senderId === targetId) continue;
-
-        const mediaTokens: string[] = [];
-        for (const att of ev.message?.attachments ?? []) {
-          const attUrl = att.payload?.url?.trim() ?? "";
-          if (attUrl && isSafeHttpOrLocalUrl(attUrl)) {
-            if (att.type === "image") {
-              mediaTokens.push(
-                serializeMediaToken({
-                  kind: "image",
-                  url: attUrl,
-                  mimeType: "image/jpeg",
-                  label: `${channelKind} image`,
-                }),
-              );
-            } else if (att.type === "audio") {
-              mediaTokens.push(
-                serializeMediaToken({
-                  kind: "audio",
-                  url: attUrl,
-                  mimeType: "audio/mp4",
-                  label: `${channelKind} voice note`,
-                }),
-              );
-            }
-          }
-        }
-
-        const rawText = ev.message?.text?.trim() || "";
-        const fallbackAtt =
-          !rawText && mediaTokens.length === 0 && ev.message?.attachments?.length
-            ? `[${ev.message.attachments[0]?.type || "media"} sent on ${channelKind}]`
-            : "";
-        const textBody = [...mediaTokens, rawText || fallbackAtt].filter(Boolean).join("\n");
-        if (!textBody) continue;
-
-        const customerName =
-          ev.sender?.name?.trim() ||
-          (ev.sender?.username ? `@${ev.sender.username.replace(/^@/, "")}` : "") ||
-          `${channelKind} ${senderId.slice(-6)}`;
-
-        await saveTenantExternalContact(matched.userId, channelKind, customerName, senderId);
-
-        const inquiry: PendingStorefrontInquiry = {
-          id: `meta_${crypto.randomUUID()}`,
-          slug: matched.slug,
-          userId: matched.userId,
-          customerName,
-          channel: channelKind,
-          sectionTitle: `${channelKind} message`,
-          body: textBody,
-          createdAt: new Date().toISOString(),
-          syncedToSupabase: false,
-        };
-        inquiry.syncedToSupabase = await tryMirrorInquiryToSupabaseAdmin(inquiry);
-        await addPendingInquiry(inquiry);
-        ingested++;
-      }
-
-      for (const change of entry.changes ?? []) {
-        const field = (change.field ?? "").toLowerCase();
-        const val = change.value;
-        if (!val) continue;
-
-        // M05: Messenger template status updates
-        if (field === "message_template_status_update") {
-          const tplVal = val as unknown as {
-            event?: string;
-            message_template_id?: string | number;
-            message_template_name?: string;
-            reason?: string;
-          };
-          const status =
-            tplVal.event === "APPROVED"
-              ? "APPROVED"
-              : tplVal.event === "REJECTED"
-                ? "REJECTED"
-                : "PENDING";
-          await updateMessengerTemplateReviewStatus({
-            pageId: targetId || matched.channels?.facebook?.pageId || "",
-            templateName: tplVal.message_template_name,
-            metaTemplateId: tplVal.message_template_id
-              ? String(tplVal.message_template_id)
-              : undefined,
-            status,
-            rejectionReason: tplVal.reason,
-          }).catch(() => undefined);
-          continue;
-        }
-
-        // M04: Paid Instant Form leadgen webhook
-        if (field === "leadgen") {
-          const lgVal = val as unknown as {
-            leadgen_id?: string;
-            form_id?: string;
-            page_id?: string;
-            ad_id?: string;
-            adgroup_id?: string;
-          };
-          if (lgVal.leadgen_id) {
-            await ingestPaidLeadRecord({
-              userId: matched.userId,
-              pageId: lgVal.page_id || targetId,
-              formId: lgVal.form_id || "instant_form",
-              formName: `Instant Form ${lgVal.form_id || ""}`.trim(),
-              leadgenId: lgVal.leadgen_id,
-              adId: lgVal.ad_id,
-              fullName: `Meta Lead ${lgVal.leadgen_id.slice(-4)}`,
-              answers: [],
-              marketingConsentGranted: true,
-            }).catch(() => undefined);
-            ingested++;
-          }
-          continue;
-        }
-
-        // M03: Page Mentions incoming webhook
-        if (field === "mention") {
-          const mVal = val as unknown as {
-            post_id?: string;
-            sender_id?: string;
-            sender_name?: string;
-            message?: string;
-            permalink_url?: string;
-          };
-          if (mVal.post_id || mVal.message) {
-            await upsertIncomingPageMention({
-              userId: matched.userId,
-              pageId: targetId || matched.channels?.facebook?.pageId || "",
-              pageName: matched.channels?.facebook?.pageName || "Connected Page",
-              mentionPostId: mVal.post_id || `mention_${crypto.randomUUID().slice(0, 8)}`,
-              authorName: mVal.sender_name || mVal.sender_id || "Facebook Page",
-              message: mVal.message || "(Page mention)",
-              ...(mVal.permalink_url ? { permalinkUrl: mVal.permalink_url } : {}),
-              replied: false,
-            }).catch(() => undefined);
-            ingested++;
-          }
-          continue;
-        }
-
-        const isIgComment = storeChannelKey === "instagram" && field === "comments";
-        const isFbComment =
-          storeChannelKey === "facebook" &&
-          field === "feed" &&
-          val.item === "comment" &&
-          (!val.verb || val.verb === "add");
-
-        if (!isIgComment && !isFbComment) continue;
-
-        const commentText = (val.text ?? val.message ?? "").trim();
-        if (!commentText) continue;
-
-        const senderId = (val.from?.id ?? "").trim();
-        const ownAccountId =
-          storeChannelKey === "instagram"
-            ? matched.channels?.instagram?.accountId
-            : matched.channels?.facebook?.pageId;
-        if (senderId && (senderId === targetId || (ownAccountId && senderId === ownAccountId))) {
-          continue;
-        }
-
-        const commentId = (val.id ?? val.comment_id ?? `meta_c_${crypto.randomUUID()}`).trim();
-        const postId = (val.media?.id ?? val.post_id ?? "general").trim();
-        const rawHandle =
-          val.from?.username?.trim() ||
-          val.from?.name?.trim() ||
-          `${channelKind.toLowerCase()}_${senderId.slice(-6) || "buyer"}`;
-
-        const leadResult = await ingestSocialCommentWebhook({
-          userId: matched.userId,
-          platform: storeChannelKey,
-          postId,
-          postCaption: val.media?.caption ?? "",
-          postMediaUrl: val.media?.media_url ?? val.photo_url,
-          postTimestamp: val.created_time
-            ? new Date(val.created_time * 1000).toISOString()
-            : entry.time
-              ? new Date(entry.time * 1000).toISOString()
-              : undefined,
-          commentId,
-          commenterHandle: rawHandle,
-          commenterName: val.from?.name?.trim() || rawHandle,
-          commenterId: senderId || undefined,
-          commentText,
-        });
-
-        if (leadResult.stored && leadResult.inserted) {
-          ingested++;
-        }
-      }
-
-      if (targetId) {
-        const firstField =
-          (entry.messaging?.length ?? 0) > 0
-            ? "messages"
-            : entry.changes?.[0]?.field?.trim() ||
-              (storeChannelKey === "instagram" ? "comments" : "feed");
-        const matchedChannels = matched.channels ?? (await getTenantChannels(matched.userId));
-        const providerKey =
-          storeChannelKey === "instagram"
-            ? matchedChannels?.instagram?.authProvider === "instagram_login"
-              ? "instagram_direct"
-              : "instagram_via_meta"
-            : "facebook_page";
-        await recordInboundWebhookAssetEvent({
-          userId: matched.userId,
-          assetId: targetId,
-          assetType: storeChannelKey === "instagram" ? "instagram_account" : "facebook_page",
-          providerKey,
-          targetId,
-          eventType: `${storeChannelKey}.${firstField}`,
-          field: firstField,
-        }).catch(() => undefined);
-      }
-    }
-
-    return jsonResponse({ ok: true, ingested });
+    rawParsed = JSON.parse(rawBody);
   } catch {
+    await recordWebhookSecurityReject({
+      endpoint,
+      reason: "malformed_json",
+      detail: `Invalid JSON after ${endpoint} signature verification.`,
+    });
     return jsonResponse({ error: "Invalid Meta webhook JSON." }, 400);
   }
+
+  const schemaResult =
+    endpoint === "instagram"
+      ? StrictInstagramDirectWebhookPayloadSchema.safeParse(rawParsed)
+      : StrictMetaWebhookPayloadSchema.safeParse(rawParsed);
+
+  if (!schemaResult.success) {
+    await recordWebhookSecurityReject({
+      endpoint,
+      reason: "invalid_schema",
+      detail: schemaResult.error.issues[0]?.message || `${endpoint} schema validation failed.`,
+    });
+    return jsonResponse(
+      { error: "Invalid Meta webhook payload schema.", code: "webhook_invalid_schema" },
+      400,
+    );
+  }
+
+  const payload = schemaResult.data;
+  const channelKind: "Instagram" | "Facebook" =
+    payload.object === "instagram" ? "Instagram" : "Facebook";
+  const storeChannelKey: "instagram" | "facebook" =
+    payload.object === "instagram" ? "instagram" : "facebook";
+  const verifiedSecret = sigCheck.matched;
+
+  const itemsToEnqueue: EnqueueVerifiedWebhookItemInput[] = [];
+  let ignoredCount = 0;
+
+  for (const entry of payload.entry) {
+    const targetId = entry.id.trim();
+    const assetTenant = await findTenantByMetaChannelId(storeChannelKey, targetId);
+
+    const providerMatchesEndpoint = (channels: TenantSocialChannels | null): boolean => {
+      if (storeChannelKey === "facebook") {
+        return endpoint === "meta" && Boolean(channels?.facebook?.connected);
+      }
+      if (!channels?.instagram?.connected) return false;
+      const isDirect = channels.instagram.authProvider === "instagram_login";
+      return endpoint === "instagram" ? isDirect : !isDirect;
+    };
+
+    let matched: {
+      userId: string;
+      slug: string;
+      channels: TenantSocialChannels | null;
+    } | null = null;
+
+    if (scopedTenant) {
+      const scopedAssetId =
+        storeChannelKey === "instagram"
+          ? scopedTenant.channels?.instagram?.accountId?.trim() || ""
+          : scopedTenant.channels?.facebook?.pageId?.trim() || "";
+      const crossTenantOwner = Boolean(assetTenant && assetTenant.userId !== scopedTenant.userId);
+      const assetOwnedByScoped = Boolean(scopedAssetId && scopedAssetId === targetId);
+      const modeMatches = providerMatchesEndpoint(scopedTenant.channels);
+
+      if (crossTenantOwner || !assetOwnedByScoped || !modeMatches) {
+        await recordWebhookSecurityReject({
+          endpoint,
+          reason: "tenant_mismatch",
+          detail: `slug=${scopedTenant.slug} ${storeChannelKey} target mismatch`,
+        });
+        await recordWebhookEvent({
+          provider: "meta",
+          eventType: "tenant_mismatch",
+          tenantUserId: scopedTenant.userId,
+          tenantSlug: scopedTenant.slug,
+          status: "failed",
+          httpStatus: 403,
+          signatureVerified: true,
+          payloadSummary: `Blocked cross-tenant/unauthorized ${endpoint} asset event on slug=${scopedTenant.slug}`,
+          rawPayload: "",
+        });
+        return jsonResponse(
+          {
+            error: "Webhook asset does not belong to this business endpoint.",
+            code: "webhook_tenant_mismatch",
+          },
+          403,
+        );
+      }
+      matched = scopedTenant;
+    } else {
+      if (!assetTenant) {
+        ignoredCount++;
+        continue;
+      }
+      if (!providerMatchesEndpoint(assetTenant.channels)) {
+        await recordWebhookSecurityReject({
+          endpoint,
+          reason: "unauthorized_app",
+          detail: `Cross-mode Instagram event ignored on /api/webhooks/${endpoint}`,
+        });
+        ignoredCount++;
+        continue;
+      }
+      const boundAppId =
+        storeChannelKey === "instagram"
+          ? assetTenant.channels.instagram?.appId?.trim()
+          : assetTenant.channels.facebook?.appId?.trim();
+      if (appIdParam && boundAppId && boundAppId !== appIdParam) {
+        await recordWebhookSecurityReject({
+          endpoint,
+          reason: "unauthorized_app",
+          detail: `Asset app mismatch for app_id=${appIdParam}`,
+        });
+        ignoredCount++;
+        continue;
+      }
+      matched = assetTenant;
+    }
+
+    if (await isWorkspaceSuspended(matched.userId)) {
+      ignoredCount++;
+      continue;
+    }
+
+    const matchedChannels = matched.channels ?? (await getTenantChannels(matched.userId));
+    const providerKey: "facebook_page" | "instagram_via_meta" | "instagram_direct" =
+      storeChannelKey === "instagram"
+        ? endpoint === "instagram"
+          ? "instagram_direct"
+          : "instagram_via_meta"
+        : "facebook_page";
+    const effectiveAppId =
+      appIdParam ||
+      (storeChannelKey === "instagram"
+        ? matchedChannels?.instagram?.appId?.trim()
+        : matchedChannels?.facebook?.appId?.trim()) ||
+      verifiedSecret.appId ||
+      `${endpoint}_default`;
+
+    let entryQueuedAny = false;
+
+    for (const ev of entry.messaging ?? []) {
+      const recipientId = ev.recipient?.id?.trim() ?? "";
+      // Verify recipient matches entry.id on non-echo messages to block forged cross-asset injection
+      if (!ev.message?.is_echo && recipientId && recipientId !== targetId) {
+        if (scopedTenant) {
+          await recordWebhookSecurityReject({
+            endpoint,
+            reason: "tenant_mismatch",
+            detail: `slug=${scopedTenant.slug} recipient mismatch`,
+          });
+          return jsonResponse(
+            {
+              error: "Webhook message recipient does not match bound asset.",
+              code: "webhook_tenant_mismatch",
+            },
+            403,
+          );
+        }
+        ignoredCount++;
+        continue;
+      }
+      if (ev.message?.is_echo && !ev.optin) continue;
+      const senderId = ev.sender?.id?.trim() ?? "";
+      if (!ev.optin && (!senderId || senderId === targetId)) continue;
+
+      const remoteMid = ev.message?.mid?.trim() || ev.postback?.mid?.trim() || undefined;
+      itemsToEnqueue.push({
+        provider: providerKey,
+        endpoint,
+        appId: effectiveAppId,
+        assetId: targetId,
+        tenantUserId: matched.userId,
+        tenantSlug: matched.slug,
+        eventKind: "meta.dm",
+        field: "messages",
+        remoteEventId: remoteMid,
+        fallbackFingerprintSource: {
+          senderId,
+          recipientId,
+          timestamp: ev.timestamp ?? entry.time ?? 0,
+          text: ev.message?.text ?? "",
+          attachments: (ev.message?.attachments ?? []).map((a) => ({
+            type: a.type ?? "",
+            url: a.payload?.url ?? "",
+          })),
+          optinRef: ev.optin?.ref ?? "",
+        },
+        conversationKey: `${matched.userId}:${storeChannelKey}:${senderId || targetId}`,
+        verifiedSecretSource: verifiedSecret.source,
+        itemPayload: { ev },
+        payloadSummary: `${storeChannelKey}.dm asset=${targetId}`,
+      });
+      entryQueuedAny = true;
+    }
+
+    for (const change of entry.changes ?? []) {
+      const field = change.field.trim().toLowerCase();
+      const val = change.value;
+      if (!val) continue;
+
+      if (field === "message_template_status_update") {
+        const tplId = val.message_template_id ? String(val.message_template_id) : "";
+        itemsToEnqueue.push({
+          provider: providerKey,
+          endpoint,
+          appId: effectiveAppId,
+          assetId: targetId,
+          tenantUserId: matched.userId,
+          tenantSlug: matched.slug,
+          eventKind: "meta.template_status",
+          field,
+          fallbackFingerprintSource: {
+            tplId,
+            name: val.message_template_name ?? "",
+            event: val.event ?? "",
+            time: entry.time ?? 0,
+          },
+          conversationKey: `${matched.userId}:${storeChannelKey}:template:${tplId || val.message_template_name || targetId}`,
+          verifiedSecretSource: verifiedSecret.source,
+          itemPayload: { val },
+          payloadSummary: `${storeChannelKey}.template_status asset=${targetId}`,
+        });
+        entryQueuedAny = true;
+        continue;
+      }
+
+      if (field === "leadgen") {
+        if (val.page_id && val.page_id.trim() !== targetId) {
+          if (scopedTenant) {
+            await recordWebhookSecurityReject({
+              endpoint,
+              reason: "tenant_mismatch",
+              detail: `slug=${scopedTenant.slug} leadgen page_id mismatch`,
+            });
+            return jsonResponse(
+              {
+                error: "Webhook leadgen page_id does not match bound asset.",
+                code: "webhook_tenant_mismatch",
+              },
+              403,
+            );
+          }
+          ignoredCount++;
+          continue;
+        }
+        if (val.leadgen_id) {
+          itemsToEnqueue.push({
+            provider: providerKey,
+            endpoint,
+            appId: effectiveAppId,
+            assetId: targetId,
+            tenantUserId: matched.userId,
+            tenantSlug: matched.slug,
+            eventKind: "meta.leadgen",
+            field,
+            remoteEventId: val.leadgen_id.trim(),
+            fallbackFingerprintSource: {
+              formId: val.form_id ?? "",
+              adId: val.ad_id ?? "",
+              time: entry.time ?? 0,
+            },
+            conversationKey: `${matched.userId}:${storeChannelKey}:leadgen:${val.form_id || targetId}`,
+            verifiedSecretSource: verifiedSecret.source,
+            itemPayload: { val },
+            payloadSummary: `${storeChannelKey}.leadgen asset=${targetId}`,
+          });
+          entryQueuedAny = true;
+        }
+        continue;
+      }
+
+      if (field === "mention") {
+        if (val.post_id || val.message) {
+          itemsToEnqueue.push({
+            provider: providerKey,
+            endpoint,
+            appId: effectiveAppId,
+            assetId: targetId,
+            tenantUserId: matched.userId,
+            tenantSlug: matched.slug,
+            eventKind: "meta.mention",
+            field,
+            remoteEventId: val.post_id?.trim() || undefined,
+            fallbackFingerprintSource: {
+              senderId: val.sender_id ?? "",
+              message: val.message ?? "",
+              permalink: val.permalink_url ?? "",
+              time: entry.time ?? 0,
+            },
+            conversationKey: `${matched.userId}:${storeChannelKey}:mention:${val.post_id || targetId}`,
+            verifiedSecretSource: verifiedSecret.source,
+            itemPayload: {
+              val,
+              pageName: matchedChannels?.facebook?.pageName || "Connected Page",
+            },
+            payloadSummary: `${storeChannelKey}.mention asset=${targetId}`,
+          });
+          entryQueuedAny = true;
+        }
+        continue;
+      }
+
+      const isIgComment = storeChannelKey === "instagram" && field === "comments";
+      const isFbComment =
+        storeChannelKey === "facebook" &&
+        field === "feed" &&
+        val.item === "comment" &&
+        (!val.verb || val.verb === "add");
+
+      if (!isIgComment && !isFbComment) continue;
+
+      const commentText = (val.text ?? val.message ?? "").trim();
+      if (!commentText) continue;
+
+      const senderId = (val.from?.id ?? "").trim();
+      const ownAccountId =
+        storeChannelKey === "instagram"
+          ? matchedChannels?.instagram?.accountId
+          : matchedChannels?.facebook?.pageId;
+      if (senderId && (senderId === targetId || (ownAccountId && senderId === ownAccountId))) {
+        continue;
+      }
+
+      const explicitCommentId = (
+        (val.id !== undefined ? String(val.id) : "") ||
+        val.comment_id ||
+        ""
+      ).trim();
+      const postId = (val.media?.id ?? val.post_id ?? "general").trim();
+      const rawHandle =
+        val.from?.username?.trim() ||
+        val.from?.name?.trim() ||
+        `${channelKind.toLowerCase()}_${senderId.slice(-6) || "buyer"}`;
+      const createdNum =
+        typeof val.created_time === "number"
+          ? val.created_time
+          : typeof val.created_time === "string" && Number.isFinite(Number(val.created_time))
+            ? Number(val.created_time)
+            : undefined;
+      const fallbackCommentId =
+        explicitCommentId ||
+        `meta_c_${sha256Hex(`${targetId}:${postId}:${senderId}:${createdNum ?? entry.time ?? 0}:${commentText}`).slice(0, 20)}`;
+
+      itemsToEnqueue.push({
+        provider: providerKey,
+        endpoint,
+        appId: effectiveAppId,
+        assetId: targetId,
+        tenantUserId: matched.userId,
+        tenantSlug: matched.slug,
+        eventKind: "meta.comment",
+        field,
+        remoteEventId: explicitCommentId || undefined,
+        fallbackFingerprintSource: {
+          postId,
+          senderId,
+          created: createdNum ?? entry.time ?? 0,
+          commentText,
+        },
+        conversationKey: `${matched.userId}:${storeChannelKey}:post:${postId}:${senderId || "anon"}`,
+        verifiedSecretSource: verifiedSecret.source,
+        itemPayload: {
+          leadArgs: {
+            userId: matched.userId,
+            platform: storeChannelKey,
+            postId,
+            postCaption: val.media?.caption ?? "",
+            postMediaUrl: val.media?.media_url ?? val.photo_url,
+            postTimestamp: createdNum
+              ? new Date(createdNum * 1000).toISOString()
+              : entry.time
+                ? new Date(entry.time * 1000).toISOString()
+                : undefined,
+            commentId: fallbackCommentId,
+            commenterHandle: rawHandle,
+            commenterName: val.from?.name?.trim() || rawHandle,
+            commenterId: senderId || undefined,
+            commentText,
+          },
+        },
+        payloadSummary: `${storeChannelKey}.comment asset=${targetId} field=${field}`,
+      });
+      entryQueuedAny = true;
+    }
+
+    if (
+      !entryQueuedAny &&
+      ((entry.messaging?.length ?? 0) > 0 || (entry.changes?.length ?? 0) > 0)
+    ) {
+      const firstField =
+        (entry.messaging?.length ?? 0) > 0
+          ? "messages"
+          : entry.changes?.[0]?.field?.trim() ||
+            (storeChannelKey === "instagram" ? "comments" : "feed");
+      itemsToEnqueue.push({
+        provider: providerKey,
+        endpoint,
+        appId: effectiveAppId,
+        assetId: targetId,
+        tenantUserId: matched.userId,
+        tenantSlug: matched.slug,
+        eventKind: "meta.change_ping",
+        field: firstField,
+        fallbackFingerprintSource: { targetId, firstField, time: entry.time ?? 0, rawBytesSha256 },
+        conversationKey: `${matched.userId}:${storeChannelKey}:ping:${targetId}`,
+        verifiedSecretSource: verifiedSecret.source,
+        itemPayload: {},
+        payloadSummary: `${storeChannelKey}.${firstField} ping asset=${targetId}`,
+      });
+    }
+  }
+
+  // Durably persist verified batch BEFORE returning HTTP 2xx
+  let batch: Awaited<ReturnType<typeof enqueueVerifiedWebhookBatch>>;
+  try {
+    batch = await enqueueVerifiedWebhookBatch({
+      signatureVerified: true,
+      rawBytesSha256,
+      items: itemsToEnqueue,
+      ignoredCount,
+    });
+  } catch (err) {
+    return jsonResponse(
+      {
+        error: "Could not durably persist webhook receipt; please retry.",
+        code: "webhook_persist_failed",
+        detail: err instanceof Error ? err.message : "Persistence error",
+      },
+      500,
+    );
+  }
+
+  const jobIds = batch.enqueuedJobs.map((j) => j.id);
+  const asyncMode = isAsyncWebhookMode(request);
+
+  if (asyncMode) {
+    if (jobIds.length > 0) {
+      setImmediate(() => {
+        void drainWebhookQueue({ jobIds });
+      });
+    }
+    await recordWebhookEvent({
+      provider: "meta",
+      eventType: `${endpoint}.queued`,
+      ...(scopedTenant ? { tenantUserId: scopedTenant.userId, tenantSlug: scopedTenant.slug } : {}),
+      status: "ok",
+      httpStatus: 202,
+      signatureVerified: true,
+      receiptId: batch.receiptId,
+      payloadSummary: `${endpoint} queued=${jobIds.length} duplicates=${batch.duplicateCount} ignored=${ignoredCount}`,
+      rawPayload: redactWebhookAuditPayload(rawBody, 2000),
+    });
+    return jsonResponse(
+      {
+        ok: true,
+        accepted: jobIds.length,
+        ingested: 0,
+        queued: jobIds.length,
+        duplicates: batch.duplicateCount,
+        ignored: ignoredCount,
+        receiptId: batch.receiptId,
+        jobIds,
+      },
+      202,
+    );
+  }
+
+  const drained =
+    jobIds.length > 0
+      ? await drainWebhookQueue({ jobIds })
+      : { ingested: 0, completed: 0, retried: 0, deadLettered: 0, crashed: 0 };
+
+  await recordWebhookEvent({
+    provider: "meta",
+    eventType: `${endpoint}.${payload.object}`,
+    ...(scopedTenant ? { tenantUserId: scopedTenant.userId, tenantSlug: scopedTenant.slug } : {}),
+    status: "ok",
+    httpStatus: 200,
+    signatureVerified: true,
+    receiptId: batch.receiptId,
+    payloadSummary: `${endpoint} ingested=${drained.ingested} queued=${jobIds.length} duplicates=${batch.duplicateCount} ignored=${ignoredCount}`,
+    rawPayload: redactWebhookAuditPayload(rawBody, 2000),
+  });
+
+  return jsonResponse({
+    ok: true,
+    ingested: drained.ingested,
+    queued: jobIds.length,
+    duplicates: batch.duplicateCount,
+    ignored: ignoredCount,
+    receiptId: batch.receiptId,
+    jobIds,
+  });
 }
 
 function isMetaOAuthConfigured(): boolean {
@@ -4244,7 +5148,10 @@ async function buildPublicChannelsStatus(userId: string): Promise<TenantChannels
         ? { connectionHistory: tenantCh.instagram.connectionHistory }
         : {}),
       hasAccessToken: Boolean(tenantCh?.instagram?.accessToken),
-      webhookPath: `/api/webhooks/meta/${encodeURIComponent(slug)}`,
+      webhookPath:
+        tenantCh?.instagram?.authProvider === "instagram_login"
+          ? `/api/webhooks/instagram/${encodeURIComponent(slug)}`
+          : `/api/webhooks/meta/${encodeURIComponent(slug)}`,
       health: defaultHealthForChannel("instagram", tenantCh),
       ...(tenantCh?.instagram?.capabilitiesSnapshot
         ? { capabilitiesSnapshot: tenantCh.instagram.capabilitiesSnapshot }
@@ -5546,10 +6453,55 @@ function getMetaOAuthSigningKey(): string {
   const ttCfg = getTikTokRuntimeConfig();
   return (
     process.env["SESSION_SECRET"]?.trim() ||
+    process.env["DOCUMENT_SIGNING_SECRET"]?.trim() ||
     process.env["META_APP_SECRET"]?.trim() ||
+    process.env["INSTAGRAM_APP_SECRET"]?.trim() ||
     ttCfg.businessAppSecret ||
+    process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim() ||
     EPHEMERAL_OAUTH_SECRET
   );
+}
+
+function getOAuthPkceAesKey(): Buffer {
+  return crypto
+    .createHash("sha256")
+    .update(`${getMetaOAuthSigningKey()}:selliboo-oauth-pkce-v1`)
+    .digest();
+}
+
+function encryptOAuthPkceVerifier(plainVerifier: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", getOAuthPkceAesKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(plainVerifier, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString("base64url")}.${tag.toString("base64url")}.${encrypted.toString("base64url")}`;
+}
+
+function decryptOAuthPkceVerifier(sealed: string): string | undefined {
+  const parts = sealed.split(".");
+  if (parts.length !== 3) return undefined;
+  const [ivB64, tagB64, dataB64] = parts;
+  if (!ivB64 || !tagB64 || !dataB64) return undefined;
+  try {
+    const decipher = crypto.createDecipheriv(
+      "aes-256-gcm",
+      getOAuthPkceAesKey(),
+      Buffer.from(ivB64, "base64url"),
+    );
+    decipher.setAuthTag(Buffer.from(tagB64, "base64url"));
+    const plain = Buffer.concat([
+      decipher.update(Buffer.from(dataB64, "base64url")),
+      decipher.final(),
+    ]).toString("utf8");
+    return plain.length >= 16 ? plain : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isMetaPkceEnabled(): boolean {
+  const raw = (process.env["META_DISABLE_PKCE"] || "").trim().toLowerCase();
+  return raw !== "1" && raw !== "true" && raw !== "yes";
 }
 
 function isAllowedOAuthOrigin(rawOrigin: string): boolean {
@@ -5650,10 +6602,16 @@ export function generatePkcePair(): {
   return { codeVerifier, codeChallenge, codeChallengeMethod: "S256" };
 }
 
+export function clearOAuthStateNonceStoreForTests(): void {
+  oauthStateNonceStore.clear();
+  consumedOAuthStateNonces.clear();
+}
+
 function consumeOAuthStateNonce(state: {
   nonce?: string | undefined;
   userId: string;
   exp: number;
+  pv?: string | undefined;
 }): {
   ok: boolean;
   reason?: "replay" | "user_mismatch" | "expired" | undefined;
@@ -5664,9 +6622,10 @@ function consumeOAuthStateNonce(state: {
   if (nowMs > state.exp) {
     return { ok: false, reason: "expired" };
   }
+  const sealedVerifier = state.pv ? decryptOAuthPkceVerifier(state.pv) : undefined;
   const nonce = (state.nonce || "").trim();
   if (!nonce) {
-    return { ok: true };
+    return { ok: true, ...(sealedVerifier ? { codeVerifier: sealedVerifier } : {}) };
   }
   if (consumedOAuthStateNonces.has(nonce)) {
     return { ok: false, reason: "replay" };
@@ -5685,14 +6644,15 @@ function consumeOAuthStateNonce(state: {
       return { ok: false, reason: "expired" };
     }
     entry.used = true;
-    const verifier = entry.codeVerifier;
+    const verifier = entry.codeVerifier || sealedVerifier;
     delete entry.codeVerifier;
     oauthStateNonceStore.delete(nonce);
     consumedOAuthStateNonces.set(nonce, Math.max(entry.exp, state.exp));
     return { ok: true, ...(verifier ? { codeVerifier: verifier } : {}) };
   }
+  // Cross-instance serverless callback: recover AES-GCM sealed verifier when RAM map is cold
   consumedOAuthStateNonces.set(nonce, state.exp);
-  return { ok: true };
+  return { ok: true, ...(sealedVerifier ? { codeVerifier: sealedVerifier } : {}) };
 }
 
 function signOAuthState(
@@ -5722,7 +6682,10 @@ function signOAuthState(
     exp: payload.exp,
     used: false,
   });
-  const wirePayload = { ...payload, nonce };
+  const sealedPv = serverOptions?.codeVerifier
+    ? encryptOAuthPkceVerifier(serverOptions.codeVerifier)
+    : undefined;
+  const wirePayload = { ...payload, nonce, ...(sealedPv ? { pv: sealedPv } : {}) };
   const encoded = Buffer.from(JSON.stringify(wirePayload), "utf8").toString("base64url");
   const sig = crypto
     .createHmac("sha256", getMetaOAuthSigningKey())
@@ -5733,6 +6696,7 @@ function signOAuthState(
 
 function verifyOAuthState(token: string): {
   nonce?: string;
+  pv?: string;
   userId: string;
   channel: string;
   accountType?: TikTokAccountType;
@@ -5757,6 +6721,7 @@ function verifyOAuthState(token: string): {
   try {
     const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as {
       nonce?: unknown;
+      pv?: unknown;
       userId?: string;
       channel?: string;
       accountType?: TikTokAccountType;
@@ -5779,6 +6744,8 @@ function verifyOAuthState(token: string): {
       typeof parsed.nonce === "string" && parsed.nonce.trim().length >= 8
         ? parsed.nonce.trim()
         : undefined;
+    const cleanPv =
+      typeof parsed.pv === "string" && parsed.pv.trim().length >= 20 ? parsed.pv.trim() : undefined;
     const cleanConfigId =
       typeof parsed.configId === "string" && /^\d{5,32}$/.test(parsed.configId.trim())
         ? parsed.configId.trim()
@@ -5789,6 +6756,7 @@ function verifyOAuthState(token: string): {
         : undefined;
     return {
       ...(cleanNonce ? { nonce: cleanNonce } : {}),
+      ...(cleanPv ? { pv: cleanPv } : {}),
       userId: parsed.userId,
       channel: parsed.channel || "all",
       ...(parsed.accountType ? { accountType: parsed.accountType } : {}),
@@ -5970,7 +6938,8 @@ function buildMetaUnifiedOAuthResponse(opts: {
   confirmSwitch?: boolean | undefined;
   capabilities?: string[] | undefined;
 }): Response {
-  const pkce = generatePkcePair();
+  const usePkce = isMetaPkceEnabled();
+  const pkce = usePkce ? generatePkcePair() : null;
   const state = signOAuthState(
     {
       userId: opts.userId,
@@ -5984,7 +6953,7 @@ function buildMetaUnifiedOAuthResponse(opts: {
       redirectUri: opts.redirectUri,
       exp: Date.now() + 15 * 60_000,
     },
-    { codeVerifier: pkce.codeVerifier },
+    pkce ? { codeVerifier: pkce.codeVerifier } : undefined,
   );
   const params = new URLSearchParams({
     client_id: opts.metaAppId,
@@ -5992,8 +6961,12 @@ function buildMetaUnifiedOAuthResponse(opts: {
     override_default_response_type: "true",
     response_type: "code",
     redirect_uri: opts.redirectUri,
-    code_challenge: pkce.codeChallenge,
-    code_challenge_method: pkce.codeChallengeMethod,
+    ...(pkce
+      ? {
+          code_challenge: pkce.codeChallenge,
+          code_challenge_method: pkce.codeChallengeMethod,
+        }
+      : {}),
     state,
     prompt: "login",
   });
@@ -6004,7 +6977,7 @@ function buildMetaUnifiedOAuthResponse(opts: {
     tokenType: opts.tokenType ?? "system_user_token",
     ...(opts.flowIntent ? { flowIntent: opts.flowIntent } : {}),
     usesEmbeddedSignup: Boolean(opts.usesEmbeddedSignup),
-    pkceMethod: pkce.codeChallengeMethod,
+    ...(pkce ? { pkceMethod: pkce.codeChallengeMethod } : {}),
     callbackUrl: opts.redirectUri,
     url: `https://www.facebook.com/dialog/oauth?${params.toString()}`,
   });
@@ -6114,6 +7087,25 @@ async function handleMetaOAuthStart(request: Request): Promise<Response> {
     );
   }
 
+  // Login for Business (config_id) pulls permissions from the Meta Dashboard configuration
+  // and does not emit scope=, so skip env scope parsing before returning the unified flow.
+  if (configDesc.configId && !rerequest && !requestedCapabilities) {
+    return buildMetaUnifiedOAuthResponse({
+      userId: user.id,
+      channel,
+      returnOrigin,
+      redirectUri,
+      metaAppId,
+      configId: configDesc.configId,
+      tokenType: configDesc.tokenType,
+      flowIntent: configDesc.flowIntent,
+      usesEmbeddedSignup: configDesc.usesEmbeddedSignup,
+      explicitSelection,
+      confirmSwitch,
+      capabilities: requestedCapabilities,
+    });
+  }
+
   let scopesList: string[];
   try {
     scopesList = resolveMetaOAuthScopes(channel, requestedCapabilities)
@@ -6142,24 +7134,8 @@ async function handleMetaOAuthStart(request: Request): Promise<Response> {
     );
   }
 
-  if (configDesc.configId && !rerequest && !requestedCapabilities) {
-    return buildMetaUnifiedOAuthResponse({
-      userId: user.id,
-      channel,
-      returnOrigin,
-      redirectUri,
-      metaAppId,
-      configId: configDesc.configId,
-      tokenType: configDesc.tokenType,
-      flowIntent: configDesc.flowIntent,
-      usesEmbeddedSignup: configDesc.usesEmbeddedSignup,
-      explicitSelection,
-      confirmSwitch,
-      capabilities: requestedCapabilities,
-    });
-  }
-
-  const pkce = generatePkcePair();
+  const usePkce = isMetaPkceEnabled();
+  const pkce = usePkce ? generatePkcePair() : null;
   const state = signOAuthState(
     {
       userId: user.id,
@@ -6172,14 +7148,18 @@ async function handleMetaOAuthStart(request: Request): Promise<Response> {
       redirectUri,
       exp: Date.now() + 15 * 60_000,
     },
-    { codeVerifier: pkce.codeVerifier },
+    pkce ? { codeVerifier: pkce.codeVerifier } : undefined,
   );
 
   const params = new URLSearchParams({
     client_id: metaAppId,
     redirect_uri: redirectUri,
-    code_challenge: pkce.codeChallenge,
-    code_challenge_method: pkce.codeChallengeMethod,
+    ...(pkce
+      ? {
+          code_challenge: pkce.codeChallenge,
+          code_challenge_method: pkce.codeChallengeMethod,
+        }
+      : {}),
     state,
     response_type: "code",
     scope: scopesList.join(","),
@@ -6193,7 +7173,7 @@ async function handleMetaOAuthStart(request: Request): Promise<Response> {
     mode: "oauth_scopes",
     tokenType: "user_token",
     flowIntent: configDesc.flowIntent,
-    pkceMethod: pkce.codeChallengeMethod,
+    ...(pkce ? { pkceMethod: pkce.codeChallengeMethod } : {}),
     callbackUrl: redirectUri,
     scopes: scopesList,
     url: `https://www.facebook.com/${META_GRAPH_API_VERSION}/dialog/oauth?${params.toString()}`,
@@ -7245,11 +8225,16 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
       ...(discoveryRes?.session?.id ? { discoverySessionId: discoveryRes.session.id } : {}),
       discoveredAssetsCount: discoveryRes?.assets.length ?? discoveredCount,
     });
-  } catch {
+  } catch (err) {
+    const rawDetail = err instanceof Error ? err.message.trim() : "";
+    const safeDetail = rawDetail ? redactSensitiveDiagnosticText(rawDetail).slice(0, 220) : "";
+    console.error("[meta-oauth-callback] failed:", safeDetail || "unknown error");
     return oauthPopupHtml({
       ok: false,
       channel: verifiedState.channel,
-      message: "Could not complete Meta connection. Please try again.",
+      message: safeDetail
+        ? `Could not complete Meta connection: ${safeDetail}`
+        : "Could not complete Meta connection. Please try again.",
       targetOrigin: verifiedState.returnOrigin,
     });
   }
@@ -7748,11 +8733,16 @@ async function handleInstagramOAuthCallback(request: Request): Promise<Response>
       message: `Connected Instagram (@${handle || igUserId}) via Direct Instagram Login.`,
       targetOrigin: verifiedState.returnOrigin,
     });
-  } catch {
+  } catch (err) {
+    const rawDetail = err instanceof Error ? err.message.trim() : "";
+    const safeDetail = rawDetail ? redactSensitiveDiagnosticText(rawDetail).slice(0, 220) : "";
+    console.error("[instagram-oauth-callback] failed:", safeDetail || "unknown error");
     return oauthPopupHtml({
       ok: false,
       channel: "instagram",
-      message: "Could not complete Instagram connection. Please try again.",
+      message: safeDetail
+        ? `Could not complete Instagram connection: ${safeDetail}`
+        : "Could not complete Instagram connection. Please try again.",
       targetOrigin: verifiedState.returnOrigin,
     });
   }
@@ -12059,8 +13049,14 @@ async function handleTikTokOAuthCallback(request: Request): Promise<Response> {
       grantedScopes: exchanged.scopes,
     });
   } catch (err) {
-    console.error("TikTok OAuth callback error", err);
-    return fail("Could not reach TikTok. Please try again.");
+    const rawDetail = err instanceof Error ? err.message.trim() : "";
+    const safeDetail = rawDetail ? redactSensitiveDiagnosticText(rawDetail).slice(0, 220) : "";
+    console.error("[tiktok-oauth-callback] failed:", safeDetail || "unknown error");
+    return fail(
+      safeDetail
+        ? `Could not complete TikTok connection: ${safeDetail}`
+        : "Could not reach TikTok. Please try again.",
+    );
   }
 }
 
@@ -12078,32 +13074,58 @@ function handleTikTokWebhookGet(request: Request): Response {
 }
 
 async function handleTikTokWebhookPost(request: Request): Promise<Response> {
-  const rawBody = await request.text();
   const globalSettings = await getPlatformGlobalSettings();
   if (!globalSettings.tiktokWebhooksEnabled) {
+    await recordWebhookSecurityReject({
+      endpoint: "tiktok",
+      reason: "paused_kill_switch",
+      detail: "TikTok webhooks paused by platform kill switch.",
+    });
     await recordWebhookEvent({
       provider: "tiktok",
       eventType: "tiktok.paused",
       status: "skipped",
       httpStatus: 503,
+      signatureVerified: false,
       payloadSummary: "TikTok webhooks paused by platform kill switch",
-      rawPayload: rawBody,
+      rawPayload: "",
     });
     return jsonResponse({ error: "TikTok webhooks are paused by platform operations." }, 503);
   }
+  const bodyRead = await readBoundedRawBodyBytes(request);
+  if (!bodyRead.ok || !bodyRead.bytes) {
+    await recordWebhookSecurityReject({
+      endpoint: "tiktok",
+      reason: "oversized_body",
+      detail: `Payload exceeded max limit of ${bodyRead.maxBytes} bytes.`,
+    });
+    return jsonResponse({ error: "Webhook payload too large." }, 413);
+  }
   const ttCfg = getTikTokRuntimeConfig();
   if (!ttCfg.businessAppSecret) {
+    await recordWebhookSecurityReject({
+      endpoint: "tiktok",
+      reason: "missing_secret",
+      detail: "TIKTOK_BUSINESS_APP_SECRET is not configured.",
+    });
     return jsonResponse({ error: "TikTok Business webhooks not configured." }, 503);
   }
+  const rawBody = bodyRead.bytes.toString("utf8");
   const sigHeader = request.headers.get("tiktok-signature") ?? "";
   if (!verifyTikTokBusinessWebhookSignature(sigHeader, rawBody)) {
+    await recordWebhookSecurityReject({
+      endpoint: "tiktok",
+      reason: sigHeader ? "invalid_signature" : "missing_signature",
+      detail: "Invalid TikTok Business webhook signature.",
+    });
     await recordWebhookEvent({
       provider: "tiktok",
       eventType: "signature_error",
       status: "failed",
       httpStatus: 401,
+      signatureVerified: false,
       payloadSummary: "Invalid TikTok webhook signature",
-      rawPayload: rawBody,
+      rawPayload: "",
     });
     return jsonResponse({ error: "Invalid TikTok webhook signature." }, 401);
   }
@@ -12283,9 +13305,26 @@ async function handleTikTokWebhookPost(request: Request): Promise<Response> {
 
 export async function replayWebhookEventById(
   webhookId: string,
+  actorEmail = "super-admin",
 ): Promise<{ ok: boolean; httpStatus: number; detail: string }> {
+  if (webhookId.startsWith("whj_")) {
+    const res = await replayVerifiedWebhookJob({ jobId: webhookId, actorEmail });
+    return { ok: res.ok, httpStatus: res.httpStatus, detail: res.detail };
+  }
   const ev = await getWebhookEventById(webhookId);
   if (!ev) return { ok: false, httpStatus: 404, detail: "Webhook event not found." };
+  if (
+    ev.signatureVerified === false ||
+    ev.eventType === "signature_error" ||
+    ev.eventType === "missing_secret" ||
+    ev.eventType === "invalid_app_id"
+  ) {
+    return {
+      ok: false,
+      httpStatus: 403,
+      detail: "Refused: unauthenticated webhook events cannot be replayed.",
+    };
+  }
   if (ev.provider === "paystack") {
     try {
       const outcome = await processPaystackWebhookPayload(ev.rawPayload);
@@ -12779,6 +13818,13 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
     return handlePaystackWebhook(request);
   }
 
+  const appWaMatch = /^\/api\/webhooks\/whatsapp\/app\/([^/]+)$/.exec(pathname);
+  if (appWaMatch?.[1]) {
+    const appId = decodeURIComponent(appWaMatch[1]);
+    if (method === "GET") return handleWhatsAppWebhookGet(request);
+    if (method === "POST") return handleWhatsAppWebhookPost(request, undefined, appId);
+  }
+
   if (pathname === "/api/webhooks/whatsapp") {
     if (method === "GET") return handleWhatsAppWebhookGet(request);
     if (method === "POST") return handleWhatsAppWebhookPost(request);
@@ -12791,28 +13837,42 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
     if (method === "POST") return handleWhatsAppWebhookPost(request, tenantSlug);
   }
 
+  const appMetaMatch = /^\/api\/webhooks\/meta\/app\/([^/]+)$/.exec(pathname);
+  if (appMetaMatch?.[1]) {
+    const appId = decodeURIComponent(appMetaMatch[1]);
+    if (method === "GET") return handleMetaWebhookGet(request);
+    if (method === "POST") return handleMetaWebhookPost(request, "meta", undefined, appId);
+  }
+
   if (pathname === "/api/webhooks/meta") {
     if (method === "GET") return handleMetaWebhookGet(request);
-    if (method === "POST") return handleMetaWebhookPost(request);
+    if (method === "POST") return handleMetaWebhookPost(request, "meta");
   }
 
   const tenantMetaMatch = /^\/api\/webhooks\/meta\/([^/]+)$/.exec(pathname);
   if (tenantMetaMatch?.[1]) {
     const tenantSlug = decodeURIComponent(tenantMetaMatch[1]);
     if (method === "GET") return handleMetaWebhookGet(request, tenantSlug);
-    if (method === "POST") return handleMetaWebhookPost(request, tenantSlug);
+    if (method === "POST") return handleMetaWebhookPost(request, "meta", tenantSlug);
+  }
+
+  const appIgMatch = /^\/api\/webhooks\/instagram\/app\/([^/]+)$/.exec(pathname);
+  if (appIgMatch?.[1]) {
+    const appId = decodeURIComponent(appIgMatch[1]);
+    if (method === "GET") return handleInstagramWebhookGet(request);
+    if (method === "POST") return handleMetaWebhookPost(request, "instagram", undefined, appId);
   }
 
   if (pathname === "/api/webhooks/instagram") {
     if (method === "GET") return handleInstagramWebhookGet(request);
-    if (method === "POST") return handleMetaWebhookPost(request);
+    if (method === "POST") return handleMetaWebhookPost(request, "instagram");
   }
 
   const tenantIgMatch = /^\/api\/webhooks\/instagram\/([^/]+)$/.exec(pathname);
   if (tenantIgMatch?.[1]) {
     const tenantSlug = decodeURIComponent(tenantIgMatch[1]);
     if (method === "GET") return handleInstagramWebhookGet(request, tenantSlug);
-    if (method === "POST") return handleMetaWebhookPost(request, tenantSlug);
+    if (method === "POST") return handleMetaWebhookPost(request, "instagram", tenantSlug);
   }
 
   const storefrontLogoMatch = /^\/api\/storefront\/([^/]+)\/logo$/.exec(pathname);

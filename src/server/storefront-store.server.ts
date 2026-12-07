@@ -904,6 +904,8 @@ export async function findTenantByWhatsAppMetadata(params: {
         channels: matchedCh,
       };
     }
+    // Never fall through to fuzzy displayPhone matching when an explicit phone_number_id did not match
+    return null;
   }
 
   const digits = (params.displayPhone ?? "").replace(/\D/g, "");
