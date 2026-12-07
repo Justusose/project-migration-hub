@@ -1,17 +1,25 @@
 import crypto from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  buildMetaAdsManagerUrl,
+  buildMetaBillingHubUrl,
+  checkAdAccountBillingReadiness,
+  computeAdAccountBillingSummary,
   computeBinaryEvidenceScore,
+  describeMetaAdAccountStatus,
   evaluateAssetCapability,
   evaluateMessagingPolicyWindow,
   extractPageMentionIds,
+  formatAdCurrencyMinor,
   formatPageMentionToken,
   isNonPromotionalUtilityTemplate,
   META_29_CAPABILITIES,
   META_INSIGHTS_METRIC_CATALOG,
+  parseMetaAdAccountGraphNode,
   parseMetaRateLimitHeaders,
   redactSensitiveDiagnosticText,
   type Meta29ApprovalEntry,
+  type MetaAdAccountRecord,
   type MetaAssetRecord,
   type MetaGrantRecord,
 } from "../lib/meta-capabilities";
@@ -24,11 +32,14 @@ import {
   confirmSelectedMetaAssets,
   createPausedCampaignHierarchy,
   decryptSensitiveMetaField,
+  disconnectTenantAdAccount,
   encryptSensitiveMetaField,
   enqueueAndDispatchIgConversionEvent,
+  getAdsWorkspaceForUser,
   getMeta29ApprovalRegistry,
   getMetaDeletionRequestByCode,
   getMetaVaultToken,
+  getTenantMetaConnectionsOverview,
   ingestPaidLeadRecord,
   linkFacebookIdentityToUser,
   META_PLATFORM_POSTGRES_SCHEMA_SQL,
@@ -36,8 +47,10 @@ import {
   mutateAdCampaignEntity,
   resetMetaStoreCache,
   revealDecryptedPaidLeadContact,
+  setDefaultTenantAdAccount,
   setMessagingConsentRecord,
   storeMetaVaultToken,
+  syncTenantAdAccounts,
   updateMeta29ApprovalEntry,
   updatePartnershipGrantStatus,
   upsertDiscoveredMetaAssets,
@@ -45,6 +58,7 @@ import {
   upsertMessengerUtilityTemplate,
   upsertPartnershipGrantRecord,
 } from "../server/meta-platform.server";
+import { getTenantChannels, upsertTenantChannels } from "../server/storefront-store.server";
 
 const ENV_KEYS = [
   "META_APP_ID",
@@ -54,6 +68,8 @@ const ENV_KEYS = [
   "META_FEATURE_PAGE_MENTIONS_APPROVED",
   "META_FEATURE_BUSINESS_PROFILE_APPROVED",
   "META_MARKETING_API_TIER",
+  "SUPABASE_URL",
+  "SUPABASE_SERVICE_ROLE_KEY",
 ] as const;
 
 const originalEnv: Partial<Record<(typeof ENV_KEYS)[number], string | undefined>> = {};
@@ -582,5 +598,448 @@ describe("Selliboo Meta 29 Capabilities, Security Gates & Workflows", () => {
     });
     expect(okRes.error).toBeUndefined();
     expect(okRes.template?.status).toBe("PENDING");
+  });
+
+  it("parses Meta Ad Account billing/funding details and computes prepaid vs postpaid summaries", () => {
+    expect(buildMetaBillingHubUrl("act_24681357")).toBe(
+      "https://business.facebook.com/billing_hub/payment_settings?asset_id=24681357",
+    );
+    expect(buildMetaAdsManagerUrl("act_24681357")).toBe(
+      "https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=24681357",
+    );
+    expect(formatAdCurrencyMinor(2_500_000, "NGN")).toContain("25,000");
+
+    // Prepaid PayU Naira account: spend_cap=100,000 NGN, amount_spent=35,000 NGN -> 65,000 NGN remaining
+    const parsedPrepaid = parseMetaAdAccountGraphNode({
+      id: "act_998877",
+      name: "Lagos Couture Prepaid",
+      business: { id: "biz_1", name: "Lagos Couture Ltd" },
+      currency: "NGN",
+      timezone_name: "Africa/Lagos",
+      account_status: 1,
+      is_prepay_account: true,
+      spend_cap: "10000000",
+      amount_spent: "3500000",
+      balance: "0",
+      min_daily_budget: "160000",
+      funding_source_details: {
+        id: "fs_payu_1",
+        display_string: "PayU Nigeria Prepaid",
+        type: 20,
+      },
+    });
+    expect(parsedPrepaid.businessName).toBe("Lagos Couture Ltd");
+    expect(parsedPrepaid.hasPaymentMethod).toBe(true);
+    expect(parsedPrepaid.fundingSourceDisplay).toBe("PayU Nigeria Prepaid");
+    expect(parsedPrepaid.lastSyncedAt).toBeTruthy();
+
+    const fullPrepaid: MetaAdAccountRecord = {
+      ...parsedPrepaid,
+      id: "adacc_act_998877",
+      userId: "u_bill",
+      accessTier: "standard",
+      selected: true,
+      updatedAt: new Date().toISOString(),
+    };
+    const prepaidSummary = computeAdAccountBillingSummary(fullPrepaid);
+    expect(prepaidSummary.billingModel).toBe("prepaid");
+    expect(prepaidSummary.balanceLabel).toBe("Prepaid Funds Remaining");
+    expect(prepaidSummary.primaryBalanceMinor).toBe(6_500_000);
+    expect(prepaidSummary.spendCapReached).toBe(false);
+
+    const readyCheck = checkAdAccountBillingReadiness(fullPrepaid, 1_500_000);
+    expect(readyCheck.ready).toBe(true);
+    expect(readyCheck.warning).toBeUndefined();
+
+    const lowFundCheck = checkAdAccountBillingReadiness(fullPrepaid, 9_000_000);
+    expect(lowFundCheck.ready).toBe(true);
+    expect(lowFundCheck.warning).toContain("below this campaign's daily budget");
+
+    // Unsettled postpaid account missing funding_source_details
+    const parsedUnsettled = parseMetaAdAccountGraphNode({
+      id: "act_554433",
+      name: "Backup USD Account",
+      currency: "USD",
+      timezone_name: "UTC",
+      account_status: 3,
+      disable_reason: 3,
+      is_prepay_account: false,
+      amount_spent: "12500",
+      balance: "4500",
+    });
+    expect(parsedUnsettled.hasPaymentMethod).toBe(false);
+    expect(describeMetaAdAccountStatus(3, 3).shortLabel).toBe("Payment Due");
+  });
+
+  it("blocks campaign activation with Direct Meta Billing URL when ad account is unsettled, missing funding, or out of prepaid funds", async () => {
+    process.env["META_MARKETING_API_TIER"] = "standard";
+    const userId = "u_bill_guard";
+
+    await syncTenantAdAccounts(userId, [
+      {
+        adAccountId: "act_unsettled",
+        name: "Overdue Ad Account",
+        currency: "NGN",
+        timezoneName: "Africa/Lagos",
+        accountStatus: 3,
+        balanceMinor: 500_000,
+        isPrepayAccount: false,
+        hasPaymentMethod: true,
+        accessTier: "standard",
+        selected: true,
+      },
+      {
+        adAccountId: "act_no_card",
+        name: "No Card Account",
+        currency: "NGN",
+        timezoneName: "Africa/Lagos",
+        accountStatus: 1,
+        hasPaymentMethod: false,
+        accessTier: "standard",
+        selected: false,
+      },
+      {
+        adAccountId: "act_empty_prepay",
+        name: "Empty Prepaid Account",
+        currency: "NGN",
+        timezoneName: "Africa/Lagos",
+        accountStatus: 1,
+        isPrepayAccount: true,
+        spendCapNairaOrMinor: 1_000_000,
+        amountSpentMinor: 1_000_000,
+        hasPaymentMethod: true,
+        fundingSourceDisplay: "PayU Nigeria",
+        accessTier: "standard",
+        selected: false,
+      },
+    ]);
+
+    const cUnsettled = await createPausedCampaignHierarchy({
+      userId,
+      actorId: userId,
+      actorEmail: "owner@selliboo.ng",
+      adAccountId: "act_unsettled",
+      pageId: "page_1",
+      campaignName: "Unsettled Campaign",
+      objective: "OUTCOME_SALES",
+      specialAdCategories: [],
+      dailyBudgetMinor: 500_000,
+      currency: "NGN",
+      adSetName: "Ad Set 1",
+      targetingSummary: "Lagos",
+      adName: "Ad 1",
+      headline: "Buy Now",
+      primaryText: "Shop",
+      destinationUrl: "https://selliboo.com.ng",
+    });
+
+    const resUnsettled = await mutateAdCampaignEntity({
+      userId,
+      actorId: userId,
+      actorEmail: "owner@selliboo.ng",
+      entityType: "campaign",
+      entityId: cUnsettled.campaign.id,
+      action: "activate",
+      confirmedSpendModal: true,
+    });
+    expect(resUnsettled.ok).toBe(false);
+    expect(resUnsettled.error?.code).toBe("POLICY_BLOCKED");
+    expect(resUnsettled.error?.billingUrl).toBe(
+      "https://business.facebook.com/billing_hub/payment_settings?asset_id=unsettled",
+    );
+
+    const cNoCard = await createPausedCampaignHierarchy({
+      userId,
+      actorId: userId,
+      actorEmail: "owner@selliboo.ng",
+      adAccountId: "act_no_card",
+      pageId: "page_1",
+      campaignName: "No Card Campaign",
+      objective: "OUTCOME_SALES",
+      specialAdCategories: [],
+      dailyBudgetMinor: 500_000,
+      currency: "NGN",
+      adSetName: "Ad Set 2",
+      targetingSummary: "Lagos",
+      adName: "Ad 2",
+      headline: "Buy Now",
+      primaryText: "Shop",
+      destinationUrl: "https://selliboo.com.ng",
+    });
+    const resNoCard = await mutateAdCampaignEntity({
+      userId,
+      actorId: userId,
+      actorEmail: "owner@selliboo.ng",
+      entityType: "adset",
+      entityId: cNoCard.adSet.id,
+      action: "activate",
+      confirmedSpendModal: true,
+    });
+    expect(resNoCard.ok).toBe(false);
+    expect(resNoCard.error?.code).toBe("POLICY_BLOCKED");
+    expect(resNoCard.error?.message).toContain("active payment method");
+
+    const cEmptyPrepay = await createPausedCampaignHierarchy({
+      userId,
+      actorId: userId,
+      actorEmail: "owner@selliboo.ng",
+      adAccountId: "act_empty_prepay",
+      pageId: "page_1",
+      campaignName: "Empty Prepay Campaign",
+      objective: "OUTCOME_SALES",
+      specialAdCategories: [],
+      dailyBudgetMinor: 500_000,
+      currency: "NGN",
+      adSetName: "Ad Set 3",
+      targetingSummary: "Lagos",
+      adName: "Ad 3",
+      headline: "Buy Now",
+      primaryText: "Shop",
+      destinationUrl: "https://selliboo.com.ng",
+    });
+    const resEmptyPrepay = await mutateAdCampaignEntity({
+      userId,
+      actorId: userId,
+      actorEmail: "owner@selliboo.ng",
+      entityType: "ad",
+      entityId: cEmptyPrepay.ad.id,
+      action: "activate",
+      confirmedSpendModal: true,
+    });
+    expect(resEmptyPrepay.ok).toBe(false);
+    expect(resEmptyPrepay.error?.code).toBe("POLICY_BLOCKED");
+    expect(resEmptyPrepay.error?.billingUrl).toBe(
+      "https://business.facebook.com/billing_hub/payment_settings?asset_id=empty_prepay",
+    );
+  });
+
+  it("supports live Ad Account sync, Set as Default, and isolated Ad Account disconnect via API routes without touching FB/IG/WA inbox connections", async () => {
+    process.env["SUPABASE_URL"] = "https://supabase.test.local";
+    delete process.env["SUPABASE_SERVICE_ROLE_KEY"];
+    process.env["META_MARKETING_API_TIER"] = "standard";
+
+    const userId = "u_ad_routes";
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/auth/v1/user")) {
+        return new Response(JSON.stringify({ id: userId, email: "owner@selliboo.ng" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/rest/v1/")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("graph.facebook.com/v21.0/act_111")) {
+        return new Response(
+          JSON.stringify({
+            id: "act_111",
+            name: "Primary Naira Ads (Synced)",
+            business: { id: "biz_99", name: "Couture Portfolio" },
+            currency: "NGN",
+            timezone_name: "Africa/Lagos",
+            account_status: 1,
+            disable_reason: 0,
+            is_prepay_account: true,
+            spend_cap: "5000000",
+            amount_spent: "1200000",
+            balance: "0",
+            funding_source_details: {
+              id: "fs_1",
+              display_string: "PayU Naira ••4242",
+              type: 20,
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    }) as typeof fetch;
+
+    // Connect Facebook Page + Instagram + WhatsApp channels & assets alongside 2 Ad Accounts
+    const nowIso = new Date().toISOString();
+    await upsertTenantChannels(userId, (cur) => ({
+      ...cur,
+      facebook: {
+        connected: true,
+        pageId: "page_keep_1",
+        pageName: "Selliboo Couture Page",
+        accessToken: "EAAG_page_token_keep",
+        updatedAt: nowIso,
+      },
+      instagram: {
+        connected: true,
+        accountId: "ig_keep_1",
+        handle: "selliboocouture",
+        accessToken: "EAAG_ig_token_keep",
+        updatedAt: nowIso,
+      },
+      whatsapp: {
+        connected: true,
+        phoneNumberId: "wa_keep_1",
+        wabaId: "waba_keep_1",
+        displayPhone: "+234 800 000 0001",
+        accessToken: "EAAG_wa_token_keep",
+        updatedAt: nowIso,
+      },
+    }));
+
+    await upsertDiscoveredMetaAssets({
+      userId,
+      provider: "facebook_business",
+      grantedScopes: ["pages_show_list", "pages_messaging", "ads_read", "ads_management"],
+      declinedScopes: [],
+      assets: [
+        {
+          id: "asset_fb_keep",
+          assetId: "page_keep_1",
+          assetType: "facebook_page",
+          provider: "facebook_business",
+          name: "Selliboo Couture Page",
+          tasks: ["MANAGE", "MESSAGING", "ADVERTISE"],
+          selected: true,
+          state: "subscribed_healthy",
+          apiVersion: "v21.0",
+          rawToken: "EAAG_page_token_keep",
+        },
+        {
+          id: "asset_ad_1",
+          assetId: "act_111",
+          assetType: "ad_account",
+          provider: "facebook_business",
+          name: "Primary Naira Ads",
+          currency: "NGN",
+          timezoneName: "Africa/Lagos",
+          tasks: ["ADVERTISE", "ANALYZE"],
+          selected: true,
+          state: "subscribed_healthy",
+          apiVersion: "v21.0",
+          rawToken: "EAAG_ad_token_111",
+        },
+        {
+          id: "asset_ad_2",
+          assetId: "act_222",
+          assetType: "ad_account",
+          provider: "facebook_business",
+          name: "Secondary USD Ads",
+          currency: "USD",
+          timezoneName: "UTC",
+          tasks: ["ADVERTISE", "ANALYZE"],
+          selected: false,
+          state: "subscribed_healthy",
+          apiVersion: "v21.0",
+          rawToken: "EAAG_ad_token_222",
+        },
+      ],
+    });
+    await confirmSelectedMetaAssets({
+      userId,
+      selectedAssetIds: ["page_keep_1", "act_111", "act_222"],
+    });
+    await syncTenantAdAccounts(userId, [
+      {
+        adAccountId: "act_111",
+        name: "Primary Naira Ads",
+        currency: "NGN",
+        timezoneName: "Africa/Lagos",
+        accountStatus: 1,
+        accessTier: "standard",
+        selected: true,
+      },
+      {
+        adAccountId: "act_222",
+        name: "Secondary USD Ads",
+        currency: "USD",
+        timezoneName: "UTC",
+        accountStatus: 1,
+        accessTier: "standard",
+        selected: false,
+      },
+    ]);
+
+    const authHeaders = {
+      Authorization: "Bearer test-jwt",
+      "Content-Type": "application/json",
+    };
+
+    // 1. Sync a single ad account and verify live billing fields populated while keeping default
+    const syncRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/meta/ads/accounts/sync", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ adAccountId: "act_111" }),
+      }),
+    );
+    expect(syncRes?.status).toBe(200);
+    const syncJson = (await syncRes!.json()) as {
+      ok: boolean;
+      adAccounts: MetaAdAccountRecord[];
+    };
+    const synced111 = syncJson.adAccounts.find((a) => a.adAccountId === "act_111");
+    expect(synced111?.name).toBe("Primary Naira Ads (Synced)");
+    expect(synced111?.fundingSourceDisplay).toBe("PayU Naira ••4242");
+    expect(synced111?.spendCapNairaOrMinor).toBe(5_000_000);
+    expect(synced111?.amountSpentMinor).toBe(1_200_000);
+    expect(synced111?.selected).toBe(true);
+
+    // 2. Switch default account to act_222
+    const defaultRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/meta/ads/accounts/default", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ adAccountId: "act_222" }),
+      }),
+    );
+    expect(defaultRes?.status).toBe(200);
+    const defaultJson = (await defaultRes!.json()) as {
+      ok: boolean;
+      adAccounts: MetaAdAccountRecord[];
+    };
+    expect(defaultJson.adAccounts.find((a) => a.adAccountId === "act_222")?.selected).toBe(true);
+    expect(defaultJson.adAccounts.find((a) => a.adAccountId === "act_111")?.selected).toBe(false);
+
+    // 3. Disconnect act_111 and verify act_222 stays, act_111 vault token removed, and FB/IG/WA inbox channels untouched
+    const discRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/meta/ads/accounts/disconnect", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ adAccountId: "act_111" }),
+      }),
+    );
+    expect(discRes?.status).toBe(200);
+    const discJson = (await discRes!.json()) as {
+      ok: boolean;
+      removed: boolean;
+      adAccounts: MetaAdAccountRecord[];
+    };
+    expect(discJson.removed).toBe(true);
+    expect(discJson.adAccounts.map((a) => a.adAccountId)).toEqual(["act_222"]);
+
+    // Verify isolated vault & asset removal
+    expect(await getMetaVaultToken({ userId, assetId: "act_111" })).toBeNull();
+    expect(await getMetaVaultToken({ userId, assetId: "page_keep_1" })).toBe(
+      "EAAG_page_token_keep",
+    );
+    const overviewAfter = await getTenantMetaConnectionsOverview(userId);
+    expect(overviewAfter.assets.some((a) => a.assetId === "act_111")).toBe(false);
+    expect(overviewAfter.assets.some((a) => a.assetId === "page_keep_1")).toBe(true);
+
+    // Verify Inbox channels (FB, IG, WA) remain completely connected
+    const channelsAfter = await getTenantChannels(userId);
+    expect(channelsAfter?.facebook?.connected).toBe(true);
+    expect(channelsAfter?.facebook?.pageId).toBe("page_keep_1");
+    expect(channelsAfter?.instagram?.connected).toBe(true);
+    expect(channelsAfter?.whatsapp?.connected).toBe(true);
+
+    // Direct helper verification for non-existent disconnect / setDefault
+    expect(await setDefaultTenantAdAccount(userId, "act_missing")).toBeNull();
+    expect(await disconnectTenantAdAccount(userId, "act_missing")).toEqual({
+      removed: false,
+      adAccounts: (await getAdsWorkspaceForUser(userId)).adAccounts,
+    });
   });
 });

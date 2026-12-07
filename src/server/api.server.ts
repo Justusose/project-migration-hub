@@ -182,7 +182,10 @@ import {
   type MetaCapabilityId,
   type MetaChannelCapabilitySnapshot,
 } from "../lib/meta-permissions";
-import { redactSensitiveDiagnosticText } from "../lib/meta-capabilities";
+import {
+  parseMetaAdAccountGraphNode,
+  redactSensitiveDiagnosticText,
+} from "../lib/meta-capabilities";
 import {
   MetaConfigValidationError,
   resolveMetaLoginConfig,
@@ -225,6 +228,7 @@ import {
   disconnectTenantMetaAssets,
   enqueueAndDispatchIgConversionEvent,
   findLinkedIdentityByMetaUserId,
+  getConfiguredMarketingApiTier,
   ingestPaidLeadRecord,
   linkFacebookIdentityToUser,
   recordInboundWebhookAssetEvent,
@@ -7695,12 +7699,22 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
     }
 
     // Discover Ad Accounts only when Ads channel (or full bundle with ads scope) is requested
-    const discoveredAdAccounts: Array<{
+    interface DiscoveredAdAccountNode {
       id?: string;
       name?: string;
+      business?: { id?: string; name?: string };
       currency?: string;
       timezone_name?: string;
-    }> = [];
+      account_status?: number;
+      disable_reason?: number;
+      amount_spent?: string | number;
+      balance?: string | number;
+      spend_cap?: string | number;
+      is_prepay_account?: boolean;
+      min_daily_budget?: number;
+      funding_source_details?: { id?: string; display_string?: string; type?: number };
+    }
+    const discoveredAdAccounts: DiscoveredAdAccountNode[] = [];
     const shouldCheckAds =
       isIncrementalAdsFlow ||
       verifiedState.channel === "full_29" ||
@@ -7708,13 +7722,23 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
         (grantedScopesList.includes("ads_read") || grantedScopesList.includes("ads_management")));
     if (shouldCheckAds) {
       try {
-        const adPages = await fetchAllMetaGraphPages<{
-          id?: string;
-          name?: string;
-          currency?: string;
-          timezone_name?: string;
-        }>(
-          `https://graph.facebook.com/${META_GRAPH_API_VERSION}/me/adaccounts?fields=id,name,currency,timezone_name&limit=25`,
+        const adFields = [
+          "id",
+          "name",
+          "business{id,name}",
+          "currency",
+          "timezone_name",
+          "account_status",
+          "disable_reason",
+          "amount_spent",
+          "balance",
+          "spend_cap",
+          "is_prepay_account",
+          "min_daily_budget",
+          "funding_source_details{id,display_string,type}",
+        ].join(",");
+        const adPages = await fetchAllMetaGraphPages<DiscoveredAdAccountNode>(
+          `https://graph.facebook.com/${META_GRAPH_API_VERSION}/me/adaccounts?fields=${encodeURIComponent(adFields)}&limit=25`,
           accessToken,
           10,
         );
@@ -8255,23 +8279,21 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
     }
 
     const validDiscoveredAdAccounts = discoveredAdAccounts.filter(
-      (a): a is { id: string; name?: string; currency?: string; timezone_name?: string } =>
+      (a): a is DiscoveredAdAccountNode & { id: string } =>
         typeof a.id === "string" && a.id.trim().length > 0,
     );
     let syncedAdAccountsCount = 0;
     let firstAdAccountName = "";
     if (validDiscoveredAdAccounts.length > 0) {
+      const marketingTier = getConfiguredMarketingApiTier();
       const synced = await syncTenantAdAccounts(
         verifiedState.userId,
         validDiscoveredAdAccounts.map((acc, idx) => ({
-          adAccountId: acc.id.trim(),
-          name: (acc.name || acc.id).trim(),
-          currency: (acc.currency || "NGN").trim(),
-          timezoneName: (acc.timezone_name || "Africa/Lagos").trim(),
-          accountStatus: 1,
-          accessTier: "development",
+          ...parseMetaAdAccountGraphNode(acc as unknown as Record<string, unknown>),
+          accessTier: marketingTier,
           selected: validDiscoveredAdAccounts.length === 1 || idx === 0,
         })),
+        { preserveSelection: true },
       ).catch(() => []);
       syncedAdAccountsCount = synced.length || validDiscoveredAdAccounts.length;
       firstAdAccountName =

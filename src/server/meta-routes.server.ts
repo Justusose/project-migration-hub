@@ -9,6 +9,7 @@ import {
   buildStructuredMetaError,
   extractPageMentionIds,
   isNonPromotionalUtilityTemplate,
+  parseMetaAdAccountGraphNode,
   redactSensitiveDiagnosticText,
   type MetaAssetRecord,
   type MetaLeadFormRecord,
@@ -46,6 +47,7 @@ import {
   createMetaDiscoverySession,
   createPausedCampaignHierarchy,
   createScheduledSocialPost,
+  disconnectTenantAdAccount,
   disconnectTenantMetaAssets,
   enqueueAndDispatchIgConversionEvent,
   getAdsWorkspaceForUser,
@@ -86,6 +88,7 @@ import {
   revealDecryptedPaidLeadContact,
   saveSocialInsightRows,
   setAssetSubscriptionHealth,
+  setDefaultTenantAdAccount,
   setMessagingConsentRecord,
   syncTenantAdAccounts,
   unlinkFacebookIdentityForUser,
@@ -2915,43 +2918,106 @@ export async function handleMetaPlatformRoute(
   }
 
   if (pathname === "/api/meta/ads/accounts/sync" && method === "POST") {
-    const overview = await getTenantMetaConnectionsOverview(user.id);
-    const adAssets = overview.assets.filter((a) => a.assetType === "ad_account");
-    const synced: Array<{
-      adAccountId: string;
-      name: string;
-      currency: string;
-      timezoneName: string;
-      accountStatus: number;
-      accessTier: "development" | "standard";
-      selected: boolean;
-    }> = [];
+    let targetAdAccountId: string | undefined;
+    try {
+      const text = await request.text();
+      if (text.trim()) {
+        const parsed = JSON.parse(text) as { adAccountId?: unknown };
+        if (typeof parsed.adAccountId === "string" && parsed.adAccountId.trim()) {
+          targetAdAccountId = parsed.adAccountId.trim();
+        }
+      }
+    } catch {
+      return deps.jsonResponse({ error: "Invalid JSON payload." }, 400);
+    }
 
+    const [overview, workspace] = await Promise.all([
+      getTenantMetaConnectionsOverview(user.id),
+      getAdsWorkspaceForUser(user.id),
+    ]);
+    const existingById = new Map(workspace.adAccounts.map((a) => [a.adAccountId, a]));
+    const adAssets = overview.assets.filter(
+      (a) => a.assetType === "ad_account" && a.state !== "disconnected",
+    );
+
+    const targetsMap = new Map<
+      string,
+      {
+        adAccountId: string;
+        name: string;
+        currency: string;
+        timezoneName: string;
+        selected: boolean;
+      }
+    >();
     for (const a of adAssets) {
-      const tok = await getMetaVaultToken({ userId: user.id, assetId: a.assetId });
-      let status = 1;
-      let currency = a.currency || "NGN";
-      let timezoneName = a.timezoneName || "Africa/Lagos";
-      let name = a.name;
+      const prev = existingById.get(a.assetId);
+      targetsMap.set(a.assetId, {
+        adAccountId: a.assetId,
+        name: prev?.name || a.name,
+        currency: prev?.currency || a.currency || "NGN",
+        timezoneName: prev?.timezoneName || a.timezoneName || "Africa/Lagos",
+        selected: prev ? prev.selected : a.selected,
+      });
+    }
+    for (const acc of workspace.adAccounts) {
+      if (!targetsMap.has(acc.adAccountId)) {
+        targetsMap.set(acc.adAccountId, {
+          adAccountId: acc.adAccountId,
+          name: acc.name,
+          currency: acc.currency || "NGN",
+          timezoneName: acc.timezoneName || "Africa/Lagos",
+          selected: acc.selected,
+        });
+      }
+    }
+
+    const targets = Array.from(targetsMap.values()).filter(
+      (t) => !targetAdAccountId || t.adAccountId === targetAdAccountId,
+    );
+
+    const synced: Array<Parameters<typeof syncTenantAdAccounts>[1][number]> = [];
+    for (const target of targets) {
+      const prev = existingById.get(target.adAccountId);
+      const tok = await getMetaVaultToken({ userId: user.id, assetId: target.adAccountId });
+      let parsedNode = parseMetaAdAccountGraphNode(
+        {
+          id: target.adAccountId,
+          name: target.name,
+          currency: target.currency,
+          timezone_name: target.timezoneName,
+        },
+        prev,
+      );
 
       if (tok) {
         try {
+          const fields = [
+            "id",
+            "name",
+            "business{id,name}",
+            "currency",
+            "timezone_name",
+            "account_status",
+            "disable_reason",
+            "amount_spent",
+            "balance",
+            "spend_cap",
+            "is_prepay_account",
+            "min_daily_budget",
+            "funding_source_details{id,display_string,type}",
+          ].join(",");
           const res = await fetch(
-            `https://graph.facebook.com/v21.0/${encodeURIComponent(a.assetId)}?fields=name,account_status,currency,timezone_name`,
+            `https://graph.facebook.com/v21.0/${encodeURIComponent(target.adAccountId)}?fields=${encodeURIComponent(fields)}`,
             { headers: { Authorization: `Bearer ${tok}` } },
           );
           await recordMetaResponseRateHeaders(res.headers);
           if (res.ok) {
-            const j = (await res.json()) as {
-              name?: string;
-              account_status?: number;
-              currency?: string;
-              timezone_name?: string;
-            };
-            if (j.name) name = j.name;
-            if (j.currency) currency = j.currency;
-            if (j.timezone_name) timezoneName = j.timezone_name;
-            if (typeof j.account_status === "number") status = j.account_status;
+            const j = (await res.json()) as Record<string, unknown>;
+            parsedNode = parseMetaAdAccountGraphNode(j, {
+              ...prev,
+              adAccountId: target.adAccountId,
+            });
           }
         } catch {
           // Keep cached ad account metadata
@@ -2959,18 +3025,67 @@ export async function handleMetaPlatformRoute(
       }
 
       synced.push({
-        adAccountId: a.assetId,
-        name,
-        currency,
-        timezoneName,
-        accountStatus: status,
+        ...parsedNode,
         accessTier: overview.featureFlags.marketingApiTier,
-        selected: a.selected,
+        selected: target.selected,
       });
     }
 
-    const adAccounts = await syncTenantAdAccounts(user.id, synced);
+    const adAccounts =
+      synced.length > 0
+        ? await syncTenantAdAccounts(user.id, synced, { preserveSelection: true })
+        : workspace.adAccounts;
     return deps.jsonResponse({ ok: true, adAccounts });
+  }
+
+  if (pathname === "/api/meta/ads/accounts/default" && method === "POST") {
+    let rawBody: unknown;
+    try {
+      rawBody = await request.json();
+    } catch {
+      return deps.jsonResponse({ error: "Invalid JSON payload." }, 400);
+    }
+    const adAccountId =
+      rawBody &&
+      typeof rawBody === "object" &&
+      typeof (rawBody as { adAccountId?: unknown }).adAccountId === "string"
+        ? (rawBody as { adAccountId: string }).adAccountId.trim()
+        : "";
+    if (!adAccountId) {
+      return deps.jsonResponse({ error: "adAccountId is required." }, 400);
+    }
+    const updated = await setDefaultTenantAdAccount(user.id, adAccountId);
+    if (!updated) {
+      return deps.jsonResponse({ error: "Ad account not found in this workspace." }, 404);
+    }
+    return deps.jsonResponse({ ok: true, adAccounts: updated });
+  }
+
+  if (pathname === "/api/meta/ads/accounts/disconnect" && method === "POST") {
+    let rawBody: unknown;
+    try {
+      rawBody = await request.json();
+    } catch {
+      return deps.jsonResponse({ error: "Invalid JSON payload." }, 400);
+    }
+    const adAccountId =
+      rawBody &&
+      typeof rawBody === "object" &&
+      typeof (rawBody as { adAccountId?: unknown }).adAccountId === "string"
+        ? (rawBody as { adAccountId: string }).adAccountId.trim()
+        : "";
+    if (!adAccountId) {
+      return deps.jsonResponse({ error: "adAccountId is required." }, 400);
+    }
+    const res = await disconnectTenantAdAccount(user.id, adAccountId);
+    if (!res.removed) {
+      return deps.jsonResponse({ error: "Ad account not found in this workspace." }, 404);
+    }
+    return deps.jsonResponse({
+      ok: true,
+      removed: true,
+      adAccounts: res.adAccounts,
+    });
   }
 
   if (pathname === "/api/meta/ads/campaigns" && method === "POST") {
@@ -3378,8 +3493,17 @@ export async function completeMetaAssetDiscoveryFromOAuth(params: {
   adAccounts?: Array<{
     id?: string;
     name?: string;
+    business?: { id?: string; name?: string };
     currency?: string;
     timezone_name?: string;
+    account_status?: number;
+    disable_reason?: number;
+    amount_spent?: string | number;
+    balance?: string | number;
+    spend_cap?: string | number;
+    is_prepay_account?: boolean;
+    min_daily_budget?: number;
+    funding_source_details?: { id?: string; display_string?: string; type?: number };
   }>;
 }) {
   const now = new Date().toISOString();
@@ -3696,19 +3820,17 @@ export async function completeMetaAssetDiscoveryFromOAuth(params: {
   });
 
   if ((params.adAccounts?.length ?? 0) > 0) {
+    const tier = getConfiguredMarketingApiTier();
     await syncTenantAdAccounts(
       params.userId,
       (params.adAccounts ?? [])
         .filter((a) => Boolean(a.id))
         .map((a) => ({
-          adAccountId: a.id!,
-          name: a.name || a.id!,
-          currency: a.currency || "NGN",
-          timezoneName: a.timezone_name || "Africa/Lagos",
-          accountStatus: 1,
-          accessTier: "development" as const,
+          ...parseMetaAdAccountGraphNode(a as unknown as Record<string, unknown>),
+          accessTier: tier,
           selected: (params.adAccounts?.length ?? 0) === 1,
         })),
+      { preserveSelection: true },
     );
   }
 

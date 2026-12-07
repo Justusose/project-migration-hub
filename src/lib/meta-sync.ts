@@ -604,10 +604,33 @@ export async function fetchMetaAdsWorkspace() {
   }>("/api/meta/ads/workspace");
 }
 
-export async function syncMetaAdAccountsClient() {
+export async function syncMetaAdAccountsClient(adAccountId?: string) {
   return authedJson<{ ok: boolean; adAccounts: MetaAdAccountRecord[] }>(
     "/api/meta/ads/accounts/sync",
-    { method: "POST" },
+    {
+      method: "POST",
+      ...(adAccountId ? { body: JSON.stringify({ adAccountId }) } : {}),
+    },
+  );
+}
+
+export async function setDefaultMetaAdAccountClient(adAccountId: string) {
+  return authedJson<{ ok: boolean; adAccounts: MetaAdAccountRecord[] }>(
+    "/api/meta/ads/accounts/default",
+    {
+      method: "POST",
+      body: JSON.stringify({ adAccountId }),
+    },
+  );
+}
+
+export async function disconnectMetaAdAccountClient(adAccountId: string) {
+  return authedJson<{ ok: boolean; removed: boolean; adAccounts: MetaAdAccountRecord[] }>(
+    "/api/meta/ads/accounts/disconnect",
+    {
+      method: "POST",
+      body: JSON.stringify({ adAccountId }),
+    },
   );
 }
 

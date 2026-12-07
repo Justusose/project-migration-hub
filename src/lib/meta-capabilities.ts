@@ -30,6 +30,7 @@ export interface MetaCapabilityStructuredError {
   requiredTasks?: string[] | undefined;
   requiredFeature?: string | undefined;
   retryAfterSeconds?: number | undefined;
+  billingUrl?: string | undefined;
 }
 
 export type MetaDashboardKind = "permission" | "feature" | "access_tier";
@@ -1004,10 +1005,20 @@ export interface MetaAdAccountRecord {
   adAccountId: string;
   name: string;
   businessId?: string | undefined;
+  businessName?: string | undefined;
   currency: string;
   timezoneName: string;
   accountStatus: number;
+  disableReason?: number | undefined;
   spendCapNairaOrMinor?: number | undefined;
+  amountSpentMinor?: number | undefined;
+  balanceMinor?: number | undefined;
+  minDailyBudgetMinor?: number | undefined;
+  isPrepayAccount?: boolean | undefined;
+  fundingSourceDisplay?: string | undefined;
+  fundingSourceType?: number | undefined;
+  hasPaymentMethod?: boolean | undefined;
+  lastSyncedAt?: string | undefined;
   accessTier: "development" | "standard";
   selected: boolean;
   updatedAt: string;
@@ -1693,4 +1704,440 @@ export function redactSensitiveDiagnosticText(input: string): string {
     .replace(/appsecret_proof=[^&\s"']+/gi, "appsecret_proof=[REDACTED]")
     .replace(/code_verifier=[^&\s"']+/gi, "code_verifier=[REDACTED]")
     .replace(/fb_exchange_token=[^&\s"']+/gi, "fb_exchange_token=[REDACTED]");
+}
+
+const ZERO_DECIMAL_CURRENCIES = new Set([
+  "BIF",
+  "CLP",
+  "DJF",
+  "GNF",
+  "JPY",
+  "KMF",
+  "KRW",
+  "MGA",
+  "PYG",
+  "RWF",
+  "UGX",
+  "VND",
+  "VUV",
+  "XAF",
+  "XOF",
+  "XPF",
+]);
+
+export function getMetaAdAccountNumericId(adAccountId: string): string {
+  return adAccountId.trim().replace(/^act_/i, "");
+}
+
+export function buildMetaBillingHubUrl(adAccountId: string): string {
+  const numericId = getMetaAdAccountNumericId(adAccountId);
+  if (!numericId) return "https://business.facebook.com/billing_hub/payment_settings";
+  return `https://business.facebook.com/billing_hub/payment_settings?asset_id=${encodeURIComponent(numericId)}`;
+}
+
+export function buildMetaAdsManagerUrl(adAccountId: string): string {
+  const numericId = getMetaAdAccountNumericId(adAccountId);
+  if (!numericId) return "https://adsmanager.facebook.com/adsmanager/manage/campaigns";
+  return `https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=${encodeURIComponent(numericId)}`;
+}
+
+export function formatAdCurrencyMinor(amountMinor: number | undefined, currency = "NGN"): string {
+  if (amountMinor === undefined || !Number.isFinite(amountMinor)) return "—";
+  const cleanCurrency = (currency || "NGN").trim().toUpperCase() || "NGN";
+  const divisor = ZERO_DECIMAL_CURRENCIES.has(cleanCurrency) ? 1 : 100;
+  const major = amountMinor / divisor;
+  const hasFraction = Math.abs(major % 1) > 0.001;
+  try {
+    return new Intl.NumberFormat(cleanCurrency === "NGN" ? "en-NG" : "en-US", {
+      style: "currency",
+      currency: cleanCurrency,
+      minimumFractionDigits: hasFraction ? 2 : 0,
+      maximumFractionDigits: hasFraction ? 2 : 0,
+    }).format(major);
+  } catch {
+    return `${cleanCurrency} ${major.toLocaleString("en-US", {
+      minimumFractionDigits: hasFraction ? 2 : 0,
+      maximumFractionDigits: 2,
+    })}`;
+  }
+}
+
+export function describeMetaDisableReason(disableReason?: number): string | undefined {
+  switch (disableReason) {
+    case 1:
+      return "Policy violation flagged by Meta Ads integrity review";
+    case 2:
+      return "Ads IP / security review triggered by Meta";
+    case 3:
+      return "Payment risk or unsettled billing hold";
+    case 4:
+      return "Gray account shut down by Meta";
+    case 5:
+      return "Advertising integrity verification required";
+    case 6:
+      return "Business verification or domain review required";
+    case 7:
+      return "Unused ad account closed due to inactivity";
+    case 8:
+      return "Spend limit or payment dispute hold";
+    default:
+      return undefined;
+  }
+}
+
+export function describeMetaAdAccountStatus(
+  accountStatus: number,
+  disableReason?: number,
+): {
+  label: string;
+  shortLabel: string;
+  tone: "active" | "warning" | "error";
+  canRunAds: boolean;
+  description: string;
+} {
+  const reasonNote = describeMetaDisableReason(disableReason);
+  switch (accountStatus) {
+    case 1:
+      return {
+        label: "Active",
+        shortLabel: "Active",
+        tone: "active",
+        canRunAds: true,
+        description: "Ad account is active and eligible to deliver ads.",
+      };
+    case 2:
+      return {
+        label: "Disabled",
+        shortLabel: "Disabled",
+        tone: "error",
+        canRunAds: false,
+        description:
+          reasonNote ||
+          "Ad delivery is disabled on Meta. Review billing or account quality in Meta Billing Hub.",
+      };
+    case 3:
+      return {
+        label: "Unsettled / Payment Due",
+        shortLabel: "Payment Due",
+        tone: "error",
+        canRunAds: false,
+        description:
+          "Meta paused ad delivery because a balance is overdue or a charge failed. Pay the due amount in Meta Billing Hub.",
+      };
+    case 7:
+      return {
+        label: "Pending Risk Review",
+        shortLabel: "Pending Review",
+        tone: "warning",
+        canRunAds: false,
+        description:
+          "Meta is reviewing billing or identity details on this ad account before allowing spend.",
+      };
+    case 8:
+      return {
+        label: "Pending Settlement",
+        shortLabel: "Pending Settlement",
+        tone: "warning",
+        canRunAds: false,
+        description: "A recent payment is still settling with Meta before ad delivery resumes.",
+      };
+    case 9:
+      return {
+        label: "In Grace Period",
+        shortLabel: "Grace Period",
+        tone: "warning",
+        canRunAds: false,
+        description:
+          "Payment is overdue and this ad account is in Meta's billing grace period. Top up or update your payment method.",
+      };
+    case 100:
+      return {
+        label: "Pending Closure",
+        shortLabel: "Pending Closure",
+        tone: "error",
+        canRunAds: false,
+        description: "This ad account is scheduled for closure on Meta.",
+      };
+    case 101:
+    case 202:
+      return {
+        label: "Closed",
+        shortLabel: "Closed",
+        tone: "error",
+        canRunAds: false,
+        description: "This ad account is closed and cannot run ads.",
+      };
+    case 201:
+      return {
+        label: "Active (Temporary)",
+        shortLabel: "Active",
+        tone: "active",
+        canRunAds: true,
+        description: "Ad account is temporarily active.",
+      };
+    default:
+      return {
+        label: `Status ${accountStatus}`,
+        shortLabel: `Status ${accountStatus}`,
+        tone: "warning",
+        canRunAds: false,
+        description:
+          reasonNote || "Sync this ad account with Meta to confirm live delivery status.",
+      };
+  }
+}
+
+export function computeAdAccountBillingSummary(account: MetaAdAccountRecord): {
+  billingModel: "prepaid" | "postpaid" | "unknown";
+  balanceLabel: string;
+  primaryBalanceMinor: number | undefined;
+  spendCapReached: boolean;
+} {
+  const spent = account.amountSpentMinor;
+  const cap = account.spendCapNairaOrMinor;
+  const rawBalance = account.balanceMinor;
+  const spendCapReached =
+    cap !== undefined && cap > 0 && spent !== undefined ? spent >= cap : false;
+
+  if (account.isPrepayAccount === true) {
+    // On Meta Marketing API prepaid accounts (e.g. Naira PayU), spend_cap holds total funded
+    // while amount_spent tracks cumulative spend; balance is often "0" when credit remains.
+    const computedRemaining =
+      cap !== undefined && cap > 0 && spent !== undefined
+        ? Math.max(0, cap - spent)
+        : rawBalance !== undefined
+          ? Math.max(0, rawBalance)
+          : undefined;
+    return {
+      billingModel: "prepaid",
+      balanceLabel: "Prepaid Funds Remaining",
+      primaryBalanceMinor: computedRemaining,
+      spendCapReached,
+    };
+  }
+
+  if (account.isPrepayAccount === false) {
+    return {
+      billingModel: "postpaid",
+      balanceLabel: "Current Balance Due",
+      primaryBalanceMinor: rawBalance,
+      spendCapReached,
+    };
+  }
+
+  return {
+    billingModel: "unknown",
+    balanceLabel: "Current Balance",
+    primaryBalanceMinor: rawBalance,
+    spendCapReached,
+  };
+}
+
+export function checkAdAccountBillingReadiness(
+  account: MetaAdAccountRecord | undefined,
+  requiredDailyBudgetMinor?: number,
+): {
+  ready: boolean;
+  blockingReason?: string | undefined;
+  remediation?: string | undefined;
+  warning?: string | undefined;
+  billingUrl?: string | undefined;
+} {
+  if (!account) {
+    return {
+      ready: true,
+    };
+  }
+
+  const billingUrl = buildMetaBillingHubUrl(account.adAccountId);
+  const statusInfo = describeMetaAdAccountStatus(account.accountStatus, account.disableReason);
+
+  if (!statusInfo.canRunAds) {
+    return {
+      ready: false,
+      blockingReason: `Ad Account "${account.name}" is ${statusInfo.label}. ${statusInfo.description}`,
+      remediation:
+        "Open Meta Billing Hub to settle any overdue balance, complete verification, or update your payment method, then click Sync Ad Accounts.",
+      billingUrl,
+    };
+  }
+
+  if (account.hasPaymentMethod === false) {
+    return {
+      ready: false,
+      blockingReason: `Ad Account "${account.name}" does not have an active payment method attached on Meta.`,
+      remediation:
+        "Add a PayU Naira prepaid funding method or payment card in Meta Billing Hub before activating campaigns.",
+      billingUrl,
+    };
+  }
+
+  const billingSummary = computeAdAccountBillingSummary(account);
+
+  if (
+    billingSummary.billingModel === "prepaid" &&
+    billingSummary.primaryBalanceMinor !== undefined &&
+    billingSummary.primaryBalanceMinor <= 0
+  ) {
+    return {
+      ready: false,
+      blockingReason: `Ad Account "${account.name}" has ${formatAdCurrencyMinor(0, account.currency)} prepaid funds remaining.`,
+      remediation:
+        "Add prepaid funds (PayU Naira, Verve, Mastercard, or USD card) in Meta Billing Hub before activating this campaign.",
+      billingUrl,
+    };
+  }
+
+  if (billingSummary.spendCapReached) {
+    return {
+      ready: false,
+      blockingReason: `Ad Account "${account.name}" has reached its Meta account spend cap (${formatAdCurrencyMinor(account.spendCapNairaOrMinor, account.currency)}).`,
+      remediation:
+        "Increase, reset, or remove your account spend limit in Meta Billing Hub before activating campaigns.",
+      billingUrl,
+    };
+  }
+
+  if (
+    billingSummary.billingModel === "prepaid" &&
+    billingSummary.primaryBalanceMinor !== undefined &&
+    requiredDailyBudgetMinor !== undefined &&
+    billingSummary.primaryBalanceMinor < requiredDailyBudgetMinor
+  ) {
+    return {
+      ready: true,
+      warning: `Prepaid balance (${formatAdCurrencyMinor(billingSummary.primaryBalanceMinor, account.currency)}) is below this campaign's daily budget (${formatAdCurrencyMinor(requiredDailyBudgetMinor, account.currency)}). Consider topping up in Meta Billing Hub so delivery does not pause early.`,
+      billingUrl,
+    };
+  }
+
+  if (
+    billingSummary.billingModel === "postpaid" &&
+    billingSummary.primaryBalanceMinor !== undefined &&
+    billingSummary.primaryBalanceMinor > 0
+  ) {
+    return {
+      ready: true,
+      warning: `Current billing cycle balance due: ${formatAdCurrencyMinor(billingSummary.primaryBalanceMinor, account.currency)}.`,
+      billingUrl,
+    };
+  }
+
+  return {
+    ready: true,
+    billingUrl,
+  };
+}
+
+function parseMetaMinorInteger(val: unknown): number | undefined {
+  if (typeof val === "number" && Number.isFinite(val)) return Math.round(val);
+  if (typeof val === "string" && val.trim() !== "") {
+    const n = Number(val.trim());
+    if (Number.isFinite(n)) return Math.round(n);
+  }
+  return undefined;
+}
+
+export function parseMetaAdAccountGraphNode(
+  node: Record<string, unknown>,
+  fallback?: Partial<MetaAdAccountRecord>,
+): Omit<MetaAdAccountRecord, "id" | "userId" | "updatedAt" | "accessTier" | "selected"> {
+  const rawId = typeof node["id"] === "string" ? node["id"].trim() : "";
+  const adAccountId = rawId || fallback?.adAccountId || "";
+  const name =
+    (typeof node["name"] === "string" && node["name"].trim()) || fallback?.name || adAccountId;
+  const currency =
+    (typeof node["currency"] === "string" && node["currency"].trim()) ||
+    fallback?.currency ||
+    "NGN";
+  const timezoneName =
+    (typeof node["timezone_name"] === "string" && node["timezone_name"].trim()) ||
+    fallback?.timezoneName ||
+    "Africa/Lagos";
+
+  const businessObj =
+    node["business"] && typeof node["business"] === "object"
+      ? (node["business"] as Record<string, unknown>)
+      : null;
+  const businessId =
+    (businessObj && typeof businessObj["id"] === "string" && businessObj["id"].trim()) ||
+    fallback?.businessId;
+  const businessName =
+    (businessObj && typeof businessObj["name"] === "string" && businessObj["name"].trim()) ||
+    fallback?.businessName;
+
+  const accountStatus =
+    typeof node["account_status"] === "number" && Number.isFinite(node["account_status"])
+      ? node["account_status"]
+      : (fallback?.accountStatus ?? 1);
+  const disableReason =
+    typeof node["disable_reason"] === "number" && Number.isFinite(node["disable_reason"])
+      ? node["disable_reason"]
+      : fallback?.disableReason;
+
+  const spendCap = parseMetaMinorInteger(node["spend_cap"]) ?? fallback?.spendCapNairaOrMinor;
+  const amountSpent = parseMetaMinorInteger(node["amount_spent"]) ?? fallback?.amountSpentMinor;
+  const balance = parseMetaMinorInteger(node["balance"]) ?? fallback?.balanceMinor;
+  const minDailyBudget =
+    parseMetaMinorInteger(node["min_daily_budget"]) ?? fallback?.minDailyBudgetMinor;
+  const isPrepayAccount =
+    typeof node["is_prepay_account"] === "boolean"
+      ? node["is_prepay_account"]
+      : fallback?.isPrepayAccount;
+
+  const hasFundingKey = Object.prototype.hasOwnProperty.call(node, "funding_source_details");
+  const fundingObj =
+    node["funding_source_details"] && typeof node["funding_source_details"] === "object"
+      ? (node["funding_source_details"] as Record<string, unknown>)
+      : null;
+  const fundingDisplay =
+    (fundingObj &&
+      typeof fundingObj["display_string"] === "string" &&
+      fundingObj["display_string"].trim()) ||
+    undefined;
+  const fundingType =
+    fundingObj && typeof fundingObj["type"] === "number" && Number.isFinite(fundingObj["type"])
+      ? fundingObj["type"]
+      : undefined;
+
+  const resolvedFundingDisplay = fundingDisplay ?? fallback?.fundingSourceDisplay;
+  const resolvedFundingType = fundingType ?? fallback?.fundingSourceType;
+
+  // Distinguish "Meta explicitly returned billing payload with no funding_source_details"
+  // vs "legacy/partial node where funding_source_details was never queried".
+  const billingQueried =
+    hasFundingKey ||
+    Object.prototype.hasOwnProperty.call(node, "amount_spent") ||
+    Object.prototype.hasOwnProperty.call(node, "balance") ||
+    Object.prototype.hasOwnProperty.call(node, "account_status");
+  const hasPaymentMethod =
+    fundingDisplay !== undefined || (fundingType !== undefined && fundingType > 0)
+      ? true
+      : hasFundingKey && !fundingObj
+        ? false
+        : billingQueried && !resolvedFundingDisplay && resolvedFundingType === undefined
+          ? false
+          : fallback?.hasPaymentMethod;
+
+  const lastSyncedAt = billingQueried ? new Date().toISOString() : fallback?.lastSyncedAt;
+
+  return {
+    adAccountId,
+    name,
+    currency,
+    timezoneName,
+    accountStatus,
+    ...(businessId ? { businessId } : {}),
+    ...(businessName ? { businessName } : {}),
+    ...(disableReason !== undefined ? { disableReason } : {}),
+    ...(spendCap !== undefined ? { spendCapNairaOrMinor: spendCap } : {}),
+    ...(amountSpent !== undefined ? { amountSpentMinor: amountSpent } : {}),
+    ...(balance !== undefined ? { balanceMinor: balance } : {}),
+    ...(minDailyBudget !== undefined ? { minDailyBudgetMinor: minDailyBudget } : {}),
+    ...(isPrepayAccount !== undefined ? { isPrepayAccount } : {}),
+    ...(resolvedFundingDisplay ? { fundingSourceDisplay: resolvedFundingDisplay } : {}),
+    ...(resolvedFundingType !== undefined ? { fundingSourceType: resolvedFundingType } : {}),
+    ...(hasPaymentMethod !== undefined ? { hasPaymentMethod } : {}),
+    ...(lastSyncedAt ? { lastSyncedAt } : {}),
+  };
 }

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ArrowLeft,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -16,7 +17,9 @@ import {
   Lock,
   MessageCircle,
   MessageSquarePlus,
+  MoreHorizontal,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
   ShieldCheck,
@@ -290,6 +293,9 @@ function SocialLeadsPage() {
   const [toast, setToast] = useState("");
 
   const [selectedPostKey, setSelectedPostKey] = useState<string | null>(null);
+  const [mobilePostViewOpen, setMobilePostViewOpen] = useState(false);
+  const [mobileProductSheetOpen, setMobileProductSheetOpen] = useState(false);
+  const [openLeadMenuId, setOpenLeadMenuId] = useState<string | null>(null);
   const [activeDrawerLeadId, setActiveDrawerLeadId] = useState<string | null>(null);
   const [drawerInitialTab, setDrawerInitialTab] = useState<"dm" | "public">("dm");
   const [logModalOpen, setLogModalOpen] = useState(false);
@@ -317,13 +323,28 @@ function SocialLeadsPage() {
   });
 
   useEffect(() => {
-    if (!filterDrawerOpen) return;
+    if (!filterDrawerOpen && !mobileProductSheetOpen && !openLeadMenuId) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setFilterDrawerOpen(false);
+      if (e.key === "Escape") {
+        setFilterDrawerOpen(false);
+        setMobileProductSheetOpen(false);
+        setOpenLeadMenuId(null);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [filterDrawerOpen]);
+  }, [filterDrawerOpen, mobileProductSheetOpen, openLeadMenuId]);
+
+  useEffect(() => {
+    if (!openLeadMenuId) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("[data-lead-menu-root]")) return;
+      setOpenLeadMenuId(null);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [openLeadMenuId]);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -577,12 +598,25 @@ function SocialLeadsPage() {
     return splitPosts[0] ?? null;
   }, [splitPosts, postFilter, selectedPostKey]);
 
+  useEffect(() => {
+    if (!effectiveSelectedPost || activeSurface !== "organic") {
+      setMobilePostViewOpen(false);
+      setMobileProductSheetOpen(false);
+    }
+  }, [effectiveSelectedPost, activeSurface]);
+
   const activeDrawerLead = useMemo(() => {
     if (!activeDrawerLeadId) return null;
     return leads.find((l) => l.id === activeDrawerLeadId) ?? null;
   }, [leads, activeDrawerLeadId]);
 
+  const openMenuLead = useMemo(() => {
+    if (!openLeadMenuId) return null;
+    return leads.find((l) => l.id === openLeadMenuId) ?? null;
+  }, [leads, openLeadMenuId]);
+
   function openCommentDrawer(lead: SocialLeadRecord, tab: "dm" | "public" = "dm") {
+    setOpenLeadMenuId(null);
     setSelectedPostKey(`${lead.platform}:${lead.postId}`);
     setDrawerInitialTab(tab);
     setActiveDrawerLeadId(lead.id);
@@ -810,27 +844,31 @@ function SocialLeadsPage() {
       )}
 
       {/* Top 2-Tab Surface Switcher: Organic Comments vs Paid Lead Ads */}
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E5E2F5] bg-white p-1.5">
-        <div className="flex items-center gap-1" role="tablist" aria-label="Lead source view">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E5E2F5] bg-white p-1.5">
+        <div
+          className="grid w-full grid-cols-2 items-center gap-1 sm:flex sm:w-auto"
+          role="tablist"
+          aria-label="Lead source view"
+        >
           <button
             type="button"
             role="tab"
             aria-selected={activeSurface === "organic"}
             onClick={() => setActiveSurface("organic")}
-            className={`min-h-[36px] rounded-lg px-3.5 text-xs font-semibold transition-colors ${
+            className={`min-h-[40px] rounded-xl px-3 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-[36px] sm:rounded-lg sm:px-3.5 ${
               activeSurface === "organic"
                 ? "bg-[#16132B] text-white"
                 : "text-[#524E6E] hover:text-[#16132B]"
             }`}
           >
-            Organic Comments ({leads.length})
+            Organic ({leads.length})
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={activeSurface === "paid_forms"}
             onClick={() => setActiveSurface("paid_forms")}
-            className={`min-h-[36px] rounded-lg px-3.5 text-xs font-semibold transition-colors ${
+            className={`min-h-[40px] rounded-xl px-3 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-[36px] sm:rounded-lg sm:px-3.5 ${
               activeSurface === "paid_forms"
                 ? "bg-[#16132B] text-white"
                 : "text-[#524E6E] hover:text-[#16132B]"
@@ -841,12 +879,12 @@ function SocialLeadsPage() {
         </div>
 
         {activeSurface === "paid_forms" && (
-          <div className="flex items-center gap-2">
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
             <button
               type="button"
               disabled={syncingForms}
               onClick={() => void handleSyncLeadForms()}
-              className="btn btn-ghost btn-sm gap-1.5 text-xs"
+              className="btn btn-ghost btn-sm flex-1 gap-1.5 text-xs whitespace-nowrap sm:flex-none"
             >
               <RefreshCw
                 size={13}
@@ -858,7 +896,7 @@ function SocialLeadsPage() {
             <button
               type="button"
               onClick={() => setSandboxLeadModalOpen(true)}
-              className="btn btn-primary btn-sm gap-1.5 text-xs"
+              className="btn btn-primary btn-sm flex-1 gap-1.5 text-xs whitespace-nowrap sm:flex-none"
             >
               <FileSpreadsheet size={13} aria-hidden="true" />
               <span>Add Sandbox Paid Lead</span>
@@ -1058,7 +1096,7 @@ function SocialLeadsPage() {
             aria-label="Social Leads performance summary"
             className="mb-4 grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4"
           >
-            <div className="rounded-xl border border-[#E5E2F5] bg-white p-3 sm:p-4">
+            <div className="rounded-2xl border border-[#E5E2F5] bg-white p-4">
               <span className="block truncate text-[11px] font-semibold uppercase tracking-wide text-[#524E6E]">
                 Active Leads
               </span>
@@ -1072,11 +1110,11 @@ function SocialLeadsPage() {
               </p>
             </div>
 
-            <div className="rounded-xl border border-[#E5E2F5] bg-white p-3 sm:p-4">
+            <div className="rounded-2xl border border-[#E5E2F5] bg-white p-4">
               <span className="block truncate text-[11px] font-semibold uppercase tracking-wide text-[#524E6E]">
                 Top Intents
               </span>
-              <div className="mt-1.5 grid grid-cols-2 gap-x-2 gap-y-1 text-[11px]">
+              <div className="mt-1.5 grid grid-cols-2 gap-x-1.5 gap-y-1 text-[11px]">
                 {(
                   ["price", "purchase", "stock_size", "delivery"] as SocialLeadIntentCategory[]
                 ).map((cat) => (
@@ -1084,7 +1122,7 @@ function SocialLeadsPage() {
                     key={cat}
                     type="button"
                     onClick={() => setIntentFilter((cur) => (cur === cat ? "all" : cat))}
-                    className={`flex items-center justify-between gap-1 rounded px-1 py-0.5 text-left transition-colors ${
+                    className={`flex min-h-[30px] items-center justify-between gap-1 rounded-md px-1.5 text-left transition-colors ${
                       intentFilter === cat
                         ? "bg-[#F2EEFE] font-semibold text-[#4C26DC]"
                         : "text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B]"
@@ -1099,7 +1137,7 @@ function SocialLeadsPage() {
               </div>
             </div>
 
-            <div className="rounded-xl border border-[#E5E2F5] bg-white p-3 sm:p-4">
+            <div className="rounded-2xl border border-[#E5E2F5] bg-white p-4">
               <span className="block truncate text-[11px] font-semibold uppercase tracking-wide text-[#524E6E]">
                 Pipeline Value
               </span>
@@ -1113,7 +1151,7 @@ function SocialLeadsPage() {
               </p>
             </div>
 
-            <div className="rounded-xl border border-[#E5E2F5] bg-white p-3 sm:p-4">
+            <div className="rounded-2xl border border-[#E5E2F5] bg-white p-4">
               <span className="block truncate text-[11px] font-semibold uppercase tracking-wide text-[#524E6E]">
                 Avg. Response
               </span>
@@ -1138,7 +1176,7 @@ function SocialLeadsPage() {
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search @handle or comment..."
                 aria-label="Search social leads"
-                className="field !pl-9 !min-h-[40px] !text-sm"
+                className="field !pl-9 !min-h-[44px] !text-sm sm:!min-h-[40px]"
               />
             </div>
 
@@ -1147,7 +1185,7 @@ function SocialLeadsPage() {
               onClick={() => setFilterDrawerOpen(true)}
               aria-expanded={filterDrawerOpen}
               aria-controls="social-leads-filter-drawer"
-              className={`btn btn-sm gap-1.5 whitespace-nowrap shrink-0 !min-h-[40px] ${
+              className={`btn btn-sm gap-1.5 whitespace-nowrap shrink-0 !min-h-[44px] sm:!min-h-[40px] ${
                 activeFilterCount > 0 ? "btn-primary" : "btn-ghost"
               }`}
             >
@@ -1164,7 +1202,7 @@ function SocialLeadsPage() {
               <button
                 type="button"
                 onClick={resetAllFilters}
-                className="btn btn-ghost btn-sm whitespace-nowrap shrink-0 !min-h-[40px] !px-3 text-xs"
+                className="btn btn-ghost btn-sm whitespace-nowrap shrink-0 !min-h-[44px] !px-3 text-xs sm:!min-h-[40px]"
               >
                 Reset
               </button>
@@ -1530,24 +1568,29 @@ function SocialLeadsPage() {
             </div>
           )}
 
-          {/* C. Two-Column Split Layout: Posts with Sales Comments (Left) | Comments on Selected Post (Right) */}
+          {/* C. Mobile Standalone Pages (Posts Feed -> Full-Page Post Detail) & Desktop 2-Column Split */}
           {!isLoading && !error && effectiveSelectedPost && (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-[330px_minmax(0,1fr)] xl:grid-cols-[360px_minmax(0,1fr)] lg:items-start">
-              {/* Left Column: Social Posts with Sales Comments */}
+              {/* Mobile Page 1 / Desktop Left Column: Social Posts with Sales Comments */}
               <aside
                 aria-label="Posts with sales comments"
                 className="overflow-hidden rounded-2xl border border-[#E5E2F5] bg-white"
               >
-                <div className="flex items-center justify-between gap-2 border-b border-[#E5E2F5] px-4 py-3">
-                  <h2 className="text-xs font-bold uppercase tracking-wider text-[#524E6E]">
-                    Posts with Sales Comments
-                  </h2>
+                <div className="flex items-center justify-between gap-2 border-b border-[#E5E2F5] px-4 py-3.5">
+                  <div>
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-[#524E6E]">
+                      Posts with Sales Comments
+                    </h2>
+                    <p className="mt-0.5 text-[11px] text-[#7B7699] lg:hidden">
+                      Tap a post to view buyers &amp; reply
+                    </p>
+                  </div>
                   <span className="text-xs font-bold text-[#16132B] tabular-nums">
                     {splitPosts.length}
                   </span>
                 </div>
 
-                <div className="max-h-72 divide-y divide-[#F1EFF9] overflow-y-auto lg:max-h-[calc(100vh-260px)]">
+                <div className="divide-y divide-[#F1EFF9] lg:max-h-[calc(100vh-260px)] lg:overflow-y-auto">
                   {splitPosts.map((postGroup) => {
                     const isSelected = effectiveSelectedPost.key === postGroup.key;
                     const topIntents = (
@@ -1566,22 +1609,24 @@ function SocialLeadsPage() {
                         aria-current={isSelected ? "true" : undefined}
                         onClick={() => {
                           setSelectedPostKey(postGroup.key);
+                          setOpenLeadMenuId(null);
                           if (postFilter !== "all" && postFilter !== postGroup.key) {
                             setPostFilter("all");
                           }
+                          setMobilePostViewOpen(true);
                         }}
-                        className={`flex w-full items-start gap-3 px-4 py-3.5 text-left transition-colors ${
+                        className={`flex min-h-[76px] w-full items-start gap-3.5 px-4 py-4 text-left transition-colors ${
                           isSelected
-                            ? "bg-[#F7F6FC] ring-1 ring-inset ring-[#6039F5]"
+                            ? "bg-white hover:bg-[#FAF9FE] lg:bg-[#F7F6FC] lg:ring-1 lg:ring-inset lg:ring-[#6039F5]"
                             : "bg-white hover:bg-[#FAF9FE]"
                         }`}
                       >
                         <PostMediaThumb
                           mediaUrl={postGroup.mediaUrl}
                           caption={postGroup.caption}
-                          size="md"
+                          size="lg"
                         />
-                        <div className="min-w-0 flex-1 space-y-1">
+                        <div className="min-w-0 flex-1 space-y-1.5">
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex min-w-0 items-center gap-1.5 text-xs">
                               <PlatformBadge platform={postGroup.platform} />
@@ -1593,20 +1638,22 @@ function SocialLeadsPage() {
                               </span>
                             </div>
                             <ChevronRight
-                              size={14}
+                              size={16}
                               aria-hidden="true"
                               className={
-                                isSelected ? "shrink-0 text-[#6039F5]" : "shrink-0 text-[#C6C0DE]"
+                                isSelected
+                                  ? "shrink-0 text-[#524E6E] lg:text-[#6039F5]"
+                                  : "shrink-0 text-[#9B95B8]"
                               }
                             />
                           </div>
 
-                          <p className="line-clamp-2 text-xs font-semibold leading-snug text-[#16132B]">
+                          <p className="line-clamp-2 text-[13px] font-semibold leading-snug text-[#16132B]">
                             {postGroup.caption}
                           </p>
 
                           {postGroup.productName && (
-                            <p className="truncate text-[11px] font-medium text-[#4C26DC]">
+                            <p className="truncate text-[11px] font-semibold text-[#4C26DC]">
                               {postGroup.productName}
                               {typeof postGroup.productPrice === "number"
                                 ? ` · ${naira(postGroup.productPrice)}`
@@ -1647,282 +1694,643 @@ function SocialLeadsPage() {
                 </div>
               </aside>
 
-              {/* Right Column: Selected Post Header + Sales Comments */}
+              {/* Mobile Page 2 (Full-Page Overlay) / Desktop Right Column: Selected Post Header + Sales Comments */}
               <section
                 aria-label="Sales comments for selected post"
-                className="overflow-hidden rounded-2xl border border-[#E5E2F5] bg-white"
+                className={
+                  mobilePostViewOpen
+                    ? "fixed inset-0 z-40 flex flex-col bg-[#F7F6FC] lg:static lg:inset-auto lg:z-auto lg:block lg:overflow-visible lg:rounded-2xl lg:border lg:border-[#E5E2F5] lg:bg-white"
+                    : "hidden lg:block lg:overflow-visible lg:rounded-2xl lg:border lg:border-[#E5E2F5] lg:bg-white"
+                }
               >
-                {/* Selected Post Context Header */}
-                <div className="border-b border-[#E5E2F5] bg-[#FAF9FE] px-4 py-4 sm:px-5">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="flex min-w-0 flex-1 items-start gap-3">
-                      <PostMediaThumb
-                        mediaUrl={effectiveSelectedPost.mediaUrl}
-                        caption={effectiveSelectedPost.caption}
-                        size="lg"
-                      />
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                          <PlatformBadge platform={effectiveSelectedPost.platform} />
-                          <span aria-hidden="true" className="text-[#C6C0DE]">
-                            ·
-                          </span>
-                          <span className="text-[#524E6E] tabular-nums">
-                            Active {formatRelativeLeadAge(effectiveSelectedPost.latestActionAt)}
-                          </span>
-                          <span aria-hidden="true" className="text-[#C6C0DE]">
-                            ·
-                          </span>
-                          <span className="font-semibold text-[#16132B] tabular-nums">
-                            {effectiveSelectedPost.pendingCount} pending of{" "}
-                            {effectiveSelectedPost.totalCount}
-                          </span>
+                {/* Mobile Full-Page Top App Bar (<= 15% mobile height) */}
+                <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[#E5E2F5] bg-white/95 px-2 backdrop-blur-md lg:hidden">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenLeadMenuId(null);
+                      setMobileProductSheetOpen(false);
+                      setMobilePostViewOpen(false);
+                    }}
+                    aria-label="Back to posts"
+                    className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[#16132B] transition-colors hover:bg-[#F7F6FC] active:scale-[0.97]"
+                  >
+                    <ArrowLeft size={20} aria-hidden="true" />
+                  </button>
+
+                  <div className="min-w-0 flex-1 text-center">
+                    <p className="truncate text-sm font-bold text-[#16132B]">
+                      {effectiveSelectedPost.caption || "Sales Comments"}
+                    </p>
+                    <p className="truncate text-[11px] text-[#524E6E] tabular-nums">
+                      {effectiveSelectedPost.platform.charAt(0).toUpperCase() +
+                        effectiveSelectedPost.platform.slice(1)}{" "}
+                      · {effectiveSelectedPost.totalCount}{" "}
+                      {effectiveSelectedPost.totalCount === 1 ? "comment" : "comments"}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setMobileProductSheetOpen(true)}
+                    aria-label="Tag post product"
+                    title={
+                      effectiveSelectedPost.productName
+                        ? `Tagged: ${effectiveSelectedPost.productName}`
+                        : "Tag post product"
+                    }
+                    className={`relative inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl transition-colors active:scale-[0.97] ${
+                      effectiveSelectedPost.productId
+                        ? "bg-[#F2EEFE] text-[#4C26DC]"
+                        : "text-[#16132B] hover:bg-[#F7F6FC]"
+                    }`}
+                  >
+                    <Tag size={19} aria-hidden="true" />
+                  </button>
+                </header>
+
+                {/* Scrollable Body on Mobile Full Page / Normal Flow on Desktop */}
+                <div className="flex-1 overflow-y-auto overscroll-contain lg:overflow-visible">
+                  {/* Selected Post Context Header */}
+                  <div className="m-3 rounded-2xl border border-[#E5E2F5] bg-white p-4 lg:m-0 lg:rounded-none lg:rounded-t-2xl lg:border-0 lg:border-b lg:bg-[#FAF9FE] lg:px-5 lg:py-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="flex min-w-0 flex-1 items-start gap-3">
+                        <PostMediaThumb
+                          mediaUrl={effectiveSelectedPost.mediaUrl}
+                          caption={effectiveSelectedPost.caption}
+                          size="lg"
+                        />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                            <PlatformBadge platform={effectiveSelectedPost.platform} />
+                            <span aria-hidden="true" className="text-[#C6C0DE]">
+                              ·
+                            </span>
+                            <span className="text-[#524E6E] tabular-nums">
+                              Active {formatRelativeLeadAge(effectiveSelectedPost.latestActionAt)}
+                            </span>
+                            <span aria-hidden="true" className="text-[#C6C0DE]">
+                              ·
+                            </span>
+                            <span className="font-semibold text-[#16132B] tabular-nums">
+                              {effectiveSelectedPost.pendingCount} pending of{" "}
+                              {effectiveSelectedPost.totalCount}
+                            </span>
+                          </div>
+                          <p className="text-sm font-semibold leading-snug text-[#16132B]">
+                            {effectiveSelectedPost.caption}
+                          </p>
+                          {effectiveSelectedPost.productName && (
+                            <button
+                              type="button"
+                              onClick={() => setMobileProductSheetOpen(true)}
+                              className="inline-flex items-center gap-1.5 pt-0.5 text-xs font-semibold text-[#4C26DC] hover:underline lg:hidden"
+                            >
+                              <Tag size={12} aria-hidden="true" />
+                              <span className="truncate">
+                                {effectiveSelectedPost.productName}
+                                {typeof effectiveSelectedPost.productPrice === "number"
+                                  ? ` · ${naira(effectiveSelectedPost.productPrice)}`
+                                  : ""}
+                              </span>
+                            </button>
+                          )}
                         </div>
-                        <p className="text-sm font-semibold leading-snug text-[#16132B]">
-                          {effectiveSelectedPost.caption}
-                        </p>
                       </div>
+
+                      {effectiveSelectedPost.leads[0] && (
+                        <div className="hidden items-center gap-1.5 lg:flex">
+                          <Tag size={13} aria-hidden="true" className="shrink-0 text-[#7B7699]" />
+                          <select
+                            aria-label="Tag catalog product for all comments on this post"
+                            value={effectiveSelectedPost.productId ?? ""}
+                            disabled={busyLeadId === effectiveSelectedPost.leads[0].id}
+                            onChange={(e) => {
+                              const rep = effectiveSelectedPost.leads[0];
+                              if (rep) void handleLinkProduct(rep, e.target.value);
+                            }}
+                            className="min-h-[34px] w-52 rounded-lg border border-[#E5E2F5] bg-white px-2.5 text-xs font-medium text-[#16132B] focus:border-[#6039F5]"
+                          >
+                            <option value="">Tag post product...</option>
+                            {catalogProducts.map((prod) => (
+                              <option key={prod.id} value={prod.id}>
+                                {prod.name} ({naira(prod.price)})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
                     </div>
 
-                    {effectiveSelectedPost.leads[0] && (
-                      <div className="flex w-full items-center gap-1.5 sm:w-auto">
-                        <Tag size={13} aria-hidden="true" className="shrink-0 text-[#7B7699]" />
-                        <select
-                          aria-label="Tag catalog product for all comments on this post"
-                          value={effectiveSelectedPost.productId ?? ""}
-                          disabled={busyLeadId === effectiveSelectedPost.leads[0].id}
-                          onChange={(e) => {
-                            const rep = effectiveSelectedPost.leads[0];
-                            if (rep) void handleLinkProduct(rep, e.target.value);
-                          }}
-                          className="min-h-[34px] w-full rounded-lg border border-[#E5E2F5] bg-white px-2.5 text-xs font-medium text-[#16132B] focus:border-[#6039F5] sm:w-52"
+                    {/* Inline Post Comment Trend Breakdown */}
+                    <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[#E5E2F5]/70 pt-2.5 text-[11px] text-[#524E6E] tabular-nums">
+                      <span className="inline-flex items-center gap-1 font-semibold text-[#16132B]">
+                        <TrendingUp size={12} aria-hidden="true" className="text-[#6039F5]" />
+                        Post trend:
+                      </span>
+                      {(
+                        Object.entries(effectiveSelectedPost.categoryCounts) as Array<
+                          [SocialLeadIntentCategory, number]
                         >
-                          <option value="">Tag post product...</option>
-                          {catalogProducts.map((prod) => (
-                            <option key={prod.id} value={prod.id}>
-                              {prod.name} ({naira(prod.price)})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    )}
+                      )
+                        .filter(([, count]) => count > 0)
+                        .sort((a, b) => b[1] - a[1])
+                        .map(([cat, count]) => (
+                          <span key={cat}>
+                            {INTENT_CATEGORY_META[cat].label}:{" "}
+                            <strong className="font-semibold text-[#16132B]">{count}</strong>
+                          </span>
+                        ))}
+                    </div>
                   </div>
 
-                  {/* Inline Post Comment Trend Breakdown */}
-                  <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[#E5E2F5]/70 pt-2.5 text-[11px] text-[#524E6E] tabular-nums">
-                    <span className="inline-flex items-center gap-1 font-semibold text-[#16132B]">
-                      <TrendingUp size={12} aria-hidden="true" className="text-[#6039F5]" />
-                      Post comment trend:
-                    </span>
-                    {(
-                      Object.entries(effectiveSelectedPost.categoryCounts) as Array<
-                        [SocialLeadIntentCategory, number]
-                      >
-                    )
-                      .filter(([, count]) => count > 0)
-                      .sort((a, b) => b[1] - a[1])
-                      .map(([cat, count]) => (
-                        <span key={cat}>
-                          {INTENT_CATEGORY_META[cat].label}:{" "}
-                          <strong className="font-semibold text-[#16132B]">{count}</strong>
-                        </span>
-                      ))}
-                  </div>
-                </div>
+                  {/* Sales Comments List for Selected Post */}
+                  <div className="space-y-3 px-3 pb-8 lg:space-y-0 lg:px-0 lg:pb-0 lg:divide-y lg:divide-[#F1EFF9]">
+                    {effectiveSelectedPost.leads.map((lead, leadIdx) => {
+                      const meta = INTENT_CATEGORY_META[lead.intentCategory];
+                      const isBusy = busyLeadId === lead.id;
+                      const isDrawerOpen = activeDrawerLead?.id === lead.id;
+                      const isMenuOpen = openLeadMenuId === lead.id;
+                      const isManualOnly =
+                        (lead.status === "replied_dm" &&
+                          Boolean(lead.dmDeliveryProvider?.endsWith("_manual"))) ||
+                        (lead.status === "replied_public" &&
+                          Boolean(lead.publicDeliveryProvider?.endsWith("_manual")));
+                      const replyCount = lead.replyHistory?.length ?? 0;
+                      const isLastDesktopRow = leadIdx === effectiveSelectedPost.leads.length - 1;
 
-                {/* Sales Comments List for Selected Post */}
-                <div className="divide-y divide-[#F1EFF9]">
-                  {effectiveSelectedPost.leads.map((lead) => {
-                    const meta = INTENT_CATEGORY_META[lead.intentCategory];
-                    const isBusy = busyLeadId === lead.id;
-                    const isDrawerOpen = activeDrawerLead?.id === lead.id;
-                    const isManualOnly =
-                      (lead.status === "replied_dm" &&
-                        Boolean(lead.dmDeliveryProvider?.endsWith("_manual"))) ||
-                      (lead.status === "replied_public" &&
-                        Boolean(lead.publicDeliveryProvider?.endsWith("_manual")));
-                    const replyCount = lead.replyHistory?.length ?? 0;
+                      return (
+                        <article
+                          key={lead.id}
+                          onClick={() => openCommentDrawer(lead, "dm")}
+                          className={`cursor-pointer rounded-2xl border border-[#E5E2F5] bg-white p-4 transition-colors lg:rounded-none lg:border-0 lg:px-5 lg:py-4 ${
+                            isLastDesktopRow ? "lg:rounded-b-2xl" : ""
+                          } ${isDrawerOpen ? "lg:bg-[#FAF9FE]" : "hover:bg-[#FAF9FE]/75"}`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <LeadAvatar
+                                avatarUrl={lead.commenterAvatar}
+                                handle={lead.commenterHandle}
+                              />
+                              <div className="min-w-0">
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                  <span className="truncate text-sm font-bold text-[#16132B]">
+                                    {lead.commenterHandle}
+                                  </span>
+                                  <span
+                                    aria-hidden="true"
+                                    className="hidden text-[#C6C0DE] sm:inline"
+                                  >
+                                    ·
+                                  </span>
+                                  <span className="hidden text-xs text-[#524E6E] tabular-nums sm:inline">
+                                    {formatRelativeLeadAge(lead.createdAt)}
+                                  </span>
+                                </div>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] sm:text-xs">
+                                  <span className="text-[#524E6E] tabular-nums sm:hidden">
+                                    {formatRelativeLeadAge(lead.createdAt)}
+                                  </span>
+                                  <span aria-hidden="true" className="text-[#C6C0DE] sm:hidden">
+                                    ·
+                                  </span>
+                                  <span className={`font-semibold ${meta.accentText}`}>
+                                    {meta.label}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
 
-                    return (
-                      <article
-                        key={lead.id}
-                        onClick={() => openCommentDrawer(lead, "dm")}
-                        className={`cursor-pointer px-4 py-4 transition-colors sm:px-5 ${
-                          isDrawerOpen ? "bg-[#FAF9FE]" : "bg-white hover:bg-[#FAF9FE]/75"
-                        }`}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            <LeadAvatar
-                              avatarUrl={lead.commenterAvatar}
-                              handle={lead.commenterHandle}
-                            />
-                            <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
-                              <span className="truncate text-sm font-bold text-[#16132B]">
-                                {lead.commenterHandle}
-                              </span>
-                              <span aria-hidden="true" className="text-[#C6C0DE]">
-                                ·
-                              </span>
-                              <span className="text-[#524E6E] tabular-nums">
-                                {formatRelativeLeadAge(lead.createdAt)}
-                              </span>
-                              <span aria-hidden="true" className="text-[#C6C0DE]">
-                                ·
-                              </span>
-                              <span className={`font-semibold ${meta.accentText}`}>
-                                {meta.label}
-                              </span>
+                            <div className="flex shrink-0 items-center gap-1.5 text-[11px] sm:text-xs">
+                              {lead.status !== "pending" ? (
+                                <span
+                                  className={`inline-flex items-center gap-1 font-semibold whitespace-nowrap ${
+                                    isManualOnly ? "text-[#B45309]" : "text-[#16A34A]"
+                                  }`}
+                                >
+                                  <CheckCircle2 size={13} aria-hidden="true" />
+                                  {lead.status === "replied_dm" && isManualOnly
+                                    ? "DM logged"
+                                    : lead.status === "replied_public" && isManualOnly
+                                      ? "Reply logged"
+                                      : statusLabel(lead.status)}
+                                </span>
+                              ) : (
+                                <span className="font-semibold text-[#6039F5] whitespace-nowrap">
+                                  Action needed
+                                </span>
+                              )}
+                              <ChevronRight
+                                size={14}
+                                aria-hidden="true"
+                                className="text-[#9B95B8] lg:hidden"
+                              />
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-2 text-xs">
-                            {lead.status !== "pending" ? (
-                              <span
-                                className={`inline-flex items-center gap-1 font-semibold ${
-                                  isManualOnly ? "text-[#B45309]" : "text-[#16A34A]"
-                                }`}
-                              >
-                                <CheckCircle2 size={13} aria-hidden="true" />
-                                {lead.status === "replied_dm" && isManualOnly
-                                  ? "DM logged manually"
-                                  : lead.status === "replied_public" && isManualOnly
-                                    ? "Public reply logged"
-                                    : statusLabel(lead.status)}
-                              </span>
-                            ) : (
-                              <span className="font-semibold text-[#6039F5]">Action needed</span>
+                          <div className="mt-3 pl-0 sm:pl-11">
+                            <HighlightedComment
+                              commentText={lead.commentText}
+                              matchedKeywords={lead.matchedKeywords}
+                            />
+
+                            {(lead.dmReplyText || lead.publicReplyText) && (
+                              <p className="mt-2 truncate text-xs text-[#524E6E]">
+                                <span className="font-semibold text-[#16132B]">
+                                  {lead.dmReplyText
+                                    ? lead.dmDeliveryProvider?.endsWith("_manual")
+                                      ? "DM logged:"
+                                      : "DM sent:"
+                                    : lead.publicDeliveryProvider?.endsWith("_manual")
+                                      ? "Reply logged:"
+                                      : "Public reply:"}
+                                </span>{" "}
+                                {lead.dmReplyText || lead.publicReplyText}
+                                {replyCount > 1 ? ` · ${replyCount} replies` : ""}
+                              </p>
                             )}
-                          </div>
-                        </div>
 
-                        <div className="mt-2.5 pl-0 sm:pl-11">
-                          <HighlightedComment
-                            commentText={lead.commentText}
-                            matchedKeywords={lead.matchedKeywords}
-                          />
-
-                          {(lead.dmReplyText || lead.publicReplyText) && (
-                            <p className="mt-2 truncate text-xs text-[#524E6E]">
-                              <span className="font-semibold text-[#16132B]">
-                                {lead.dmReplyText
-                                  ? lead.dmDeliveryProvider?.endsWith("_manual")
-                                    ? "DM logged:"
-                                    : "DM sent:"
-                                  : lead.publicDeliveryProvider?.endsWith("_manual")
-                                    ? "Reply logged:"
-                                    : "Public reply:"}
-                              </span>{" "}
-                              {lead.dmReplyText || lead.publicReplyText}
-                              {replyCount > 1 ? ` · ${replyCount} replies` : ""}
-                            </p>
-                          )}
-
-                          <div
-                            className="mt-3 flex flex-wrap items-center gap-2"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => openCommentDrawer(lead, "dm")}
-                              className="btn btn-primary btn-sm gap-1.5 whitespace-nowrap shrink-0"
+                            <div
+                              className="mt-3.5 flex items-center gap-2"
+                              onClick={(e) => e.stopPropagation()}
                             >
-                              <Send size={13} aria-hidden="true" />
-                              <span>{lead.dmReplyText ? "Follow-up DM" : "Send Private DM"}</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => openCommentDrawer(lead, "public")}
-                              className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap shrink-0"
-                            >
-                              <MessageCircle size={13} aria-hidden="true" />
-                              <span>Public Reply</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => openCommentDrawer(lead, "dm")}
-                              className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap shrink-0"
-                            >
-                              <TrendingUp size={13} aria-hidden="true" />
-                              <span>Comment Trend</span>
-                            </button>
-
-                            {lead.customerId ? (
-                              <Link
-                                to="/customers"
-                                search={{ q: lead.commenterHandle.replace(/^@/, "") }}
-                                className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap shrink-0 !text-[#065F46]"
-                              >
-                                <UserCheck size={13} aria-hidden="true" />
-                                <span>Customer</span>
-                              </Link>
-                            ) : (
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                onClick={() => void handleConvertToCustomer(lead)}
-                                className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap shrink-0"
+                                onClick={() => openCommentDrawer(lead, "dm")}
+                                className="btn btn-primary btn-sm flex-1 gap-1.5 whitespace-nowrap sm:flex-none"
                               >
-                                <UserPlus size={13} aria-hidden="true" />
-                                <span>Add to Customers</span>
+                                <Send size={13} aria-hidden="true" />
+                                <span>{lead.dmReplyText ? "Follow-up DM" : "Send Private DM"}</span>
                               </button>
-                            )}
 
-                            {(lead.platform === "facebook" || lead.platform === "instagram") && (
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                onClick={() => void handleModerateComment(lead)}
-                                className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap shrink-0"
+                                onClick={() => openCommentDrawer(lead, "public")}
+                                className="btn btn-ghost btn-sm flex-1 gap-1.5 whitespace-nowrap sm:flex-none"
                               >
-                                {hiddenLeadMap[lead.id] ? (
-                                  <Eye size={13} aria-hidden="true" />
-                                ) : (
-                                  <EyeOff size={13} aria-hidden="true" />
+                                <MessageCircle size={13} aria-hidden="true" />
+                                <span>Public Reply</span>
+                              </button>
+
+                              {/* Option Icon Button: hides secondary actions (Comment Trend, Add to Customers, Hide, Dismiss/Reopen) */}
+                              <div className="relative ml-auto shrink-0" data-lead-menu-root>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  aria-label={`More options for ${lead.commenterHandle}`}
+                                  aria-expanded={isMenuOpen}
+                                  aria-haspopup="menu"
+                                  onClick={() =>
+                                    setOpenLeadMenuId((cur) => (cur === lead.id ? null : lead.id))
+                                  }
+                                  className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] text-[#524E6E] transition-colors hover:border-[#C6C0DE] hover:text-[#16132B] sm:h-9 sm:w-9 sm:rounded-lg"
+                                >
+                                  <MoreHorizontal size={17} aria-hidden="true" />
+                                </button>
+
+                                {isMenuOpen && (
+                                  <div
+                                    role="menu"
+                                    aria-label={`Actions for ${lead.commenterHandle}`}
+                                    className="hidden sm:block absolute right-0 bottom-full mb-1.5 z-30 w-52 rounded-xl border border-[#E5E2F5] bg-white p-1.5 shadow-xl"
+                                  >
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => openCommentDrawer(lead, "dm")}
+                                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
+                                    >
+                                      <TrendingUp size={14} className="text-[#6039F5]" />
+                                      <span>Open Comment Trend</span>
+                                    </button>
+
+                                    {lead.customerId ? (
+                                      <Link
+                                        to="/customers"
+                                        search={{ q: lead.commenterHandle.replace(/^@/, "") }}
+                                        onClick={() => setOpenLeadMenuId(null)}
+                                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#065F46] hover:bg-[#F7F6FC]"
+                                      >
+                                        <UserCheck size={14} />
+                                        <span>View Customer</span>
+                                      </Link>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        disabled={isBusy}
+                                        onClick={() => {
+                                          setOpenLeadMenuId(null);
+                                          void handleConvertToCustomer(lead);
+                                        }}
+                                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
+                                      >
+                                        <UserPlus size={14} className="text-[#524E6E]" />
+                                        <span>Add to Customers</span>
+                                      </button>
+                                    )}
+
+                                    {(lead.platform === "facebook" ||
+                                      lead.platform === "instagram") && (
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        disabled={isBusy}
+                                        onClick={() => {
+                                          setOpenLeadMenuId(null);
+                                          void handleModerateComment(lead);
+                                        }}
+                                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
+                                      >
+                                        {hiddenLeadMap[lead.id] ? (
+                                          <Eye size={14} className="text-[#524E6E]" />
+                                        ) : (
+                                          <EyeOff size={14} className="text-[#524E6E]" />
+                                        )}
+                                        <span>
+                                          {hiddenLeadMap[lead.id]
+                                            ? "Unhide Comment"
+                                            : "Hide Comment"}
+                                        </span>
+                                      </button>
+                                    )}
+
+                                    <div className="my-1 border-t border-[#F1EFF9]" />
+
+                                    {lead.status === "pending" ? (
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        disabled={isBusy}
+                                        onClick={() => {
+                                          setOpenLeadMenuId(null);
+                                          void handleStatusUpdate(
+                                            lead.id,
+                                            "dismissed",
+                                            "Lead dismissed.",
+                                          );
+                                        }}
+                                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B]"
+                                      >
+                                        <Check size={14} />
+                                        <span>Dismiss Lead</span>
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        disabled={isBusy}
+                                        onClick={() => {
+                                          setOpenLeadMenuId(null);
+                                          void handleStatusUpdate(
+                                            lead.id,
+                                            "pending",
+                                            "Moved back to Action Queue.",
+                                          );
+                                        }}
+                                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B]"
+                                      >
+                                        <RotateCcw size={14} />
+                                        <span>Reopen Lead</span>
+                                      </button>
+                                    )}
+                                  </div>
                                 )}
-                                <span>{hiddenLeadMap[lead.id] ? "Unhide" : "Hide"}</span>
-                              </button>
-                            )}
-
-                            {lead.status === "pending" ? (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() =>
-                                  void handleStatusUpdate(lead.id, "dismissed", "Lead dismissed.")
-                                }
-                                className="ml-auto inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B] whitespace-nowrap shrink-0"
-                              >
-                                <Check size={13} aria-hidden="true" />
-                                <span>Dismiss</span>
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() =>
-                                  void handleStatusUpdate(
-                                    lead.id,
-                                    "pending",
-                                    "Moved back to Action Queue.",
-                                  )
-                                }
-                                className="ml-auto inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B] whitespace-nowrap shrink-0"
-                              >
-                                <span>Reopen</span>
-                              </button>
-                            )}
+                              </div>
+                            </div>
                           </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                </div>
+              </section>
+            </div>
+          )}
+
+          {/* Mobile Bottom Sheet: Tag Post Product */}
+          {mobileProductSheetOpen && effectiveSelectedPost && effectiveSelectedPost.leads[0] && (
+            <div
+              className="fixed inset-0 z-50 flex items-end bg-[#16132B]/45 backdrop-blur-[2px] lg:hidden"
+              onClick={() => setMobileProductSheetOpen(false)}
+            >
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="mobile-tag-product-title"
+                className="flex max-h-[80dvh] w-full flex-col rounded-t-3xl bg-white shadow-2xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="mx-auto my-3 h-1.5 w-10 shrink-0 rounded-full bg-[#D9D3F5]" />
+                <div className="flex items-center justify-between border-b border-[#F1EFF9] px-5 pb-3.5">
+                  <div>
+                    <h2
+                      id="mobile-tag-product-title"
+                      className="text-base font-bold text-[#16132B]"
+                    >
+                      Tag Post Product
+                    </h2>
+                    <p className="text-xs text-[#524E6E]">
+                      Links product pricing to all sales comments on this post
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setMobileProductSheetOpen(false)}
+                    aria-label="Close product picker"
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[#F7F6FC] text-[#524E6E]"
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+
+                <div className="flex-1 divide-y divide-[#F1EFF9] overflow-y-auto px-4 py-2">
+                  <button
+                    type="button"
+                    disabled={busyLeadId === effectiveSelectedPost.leads[0].id}
+                    onClick={() => {
+                      const rep = effectiveSelectedPost.leads[0];
+                      setMobileProductSheetOpen(false);
+                      if (rep) void handleLinkProduct(rep, "");
+                    }}
+                    className="flex min-h-[52px] w-full items-center justify-between gap-3 px-2 text-left text-sm"
+                  >
+                    <span
+                      className={
+                        !effectiveSelectedPost.productId
+                          ? "font-bold text-[#4C26DC]"
+                          : "font-medium text-[#524E6E]"
+                      }
+                    >
+                      No product linked
+                    </span>
+                    {!effectiveSelectedPost.productId && (
+                      <Check size={16} className="shrink-0 text-[#4C26DC]" />
+                    )}
+                  </button>
+
+                  {catalogProducts.map((prod) => {
+                    const selected = effectiveSelectedPost.productId === prod.id;
+                    return (
+                      <button
+                        key={prod.id}
+                        type="button"
+                        disabled={busyLeadId === effectiveSelectedPost.leads[0]?.id}
+                        onClick={() => {
+                          const rep = effectiveSelectedPost.leads[0];
+                          setMobileProductSheetOpen(false);
+                          if (rep) void handleLinkProduct(rep, prod.id);
+                        }}
+                        className="flex min-h-[56px] w-full items-center justify-between gap-3 px-2 py-2.5 text-left"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p
+                            className={`truncate text-sm ${
+                              selected ? "font-bold text-[#4C26DC]" : "font-semibold text-[#16132B]"
+                            }`}
+                          >
+                            {prod.name}
+                          </p>
+                          <p className="text-xs text-[#524E6E] tabular-nums">{naira(prod.price)}</p>
                         </div>
-                      </article>
+                        {selected && <Check size={17} className="shrink-0 text-[#4C26DC]" />}
+                      </button>
                     );
                   })}
                 </div>
-              </section>
+              </div>
+            </div>
+          )}
+
+          {/* Mobile Bottom Action Sheet for Commenter Option Menu (< sm) */}
+          {openMenuLead && (
+            <div
+              className="fixed inset-0 z-50 flex items-end bg-[#16132B]/45 backdrop-blur-[2px] sm:hidden"
+              data-lead-menu-root
+              onClick={() => setOpenLeadMenuId(null)}
+            >
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label={`Options for ${openMenuLead.commenterHandle}`}
+                className="w-full rounded-t-3xl bg-white pb-6 shadow-2xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="mx-auto my-3 h-1.5 w-10 rounded-full bg-[#D9D3F5]" />
+                <div className="border-b border-[#F1EFF9] px-5 pb-3">
+                  <p className="truncate text-sm font-bold text-[#16132B]">
+                    {openMenuLead.commenterHandle}
+                  </p>
+                  <p className="truncate text-xs text-[#524E6E]">{openMenuLead.commentText}</p>
+                </div>
+
+                <div className="divide-y divide-[#F1EFF9] px-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => openCommentDrawer(openMenuLead, "dm")}
+                    className="flex min-h-[52px] w-full items-center gap-3 px-2 text-left text-sm font-semibold text-[#16132B]"
+                  >
+                    <TrendingUp size={17} className="shrink-0 text-[#6039F5]" />
+                    <span>Open Comment Trend</span>
+                  </button>
+
+                  {openMenuLead.customerId ? (
+                    <Link
+                      to="/customers"
+                      search={{ q: openMenuLead.commenterHandle.replace(/^@/, "") }}
+                      onClick={() => setOpenLeadMenuId(null)}
+                      className="flex min-h-[52px] w-full items-center gap-3 px-2 text-left text-sm font-semibold text-[#065F46]"
+                    >
+                      <UserCheck size={17} className="shrink-0" />
+                      <span>View Customer</span>
+                    </Link>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busyLeadId === openMenuLead.id}
+                      onClick={() => {
+                        const target = openMenuLead;
+                        setOpenLeadMenuId(null);
+                        void handleConvertToCustomer(target);
+                      }}
+                      className="flex min-h-[52px] w-full items-center gap-3 px-2 text-left text-sm font-semibold text-[#16132B]"
+                    >
+                      <UserPlus size={17} className="shrink-0 text-[#524E6E]" />
+                      <span>Add to Customers</span>
+                    </button>
+                  )}
+
+                  {(openMenuLead.platform === "facebook" ||
+                    openMenuLead.platform === "instagram") && (
+                    <button
+                      type="button"
+                      disabled={busyLeadId === openMenuLead.id}
+                      onClick={() => {
+                        const target = openMenuLead;
+                        setOpenLeadMenuId(null);
+                        void handleModerateComment(target);
+                      }}
+                      className="flex min-h-[52px] w-full items-center gap-3 px-2 text-left text-sm font-semibold text-[#16132B]"
+                    >
+                      {hiddenLeadMap[openMenuLead.id] ? (
+                        <Eye size={17} className="shrink-0 text-[#524E6E]" />
+                      ) : (
+                        <EyeOff size={17} className="shrink-0 text-[#524E6E]" />
+                      )}
+                      <span>
+                        {hiddenLeadMap[openMenuLead.id] ? "Unhide Comment" : "Hide Comment"}
+                      </span>
+                    </button>
+                  )}
+
+                  {openMenuLead.status === "pending" ? (
+                    <button
+                      type="button"
+                      disabled={busyLeadId === openMenuLead.id}
+                      onClick={() => {
+                        const target = openMenuLead;
+                        setOpenLeadMenuId(null);
+                        void handleStatusUpdate(target.id, "dismissed", "Lead dismissed.");
+                      }}
+                      className="flex min-h-[52px] w-full items-center gap-3 px-2 text-left text-sm font-semibold text-[#524E6E]"
+                    >
+                      <Check size={17} className="shrink-0" />
+                      <span>Dismiss Lead</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busyLeadId === openMenuLead.id}
+                      onClick={() => {
+                        const target = openMenuLead;
+                        setOpenLeadMenuId(null);
+                        void handleStatusUpdate(
+                          target.id,
+                          "pending",
+                          "Moved back to Action Queue.",
+                        );
+                      }}
+                      className="flex min-h-[52px] w-full items-center gap-3 px-2 text-left text-sm font-semibold text-[#524E6E]"
+                    >
+                      <RotateCcw size={17} className="shrink-0" />
+                      <span>Reopen Lead</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="px-4 pt-3">
+                  <button
+                    type="button"
+                    onClick={() => setOpenLeadMenuId(null)}
+                    className="btn btn-ghost w-full"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
             </div>
           )}
         </>
@@ -2364,13 +2772,21 @@ function CommentThreadDrawer({
         role="dialog"
         aria-modal="true"
         aria-labelledby="comment-thread-drawer-title"
-        className="flex h-full w-full max-w-xl flex-col border-l border-[#E5E2F5] bg-white shadow-2xl"
+        className="flex h-dvh w-full max-w-xl flex-col bg-white shadow-2xl lg:h-full lg:border-l lg:border-[#E5E2F5]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Drawer Header */}
-        <div className="border-b border-[#E5E2F5] px-5 py-4">
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex min-w-0 items-center gap-3">
+        <div className="border-b border-[#E5E2F5] px-4 py-3.5 sm:px-5 sm:py-4">
+          <div className="flex items-center justify-between gap-2 sm:gap-3">
+            <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Back to post comments"
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[#16132B] hover:bg-[#F7F6FC] lg:hidden"
+              >
+                <ArrowLeft size={20} aria-hidden="true" />
+              </button>
               <LeadAvatar avatarUrl={lead.commenterAvatar} handle={lead.commenterHandle} />
               <div className="min-w-0">
                 <h2
@@ -2401,7 +2817,7 @@ function CommentThreadDrawer({
                 onClick={() => void refetchThread()}
                 aria-label="Refresh comment thread"
                 disabled={fetchingThread}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] text-[#524E6E] hover:text-[#16132B]"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] text-[#524E6E] hover:text-[#16132B] lg:h-8 lg:w-8 lg:rounded-lg"
               >
                 <RefreshCw size={14} className={fetchingThread ? "animate-spin" : ""} />
               </button>
@@ -2409,7 +2825,7 @@ function CommentThreadDrawer({
                 type="button"
                 onClick={onClose}
                 aria-label="Close comment thread drawer"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] text-[#524E6E] hover:text-[#16132B]"
+                className="hidden h-8 w-8 items-center justify-center rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] text-[#524E6E] hover:text-[#16132B] lg:inline-flex"
               >
                 <X size={16} />
               </button>

@@ -5,6 +5,7 @@ import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import {
   buildStructuredMetaError,
+  checkAdAccountBillingReadiness,
   computeBinaryEvidenceScore,
   evaluateAssetCapability,
   evaluateMessagingPolicyWindow,
@@ -359,10 +360,20 @@ CREATE TABLE IF NOT EXISTS public.meta_ad_accounts (
   ad_account_id text NOT NULL,
   name text NOT NULL,
   business_id text,
+  business_name text,
   currency text NOT NULL DEFAULT 'NGN',
   timezone_name text NOT NULL DEFAULT 'Africa/Lagos',
   account_status integer NOT NULL DEFAULT 1,
+  disable_reason integer,
   spend_cap_minor bigint,
+  amount_spent_minor bigint,
+  balance_minor bigint,
+  min_daily_budget_minor bigint,
+  is_prepay_account boolean,
+  funding_source_display text,
+  funding_source_type integer,
+  has_payment_method boolean,
+  last_synced_at timestamptz,
   access_tier text NOT NULL DEFAULT 'development',
   selected boolean NOT NULL DEFAULT false,
   updated_at timestamptz NOT NULL DEFAULT now()
@@ -2579,24 +2590,101 @@ export function buildSocialInsightsCsv(rows: MetaSocialInsightRow[]): string {
 export async function syncTenantAdAccounts(
   userId: string,
   accounts: Omit<MetaAdAccountRecord, "id" | "userId" | "updatedAt">[],
+  options?: { preserveSelection?: boolean | undefined },
 ): Promise<MetaAdAccountRecord[]> {
   const now = new Date().toISOString();
   return mutateMetaStore((state) => {
     const existing = state.adAccounts[userId] ?? [];
     const byAccId = new Map(existing.map((a) => [a.adAccountId, a]));
+    const hasExistingDefault = existing.some((a) => a.selected);
     for (const acc of accounts) {
       const prev = byAccId.get(acc.adAccountId);
+      const selected =
+        options?.preserveSelection && prev
+          ? prev.selected
+          : options?.preserveSelection && hasExistingDefault
+            ? false
+            : acc.selected || Boolean(prev?.selected);
       byAccId.set(acc.adAccountId, {
+        ...(prev ?? {}),
         ...acc,
         id: prev?.id || `adacc_${acc.adAccountId}`,
         userId,
-        selected: acc.selected || Boolean(prev?.selected),
+        selected,
         updatedAt: now,
       });
     }
     const next = Array.from(byAccId.values());
+    if (next.length > 0 && !next.some((a) => a.selected)) {
+      next[0] = { ...next[0]!, selected: true };
+    }
     state.adAccounts[userId] = next;
     return next;
+  });
+}
+
+export async function setDefaultTenantAdAccount(
+  userId: string,
+  adAccountId: string,
+): Promise<MetaAdAccountRecord[] | null> {
+  const cleanId = adAccountId.trim();
+  const now = new Date().toISOString();
+  return mutateMetaStore((state) => {
+    const existing = state.adAccounts[userId] ?? [];
+    if (!existing.some((a) => a.adAccountId === cleanId)) {
+      return null;
+    }
+    const next = existing.map((a) => ({
+      ...a,
+      selected: a.adAccountId === cleanId,
+      ...(a.adAccountId === cleanId ? { updatedAt: now } : {}),
+    }));
+    state.adAccounts[userId] = next;
+    state.assets[userId] = (state.assets[userId] ?? []).map((asset) =>
+      asset.assetType === "ad_account"
+        ? { ...asset, selected: asset.assetId === cleanId, updatedAt: now }
+        : asset,
+    );
+    return next;
+  });
+}
+
+export async function disconnectTenantAdAccount(
+  userId: string,
+  adAccountId: string,
+): Promise<{ removed: boolean; adAccounts: MetaAdAccountRecord[] }> {
+  const cleanId = adAccountId.trim();
+  return mutateMetaStore((state) => {
+    const existing = state.adAccounts[userId] ?? [];
+    const existingAssets = state.assets[userId] ?? [];
+    const hadInAccounts = existing.some((a) => a.adAccountId === cleanId);
+    const hadInAssets = existingAssets.some(
+      (a) => a.assetType === "ad_account" && a.assetId === cleanId,
+    );
+    if (!hadInAccounts && !hadInAssets) {
+      return { removed: false, adAccounts: existing };
+    }
+
+    const remaining = existing.filter((a) => a.adAccountId !== cleanId);
+    if (remaining.length > 0 && !remaining.some((a) => a.selected)) {
+      remaining[0] = { ...remaining[0]!, selected: true };
+    }
+    state.adAccounts[userId] = remaining;
+
+    // Remove only this ad_account asset & its vault token; never touch FB Page, IG, or WA inbox assets/channels.
+    state.assets[userId] = existingAssets.filter(
+      (a) => !(a.assetType === "ad_account" && a.assetId === cleanId),
+    );
+    const nonAdAssetIds = new Set(
+      (state.assets[userId] ?? [])
+        .filter((a) => a.assetType !== "ad_account")
+        .map((a) => a.assetId),
+    );
+    state.tokenVault[userId] = (state.tokenVault[userId] ?? []).filter(
+      (t) => !(t.assetId === cleanId && !nonAdAssetIds.has(t.assetId)),
+    );
+
+    return { removed: true, adAccounts: remaining };
   });
 }
 
@@ -2774,6 +2862,28 @@ export async function mutateAdCampaignEntity(params: {
 
   const now = new Date().toISOString();
   return mutateMetaStore((state) => {
+    const verifyActivationBilling = (
+      adAccountId: string,
+      dailyBudgetMinor?: number,
+    ): ReturnType<typeof buildStructuredMetaError> | null => {
+      if (params.action !== "activate") return null;
+      const account = (state.adAccounts[params.userId] ?? []).find(
+        (a) => a.adAccountId === adAccountId,
+      );
+      const billingCheck = checkAdAccountBillingReadiness(account, dailyBudgetMinor);
+      if (!billingCheck.ready) {
+        return buildStructuredMetaError(
+          "POLICY_BLOCKED",
+          billingCheck.blockingReason ||
+            "Meta Ad Account is not active or funded for live ad spend.",
+          billingCheck.remediation ||
+            "Open Meta Billing Hub to pay any due balance or add funds, then re-sync your Ad Account.",
+          billingCheck.billingUrl ? { billingUrl: billingCheck.billingUrl } : undefined,
+        );
+      }
+      return null;
+    };
+
     if (params.entityType === "campaign") {
       const list = state.adCampaigns[params.userId] ?? [];
       const idx = list.findIndex((c) => c.id === params.entityId);
@@ -2788,6 +2898,10 @@ export async function mutateAdCampaignEntity(params: {
         };
       }
       const cur = list[idx]!;
+      const billingError = verifyActivationBilling(cur.adAccountId, cur.dailyBudgetMinor);
+      if (billingError) {
+        return { ok: false, error: billingError };
+      }
       const next: MetaCampaignEntity = {
         ...cur,
         ...(params.action === "activate" ? { status: "ACTIVE" } : {}),
@@ -2834,6 +2948,10 @@ export async function mutateAdCampaignEntity(params: {
         };
       }
       const cur = list[idx]!;
+      const billingError = verifyActivationBilling(cur.adAccountId, cur.dailyBudgetMinor);
+      if (billingError) {
+        return { ok: false, error: billingError };
+      }
       const next: MetaAdSetEntity = {
         ...cur,
         ...(params.action === "activate" ? { status: "ACTIVE" } : {}),
@@ -2861,6 +2979,10 @@ export async function mutateAdCampaignEntity(params: {
       };
     }
     const cur = list[idx]!;
+    const billingError = verifyActivationBilling(cur.adAccountId);
+    if (billingError) {
+      return { ok: false, error: billingError };
+    }
     const next: MetaAdEntity = {
       ...cur,
       ...(params.action === "activate" ? { status: "ACTIVE" } : {}),
