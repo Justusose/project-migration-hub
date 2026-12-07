@@ -493,43 +493,6 @@ function SignIn() {
               <span>{busy ? "Signing in…" : "Sign in to workspace"}</span>
               {!busy && <ArrowRight className="h-4 w-4" aria-hidden="true" />}
             </button>
-
-            <div className="relative my-1 flex items-center justify-center">
-              <span className="h-px flex-1 bg-[#E5E2F5]" />
-              <span className="px-3 text-xs font-medium text-[#7A7499]">or</span>
-              <span className="h-px flex-1 bg-[#E5E2F5]" />
-            </div>
-
-            <button
-              type="button"
-              disabled={busy}
-              onClick={async () => {
-                setErr("");
-                setBusy(true);
-                try {
-                  const { error: fbErr } = await supabase.auth.signInWithOAuth({
-                    provider: "facebook",
-                    options: {
-                      redirectTo: `${window.location.origin}${target}`,
-                      scopes: "public_profile,email",
-                    },
-                  });
-                  if (fbErr) {
-                    setErr(
-                      fbErr.message ||
-                        "Facebook sign-in is not enabled yet on your authentication provider.",
-                    );
-                  }
-                } catch {
-                  setErr("Could not start Facebook sign-in right now.");
-                } finally {
-                  setBusy(false);
-                }
-              }}
-              className="inline-flex min-h-[46px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-[#C6C0DE] bg-white px-5 text-sm font-semibold text-[#16132B] transition-colors hover:bg-[#F7F6FC] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <span>Continue with Facebook (Optional)</span>
-            </button>
           </form>
 
           <p className="mt-6 text-center text-sm text-[#524E6E] lg:hidden">
