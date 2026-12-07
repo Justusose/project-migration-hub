@@ -4965,9 +4965,12 @@ function isMetaOAuthConfigured(): boolean {
 }
 
 function isInstagramOAuthConfigured(): boolean {
-  return Boolean(
-    process.env["INSTAGRAM_APP_ID"]?.trim() && process.env["INSTAGRAM_APP_SECRET"]?.trim(),
-  );
+  const igAppId = process.env["INSTAGRAM_APP_ID"]?.trim() || "";
+  const igAppSecret = process.env["INSTAGRAM_APP_SECRET"]?.trim() || "";
+  const metaAppId = process.env["META_APP_ID"]?.trim() || "";
+  if (!igAppId || !igAppSecret) return false;
+  if (metaAppId && igAppId === metaAppId) return false;
+  return true;
 }
 
 function defaultHealthForChannel(

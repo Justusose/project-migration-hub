@@ -53,9 +53,28 @@ export function resolveValidatedMetaEnvScopes(
   }
 
   if (envOverride) {
+    let normalizedOverride = envOverride;
+    if (configKey === "facebook" || configKey === "instagram" || configKey === "whatsapp") {
+      // Ads scopes are requested incrementally inside Ads Manager (channel=ads),
+      // so strip them cleanly if left over from an older bundled env var while
+      // still rejecting any unknown, feature-name, or cross-provider scope tokens.
+      const adsOnlyScopes = new Set([
+        "ads_read",
+        "ads_management",
+        "facebook_branded_content_ads_brand",
+      ]);
+      const kept = envOverride
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0 && !adsOnlyScopes.has(s));
+      if (kept.length === 0) {
+        return resolveScopesForCapabilities(configKey, requestedCapabilities);
+      }
+      normalizedOverride = kept.join(",");
+    }
     const validatedEnvScopes = parseValidatedMetaScopes({
       configKey,
-      rawValue: envOverride,
+      rawValue: normalizedOverride,
     });
     if (requestedCapabilities && requestedCapabilities.length > 0) {
       const capScopes = new Set(resolveScopesForCapabilities(configKey, requestedCapabilities));

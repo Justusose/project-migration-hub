@@ -636,4 +636,48 @@ describe("OAuth & channel connection regressions", () => {
     expect(ch?.instagram?.handle).toBe("justusose");
     expect(ch?.instagram?.accessToken).toBe("pg_restored_ig_tok");
   });
+
+  it("strips legacy Ads-only scopes from META_FACEBOOK_SCOPES while still rejecting unknown tokens", async () => {
+    process.env["META_FACEBOOK_SCOPES"] =
+      "pages_show_list,pages_read_engagement,pages_messaging,ads_read,ads_management,facebook_branded_content_ads_brand";
+    globalThis.fetch = vi.fn(async (input) => {
+      const r = mockSupabaseForUser("u_legacy_fb_scopes")(String(input));
+      if (r) return r;
+      throw new Error(`Unexpected fetch: ${String(input)}`);
+    });
+
+    const okRes = await handleApiRequest(
+      makeAuthRequest("https://selliboo.com.ng/api/oauth/meta/start?channel=facebook"),
+    );
+    expect(okRes?.status).toBe(200);
+    const okJson = (await okRes!.json()) as { url: string };
+    const scopes = new URL(okJson.url).searchParams.get("scope") || "";
+    expect(scopes).toContain("pages_show_list");
+    expect(scopes).toContain("pages_messaging");
+    expect(scopes).not.toContain("ads_read");
+    expect(scopes).not.toContain("ads_management");
+    expect(scopes).not.toContain("facebook_branded_content_ads_brand");
+  });
+
+  it("marks instagramOAuthAvailable false when INSTAGRAM_APP_ID equals META_APP_ID so UI uses Meta Instagram OAuth", async () => {
+    process.env["META_APP_ID"] = "2673130536451402";
+    process.env["META_APP_SECRET"] = "meta_secret_dup_check";
+    process.env["INSTAGRAM_APP_ID"] = "2673130536451402";
+    process.env["INSTAGRAM_APP_SECRET"] = "ig_secret_dup_check";
+    globalThis.fetch = vi.fn(async (input) => {
+      const r = mockSupabaseForUser("u_ig_dup_id")(String(input));
+      if (r) return r;
+      throw new Error(`Unexpected fetch: ${String(input)}`);
+    });
+
+    const statusRes = await handleApiRequest(
+      makeAuthRequest("https://selliboo.com.ng/api/channels"),
+    );
+    expect(statusRes?.status).toBe(200);
+    const body = (await statusRes!.json()) as {
+      channels: { instagramOAuthAvailable: boolean; metaOAuthAvailable: boolean };
+    };
+    expect(body.channels.metaOAuthAvailable).toBe(true);
+    expect(body.channels.instagramOAuthAvailable).toBe(false);
+  });
 });
