@@ -586,3 +586,30 @@ export function sanitizeLeadAvatarUrl(url?: string): string | undefined {
   if (!url) return undefined;
   return isSafeHttpOrLocalUrl(url) ? url.trim() : undefined;
 }
+
+export function getLeadLastActionMs(
+  lead: Pick<SocialLeadRecord, "createdAt" | "updatedAt" | "repliedAt" | "replyHistory">,
+): number {
+  let maxMs = 0;
+  const candidates: Array<string | undefined> = [
+    lead.createdAt,
+    lead.updatedAt,
+    lead.repliedAt,
+    ...(lead.replyHistory?.map((entry) => entry.createdAt) ?? []),
+  ];
+  for (const iso of candidates) {
+    if (!iso) continue;
+    const ms = new Date(iso).getTime();
+    if (Number.isFinite(ms) && ms > maxMs) {
+      maxMs = ms;
+    }
+  }
+  return maxMs;
+}
+
+export function getLeadLastActionIso(
+  lead: Pick<SocialLeadRecord, "createdAt" | "updatedAt" | "repliedAt" | "replyHistory">,
+): string {
+  const ms = getLeadLastActionMs(lead);
+  return ms > 0 ? new Date(ms).toISOString() : lead.updatedAt || lead.createdAt;
+}

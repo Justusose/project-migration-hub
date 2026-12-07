@@ -5,6 +5,7 @@ import type { Database } from "../integrations/supabase/types";
 import { isSafeHttpOrLocalUrl } from "../lib/storefront-types";
 import {
   classifyCommentIntent,
+  getLeadLastActionMs,
   normalizeHandle,
   SocialLeadIntentCategorySchema,
   SocialLeadPlatformSchema,
@@ -1433,7 +1434,7 @@ export async function handleSocialLeadsRoute(
     const catalogInfo = await loadCatalogOptionsForUser(user.id, db);
 
     const sortedLeads = [...workspace.leads].sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+      (a, b) => getLeadLastActionMs(b) - getLeadLastActionMs(a),
     );
     const { metrics, posts } = buildMetricsAndPosts(sortedLeads, workspace.suppressedNoiseCount);
 

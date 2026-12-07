@@ -3,6 +3,8 @@ import {
   buildSocialLeadDmDraft,
   classifyCommentIntent,
   formatAverageResponseTime,
+  getLeadLastActionIso,
+  getLeadLastActionMs,
   splitCommentByMatches,
 } from "../lib/social-leads";
 
@@ -189,5 +191,32 @@ describe("Social Leads Helpers", () => {
     expect(formatAverageResponseTime(0.4)).toBe("< 1m");
     expect(formatAverageResponseTime(18)).toBe("18m");
     expect(formatAverageResponseTime(90)).toBe("1.5h");
+  });
+
+  it("computes the most recent action timestamp across comment creation, reply, and reply history", () => {
+    const olderCreatedLead = {
+      createdAt: "2026-12-01T10:00:00.000Z",
+      updatedAt: "2026-12-07T13:45:00.000Z",
+      repliedAt: "2026-12-07T13:45:00.000Z",
+      replyHistory: [
+        {
+          id: "sr_1",
+          kind: "dm" as const,
+          text: "Sent price!",
+          provider: "instagram_graph_api",
+          delivered: true,
+          createdAt: "2026-12-07T13:46:30.000Z",
+        },
+      ],
+    };
+    const newerCommentNoActionLead = {
+      createdAt: "2026-12-07T12:00:00.000Z",
+      updatedAt: "2026-12-07T12:00:00.000Z",
+    };
+
+    expect(getLeadLastActionMs(olderCreatedLead)).toBeGreaterThan(
+      getLeadLastActionMs(newerCommentNoActionLead),
+    );
+    expect(getLeadLastActionIso(olderCreatedLead)).toBe("2026-12-07T13:46:30.000Z");
   });
 });

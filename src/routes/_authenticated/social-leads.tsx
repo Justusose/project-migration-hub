@@ -46,6 +46,8 @@ import {
   classifyCommentIntent,
   formatAverageResponseTime,
   formatRelativeLeadAge,
+  getLeadLastActionIso,
+  getLeadLastActionMs,
   INTENT_CATEGORY_META,
   sanitizeLeadAvatarUrl,
   splitCommentByMatches,
@@ -269,7 +271,8 @@ type SplitPostGroup = {
   totalCount: number;
   pendingCount: number;
   repliedCount: number;
-  latestLeadAt: string;
+  latestActionAt: string;
+  latestActionMs: number;
   categoryCounts: Record<SocialLeadIntentCategory, number>;
 };
 
@@ -277,7 +280,7 @@ function SocialLeadsPage() {
   const qc = useQueryClient();
   const [activeSurface, setActiveSurface] = useState<"organic" | "paid_forms">("organic");
   const [channelFilter, setChannelFilter] = useState<ChannelFilter>("all");
-  const [queueView, setQueueView] = useState<QueueView>("action");
+  const [queueView, setQueueView] = useState<QueueView>("all");
   const [intentFilter, setIntentFilter] = useState<IntentFilter>("all");
   const [postFilter, setPostFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -504,6 +507,8 @@ function SocialLeadsPage() {
 
     for (const lead of filteredLeads) {
       const key = `${lead.platform}:${lead.postId}`;
+      const leadActionMs = getLeadLastActionMs(lead);
+      const leadActionIso = getLeadLastActionIso(lead);
       let group = groups.get(key);
       if (!group) {
         const summary = postSummaryMap.get(key);
@@ -521,7 +526,8 @@ function SocialLeadsPage() {
           totalCount: 0,
           pendingCount: 0,
           repliedCount: 0,
-          latestLeadAt: lead.createdAt,
+          latestActionAt: leadActionIso,
+          latestActionMs: leadActionMs,
           categoryCounts: {
             price: 0,
             purchase: 0,
@@ -538,7 +544,10 @@ function SocialLeadsPage() {
       group.totalCount++;
       if (lead.status === "pending") group.pendingCount++;
       else if (lead.status !== "dismissed") group.repliedCount++;
-      if (lead.createdAt > group.latestLeadAt) group.latestLeadAt = lead.createdAt;
+      if (leadActionMs > group.latestActionMs) {
+        group.latestActionMs = leadActionMs;
+        group.latestActionAt = leadActionIso;
+      }
       if (!group.mediaUrl && lead.postMediaUrl) group.mediaUrl = lead.postMediaUrl;
       if (!group.productId && lead.productId) {
         group.productId = lead.productId;
@@ -548,12 +557,11 @@ function SocialLeadsPage() {
       group.categoryCounts[lead.intentCategory]++;
     }
 
-    return Array.from(groups.values()).sort((a, b) => {
-      if (a.pendingCount > 0 !== b.pendingCount > 0) {
-        return a.pendingCount > 0 ? -1 : 1;
-      }
-      return b.latestLeadAt.localeCompare(a.latestLeadAt);
-    });
+    const sortedGroups = Array.from(groups.values());
+    for (const group of sortedGroups) {
+      group.leads.sort((a, b) => getLeadLastActionMs(b) - getLeadLastActionMs(a));
+    }
+    return sortedGroups.sort((a, b) => b.latestActionMs - a.latestActionMs);
   }, [filteredLeads, posts]);
 
   const effectiveSelectedPost = useMemo(() => {
@@ -738,14 +746,14 @@ function SocialLeadsPage() {
     (channelFilter !== "all" ? 1 : 0) +
     (intentFilter !== "all" ? 1 : 0) +
     (postFilter !== "all" ? 1 : 0) +
-    (queueView !== "action" ? 1 : 0);
+    (queueView !== "all" ? 1 : 0);
 
   function resetAllFilters() {
     setChannelFilter("all");
     setIntentFilter("all");
     setPostFilter("all");
     setSearchQuery("");
-    setQueueView("action");
+    setQueueView("all");
   }
 
   return (
@@ -1227,9 +1235,9 @@ function SocialLeadsPage() {
                     >
                       {(
                         [
+                          { id: "all", label: "All Leads" },
                           { id: "action", label: "Action Needed" },
                           { id: "handled", label: "Handled & Converted" },
-                          { id: "all", label: "All Leads" },
                         ] as Array<{ id: QueueView; label: string }>
                       ).map((item) => {
                         const active = queueView === item.id;
@@ -1581,9 +1589,7 @@ function SocialLeadsPage() {
                                 ·
                               </span>
                               <span className="truncate text-[11px] text-[#524E6E] tabular-nums">
-                                {formatRelativeLeadAge(
-                                  postGroup.postTimestamp || postGroup.latestLeadAt,
-                                )}
+                                {formatRelativeLeadAge(postGroup.latestActionAt)}
                               </span>
                             </div>
                             <ChevronRight
@@ -1662,10 +1668,7 @@ function SocialLeadsPage() {
                             ·
                           </span>
                           <span className="text-[#524E6E] tabular-nums">
-                            {formatRelativeLeadAge(
-                              effectiveSelectedPost.postTimestamp ||
-                                effectiveSelectedPost.latestLeadAt,
-                            )}
+                            Active {formatRelativeLeadAge(effectiveSelectedPost.latestActionAt)}
                           </span>
                           <span aria-hidden="true" className="text-[#C6C0DE]">
                             ·

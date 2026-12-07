@@ -1930,6 +1930,44 @@ describe("Dual Instagram Authorization & Provider Isolation (P02)", () => {
         canAutoPrivateDm: true,
         hasRecipientId: true,
       });
+
+      // 5) Add an older post whose lead just received an action and verify GET /api/social-leads puts it first
+      await updateTenantSocialLeadsWorkspace(userId, (cur) => ({
+        ...cur,
+        leads: [
+          ...cur.leads,
+          {
+            id: "lead_older_acted",
+            userId,
+            platform: "instagram",
+            postId: "post_older_acted",
+            postCaption: "Older Post Recently Acted",
+            commentId: "cmt_older_1",
+            commenterHandle: "@vip_buyer",
+            commenterName: "VIP Buyer",
+            commentText: "How much?",
+            intentCategory: "price",
+            secondaryCategories: [],
+            matchedKeywords: ["how much"],
+            confidence: "high",
+            status: "replied_dm",
+            createdAt: "2025-01-01T10:00:00.000Z",
+            repliedAt: new Date(Date.now() + 60_000).toISOString(),
+            updatedAt: new Date(Date.now() + 60_000).toISOString(),
+          },
+        ],
+      }));
+
+      const workspaceRes = await callApi(
+        makeAuthRequest("https://selliboo.com.ng/api/social-leads"),
+      );
+      expect(workspaceRes.status).toBe(200);
+      const workspaceJson = (await workspaceRes.json()) as {
+        posts: Array<{ postId: string }>;
+        leads: Array<{ id: string }>;
+      };
+      expect(workspaceJson.posts.map((p) => p.postId)).toEqual(["post_older_acted", "post_th_99"]);
+      expect(workspaceJson.leads[0]?.id).toBe("lead_older_acted");
     });
   });
 });
