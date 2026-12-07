@@ -16,7 +16,31 @@ export type InstagramGraphErrorPayload = {
   code?: number | undefined;
   error_subcode?: number | undefined;
   message?: string | undefined;
+  error_user_msg?: string | undefined;
 };
+
+function isInstagramContainerNotReadyError(error?: InstagramGraphErrorPayload): boolean {
+  if (!error) return false;
+  if (error.code === 9007 || error.error_subcode === 2207027 || error.error_subcode === 2207032) {
+    return true;
+  }
+  const msg = (error.message || "").toLowerCase();
+  return (
+    msg.includes("media id is not available") ||
+    msg.includes("not ready") ||
+    msg.includes("processing") ||
+    msg.includes("in_progress")
+  );
+}
+
+function formatInstagramContainerError(statusDetail?: string, fallbackMsg?: string): string {
+  const cleanDetail = (statusDetail || "").trim();
+  const base =
+    cleanDetail && !/^error$/i.test(cleanDetail)
+      ? `Instagram could not process this media (${cleanDetail}).`
+      : fallbackMsg || "Instagram is still processing this media or could not process the file.";
+  return `${base} Make sure you're using a standard JPEG or PNG image (under 8 MB, aspect ratio between 4:5 and 1.91:1) or an MP4 video, then try publishing again.`;
+}
 
 export interface InstagramMediaItem {
   id: string;
@@ -680,9 +704,8 @@ class BaseInstagramAdapter implements InstagramProviderAdapter {
           childIds.push(childJson.id);
         }
 
-        const carouselRes = await fetch(
-          `${this.apiBase}/${encodeURIComponent(this.accountId)}/media`,
-          {
+        const createCarouselContainer = async () => {
+          const res = await fetch(`${this.apiBase}/${encodeURIComponent(this.accountId)}/media`, {
             method: "POST",
             headers,
             body: JSON.stringify({
@@ -690,12 +713,22 @@ class BaseInstagramAdapter implements InstagramProviderAdapter {
               children: childIds,
               caption: params.caption,
             }),
-          },
-        );
-        const carouselJson = (await carouselRes.json()) as {
-          id?: string;
-          error?: InstagramGraphErrorPayload;
+          });
+          const json = (await res.json()) as {
+            id?: string;
+            error?: InstagramGraphErrorPayload;
+          };
+          return { res, json };
         };
+
+        let { res: carouselRes, json: carouselJson } = await createCarouselContainer();
+        for (const delayMs of [1200, 2000, 3000]) {
+          if (carouselRes.ok && carouselJson.id) break;
+          if (!isInstagramContainerNotReadyError(carouselJson.error)) break;
+          await new Promise((r) => setTimeout(r, delayMs));
+          ({ res: carouselRes, json: carouselJson } = await createCarouselContainer());
+        }
+
         if (!carouselRes.ok || !carouselJson.id) {
           const errMeta = buildPermissionErrorFields({
             graphError: carouselJson.error,
@@ -704,9 +737,13 @@ class BaseInstagramAdapter implements InstagramProviderAdapter {
           });
           return {
             ok: false,
-            error:
-              carouselJson.error?.message ||
-              "Instagram could not create the multi-photo carousel container.",
+            error: isInstagramContainerNotReadyError(carouselJson.error)
+              ? formatInstagramContainerError(
+                  carouselJson.error?.error_user_msg,
+                  "Instagram is still processing one of the carousel images.",
+                )
+              : carouselJson.error?.message ||
+                "Instagram could not create the multi-photo carousel container.",
             ...(carouselJson.error ? { graphError: carouselJson.error } : {}),
             ...errMeta,
           };
@@ -755,31 +792,8 @@ class BaseInstagramAdapter implements InstagramProviderAdapter {
         creationId = createJson.id;
       }
 
-      let publishRes = await fetch(
-        `${this.apiBase}/${encodeURIComponent(this.accountId)}/media_publish`,
-        {
-          method: "POST",
-          headers,
-          body: JSON.stringify({ creation_id: creationId }),
-        },
-      );
-      let publishJson = (await publishRes.json()) as {
-        id?: string;
-        error?: InstagramGraphErrorPayload;
-      };
-      const transientMsg = (publishJson.error?.message || "").toLowerCase();
-      const isProcessing =
-        !publishRes.ok &&
-        params.mediaType === "video" &&
-        (transientMsg.includes("not ready") ||
-          transientMsg.includes("processing") ||
-          transientMsg.includes("in_progress") ||
-          publishJson.error?.code === 9007 ||
-          publishJson.error?.error_subcode === 2207027);
-
-      if (isProcessing) {
-        await new Promise((r) => setTimeout(r, 1500));
-        publishRes = await fetch(
+      const attemptPublish = async () => {
+        const res = await fetch(
           `${this.apiBase}/${encodeURIComponent(this.accountId)}/media_publish`,
           {
             method: "POST",
@@ -787,10 +801,73 @@ class BaseInstagramAdapter implements InstagramProviderAdapter {
             body: JSON.stringify({ creation_id: creationId }),
           },
         );
-        publishJson = (await publishRes.json()) as {
+        const json = (await res.json()) as {
           id?: string;
           error?: InstagramGraphErrorPayload;
         };
+        return { res, json };
+      };
+
+      const checkContainerStatus = async (): Promise<{
+        statusCode?: string | undefined;
+        status?: string | undefined;
+      }> => {
+        try {
+          const statusRes = await fetch(
+            `${this.apiBase}/${encodeURIComponent(creationId!)}?fields=status_code,status`,
+            {
+              method: "GET",
+              headers: { Authorization: `Bearer ${this.accessToken}` },
+            },
+          );
+          if (!statusRes.ok) return {};
+          const statusJson = (await statusRes.json()) as {
+            status_code?: string;
+            status?: string;
+          };
+          return {
+            statusCode: statusJson.status_code?.trim().toUpperCase(),
+            status: statusJson.status?.trim(),
+          };
+        } catch {
+          return {};
+        }
+      };
+
+      let { res: publishRes, json: publishJson } = await attemptPublish();
+
+      if (!publishRes.ok && isInstagramContainerNotReadyError(publishJson.error)) {
+        const retryDelaysMs =
+          params.mediaType === "video"
+            ? [1500, 2500, 3500, 4500, 5000, 6000, 6000, 6000]
+            : [1200, 1800, 2500, 3000, 3500, 4000];
+
+        for (let i = 0; i < retryDelaysMs.length; i++) {
+          const delayMs = retryDelaysMs[i]!;
+          const isLastAttempt = i === retryDelaysMs.length - 1;
+          await new Promise((r) => setTimeout(r, delayMs));
+
+          const container = await checkContainerStatus();
+          if (container.statusCode === "ERROR" || container.statusCode === "EXPIRED") {
+            return {
+              ok: false,
+              error: formatInstagramContainerError(
+                container.status,
+                container.statusCode === "EXPIRED"
+                  ? "Instagram's media upload expired before publishing."
+                  : "Instagram rejected this media file while processing it.",
+              ),
+              ...(publishJson.error ? { graphError: publishJson.error } : {}),
+            };
+          }
+          if (container.statusCode === "IN_PROGRESS" && !isLastAttempt) {
+            continue;
+          }
+
+          ({ res: publishRes, json: publishJson } = await attemptPublish());
+          if (publishRes.ok && publishJson.id) break;
+          if (!isInstagramContainerNotReadyError(publishJson.error)) break;
+        }
       }
 
       if (!publishRes.ok || !publishJson.id) {
@@ -799,11 +876,16 @@ class BaseInstagramAdapter implements InstagramProviderAdapter {
           capability: capId,
           fallbackAction: "Reconnect Instagram with consent to grant publishing permissions.",
         });
+        const friendlyError = isInstagramContainerNotReadyError(publishJson.error)
+          ? formatInstagramContainerError(
+              publishJson.error?.error_user_msg,
+              "Instagram is still processing this media and wasn't ready to publish it yet.",
+            )
+          : publishJson.error?.message ||
+            "Instagram created the media container but publish failed.";
         return {
           ok: false,
-          error:
-            publishJson.error?.message ||
-            "Instagram created the media container but publish failed.",
+          error: friendlyError,
           ...(publishJson.error ? { graphError: publishJson.error } : {}),
           ...errMeta,
         };

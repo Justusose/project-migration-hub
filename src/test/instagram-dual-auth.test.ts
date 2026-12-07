@@ -1385,5 +1385,119 @@ describe("Dual Instagram Authorization & Provider Isolation (P02)", () => {
       ).toBe(true);
       expect(recordedRequests.some((r) => r.url.includes("graph.facebook.com"))).toBe(false);
     });
+
+    it("polls container status and retries image publish on Media ID is not available (code 9007), and stops cleanly on ERROR status", async () => {
+      vi.useFakeTimers();
+      try {
+        let publishAttempts = 0;
+        let statusChecks = 0;
+        globalThis.fetch = vi.fn(async (input) => {
+          const url = String(input);
+          if (url === "https://graph.facebook.com/v21.0/17841475602380796/media") {
+            return new Response(JSON.stringify({ id: "ctr_img_9007" }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          }
+          if (url === "https://graph.facebook.com/v21.0/ctr_img_9007?fields=status_code,status") {
+            statusChecks++;
+            return new Response(
+              JSON.stringify(
+                statusChecks === 1 ? { status_code: "IN_PROGRESS" } : { status_code: "FINISHED" },
+              ),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          if (url === "https://graph.facebook.com/v21.0/17841475602380796/media_publish") {
+            publishAttempts++;
+            if (publishAttempts === 1) {
+              return new Response(
+                JSON.stringify({
+                  error: {
+                    message: "Media ID is not available",
+                    code: 9007,
+                    error_subcode: 2207027,
+                  },
+                }),
+                { status: 400, headers: { "content-type": "application/json" } },
+              );
+            }
+            return new Response(JSON.stringify({ id: "ig_post_published_9007" }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          }
+          throw new Error(`Unexpected fetch: ${url}`);
+        });
+
+        const adapter = createInstagramAdapter({
+          connected: true,
+          authProvider: "meta",
+          accountId: "17841475602380796",
+          handle: "official_selliboo",
+          accessToken: "page_tok_9007",
+          updatedAt: new Date().toISOString(),
+        });
+
+        const pubPromise = adapter.publishMedia({
+          caption: "Your way to easy sales",
+          mediaType: "image",
+          mediaUrls: ["https://cdn.example.com/promo.jpg"],
+        });
+        await vi.runAllTimersAsync();
+        const res = await pubPromise;
+
+        expect(res.ok).toBe(true);
+        expect(res.remotePostId).toBe("ig_post_published_9007");
+        expect(statusChecks).toBe(2);
+        expect(publishAttempts).toBe(2);
+
+        // Now verify ERROR container status stops immediately with a helpful message
+        let errorPublishCalls = 0;
+        globalThis.fetch = vi.fn(async (input) => {
+          const url = String(input);
+          if (url.endsWith("/media")) {
+            return new Response(JSON.stringify({ id: "ctr_img_bad" }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          }
+          if (url.includes("/ctr_img_bad?fields=status_code,status")) {
+            return new Response(
+              JSON.stringify({
+                status_code: "ERROR",
+                status: "Error: Image format not supported (2207023)",
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          if (url.endsWith("/media_publish")) {
+            errorPublishCalls++;
+            return new Response(
+              JSON.stringify({
+                error: { message: "Media ID is not available", code: 9007 },
+              }),
+              { status: 400, headers: { "content-type": "application/json" } },
+            );
+          }
+          throw new Error(`Unexpected fetch: ${url}`);
+        });
+
+        const errPromise = adapter.publishMedia({
+          caption: "Bad webp",
+          mediaType: "image",
+          mediaUrls: ["https://cdn.example.com/promo.webp"],
+        });
+        await vi.runAllTimersAsync();
+        const errRes = await errPromise;
+
+        expect(errRes.ok).toBe(false);
+        expect(errorPublishCalls).toBe(1);
+        expect(errRes.error).toContain("Image format not supported");
+        expect(errRes.error).toContain("JPEG or PNG");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });
