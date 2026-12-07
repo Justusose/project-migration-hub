@@ -212,10 +212,15 @@ export interface InstagramProviderAdapter {
     mediaId: string;
     limit?: number | undefined;
   }): Promise<InstagramCommentsListResult>;
+  listCommentReplies(params: {
+    commentId: string;
+    limit?: number | undefined;
+  }): Promise<InstagramCommentsListResult>;
   replyToComment(params: { commentId: string; message: string }): Promise<InstagramActionResult>;
   sendDirectMessage(params: {
     recipientId?: string | undefined;
     commentId?: string | undefined;
+    preferRecipientIdFirst?: boolean | undefined;
     text?: string | undefined;
     mediaUrl?: string | undefined;
     mediaKind?: "image" | "video" | "audio" | undefined;
@@ -1007,6 +1012,96 @@ class BaseInstagramAdapter implements InstagramProviderAdapter {
     }
   }
 
+  async listCommentReplies(params: {
+    commentId: string;
+    limit?: number | undefined;
+  }): Promise<InstagramCommentsListResult> {
+    const binding = this.validateBinding();
+    if (!binding.ok) {
+      return {
+        ok: false,
+        comments: [],
+        code: binding.code,
+        error: binding.error,
+        remedialAction: binding.remedialAction,
+      };
+    }
+
+    const capCheck = this.checkCap("comments");
+    if (!capCheck.allowed) {
+      return {
+        ok: false,
+        comments: [],
+        code: capCheck.details.code,
+        error: capCheck.details.error,
+        remedialAction: capCheck.details.remedialAction,
+      };
+    }
+
+    const headers = { Authorization: `Bearer ${this.accessToken}` };
+    const cleanCommentId = encodeURIComponent(params.commentId.trim());
+    const limit = Math.min(50, Math.max(1, params.limit ?? 25));
+
+    const tryReplies = async (fields: string) => {
+      const url = new URL(`${this.apiBase}/${cleanCommentId}/replies`);
+      url.searchParams.set("fields", fields);
+      url.searchParams.set("limit", String(limit));
+      const res = await fetch(url.toString(), { headers });
+      const json = (await res.json()) as {
+        data?: Array<{
+          id?: string;
+          text?: string;
+          timestamp?: string;
+          username?: string;
+          from?: { id?: string; username?: string };
+        }>;
+        error?: InstagramGraphErrorPayload;
+      };
+      if (res.ok && Array.isArray(json.data)) {
+        const comments: InstagramCommentItem[] = json.data
+          .filter((c) => Boolean(c.id && (c.text ?? "").trim()))
+          .map((c) => ({
+            id: c.id!,
+            text: (c.text ?? "").trim(),
+            ...(c.timestamp ? { timestamp: c.timestamp } : {}),
+            ...(c.from?.id ? { senderId: c.from.id } : {}),
+            ...(c.from?.username || c.username
+              ? { username: (c.from?.username || c.username)! }
+              : {}),
+            isReply: true,
+          }));
+        return { ok: true as const, comments };
+      }
+      return {
+        ok: false as const,
+        comments: [] as InstagramCommentItem[],
+        ...(json.error?.message ? { error: json.error.message } : {}),
+        ...(json.error ? { graphError: json.error } : {}),
+      };
+    };
+
+    try {
+      const withFrom = await tryReplies("id,text,timestamp,username,from{id,username}");
+      if (withFrom.ok) return withFrom;
+      const minimal = await tryReplies("id,text,timestamp,username");
+      if (minimal.ok) return minimal;
+      const graphError = minimal.graphError || withFrom.graphError;
+      return {
+        ok: false,
+        comments: [],
+        ...(minimal.error || withFrom.error ? { error: minimal.error || withFrom.error } : {}),
+        ...(graphError ? { graphError } : {}),
+      };
+    } catch {
+      return {
+        ok: false,
+        comments: [],
+        code: "graph_unreachable",
+        error: `Could not reach ${this.host} to load comment replies.`,
+      };
+    }
+  }
+
   async replyToComment(params: {
     commentId: string;
     message: string;
@@ -1090,6 +1185,7 @@ class BaseInstagramAdapter implements InstagramProviderAdapter {
   async sendDirectMessage(params: {
     recipientId?: string | undefined;
     commentId?: string | undefined;
+    preferRecipientIdFirst?: boolean | undefined;
     text?: string | undefined;
     mediaUrl?: string | undefined;
     mediaKind?: "image" | "video" | "audio" | undefined;
@@ -1183,7 +1279,8 @@ class BaseInstagramAdapter implements InstagramProviderAdapter {
 
     try {
       const attempts: Array<{ endpoint: string; recipient: Record<string, string> }> = [];
-      if (cleanCommentId) {
+      const pushCommentAttempts = () => {
+        if (!cleanCommentId) return;
         attempts.push({ endpoint: this.dmEndpointUrl, recipient: { comment_id: cleanCommentId } });
         if (this.provider === "meta" && this.linkedPageId && this.linkedPageId !== this.accountId) {
           attempts.push({
@@ -1196,9 +1293,15 @@ class BaseInstagramAdapter implements InstagramProviderAdapter {
             recipient: { comment_id: cleanCommentId },
           });
         }
-      }
-      if (cleanRecipientId) {
+      };
+      if (params.preferRecipientIdFirst && cleanRecipientId) {
         attempts.push({ endpoint: this.dmEndpointUrl, recipient: { id: cleanRecipientId } });
+        pushCommentAttempts();
+      } else {
+        pushCommentAttempts();
+        if (cleanRecipientId) {
+          attempts.push({ endpoint: this.dmEndpointUrl, recipient: { id: cleanRecipientId } });
+        }
       }
 
       let primaryFailure: {
@@ -1541,6 +1644,7 @@ export async function sendFacebookPageMessengerMessage(params: {
   pageAccessToken: string;
   recipientId?: string | undefined;
   commentId?: string | undefined;
+  preferRecipientIdFirst?: boolean | undefined;
   text?: string | undefined;
   mediaUrl?: string | undefined;
   mediaKind?: "image" | "video" | "audio" | undefined;
@@ -1629,8 +1733,13 @@ export async function sendFacebookPageMessengerMessage(params: {
 
   try {
     const candidates: Array<Record<string, string>> = [];
-    if (cleanCommentId) candidates.push({ comment_id: cleanCommentId });
-    if (cleanRecipientId) candidates.push({ id: cleanRecipientId });
+    if (params.preferRecipientIdFirst && cleanRecipientId) {
+      candidates.push({ id: cleanRecipientId });
+      if (cleanCommentId) candidates.push({ comment_id: cleanCommentId });
+    } else {
+      if (cleanCommentId) candidates.push({ comment_id: cleanCommentId });
+      if (cleanRecipientId) candidates.push({ id: cleanRecipientId });
+    }
 
     let primaryFailure: {
       graphError?: InstagramGraphErrorPayload | undefined;

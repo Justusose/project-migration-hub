@@ -4,6 +4,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
   CheckCircle2,
+  ChevronRight,
+  Clock,
   Copy,
   ExternalLink,
   Eye,
@@ -21,6 +23,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Tag,
+  TrendingUp,
   UserCheck,
   UserPlus,
   X,
@@ -55,6 +58,7 @@ import { isSafeHttpOrLocalUrl } from "@/lib/storefront-types";
 import {
   convertSocialLeadToCustomer,
   fetchSocialLeadsWorkspace,
+  fetchSocialLeadThread,
   ingestManualSocialComment,
   sendSocialLeadDm,
   sendSocialLeadPublicReply,
@@ -176,6 +180,99 @@ function HighlightedComment({
   );
 }
 
+function LeadAvatar({
+  avatarUrl,
+  handle,
+  size = "md",
+}: {
+  avatarUrl?: string | undefined;
+  handle: string;
+  size?: "sm" | "md";
+}) {
+  const cleanUrl = sanitizeLeadAvatarUrl(avatarUrl);
+  const [imgFailed, setImgFailed] = useState(false);
+  useEffect(() => {
+    setImgFailed(false);
+  }, [cleanUrl]);
+  const initials = handle.replace(/^@/, "").slice(0, 2).toUpperCase() || "SL";
+  const dims = size === "sm" ? "h-7 w-7 text-[11px]" : "h-9 w-9 text-xs";
+
+  if (cleanUrl && !imgFailed) {
+    return (
+      <img
+        src={cleanUrl}
+        alt={handle}
+        referrerPolicy="no-referrer"
+        onError={() => setImgFailed(true)}
+        className={`${dims} shrink-0 rounded-full border border-[#E5E2F5] object-cover`}
+      />
+    );
+  }
+  return (
+    <div
+      aria-hidden="true"
+      className={`${dims} flex shrink-0 items-center justify-center rounded-full bg-[#F2EEFE] font-bold text-[#4C26DC]`}
+    >
+      {initials}
+    </div>
+  );
+}
+
+function PostMediaThumb({
+  mediaUrl,
+  caption,
+  size = "md",
+}: {
+  mediaUrl?: string | undefined;
+  caption?: string | undefined;
+  size?: "sm" | "md" | "lg";
+}) {
+  const safeUrl = mediaUrl && isSafeHttpOrLocalUrl(mediaUrl) ? mediaUrl : undefined;
+  const [imgFailed, setImgFailed] = useState(false);
+  useEffect(() => {
+    setImgFailed(false);
+  }, [safeUrl]);
+  const dims = size === "sm" ? "h-9 w-9" : size === "lg" ? "h-14 w-14" : "h-12 w-12";
+
+  if (safeUrl && !imgFailed) {
+    return (
+      <img
+        src={safeUrl}
+        alt={caption || "Post thumbnail"}
+        referrerPolicy="no-referrer"
+        onError={() => setImgFailed(true)}
+        className={`${dims} shrink-0 rounded-lg border border-[#E5E2F5] object-cover`}
+      />
+    );
+  }
+  return (
+    <div
+      aria-hidden="true"
+      className={`${dims} flex shrink-0 items-center justify-center rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] text-[#7B7699]`}
+    >
+      <ImageIcon size={size === "sm" ? 14 : 18} />
+    </div>
+  );
+}
+
+type SplitPostGroup = {
+  key: string;
+  platform: SocialLeadPlatform;
+  postId: string;
+  caption: string;
+  mediaUrl?: string | undefined;
+  postTimestamp?: string | undefined;
+  productId?: string | undefined;
+  productName?: string | undefined;
+  productPrice?: number | undefined;
+  leads: SocialLeadRecord[];
+  totalCount: number;
+  pendingCount: number;
+  repliedCount: number;
+  latestLeadAt: string;
+  categoryCounts: Record<SocialLeadIntentCategory, number>;
+};
+
 function SocialLeadsPage() {
   const qc = useQueryClient();
   const [activeSurface, setActiveSurface] = useState<"organic" | "paid_forms">("organic");
@@ -189,8 +286,9 @@ function SocialLeadsPage() {
   const [hiddenLeadMap, setHiddenLeadMap] = useState<Record<string, boolean>>({});
   const [toast, setToast] = useState("");
 
-  const [dmModalLead, setDmModalLead] = useState<SocialLeadRecord | null>(null);
-  const [publicModalLead, setPublicModalLead] = useState<SocialLeadRecord | null>(null);
+  const [selectedPostKey, setSelectedPostKey] = useState<string | null>(null);
+  const [activeDrawerLeadId, setActiveDrawerLeadId] = useState<string | null>(null);
+  const [drawerInitialTab, setDrawerInitialTab] = useState<"dm" | "public">("dm");
   const [logModalOpen, setLogModalOpen] = useState(false);
 
   // M04 Paid Lead Ads state
@@ -399,6 +497,88 @@ function SocialLeadsPage() {
       return true;
     });
   }, [leads, queueView, channelFilter, intentFilter, postFilter, searchQuery]);
+
+  const splitPosts = useMemo<SplitPostGroup[]>(() => {
+    const postSummaryMap = new Map(posts.map((p) => [`${p.platform}:${p.postId}`, p]));
+    const groups = new Map<string, SplitPostGroup>();
+
+    for (const lead of filteredLeads) {
+      const key = `${lead.platform}:${lead.postId}`;
+      let group = groups.get(key);
+      if (!group) {
+        const summary = postSummaryMap.get(key);
+        group = {
+          key,
+          platform: lead.platform,
+          postId: lead.postId,
+          caption: summary?.caption || lead.postCaption || "Social post",
+          mediaUrl: summary?.mediaUrl || lead.postMediaUrl,
+          postTimestamp: summary?.postTimestamp || lead.postTimestamp,
+          productId: summary?.productId || lead.productId,
+          productName: summary?.productName || lead.productName,
+          productPrice: summary?.productPrice ?? lead.productPrice,
+          leads: [],
+          totalCount: 0,
+          pendingCount: 0,
+          repliedCount: 0,
+          latestLeadAt: lead.createdAt,
+          categoryCounts: {
+            price: 0,
+            purchase: 0,
+            stock_size: 0,
+            delivery: 0,
+            contact_dm: 0,
+            wholesale: 0,
+          },
+        };
+        groups.set(key, group);
+      }
+
+      group.leads.push(lead);
+      group.totalCount++;
+      if (lead.status === "pending") group.pendingCount++;
+      else if (lead.status !== "dismissed") group.repliedCount++;
+      if (lead.createdAt > group.latestLeadAt) group.latestLeadAt = lead.createdAt;
+      if (!group.mediaUrl && lead.postMediaUrl) group.mediaUrl = lead.postMediaUrl;
+      if (!group.productId && lead.productId) {
+        group.productId = lead.productId;
+        group.productName = lead.productName;
+        group.productPrice = lead.productPrice;
+      }
+      group.categoryCounts[lead.intentCategory]++;
+    }
+
+    return Array.from(groups.values()).sort((a, b) => {
+      if (a.pendingCount > 0 !== b.pendingCount > 0) {
+        return a.pendingCount > 0 ? -1 : 1;
+      }
+      return b.latestLeadAt.localeCompare(a.latestLeadAt);
+    });
+  }, [filteredLeads, posts]);
+
+  const effectiveSelectedPost = useMemo(() => {
+    if (splitPosts.length === 0) return null;
+    if (postFilter !== "all") {
+      const filteredMatch = splitPosts.find((p) => p.key === postFilter);
+      if (filteredMatch) return filteredMatch;
+    }
+    if (selectedPostKey) {
+      const match = splitPosts.find((p) => p.key === selectedPostKey);
+      if (match) return match;
+    }
+    return splitPosts[0] ?? null;
+  }, [splitPosts, postFilter, selectedPostKey]);
+
+  const activeDrawerLead = useMemo(() => {
+    if (!activeDrawerLeadId) return null;
+    return leads.find((l) => l.id === activeDrawerLeadId) ?? null;
+  }, [leads, activeDrawerLeadId]);
+
+  function openCommentDrawer(lead: SocialLeadRecord, tab: "dm" | "public" = "dm") {
+    setSelectedPostKey(`${lead.platform}:${lead.postId}`);
+    setDrawerInitialTab(tab);
+    setActiveDrawerLeadId(lead.id);
+  }
 
   async function handleConvertToCustomer(lead: SocialLeadRecord) {
     setBusyLeadId(lead.id);
@@ -871,16 +1051,9 @@ function SocialLeadsPage() {
             className="mb-4 grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4"
           >
             <div className="rounded-xl border border-[#E5E2F5] bg-white p-3 sm:p-4">
-              <div className="flex items-center justify-between gap-1.5">
-                <span className="truncate text-[11px] font-semibold uppercase tracking-wide text-[#524E6E]">
-                  Active Leads
-                </span>
-                <span
-                  aria-hidden="true"
-                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#16A34A]"
-                  title="Live queue"
-                />
-              </div>
+              <span className="block truncate text-[11px] font-semibold uppercase tracking-wide text-[#524E6E]">
+                Active Leads
+              </span>
               <p className="mt-1.5 text-xl font-bold text-[#16132B] tabular-nums sm:text-2xl">
                 {isLoading ? "—" : metrics.activeLeadsCount}
               </p>
@@ -1349,76 +1522,261 @@ function SocialLeadsPage() {
             </div>
           )}
 
-          {/* C. Lead Feed Cards */}
-          {!isLoading && !error && filteredLeads.length > 0 && (
-            <div className="space-y-3">
-              {filteredLeads.map((lead) => {
-                const meta = INTENT_CATEGORY_META[lead.intentCategory];
-                const avatarUrl = sanitizeLeadAvatarUrl(lead.commenterAvatar);
-                const postImg =
-                  lead.postMediaUrl && isSafeHttpOrLocalUrl(lead.postMediaUrl)
-                    ? lead.postMediaUrl
-                    : undefined;
-                const initials =
-                  lead.commenterHandle.replace(/^@/, "").slice(0, 2).toUpperCase() || "SL";
-                const isBusy = busyLeadId === lead.id;
+          {/* C. Two-Column Split Layout: Posts with Sales Comments (Left) | Comments on Selected Post (Right) */}
+          {!isLoading && !error && effectiveSelectedPost && (
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-[330px_minmax(0,1fr)] xl:grid-cols-[360px_minmax(0,1fr)] lg:items-start">
+              {/* Left Column: Social Posts with Sales Comments */}
+              <aside
+                aria-label="Posts with sales comments"
+                className="overflow-hidden rounded-2xl border border-[#E5E2F5] bg-white"
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-[#E5E2F5] px-4 py-3">
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-[#524E6E]">
+                    Posts with Sales Comments
+                  </h2>
+                  <span className="text-xs font-bold text-[#16132B] tabular-nums">
+                    {splitPosts.length}
+                  </span>
+                </div>
 
-                return (
-                  <article
-                    key={lead.id}
-                    className="rounded-2xl border border-[#E5E2F5] bg-white p-4 transition-colors hover:border-[#C6C0DE]"
-                  >
-                    {/* Card Header */}
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        {avatarUrl ? (
-                          <img
-                            src={avatarUrl}
-                            alt={lead.commenterHandle}
-                            referrerPolicy="no-referrer"
-                            className="h-9 w-9 shrink-0 rounded-full object-cover border border-[#E5E2F5]"
-                          />
-                        ) : (
-                          <div
-                            aria-hidden="true"
-                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#F2EEFE] text-xs font-bold text-[#4C26DC]"
-                          >
-                            {initials}
+                <div className="max-h-72 divide-y divide-[#F1EFF9] overflow-y-auto lg:max-h-[calc(100vh-260px)]">
+                  {splitPosts.map((postGroup) => {
+                    const isSelected = effectiveSelectedPost.key === postGroup.key;
+                    const topIntents = (
+                      Object.entries(postGroup.categoryCounts) as Array<
+                        [SocialLeadIntentCategory, number]
+                      >
+                    )
+                      .filter(([, count]) => count > 0)
+                      .sort((a, b) => b[1] - a[1])
+                      .slice(0, 2);
+
+                    return (
+                      <button
+                        key={postGroup.key}
+                        type="button"
+                        aria-current={isSelected ? "true" : undefined}
+                        onClick={() => {
+                          setSelectedPostKey(postGroup.key);
+                          if (postFilter !== "all" && postFilter !== postGroup.key) {
+                            setPostFilter("all");
+                          }
+                        }}
+                        className={`flex w-full items-start gap-3 px-4 py-3.5 text-left transition-colors ${
+                          isSelected
+                            ? "bg-[#F7F6FC] ring-1 ring-inset ring-[#6039F5]"
+                            : "bg-white hover:bg-[#FAF9FE]"
+                        }`}
+                      >
+                        <PostMediaThumb
+                          mediaUrl={postGroup.mediaUrl}
+                          caption={postGroup.caption}
+                          size="md"
+                        />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-1.5 text-xs">
+                              <PlatformBadge platform={postGroup.platform} />
+                              <span aria-hidden="true" className="text-[#C6C0DE]">
+                                ·
+                              </span>
+                              <span className="truncate text-[11px] text-[#524E6E] tabular-nums">
+                                {formatRelativeLeadAge(
+                                  postGroup.postTimestamp || postGroup.latestLeadAt,
+                                )}
+                              </span>
+                            </div>
+                            <ChevronRight
+                              size={14}
+                              aria-hidden="true"
+                              className={
+                                isSelected ? "shrink-0 text-[#6039F5]" : "shrink-0 text-[#C6C0DE]"
+                              }
+                            />
                           </div>
-                        )}
-                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
-                          <span className="truncate text-sm font-bold text-[#16132B]">
-                            {lead.commenterHandle}
+
+                          <p className="line-clamp-2 text-xs font-semibold leading-snug text-[#16132B]">
+                            {postGroup.caption}
+                          </p>
+
+                          {postGroup.productName && (
+                            <p className="truncate text-[11px] font-medium text-[#4C26DC]">
+                              {postGroup.productName}
+                              {typeof postGroup.productPrice === "number"
+                                ? ` · ${naira(postGroup.productPrice)}`
+                                : ""}
+                            </p>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[#524E6E] tabular-nums">
+                            <span
+                              className={
+                                postGroup.pendingCount > 0 ? "font-semibold text-[#16132B]" : ""
+                              }
+                            >
+                              {postGroup.pendingCount} pending
+                            </span>
+                            <span aria-hidden="true" className="text-[#C6C0DE]">
+                              ·
+                            </span>
+                            <span>
+                              {postGroup.totalCount}{" "}
+                              {postGroup.totalCount === 1 ? "comment" : "comments"}
+                            </span>
+                            {topIntents.map(([cat, count]) => (
+                              <span key={cat} className="inline-flex items-center gap-1">
+                                <span aria-hidden="true" className="text-[#C6C0DE]">
+                                  ·
+                                </span>
+                                <span>
+                                  {INTENT_CATEGORY_META[cat].shortLabel} {count}
+                                </span>
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </aside>
+
+              {/* Right Column: Selected Post Header + Sales Comments */}
+              <section
+                aria-label="Sales comments for selected post"
+                className="overflow-hidden rounded-2xl border border-[#E5E2F5] bg-white"
+              >
+                {/* Selected Post Context Header */}
+                <div className="border-b border-[#E5E2F5] bg-[#FAF9FE] px-4 py-4 sm:px-5">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex min-w-0 flex-1 items-start gap-3">
+                      <PostMediaThumb
+                        mediaUrl={effectiveSelectedPost.mediaUrl}
+                        caption={effectiveSelectedPost.caption}
+                        size="lg"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                          <PlatformBadge platform={effectiveSelectedPost.platform} />
+                          <span aria-hidden="true" className="text-[#C6C0DE]">
+                            ·
+                          </span>
+                          <span className="text-[#524E6E] tabular-nums">
+                            {formatRelativeLeadAge(
+                              effectiveSelectedPost.postTimestamp ||
+                                effectiveSelectedPost.latestLeadAt,
+                            )}
                           </span>
                           <span aria-hidden="true" className="text-[#C6C0DE]">
                             ·
                           </span>
-                          <PlatformBadge platform={lead.platform} />
-                          <span aria-hidden="true" className="text-[#C6C0DE]">
-                            ·
-                          </span>
-                          <span className="text-xs text-[#524E6E] tabular-nums">
-                            {formatRelativeLeadAge(lead.createdAt)}
+                          <span className="font-semibold text-[#16132B] tabular-nums">
+                            {effectiveSelectedPost.pendingCount} pending of{" "}
+                            {effectiveSelectedPost.totalCount}
                           </span>
                         </div>
+                        <p className="text-sm font-semibold leading-snug text-[#16132B]">
+                          {effectiveSelectedPost.caption}
+                        </p>
                       </div>
+                    </div>
 
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-semibold ${meta.accentBg} ${meta.accentText}`}
+                    {effectiveSelectedPost.leads[0] && (
+                      <div className="flex w-full items-center gap-1.5 sm:w-auto">
+                        <Tag size={13} aria-hidden="true" className="shrink-0 text-[#7B7699]" />
+                        <select
+                          aria-label="Tag catalog product for all comments on this post"
+                          value={effectiveSelectedPost.productId ?? ""}
+                          disabled={busyLeadId === effectiveSelectedPost.leads[0].id}
+                          onChange={(e) => {
+                            const rep = effectiveSelectedPost.leads[0];
+                            if (rep) void handleLinkProduct(rep, e.target.value);
+                          }}
+                          className="min-h-[34px] w-full rounded-lg border border-[#E5E2F5] bg-white px-2.5 text-xs font-medium text-[#16132B] focus:border-[#6039F5] sm:w-52"
                         >
-                          {meta.label}
+                          <option value="">Tag post product...</option>
+                          {catalogProducts.map((prod) => (
+                            <option key={prod.id} value={prod.id}>
+                              {prod.name} ({naira(prod.price)})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Inline Post Comment Trend Breakdown */}
+                  <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[#E5E2F5]/70 pt-2.5 text-[11px] text-[#524E6E] tabular-nums">
+                    <span className="inline-flex items-center gap-1 font-semibold text-[#16132B]">
+                      <TrendingUp size={12} aria-hidden="true" className="text-[#6039F5]" />
+                      Post comment trend:
+                    </span>
+                    {(
+                      Object.entries(effectiveSelectedPost.categoryCounts) as Array<
+                        [SocialLeadIntentCategory, number]
+                      >
+                    )
+                      .filter(([, count]) => count > 0)
+                      .sort((a, b) => b[1] - a[1])
+                      .map(([cat, count]) => (
+                        <span key={cat}>
+                          {INTENT_CATEGORY_META[cat].label}:{" "}
+                          <strong className="font-semibold text-[#16132B]">{count}</strong>
                         </span>
-                        {lead.status !== "pending" &&
-                          (() => {
-                            const isManualOnly =
-                              (lead.status === "replied_dm" &&
-                                Boolean(lead.dmDeliveryProvider?.endsWith("_manual"))) ||
-                              (lead.status === "replied_public" &&
-                                Boolean(lead.publicDeliveryProvider?.endsWith("_manual")));
-                            return (
+                      ))}
+                  </div>
+                </div>
+
+                {/* Sales Comments List for Selected Post */}
+                <div className="divide-y divide-[#F1EFF9]">
+                  {effectiveSelectedPost.leads.map((lead) => {
+                    const meta = INTENT_CATEGORY_META[lead.intentCategory];
+                    const isBusy = busyLeadId === lead.id;
+                    const isDrawerOpen = activeDrawerLead?.id === lead.id;
+                    const isManualOnly =
+                      (lead.status === "replied_dm" &&
+                        Boolean(lead.dmDeliveryProvider?.endsWith("_manual"))) ||
+                      (lead.status === "replied_public" &&
+                        Boolean(lead.publicDeliveryProvider?.endsWith("_manual")));
+                    const replyCount = lead.replyHistory?.length ?? 0;
+
+                    return (
+                      <article
+                        key={lead.id}
+                        onClick={() => openCommentDrawer(lead, "dm")}
+                        className={`cursor-pointer px-4 py-4 transition-colors sm:px-5 ${
+                          isDrawerOpen ? "bg-[#FAF9FE]" : "bg-white hover:bg-[#FAF9FE]/75"
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <LeadAvatar
+                              avatarUrl={lead.commenterAvatar}
+                              handle={lead.commenterHandle}
+                            />
+                            <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
+                              <span className="truncate text-sm font-bold text-[#16132B]">
+                                {lead.commenterHandle}
+                              </span>
+                              <span aria-hidden="true" className="text-[#C6C0DE]">
+                                ·
+                              </span>
+                              <span className="text-[#524E6E] tabular-nums">
+                                {formatRelativeLeadAge(lead.createdAt)}
+                              </span>
+                              <span aria-hidden="true" className="text-[#C6C0DE]">
+                                ·
+                              </span>
+                              <span className={`font-semibold ${meta.accentText}`}>
+                                {meta.label}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 text-xs">
+                            {lead.status !== "pending" ? (
                               <span
-                                className={`inline-flex items-center gap-1 text-xs font-semibold ${
+                                className={`inline-flex items-center gap-1 font-semibold ${
                                   isManualOnly ? "text-[#B45309]" : "text-[#16A34A]"
                                 }`}
                               >
@@ -1429,194 +1787,169 @@ function SocialLeadsPage() {
                                     ? "Public reply logged"
                                     : statusLabel(lead.status)}
                               </span>
-                            );
-                          })()}
-                      </div>
-                    </div>
-
-                    {/* Comment Text with Highlighted Intent Signals */}
-                    <div className="mt-3">
-                      <HighlightedComment
-                        commentText={lead.commentText}
-                        matchedKeywords={lead.matchedKeywords}
-                      />
-                    </div>
-
-                    {/* Compact Post & Product Link Row */}
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-xl bg-[#F7F6FC] px-3 py-2">
-                      <div className="flex min-w-0 flex-1 items-center gap-2">
-                        {postImg ? (
-                          <img
-                            src={postImg}
-                            alt={lead.postCaption || "Post thumbnail"}
-                            referrerPolicy="no-referrer"
-                            className="h-8 w-8 shrink-0 rounded-md object-cover border border-[#E5E2F5]"
-                          />
-                        ) : (
-                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[#E5E2F5] bg-white text-[#7B7699]">
-                            <ImageIcon size={14} aria-hidden="true" />
+                            ) : (
+                              <span className="font-semibold text-[#6039F5]">Action needed</span>
+                            )}
                           </div>
-                        )}
-                        <p className="min-w-0 truncate text-xs font-medium text-[#524E6E]">
-                          {lead.postCaption || "Social post"}
-                        </p>
-                      </div>
+                        </div>
 
-                      <div className="flex items-center gap-1.5 w-full sm:w-auto">
-                        <Tag size={12} aria-hidden="true" className="shrink-0 text-[#7B7699]" />
-                        <select
-                          aria-label={`Link product to ${lead.commenterHandle}'s comment`}
-                          value={lead.productId ?? ""}
-                          disabled={isBusy}
-                          onChange={(e) => void handleLinkProduct(lead, e.target.value)}
-                          className="min-h-[32px] w-full sm:w-48 rounded-lg border border-[#E5E2F5] bg-white px-2 text-xs font-medium text-[#16132B] focus:border-[#6039F5]"
-                        >
-                          <option value="">Tag product...</option>
-                          {catalogProducts.map((prod) => (
-                            <option key={prod.id} value={prod.id}>
-                              {prod.name} ({naira(prod.price)})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
+                        <div className="mt-2.5 pl-0 sm:pl-11">
+                          <HighlightedComment
+                            commentText={lead.commentText}
+                            matchedKeywords={lead.matchedKeywords}
+                          />
 
-                    {/* Sent Reply Log Preview (compact 1-line) */}
-                    {(lead.dmReplyText || lead.publicReplyText) && (
-                      <p className="mt-2.5 truncate text-xs text-[#524E6E]">
-                        <span className="font-semibold text-[#16132B]">
-                          {lead.dmReplyText
-                            ? lead.dmDeliveryProvider?.endsWith("_manual")
-                              ? "DM logged manually:"
-                              : "DM sent:"
-                            : lead.publicDeliveryProvider?.endsWith("_manual")
-                              ? "Reply logged manually:"
-                              : "Reply:"}
-                        </span>{" "}
-                        {lead.dmReplyText || lead.publicReplyText}
-                      </p>
-                    )}
-
-                    {/* D. One-Click Response Bar */}
-                    <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[#F1EFF9] pt-3">
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => setDmModalLead(lead)}
-                        className="btn btn-primary btn-sm gap-1.5 whitespace-nowrap"
-                      >
-                        <Send size={13} aria-hidden="true" />
-                        <span>{lead.dmReplyText ? "Follow-up DM" : "Send Private DM"}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => setPublicModalLead(lead)}
-                        className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap"
-                      >
-                        <MessageCircle size={13} aria-hidden="true" />
-                        <span>Public Reply</span>
-                      </button>
-
-                      {lead.customerId ? (
-                        <Link
-                          to="/customers"
-                          search={{ q: lead.commenterHandle.replace(/^@/, "") }}
-                          className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap !text-[#065F46]"
-                        >
-                          <UserCheck size={13} aria-hidden="true" />
-                          <span>Customer</span>
-                        </Link>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleConvertToCustomer(lead)}
-                          className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap"
-                        >
-                          <UserPlus size={13} aria-hidden="true" />
-                          <span>Add to Customers</span>
-                        </button>
-                      )}
-
-                      {(lead.platform === "facebook" || lead.platform === "instagram") && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleModerateComment(lead)}
-                          className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap"
-                        >
-                          {hiddenLeadMap[lead.id] ? (
-                            <Eye size={13} aria-hidden="true" />
-                          ) : (
-                            <EyeOff size={13} aria-hidden="true" />
+                          {(lead.dmReplyText || lead.publicReplyText) && (
+                            <p className="mt-2 truncate text-xs text-[#524E6E]">
+                              <span className="font-semibold text-[#16132B]">
+                                {lead.dmReplyText
+                                  ? lead.dmDeliveryProvider?.endsWith("_manual")
+                                    ? "DM logged:"
+                                    : "DM sent:"
+                                  : lead.publicDeliveryProvider?.endsWith("_manual")
+                                    ? "Reply logged:"
+                                    : "Public reply:"}
+                              </span>{" "}
+                              {lead.dmReplyText || lead.publicReplyText}
+                              {replyCount > 1 ? ` · ${replyCount} replies` : ""}
+                            </p>
                           )}
-                          <span>{hiddenLeadMap[lead.id] ? "Unhide" : "Hide"}</span>
-                        </button>
-                      )}
 
-                      {lead.status === "pending" ? (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() =>
-                            void handleStatusUpdate(lead.id, "dismissed", "Lead dismissed.")
-                          }
-                          className="ml-auto inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B] whitespace-nowrap"
-                        >
-                          <Check size={13} aria-hidden="true" />
-                          <span>Dismiss</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() =>
-                            void handleStatusUpdate(
-                              lead.id,
-                              "pending",
-                              "Moved back to Action Queue.",
-                            )
-                          }
-                          className="ml-auto inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B] whitespace-nowrap"
-                        >
-                          <span>Reopen</span>
-                        </button>
-                      )}
-                    </div>
-                  </article>
-                );
-              })}
+                          <div
+                            className="mt-3 flex flex-wrap items-center gap-2"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => openCommentDrawer(lead, "dm")}
+                              className="btn btn-primary btn-sm gap-1.5 whitespace-nowrap shrink-0"
+                            >
+                              <Send size={13} aria-hidden="true" />
+                              <span>{lead.dmReplyText ? "Follow-up DM" : "Send Private DM"}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => openCommentDrawer(lead, "public")}
+                              className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap shrink-0"
+                            >
+                              <MessageCircle size={13} aria-hidden="true" />
+                              <span>Public Reply</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => openCommentDrawer(lead, "dm")}
+                              className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap shrink-0"
+                            >
+                              <TrendingUp size={13} aria-hidden="true" />
+                              <span>Comment Trend</span>
+                            </button>
+
+                            {lead.customerId ? (
+                              <Link
+                                to="/customers"
+                                search={{ q: lead.commenterHandle.replace(/^@/, "") }}
+                                className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap shrink-0 !text-[#065F46]"
+                              >
+                                <UserCheck size={13} aria-hidden="true" />
+                                <span>Customer</span>
+                              </Link>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleConvertToCustomer(lead)}
+                                className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap shrink-0"
+                              >
+                                <UserPlus size={13} aria-hidden="true" />
+                                <span>Add to Customers</span>
+                              </button>
+                            )}
+
+                            {(lead.platform === "facebook" || lead.platform === "instagram") && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleModerateComment(lead)}
+                                className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap shrink-0"
+                              >
+                                {hiddenLeadMap[lead.id] ? (
+                                  <Eye size={13} aria-hidden="true" />
+                                ) : (
+                                  <EyeOff size={13} aria-hidden="true" />
+                                )}
+                                <span>{hiddenLeadMap[lead.id] ? "Unhide" : "Hide"}</span>
+                              </button>
+                            )}
+
+                            {lead.status === "pending" ? (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  void handleStatusUpdate(lead.id, "dismissed", "Lead dismissed.")
+                                }
+                                className="ml-auto inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B] whitespace-nowrap shrink-0"
+                              >
+                                <Check size={13} aria-hidden="true" />
+                                <span>Dismiss</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  void handleStatusUpdate(
+                                    lead.id,
+                                    "pending",
+                                    "Moved back to Action Queue.",
+                                  )
+                                }
+                                className="ml-auto inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B] whitespace-nowrap shrink-0"
+                              >
+                                <span>Reopen</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              </section>
             </div>
           )}
         </>
       )}
 
-      {/* Modal 1: Send Private DM */}
-      {dmModalLead && (
-        <SendDmModal
-          lead={dmModalLead}
+      {/* Right-Side Slide-Over Drawer: Comment Trend, Live Thread & Tabbed Reply Composer */}
+      {activeDrawerLead && (
+        <CommentThreadDrawer
+          lead={activeDrawerLead}
+          initialTab={drawerInitialTab}
           businessName={workspace?.businessName ?? "Your shop"}
           storefrontSlug={workspace?.storefrontSlug ?? ""}
           catalogProducts={catalogProducts}
-          onClose={() => setDmModalLead(null)}
-          onSent={async (info) => {
-            await invalidateLeads();
-            setDmModalLead(null);
-            showToast(info);
+          busy={busyLeadId === activeDrawerLead.id}
+          isHidden={Boolean(hiddenLeadMap[activeDrawerLead.id])}
+          onSelectLead={(nextLead) => {
+            setSelectedPostKey(`${nextLead.platform}:${nextLead.postId}`);
+            setActiveDrawerLeadId(nextLead.id);
           }}
-        />
-      )}
-
-      {/* Modal 2: Public Reply */}
-      {publicModalLead && (
-        <PublicReplyModal
-          lead={publicModalLead}
-          onClose={() => setPublicModalLead(null)}
-          onSent={async (info) => {
-            await invalidateLeads();
-            setPublicModalLead(null);
+          onConvertCustomer={() => void handleConvertToCustomer(activeDrawerLead)}
+          onModerate={() => void handleModerateComment(activeDrawerLead)}
+          onUpdateStatus={(status, msg) =>
+            void handleStatusUpdate(activeDrawerLead.id, status, msg)
+          }
+          onClose={() => setActiveDrawerLeadId(null)}
+          onReplied={async (info) => {
+            await Promise.all([
+              invalidateLeads(),
+              qc.invalidateQueries({ queryKey: ["socialLeadThread", activeDrawerLead.id] }),
+            ]);
             showToast(info);
           }}
         />
@@ -1758,39 +2091,81 @@ function ReplyDeliveryFeedback({
   );
 }
 
-function SendDmModal({
+function CommentThreadDrawer({
   lead,
+  initialTab,
   businessName,
   storefrontSlug,
   catalogProducts,
+  busy,
+  isHidden,
+  onSelectLead,
+  onConvertCustomer,
+  onModerate,
+  onUpdateStatus,
   onClose,
-  onSent,
+  onReplied,
 }: {
   lead: SocialLeadRecord;
+  initialTab: "dm" | "public";
   businessName: string;
   storefrontSlug: string;
   catalogProducts: SocialLeadCatalogOption[];
+  busy: boolean;
+  isHidden: boolean;
+  onSelectLead: (nextLead: SocialLeadRecord) => void;
+  onConvertCustomer: () => void;
+  onModerate: () => void;
+  onUpdateStatus: (status: SocialLeadRecord["status"], msg: string) => void;
   onClose: () => void;
-  onSent: (message: string) => Promise<void>;
+  onReplied: (message: string) => Promise<void>;
 }) {
+  const [composerTab, setComposerTab] = useState<"dm" | "public">(initialTab);
   const [selectedProductId, setSelectedProductId] = useState(lead.productId ?? "");
-  const activeProduct = useMemo(
-    () => catalogProducts.find((p) => p.id === selectedProductId) ?? null,
-    [catalogProducts, selectedProductId],
-  );
-  const [message, setMessage] = useState(() =>
-    lead.dmReplyText?.trim()
+  const [dmMessage, setDmMessage] = useState(() => {
+    const prod = catalogProducts.find((p) => p.id === (lead.productId ?? "")) ?? null;
+    return lead.dmReplyText?.trim()
       ? lead.dmReplyText
       : buildSocialLeadDmDraft({
           lead,
           businessName,
-          product: activeProduct,
+          product: prod,
           storefrontSlug,
-        }),
+        });
+  });
+  const [publicMessage, setPublicMessage] = useState(
+    () => lead.publicReplyText || buildSocialLeadPublicReplyDraft(lead),
   );
   const [submitting, setSubmitting] = useState(false);
   const [copied, setCopied] = useState(false);
   const [feedback, setFeedback] = useState<ReplyFeedbackState | null>(null);
+  const [sentBanner, setSentBanner] = useState("");
+  const leadRef = useRef(lead);
+  leadRef.current = lead;
+
+  useEffect(() => {
+    setComposerTab(initialTab);
+  }, [initialTab, lead.id]);
+
+  useEffect(() => {
+    const current = leadRef.current;
+    const prodId = current.productId ?? "";
+    const prod = catalogProducts.find((p) => p.id === prodId) ?? null;
+    setSelectedProductId(prodId);
+    setDmMessage(
+      current.dmReplyText?.trim()
+        ? current.dmReplyText
+        : buildSocialLeadDmDraft({
+            lead: current,
+            businessName,
+            product: prod,
+            storefrontSlug,
+          }),
+    );
+    setPublicMessage(current.publicReplyText || buildSocialLeadPublicReplyDraft(current));
+    setFeedback(null);
+    setSentBanner("");
+  }, [lead.id, businessName, storefrontSlug, catalogProducts]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1800,10 +2175,34 @@ function SendDmModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  const {
+    data: threadData,
+    isLoading: loadingThread,
+    isFetching: fetchingThread,
+    refetch: refetchThread,
+  } = useQuery({
+    queryKey: ["socialLeadThread", lead.id],
+    queryFn: () => fetchSocialLeadThread(lead.id),
+  });
+
+  const meta = INTENT_CATEGORY_META[lead.intentCategory];
+  const replyHistory = threadData?.replyHistory ?? lead.replyHistory ?? [];
+  const liveReplies = threadData?.liveReplies ?? [];
+  const relatedPostLeads = threadData?.relatedPostLeads ?? [];
+  const commenterHistory = threadData?.commenterHistory ?? [];
+  const postTrend = threadData?.postTrend;
+  const readiness = threadData?.deliveryReadiness;
+
+  const presets = [
+    "Sent you a DM with the full details! ❤️",
+    "Yes it's available! Check your DM for price & order link.",
+    "We deliver! Sent you a quick DM now.",
+  ];
+
   function handleProductChange(nextId: string) {
     setSelectedProductId(nextId);
     const nextProd = catalogProducts.find((p) => p.id === nextId) ?? null;
-    setMessage(
+    setDmMessage(
       buildSocialLeadDmDraft({
         lead,
         businessName,
@@ -1813,9 +2212,21 @@ function SendDmModal({
     );
   }
 
-  async function handleCopy() {
+  function handleResetDmDraft() {
+    const activeProd = catalogProducts.find((p) => p.id === selectedProductId) ?? null;
+    setDmMessage(
+      buildSocialLeadDmDraft({
+        lead,
+        businessName,
+        product: activeProd,
+        storefrontSlug,
+      }),
+    );
+  }
+
+  async function handleCopyDm() {
     try {
-      await navigator.clipboard.writeText(message);
+      await navigator.clipboard.writeText(dmMessage);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
@@ -1824,27 +2235,29 @@ function SendDmModal({
   }
 
   async function submitDm(manualConfirm: boolean) {
-    if (!message.trim()) {
+    if (!dmMessage.trim()) {
       setFeedback({ kind: "error", message: "Write a message before sending." });
       return;
     }
     if (manualConfirm) {
       try {
-        await navigator.clipboard.writeText(message.trim());
+        await navigator.clipboard.writeText(dmMessage.trim());
         setCopied(true);
       } catch {
-        // Clipboard permission is optional during manual confirmation
+        // Clipboard permission optional
       }
     }
     setSubmitting(true);
     setFeedback(null);
+    setSentBanner("");
     const res = await sendSocialLeadDm({
       leadId: lead.id,
-      message: message.trim(),
+      message: dmMessage.trim(),
       productId: selectedProductId || null,
       ...(manualConfirm ? { manualConfirm: true } : {}),
     });
     setSubmitting(false);
+
     if (res.error) {
       setFeedback({
         kind: "error",
@@ -1856,14 +2269,21 @@ function SendDmModal({
       });
       return;
     }
+
     if (res.delivered) {
-      await onSent(`Private DM delivered to ${lead.commenterHandle}.`);
+      const msg = `Private DM delivered to ${lead.commenterHandle}.`;
+      setSentBanner(msg);
+      await onReplied(msg);
       return;
     }
+
     if (manualConfirm) {
-      await onSent(`DM copied and logged manually for ${lead.commenterHandle}.`);
+      const msg = `DM copied and logged manually for ${lead.commenterHandle}.`;
+      setSentBanner(msg);
+      await onReplied(msg);
       return;
     }
+
     setFeedback({
       kind: "warning",
       message:
@@ -1873,171 +2293,21 @@ function SendDmModal({
     });
   }
 
-  async function handleSubmit(e: FormEvent) {
-    e.preventDefault();
-    await submitDm(false);
-  }
-
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#16132B]/50 p-4 backdrop-blur-[2px]"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="send-dm-title"
-      onClick={onClose}
-    >
-      <div
-        className="w-full max-w-lg rounded-2xl border border-[#E5E2F5] bg-white p-5 sm:p-6 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 id="send-dm-title" className="text-lg font-bold text-[#16132B]">
-              Send Private DM to {lead.commenterHandle}
-            </h2>
-            <p className="mt-0.5 text-xs text-[#524E6E]">
-              Includes item price and instant storefront checkout link.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close modal"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E2F5] text-[#524E6E] hover:text-[#16132B]"
-          >
-            <X size={16} />
-          </button>
-        </div>
-
-        <div className="mt-4 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] px-3.5 py-2.5 text-xs text-[#524E6E]">
-          <span className="font-semibold text-[#16132B]">Comment:</span> &ldquo;{lead.commentText}
-          &rdquo;
-        </div>
-
-        <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 space-y-3.5">
-          <div>
-            <label
-              htmlFor="dm-product-select"
-              className="mb-1.5 block text-xs font-semibold text-[#16132B]"
-            >
-              Featured Product &amp; Price Link
-            </label>
-            <select
-              id="dm-product-select"
-              value={selectedProductId}
-              onChange={(e) => handleProductChange(e.target.value)}
-              className="field !min-h-[40px] !text-sm"
-            >
-              <option value="">General shop link (no specific product)</option>
-              {catalogProducts.map((prod) => (
-                <option key={prod.id} value={prod.id}>
-                  {prod.name} — {naira(prod.price)}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label
-              htmlFor="dm-message-box"
-              className="mb-1.5 block text-xs font-semibold text-[#16132B]"
-            >
-              DM Message
-            </label>
-            <textarea
-              id="dm-message-box"
-              rows={4}
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-              className="field text-sm"
-            />
-          </div>
-
-          {feedback && (
-            <ReplyDeliveryFeedback
-              feedback={feedback}
-              manualLabel="Copy & Mark Sent Manually"
-              submitting={submitting}
-              onManualConfirm={() => void submitDm(true)}
-            />
-          )}
-
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => void handleCopy()}
-              className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap"
-            >
-              {copied ? <Check size={14} /> : <Copy size={14} />}
-              <span>{copied ? "Copied" : "Copy DM"}</span>
-            </button>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="btn btn-ghost btn-sm whitespace-nowrap"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="btn btn-primary btn-sm gap-1.5 whitespace-nowrap"
-              >
-                <Send size={14} aria-hidden="true" />
-                <span>{submitting ? "Sending..." : "Send Private DM"}</span>
-              </button>
-            </div>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
-
-function PublicReplyModal({
-  lead,
-  onClose,
-  onSent,
-}: {
-  lead: SocialLeadRecord;
-  onClose: () => void;
-  onSent: (message: string) => Promise<void>;
-}) {
-  const [message, setMessage] = useState(
-    () => lead.publicReplyText || buildSocialLeadPublicReplyDraft(lead),
-  );
-  const [submitting, setSubmitting] = useState(false);
-  const [feedback, setFeedback] = useState<ReplyFeedbackState | null>(null);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
-  const presets = [
-    "Sent you a DM with the full details! ❤️",
-    "Yes it's available! Check your DM for price & order link.",
-    "We deliver! Sent you a quick DM now.",
-  ];
-
   async function submitPublicReply(manualConfirm: boolean) {
-    if (!message.trim()) {
+    if (!publicMessage.trim()) {
       setFeedback({ kind: "error", message: "Write a reply before posting." });
       return;
     }
     setSubmitting(true);
     setFeedback(null);
+    setSentBanner("");
     const res = await sendSocialLeadPublicReply({
       leadId: lead.id,
-      message: message.trim(),
+      message: publicMessage.trim(),
       ...(manualConfirm ? { manualConfirm: true } : {}),
     });
     setSubmitting(false);
+
     if (res.error) {
       setFeedback({
         kind: "error",
@@ -2049,14 +2319,21 @@ function PublicReplyModal({
       });
       return;
     }
+
     if (res.delivered) {
-      await onSent(`Public reply posted under ${lead.commenterHandle}'s comment.`);
+      const msg = `Public reply posted under ${lead.commenterHandle}'s comment.`;
+      setSentBanner(msg);
+      await onReplied(msg);
       return;
     }
+
     if (manualConfirm) {
-      await onSent(`Public reply logged manually for ${lead.commenterHandle}.`);
+      const msg = `Public reply logged manually for ${lead.commenterHandle}.`;
+      setSentBanner(msg);
+      await onReplied(msg);
       return;
     }
+
     setFeedback({
       kind: "warning",
       message:
@@ -2066,96 +2343,545 @@ function PublicReplyModal({
     });
   }
 
-  async function handleSubmit(e: FormEvent) {
+  function handleComposerSubmit(e: FormEvent) {
     e.preventDefault();
-    await submitPublicReply(false);
+    if (composerTab === "dm") {
+      void submitDm(false);
+    } else {
+      void submitPublicReply(false);
+    }
   }
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#16132B]/50 p-4 backdrop-blur-[2px]"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="public-reply-title"
+      className="fixed inset-0 z-50 flex justify-end bg-[#16132B]/45 backdrop-blur-[2px]"
       onClick={onClose}
     >
-      <div
-        className="w-full max-w-md rounded-2xl border border-[#E5E2F5] bg-white p-5 sm:p-6 shadow-2xl"
+      <aside
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="comment-thread-drawer-title"
+        className="flex h-full w-full max-w-xl flex-col border-l border-[#E5E2F5] bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 id="public-reply-title" className="text-lg font-bold text-[#16132B]">
-              Public Reply to {lead.commenterHandle}
-            </h2>
-            <p className="mt-0.5 text-xs text-[#524E6E]">
-              Replies directly on the comment thread so other buyers see fast service.
-            </p>
+        {/* Drawer Header */}
+        <div className="border-b border-[#E5E2F5] px-5 py-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-3">
+              <LeadAvatar avatarUrl={lead.commenterAvatar} handle={lead.commenterHandle} />
+              <div className="min-w-0">
+                <h2
+                  id="comment-thread-drawer-title"
+                  className="truncate text-base font-bold text-[#16132B]"
+                >
+                  {lead.commenterHandle}
+                </h2>
+                <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
+                  <PlatformBadge platform={lead.platform} />
+                  <span aria-hidden="true" className="text-[#C6C0DE]">
+                    ·
+                  </span>
+                  <span className="text-[#524E6E] tabular-nums">
+                    {formatRelativeLeadAge(lead.createdAt)}
+                  </span>
+                  <span aria-hidden="true" className="text-[#C6C0DE]">
+                    ·
+                  </span>
+                  <span className={`font-semibold ${meta.accentText}`}>{meta.label}</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => void refetchThread()}
+                aria-label="Refresh comment thread"
+                disabled={fetchingThread}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] text-[#524E6E] hover:text-[#16132B]"
+              >
+                <RefreshCw size={14} className={fetchingThread ? "animate-spin" : ""} />
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close comment thread drawer"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] text-[#524E6E] hover:text-[#16132B]"
+              >
+                <X size={16} />
+              </button>
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close modal"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E2F5] text-[#524E6E] hover:text-[#16132B]"
-          >
-            <X size={16} />
-          </button>
+
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            {lead.customerId ? (
+              <Link
+                to="/customers"
+                search={{ q: lead.commenterHandle.replace(/^@/, "") }}
+                className="btn btn-ghost btn-sm !min-h-[32px] gap-1.5 text-xs !text-[#065F46] whitespace-nowrap shrink-0"
+              >
+                <UserCheck size={13} aria-hidden="true" />
+                <span>Customer</span>
+              </Link>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onConvertCustomer}
+                className="btn btn-ghost btn-sm !min-h-[32px] gap-1.5 text-xs whitespace-nowrap shrink-0"
+              >
+                <UserPlus size={13} aria-hidden="true" />
+                <span>Add to Customers</span>
+              </button>
+            )}
+
+            {(lead.platform === "facebook" || lead.platform === "instagram") && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onModerate}
+                className="btn btn-ghost btn-sm !min-h-[32px] gap-1.5 text-xs whitespace-nowrap shrink-0"
+              >
+                {isHidden ? <Eye size={13} /> : <EyeOff size={13} />}
+                <span>{isHidden ? "Unhide" : "Hide"}</span>
+              </button>
+            )}
+
+            {lead.status === "pending" ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onUpdateStatus("dismissed", "Lead dismissed.")}
+                className="ml-auto btn btn-ghost btn-sm !min-h-[32px] gap-1 text-xs whitespace-nowrap shrink-0"
+              >
+                <Check size={13} aria-hidden="true" />
+                <span>Dismiss</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onUpdateStatus("pending", "Moved back to Action Queue.")}
+                className="ml-auto btn btn-ghost btn-sm !min-h-[32px] text-xs whitespace-nowrap shrink-0"
+              >
+                <span>Reopen</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 space-y-3">
-          <div className="flex flex-wrap gap-1.5">
-            {presets.map((preset) => (
+        {/* Scrollable Body: Comment Trend + Live Comment Thread */}
+        <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
+          {/* 1. Comment Trend & Readiness */}
+          <section
+            aria-label="Comment trend summary"
+            className="rounded-xl border border-[#E5E2F5] bg-[#FAF9FE] p-3.5 space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#524E6E]">
+                <TrendingUp size={13} aria-hidden="true" className="text-[#6039F5]" />
+                Comment Trend
+              </h3>
+              <span className="inline-flex items-center gap-1 text-[11px] text-[#524E6E] tabular-nums">
+                <Clock size={12} aria-hidden="true" />
+                Avg response:{" "}
+                <strong className="font-semibold text-[#16132B]">
+                  {postTrend ? formatAverageResponseTime(postTrend.avgResponseMinutes) : "—"}
+                </strong>
+              </span>
+            </div>
+
+            {loadingThread && !threadData ? (
+              <p className="text-xs text-[#524E6E]">Loading comment trend &amp; live thread…</p>
+            ) : (
+              <>
+                {postTrend && (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#524E6E] tabular-nums">
+                      <span>
+                        <strong className="font-bold text-[#16132B]">{postTrend.totalLeads}</strong>{" "}
+                        post comments
+                      </span>
+                      <span aria-hidden="true" className="text-[#C6C0DE]">
+                        ·
+                      </span>
+                      <span>
+                        <strong className="font-bold text-[#16132B]">
+                          {postTrend.pendingCount}
+                        </strong>{" "}
+                        pending
+                      </span>
+                      <span aria-hidden="true" className="text-[#C6C0DE]">
+                        ·
+                      </span>
+                      <span>
+                        <strong className="font-bold text-[#16132B]">
+                          {postTrend.repliedCount}
+                        </strong>{" "}
+                        replied
+                      </span>
+                      {commenterHistory.length > 1 && (
+                        <>
+                          <span aria-hidden="true" className="text-[#C6C0DE]">
+                            ·
+                          </span>
+                          <span className="font-semibold text-[#4C26DC]">
+                            Repeat buyer ({commenterHistory.length} comments)
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-[#524E6E] tabular-nums">
+                      {(
+                        Object.entries(postTrend.categoryBreakdown) as Array<
+                          [SocialLeadIntentCategory, number]
+                        >
+                      )
+                        .filter(([, count]) => count > 0)
+                        .sort((a, b) => b[1] - a[1])
+                        .map(([cat, count]) => (
+                          <span key={cat}>
+                            {INTENT_CATEGORY_META[cat].label}:{" "}
+                            <strong className="font-semibold text-[#16132B]">{count}</strong>
+                          </span>
+                        ))}
+                    </div>
+                  </div>
+                )}
+
+                {readiness && (
+                  <p
+                    className={`rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed ${
+                      readiness.channelConnected &&
+                      (readiness.canAutoPrivateDm || readiness.canAutoPublicReply)
+                        ? "border-[#E5E2F5] bg-white text-[#524E6E]"
+                        : "border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]"
+                    }`}
+                  >
+                    {readiness.summary}
+                  </p>
+                )}
+              </>
+            )}
+          </section>
+
+          {/* 2. Comment Thread & Reply History */}
+          <section aria-label="Comment thread timeline" className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[#524E6E]">
+                Comment Thread &amp; Replies
+              </h3>
+              <span className="text-[11px] text-[#524E6E] tabular-nums">
+                {liveReplies.length + replyHistory.length} logged / live
+              </span>
+            </div>
+
+            {/* Post reference */}
+            <div className="flex items-center gap-2.5 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] px-3 py-2.5">
+              <PostMediaThumb mediaUrl={lead.postMediaUrl} caption={lead.postCaption} size="sm" />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xs font-semibold text-[#16132B]">
+                  {lead.postCaption || "Social post"}
+                </p>
+                {lead.productName && (
+                  <p className="truncate text-[11px] text-[#4C26DC]">
+                    Linked product: {lead.productName}
+                    {typeof lead.productPrice === "number" ? ` (${naira(lead.productPrice)})` : ""}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Buyer's original comment */}
+            <div className="rounded-xl border border-[#E5E2F5] bg-white p-3.5">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-[#16132B]">{lead.commenterHandle}</span>
+                <span className="text-[11px] text-[#524E6E] tabular-nums">
+                  {formatRelativeLeadAge(lead.createdAt)}
+                </span>
+              </div>
+              <div className="mt-1.5">
+                <HighlightedComment
+                  commentText={lead.commentText}
+                  matchedKeywords={lead.matchedKeywords}
+                />
+              </div>
+            </div>
+
+            {/* Live Replies from Social Platform */}
+            {liveReplies.length > 0 && (
+              <div className="space-y-2 border-l border-[#E5E2F5] pl-3.5">
+                {liveReplies.map((reply) => (
+                  <div
+                    key={reply.id}
+                    className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+                      reply.isOwnAccount
+                        ? "border-[#D9D3F5] bg-[#FAF9FE]"
+                        : "border-[#E5E2F5] bg-white"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[#16132B]">
+                        {reply.isOwnAccount ? `${reply.authorHandle} (You)` : reply.authorHandle} ·
+                        Live on {lead.platform}
+                      </span>
+                      {reply.createdAt && (
+                        <span className="text-[11px] text-[#524E6E] tabular-nums">
+                          {formatRelativeLeadAge(reply.createdAt)}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 leading-relaxed text-[#28234A]">{reply.text}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Selliboo Reply History (Private DMs + Public Replies) */}
+            {replyHistory.length > 0 && (
+              <div className="space-y-2 border-l border-[#E5E2F5] pl-3.5">
+                {replyHistory.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] px-3.5 py-2.5 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-[#16132B]">
+                        {entry.kind === "dm" ? "Private DM" : "Public Reply"} ·{" "}
+                        <span className={entry.delivered ? "text-[#16A34A]" : "text-[#B45309]"}>
+                          {entry.delivered ? "Delivered live" : "Logged manually"}
+                        </span>
+                      </span>
+                      <span className="text-[11px] text-[#524E6E] tabular-nums">
+                        {formatRelativeLeadAge(entry.createdAt)}
+                      </span>
+                    </div>
+                    <p className="mt-1 whitespace-pre-wrap leading-relaxed text-[#28234A]">
+                      {entry.text}
+                    </p>
+                    {entry.remoteMessageId && (
+                      <p className="mt-1 font-mono text-[10px] text-[#7B7699]">
+                        ID: {entry.remoteMessageId}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {threadData?.remoteThreadNote && (
+              <p className="text-[11px] text-[#524E6E]">{threadData.remoteThreadNote}</p>
+            )}
+
+            {/* Other buyer comments on this same post */}
+            {relatedPostLeads.length > 0 && (
+              <div className="pt-2">
+                <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-[#524E6E]">
+                  Other sales comments on this post ({relatedPostLeads.length})
+                </p>
+                <div className="divide-y divide-[#F1EFF9] rounded-xl border border-[#E5E2F5] bg-white">
+                  {relatedPostLeads.slice(0, 6).map((sibling) => (
+                    <button
+                      key={sibling.id}
+                      type="button"
+                      onClick={() => onSelectLead(sibling)}
+                      className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs hover:bg-[#FAF9FE]"
+                    >
+                      <span className="min-w-0 truncate text-[#524E6E]">
+                        <strong className="font-semibold text-[#16132B]">
+                          {sibling.commenterHandle}
+                        </strong>{" "}
+                        · &ldquo;{sibling.commentText}&rdquo;
+                      </span>
+                      <span className="shrink-0 text-[11px] font-semibold text-[#6039F5]">
+                        {INTENT_CATEGORY_META[sibling.intentCategory].shortLabel}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Docked Tabbed Reply Composer */}
+        <form
+          onSubmit={handleComposerSubmit}
+          className="border-t border-[#E5E2F5] bg-white px-5 py-4 space-y-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div
+              className="inline-flex rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-0.5"
+              role="tablist"
+              aria-label="Reply type"
+            >
               <button
-                key={preset}
                 type="button"
-                onClick={() => setMessage(preset)}
-                className="rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-2.5 py-1 text-left text-xs font-medium text-[#524E6E] hover:border-[#C6C0DE] hover:text-[#16132B]"
+                role="tab"
+                aria-selected={composerTab === "dm"}
+                onClick={() => {
+                  setComposerTab("dm");
+                  setFeedback(null);
+                  setSentBanner("");
+                }}
+                className={`min-h-[32px] rounded-md px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  composerTab === "dm"
+                    ? "bg-[#16132B] text-white"
+                    : "text-[#524E6E] hover:text-[#16132B]"
+                }`}
               >
-                {preset}
+                Send Private DM
               </button>
-            ))}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={composerTab === "public"}
+                onClick={() => {
+                  setComposerTab("public");
+                  setFeedback(null);
+                  setSentBanner("");
+                }}
+                className={`min-h-[32px] rounded-md px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  composerTab === "public"
+                    ? "bg-[#16132B] text-white"
+                    : "text-[#524E6E] hover:text-[#16132B]"
+                }`}
+              >
+                Public Reply
+              </button>
+            </div>
+
+            {composerTab === "dm" && (
+              <button
+                type="button"
+                onClick={handleResetDmDraft}
+                className="text-[11px] font-semibold text-[#6039F5] hover:underline whitespace-nowrap"
+              >
+                Reset draft
+              </button>
+            )}
           </div>
 
-          <div>
-            <label
-              htmlFor="public-reply-box"
-              className="mb-1.5 block text-xs font-semibold text-[#16132B]"
+          {composerTab === "dm" ? (
+            <>
+              <div className="flex items-center gap-2">
+                <label htmlFor="drawer-dm-product" className="sr-only">
+                  Featured Product &amp; Price Link
+                </label>
+                <Tag size={13} aria-hidden="true" className="shrink-0 text-[#7B7699]" />
+                <select
+                  id="drawer-dm-product"
+                  value={selectedProductId}
+                  onChange={(e) => handleProductChange(e.target.value)}
+                  className="field !min-h-[36px] !text-xs"
+                >
+                  <option value="">General shop link (no specific product)</option>
+                  {catalogProducts.map((prod) => (
+                    <option key={prod.id} value={prod.id}>
+                      {prod.name} — {naira(prod.price)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <textarea
+                aria-label="Private DM message"
+                rows={3}
+                value={dmMessage}
+                onChange={(e) => setDmMessage(e.target.value)}
+                className="field text-sm"
+              />
+            </>
+          ) : (
+            <>
+              <div className="flex flex-wrap gap-1.5">
+                {presets.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setPublicMessage(preset)}
+                    className="rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-2 py-1 text-left text-[11px] font-medium text-[#524E6E] hover:border-[#C6C0DE] hover:text-[#16132B]"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              <textarea
+                aria-label="Public comment reply"
+                rows={2}
+                value={publicMessage}
+                onChange={(e) => setPublicMessage(e.target.value)}
+                className="field text-sm"
+              />
+            </>
+          )}
+
+          {sentBanner && (
+            <div
+              role="status"
+              className="flex items-center gap-2 rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] px-3 py-2 text-xs font-semibold text-[#065F46]"
             >
-              Comment Reply
-            </label>
-            <textarea
-              id="public-reply-box"
-              rows={3}
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-              className="field text-sm"
-            />
-          </div>
+              <CheckCircle2 size={14} aria-hidden="true" />
+              <span>{sentBanner}</span>
+            </div>
+          )}
 
           {feedback && (
             <ReplyDeliveryFeedback
               feedback={feedback}
-              manualLabel="Mark Posted Manually"
+              manualLabel={
+                composerTab === "dm" ? "Copy & Mark Sent Manually" : "Mark Posted Manually"
+              }
               submitting={submitting}
-              onManualConfirm={() => void submitPublicReply(true)}
+              onManualConfirm={() => {
+                if (composerTab === "dm") void submitDm(true);
+                else void submitPublicReply(true);
+              }}
             />
           )}
 
-          <div className="flex items-center justify-end gap-2 pt-2">
-            <button type="button" onClick={onClose} className="btn btn-ghost btn-sm">
-              Cancel
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            {composerTab === "dm" ? (
+              <button
+                type="button"
+                onClick={() => void handleCopyDm()}
+                className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap"
+              >
+                {copied ? <Check size={14} /> : <Copy size={14} />}
+                <span>{copied ? "Copied" : "Copy DM"}</span>
+              </button>
+            ) : (
+              <span className="text-[11px] text-[#524E6E]">
+                Posts directly under {lead.commenterHandle}&apos;s comment
+              </span>
+            )}
+
             <button
               type="submit"
               disabled={submitting}
               className="btn btn-primary btn-sm gap-1.5 whitespace-nowrap"
             >
-              <MessageCircle size={14} aria-hidden="true" />
-              <span>{submitting ? "Posting..." : "Post Public Reply"}</span>
+              {composerTab === "dm" ? (
+                <>
+                  <Send size={14} aria-hidden="true" />
+                  <span>
+                    {submitting
+                      ? "Sending..."
+                      : lead.dmReplyText
+                        ? "Send Follow-up DM"
+                        : "Send Private DM"}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <MessageCircle size={14} aria-hidden="true" />
+                  <span>{submitting ? "Posting..." : "Post Public Reply"}</span>
+                </>
+              )}
             </button>
           </div>
         </form>
-      </div>
+      </aside>
     </div>
   );
 }

@@ -26,6 +26,17 @@ export const SocialLeadStatusSchema = z.enum([
 ]);
 export type SocialLeadStatus = z.infer<typeof SocialLeadStatusSchema>;
 
+export const SocialLeadReplyEntrySchema = z.object({
+  id: z.string().min(1).max(120),
+  kind: z.enum(["public", "dm"]),
+  text: z.string().min(1).max(2000),
+  provider: z.string().max(80),
+  delivered: z.boolean(),
+  remoteMessageId: z.string().max(180).optional(),
+  createdAt: z.string(),
+});
+export type SocialLeadReplyEntry = z.infer<typeof SocialLeadReplyEntrySchema>;
+
 export const SocialLeadRecordSchema = z.object({
   id: z.string().min(1).max(120),
   userId: z.string().min(1).max(120),
@@ -54,12 +65,48 @@ export const SocialLeadRecordSchema = z.object({
   publicReplyText: z.string().max(1000).optional(),
   dmDeliveryProvider: z.string().max(80).optional(),
   publicDeliveryProvider: z.string().max(80).optional(),
+  dmMessageId: z.string().max(180).optional(),
+  publicReplyId: z.string().max(180).optional(),
+  replyHistory: z.array(SocialLeadReplyEntrySchema).optional(),
   createdAt: z.string(),
   repliedAt: z.string().optional(),
   updatedAt: z.string(),
 });
 
 export type SocialLeadRecord = z.infer<typeof SocialLeadRecordSchema>;
+
+export interface SocialLeadThreadCommentReply {
+  id: string;
+  text: string;
+  authorHandle: string;
+  isOwnAccount: boolean;
+  createdAt?: string | undefined;
+  source: "live_api" | "selliboo_log";
+}
+
+export interface SocialLeadThreadResponse {
+  lead: SocialLeadRecord;
+  liveReplies: SocialLeadThreadCommentReply[];
+  replyHistory: SocialLeadReplyEntry[];
+  relatedPostLeads: SocialLeadRecord[];
+  commenterHistory: SocialLeadRecord[];
+  postTrend: {
+    totalLeads: number;
+    pendingCount: number;
+    repliedCount: number;
+    categoryBreakdown: Record<SocialLeadIntentCategory, number>;
+    avgResponseMinutes: number | null;
+  };
+  deliveryReadiness: {
+    channelConnected: boolean;
+    canAutoPublicReply: boolean;
+    canAutoPrivateDm: boolean;
+    privateReplyWindowExpired: boolean;
+    hasRecipientId: boolean;
+    summary: string;
+  };
+  remoteThreadNote?: string | undefined;
+}
 
 export interface TenantSocialLeadsWorkspace {
   leads: SocialLeadRecord[];

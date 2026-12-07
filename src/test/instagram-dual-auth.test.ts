@@ -1745,5 +1745,191 @@ describe("Dual Instagram Authorization & Provider Isolation (P02)", () => {
       expect(manualDmJson.lead.status).toBe("replied_dm");
       expect(manualDmJson.lead.dmDeliveryProvider).toBe("instagram_manual");
     });
+
+    it("loads live comment thread & trend via /api/social-leads/thread, records replyHistory, and routes follow-up DMs via recipientId", async () => {
+      const userId = `p02-thread-${crypto.randomUUID().slice(0, 6)}`;
+      const authFetch = mockSupabaseAuth(userId);
+      const now = new Date().toISOString();
+
+      await upsertTenantChannels(userId, () => ({
+        userId,
+        instagram: {
+          connected: true,
+          connectionMode: "oauth",
+          authProvider: "instagram_login",
+          accountId: "ig_thread_1",
+          handle: "thread.shop",
+          accessToken: "IGAA_THREAD_TOK",
+          grantedScopes: [...DIRECT_INSTAGRAM_LOGIN_SCOPES],
+          updatedAt: now,
+        },
+      }));
+
+      await saveTenantExternalContact(userId, "Instagram", "@repeat_buyer", "igsid_repeat_77");
+
+      await updateTenantSocialLeadsWorkspace(userId, (cur) => ({
+        ...cur,
+        leads: [
+          {
+            id: "lead_th_1",
+            userId,
+            platform: "instagram",
+            postId: "post_th_99",
+            postCaption: "Silk Boubou Set",
+            commentId: "cmt_th_1",
+            commenterHandle: "@repeat_buyer",
+            commenterName: "Repeat Buyer",
+            commentText: "How much for medium?",
+            intentCategory: "price",
+            secondaryCategories: ["stock_size"],
+            matchedKeywords: ["how much", "medium"],
+            confidence: "high",
+            status: "pending",
+            createdAt: now,
+            updatedAt: now,
+          },
+          {
+            id: "lead_th_2",
+            userId,
+            platform: "instagram",
+            postId: "post_th_99",
+            postCaption: "Silk Boubou Set",
+            commentId: "cmt_th_2",
+            commenterHandle: "@other_buyer",
+            commenterName: "Other Buyer",
+            commentText: "Do you deliver to Abuja?",
+            intentCategory: "delivery",
+            secondaryCategories: [],
+            matchedKeywords: ["deliver"],
+            confidence: "high",
+            status: "pending",
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+      }));
+
+      const dmBodies: Array<{ recipient?: { comment_id?: string; id?: string } }> = [];
+      globalThis.fetch = vi.fn(async (input, init) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const mocked = authFetch(url);
+        if (mocked) return mocked;
+
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (url.includes("/cmt_th_1/replies") && method === "GET") {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: "live_rep_1",
+                  text: "Yes medium is in stock, check your DM!",
+                  timestamp: now,
+                  from: { id: "ig_thread_1", username: "thread.shop" },
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/cmt_th_1/replies") && method === "POST") {
+          return new Response(JSON.stringify({ id: "pub_rep_901" }), { status: 200 });
+        }
+        if (url.includes("/me/messages") && method === "POST") {
+          const parsed = JSON.parse(String(init?.body ?? "{}")) as {
+            recipient?: { comment_id?: string; id?: string };
+          };
+          dmBodies.push(parsed);
+          return new Response(
+            JSON.stringify({
+              recipient_id: "igsid_repeat_77",
+              message_id: `dm_msg_${dmBodies.length}`,
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }) as typeof fetch;
+
+      // 1) Public reply persists publicReplyId + replyHistory
+      const pubRes = await callApi(
+        makeAuthRequest("https://selliboo.com.ng/api/social-leads/reply-public", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ leadId: "lead_th_1", message: "Sent you a DM!" }),
+        }),
+      );
+      expect(pubRes.status).toBe(200);
+      const pubJson = (await pubRes.json()) as {
+        messageId?: string;
+        lead: {
+          publicReplyId?: string;
+          replyHistory?: Array<{ kind: string; remoteMessageId?: string }>;
+        };
+      };
+      expect(pubJson.messageId).toBe("pub_rep_901");
+      expect(pubJson.lead.publicReplyId).toBe("pub_rep_901");
+      expect(pubJson.lead.replyHistory).toHaveLength(1);
+
+      // 2) First DM uses comment_id Private Reply, saves dmMessageId & commenterId
+      const firstDm = await callApi(
+        makeAuthRequest("https://selliboo.com.ng/api/social-leads/reply-dm", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ leadId: "lead_th_1", message: "It is 22,000 NGN." }),
+        }),
+      );
+      expect(firstDm.status).toBe(200);
+      expect(dmBodies[0]?.recipient).toEqual({ comment_id: "cmt_th_1" });
+
+      // 3) Follow-up DM prefers recipient.id directly instead of retrying comment_id Private Reply
+      const followUpDm = await callApi(
+        makeAuthRequest("https://selliboo.com.ng/api/social-leads/reply-dm", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ leadId: "lead_th_1", message: "Still available in medium!" }),
+        }),
+      );
+      expect(followUpDm.status).toBe(200);
+      expect(dmBodies[1]?.recipient).toEqual({ id: "igsid_repeat_77" });
+
+      // 4) Thread endpoint returns live replies, 3-entry chronological replyHistory, postTrend & readiness
+      const threadRes = await callApi(
+        makeAuthRequest("https://selliboo.com.ng/api/social-leads/thread?leadId=lead_th_1"),
+      );
+      expect(threadRes.status).toBe(200);
+      const threadJson = (await threadRes.json()) as {
+        liveReplies: Array<{ id: string; isOwnAccount: boolean }>;
+        replyHistory: Array<{ kind: string; remoteMessageId?: string }>;
+        relatedPostLeads: Array<{ id: string }>;
+        postTrend: {
+          totalLeads: number;
+          pendingCount: number;
+          repliedCount: number;
+          categoryBreakdown: { price: number; delivery: number };
+        };
+        deliveryReadiness: {
+          channelConnected: boolean;
+          canAutoPublicReply: boolean;
+          canAutoPrivateDm: boolean;
+          hasRecipientId: boolean;
+        };
+      };
+      expect(threadJson.liveReplies).toHaveLength(1);
+      expect(threadJson.liveReplies[0]?.isOwnAccount).toBe(true);
+      expect(threadJson.replyHistory).toHaveLength(3);
+      expect(threadJson.replyHistory[2]?.remoteMessageId).toBe("dm_msg_2");
+      expect(threadJson.relatedPostLeads.map((l) => l.id)).toEqual(["lead_th_2"]);
+      expect(threadJson.postTrend.totalLeads).toBe(2);
+      expect(threadJson.postTrend.pendingCount).toBe(1);
+      expect(threadJson.postTrend.repliedCount).toBe(1);
+      expect(threadJson.postTrend.categoryBreakdown.price).toBe(1);
+      expect(threadJson.postTrend.categoryBreakdown.delivery).toBe(1);
+      expect(threadJson.deliveryReadiness).toMatchObject({
+        channelConnected: true,
+        canAutoPublicReply: true,
+        canAutoPrivateDm: true,
+        hasRecipientId: true,
+      });
+    });
   });
 });

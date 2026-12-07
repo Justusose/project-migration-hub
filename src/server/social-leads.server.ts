@@ -16,6 +16,9 @@ import {
   type SocialLeadPlatform,
   type SocialLeadPostSummary,
   type SocialLeadRecord,
+  type SocialLeadReplyEntry,
+  type SocialLeadThreadCommentReply,
+  type SocialLeadThreadResponse,
   type TikTokLeadSyncStatus,
 } from "../lib/social-leads";
 import {
@@ -33,6 +36,7 @@ import {
   getTenantBusinessTikTok,
   getTenantCatalogWorkspace,
   getTenantChannels,
+  getTenantExternalContact,
   getTenantSocialLeadsWorkspace,
   incrementTenantSuppressedNoise,
   saveTenantExternalContact,
@@ -443,10 +447,13 @@ async function sendFacebookPrivateDm(params: {
   pageId: string;
   commentId: string;
   commenterId?: string | undefined;
+  preferRecipientIdFirst?: boolean | undefined;
   message: string;
 }): Promise<{
   delivered: boolean;
   provider: string;
+  messageId?: string | undefined;
+  recipientId?: string | undefined;
   reason?: string | undefined;
   code?: string | undefined;
   remedialAction?: string | undefined;
@@ -469,10 +476,16 @@ async function sendFacebookPrivateDm(params: {
     pageAccessToken: params.pageAccessToken,
     commentId: hasRealCommentId ? params.commentId : undefined,
     recipientId: params.commenterId,
+    preferRecipientIdFirst: params.preferRecipientIdFirst,
     text: params.message,
   });
   if (res.ok) {
-    return { delivered: true, provider: "facebook_graph_api" };
+    return {
+      delivered: true,
+      provider: "facebook_graph_api",
+      ...(res.messageId ? { messageId: res.messageId } : {}),
+      ...(res.recipientId ? { recipientId: res.recipientId } : {}),
+    };
   }
   return {
     delivered: false,
@@ -494,6 +507,7 @@ async function sendFacebookPublicReply(params: {
 }): Promise<{
   delivered: boolean;
   provider: string;
+  messageId?: string | undefined;
   reason?: string | undefined;
   code?: string | undefined;
   remedialAction?: string | undefined;
@@ -524,7 +538,11 @@ async function sendFacebookPublicReply(params: {
       error?: GraphErrorPayload;
     };
     if (res.ok && !json.error) {
-      return { delivered: true, provider: "facebook_graph_api" };
+      return {
+        delivered: true,
+        provider: "facebook_graph_api",
+        ...(json.id ? { messageId: json.id } : {}),
+      };
     }
     return {
       delivered: false,
@@ -546,6 +564,95 @@ async function sendFacebookPublicReply(params: {
       reason: "Could not reach Meta Facebook comment API.",
     };
   }
+}
+
+async function fetchFacebookCommentReplies(
+  commentId: string,
+  accessToken: string,
+): Promise<{
+  replies: Array<{
+    id: string;
+    text: string;
+    createdTime?: string | undefined;
+    senderId?: string | undefined;
+    senderName?: string | undefined;
+  }>;
+  error?: string | undefined;
+}> {
+  const cleanId = encodeURIComponent(commentId.trim());
+  const headers = { Authorization: `Bearer ${accessToken.trim()}` };
+  const tryFetch = async (fields: string) => {
+    const url = new URL(`https://graph.facebook.com/v21.0/${cleanId}/comments`);
+    url.searchParams.set("fields", fields);
+    url.searchParams.set("limit", "25");
+    const res = await fetch(url.toString(), { headers });
+    const json = (await res.json()) as {
+      data?: Array<{
+        id?: string;
+        message?: string;
+        created_time?: string;
+        from?: { id?: string; name?: string };
+      }>;
+      error?: GraphErrorPayload;
+    };
+    if (res.ok && Array.isArray(json.data)) {
+      return {
+        ok: true as const,
+        replies: json.data
+          .filter((c) => Boolean(c.id && (c.message ?? "").trim()))
+          .map((c) => ({
+            id: c.id!,
+            text: (c.message ?? "").trim(),
+            ...(c.created_time ? { createdTime: c.created_time } : {}),
+            ...(c.from?.id ? { senderId: c.from.id } : {}),
+            ...(c.from?.name ? { senderName: c.from.name } : {}),
+          })),
+      };
+    }
+    return { ok: false as const, replies: [], error: json.error?.message };
+  };
+
+  try {
+    const withFrom = await tryFetch("id,message,created_time,from{id,name}");
+    if (withFrom.ok) return { replies: withFrom.replies };
+    const minimal = await tryFetch("id,message,created_time");
+    if (minimal.ok) return { replies: minimal.replies };
+    return { replies: [], error: minimal.error || withFrom.error };
+  } catch {
+    return { replies: [], error: "Could not reach Facebook comment thread endpoint." };
+  }
+}
+
+function getEffectiveLeadReplyHistory(lead: SocialLeadRecord): SocialLeadReplyEntry[] {
+  if (Array.isArray(lead.replyHistory) && lead.replyHistory.length > 0) {
+    return [...lead.replyHistory].sort(
+      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+    );
+  }
+  const fallback: SocialLeadReplyEntry[] = [];
+  if (lead.publicReplyText?.trim()) {
+    fallback.push({
+      id: `pub_${lead.id}`,
+      kind: "public",
+      text: lead.publicReplyText.trim(),
+      provider: lead.publicDeliveryProvider || `${lead.platform}_manual`,
+      delivered: !lead.publicDeliveryProvider?.endsWith("_manual"),
+      ...(lead.publicReplyId ? { remoteMessageId: lead.publicReplyId } : {}),
+      createdAt: lead.repliedAt || lead.updatedAt,
+    });
+  }
+  if (lead.dmReplyText?.trim()) {
+    fallback.push({
+      id: `dm_${lead.id}`,
+      kind: "dm",
+      text: lead.dmReplyText.trim(),
+      provider: lead.dmDeliveryProvider || `${lead.platform}_manual`,
+      delivered: !lead.dmDeliveryProvider?.endsWith("_manual"),
+      ...(lead.dmMessageId ? { remoteMessageId: lead.dmMessageId } : {}),
+      createdAt: lead.repliedAt || lead.updatedAt,
+    });
+  }
+  return fallback;
 }
 
 const SELLER_REPLY_TEXT_PATTERN =
@@ -1348,6 +1455,189 @@ export async function handleSocialLeadsRoute(
     });
   }
 
+  if (pathname === "/api/social-leads/thread" && method === "GET") {
+    const user = await verifySupabaseUser(request);
+    if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+    const leadId = (url.searchParams.get("leadId") || "").trim();
+    if (!leadId) return jsonResponse({ error: "leadId is required." }, 400);
+
+    const [workspace, channels] = await Promise.all([
+      getTenantSocialLeadsWorkspace(user.id),
+      getTenantChannels(user.id),
+    ]);
+    const target = workspace.leads.find((l) => l.id === leadId);
+    if (!target) return jsonResponse({ error: "Lead not found." }, 404);
+
+    const samePostLeads = workspace.leads
+      .filter((l) => l.platform === target.platform && l.postId === target.postId)
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    const { metrics: postMetrics } = buildMetricsAndPosts(samePostLeads, 0);
+
+    const normalizedTargetHandle = target.commenterHandle.replace(/^@/, "").toLowerCase();
+    const commenterHistory = workspace.leads
+      .filter((l) => {
+        if (l.id === target.id) return false;
+        if (target.commenterId && l.commenterId && l.commenterId === target.commenterId) {
+          return true;
+        }
+        return (
+          l.platform === target.platform &&
+          l.commenterHandle.replace(/^@/, "").toLowerCase() === normalizedTargetHandle
+        );
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, 10);
+
+    const platformLabel = platformDisplayName(target.platform);
+    const resolvedRecipientId =
+      target.commenterId?.trim() ||
+      (await getTenantExternalContact(user.id, platformLabel, target.commenterHandle)) ||
+      (target.commenterName
+        ? await getTenantExternalContact(user.id, platformLabel, target.commenterName)
+        : undefined);
+
+    const hasRealCommentId = isRealSocialCommentId(target.commentId);
+    const commentAgeMs = Date.now() - new Date(target.createdAt).getTime();
+    const privateReplyWindowExpired =
+      Number.isFinite(commentAgeMs) && commentAgeMs > 7 * 24 * 60 * 60 * 1000;
+
+    let liveReplies: SocialLeadThreadCommentReply[] = [];
+    let remoteThreadNote: string | undefined;
+
+    let channelConnected = false;
+    let canAutoPublicReply = false;
+    let canAutoPrivateDm = false;
+
+    if (target.platform === "instagram") {
+      const ig = channels?.instagram;
+      channelConnected = Boolean(ig?.connected && ig.accessToken);
+      if (ig?.connected && ig.accessToken) {
+        const commentCap: MetaCapabilityId =
+          ig.authProvider === "instagram_login" ? "ig_direct_comments" : "ig_fb_comments";
+        const msgCap: MetaCapabilityId =
+          ig.authProvider === "instagram_login" ? "ig_direct_messaging" : "ig_fb_messaging";
+        const pubAllowed = checkMetaCapabilityAccess({
+          snapshot: ig.capabilitiesSnapshot,
+          channel: "instagram",
+          capability: commentCap,
+        }).allowed;
+        const dmAllowed = checkMetaCapabilityAccess({
+          snapshot: ig.capabilitiesSnapshot,
+          channel: "instagram",
+          capability: msgCap,
+        }).allowed;
+        canAutoPublicReply = hasRealCommentId && pubAllowed;
+        canAutoPrivateDm =
+          dmAllowed &&
+          ((hasRealCommentId && !privateReplyWindowExpired) || Boolean(resolvedRecipientId));
+
+        if (hasRealCommentId && pubAllowed) {
+          const repliesRes = await createInstagramAdapter(ig).listCommentReplies({
+            commentId: target.commentId,
+          });
+          if (repliesRes.ok) {
+            const ownId = ig.accountId?.trim() || "";
+            const ownHandle = (ig.handle || "").replace(/^@/, "").toLowerCase();
+            liveReplies = repliesRes.comments.map((r) => ({
+              id: r.id,
+              text: r.text,
+              authorHandle: r.username ? normalizeHandle(r.username) : "@user",
+              isOwnAccount:
+                (Boolean(ownId) && r.senderId === ownId) ||
+                (Boolean(ownHandle) &&
+                  (r.username || "").replace(/^@/, "").toLowerCase() === ownHandle),
+              ...(r.timestamp ? { createdAt: r.timestamp } : {}),
+              source: "live_api",
+            }));
+          } else if (repliesRes.error) {
+            remoteThreadNote = repliesRes.error;
+          }
+        }
+      }
+    } else if (target.platform === "facebook") {
+      const fb = channels?.facebook;
+      channelConnected = Boolean(fb?.connected && fb.accessToken);
+      if (fb?.connected && fb.accessToken) {
+        const pubAllowed = checkMetaCapabilityAccess({
+          snapshot: fb.capabilitiesSnapshot,
+          channel: "facebook",
+          capability: "fb_comments_reply",
+        }).allowed;
+        const dmAllowed = checkMetaCapabilityAccess({
+          snapshot: fb.capabilitiesSnapshot,
+          channel: "facebook",
+          capability: "fb_messaging",
+        }).allowed;
+        canAutoPublicReply = hasRealCommentId && pubAllowed;
+        canAutoPrivateDm =
+          dmAllowed &&
+          ((hasRealCommentId && !privateReplyWindowExpired) || Boolean(resolvedRecipientId));
+
+        if (hasRealCommentId && pubAllowed) {
+          const fbRepliesRes = await fetchFacebookCommentReplies(target.commentId, fb.accessToken);
+          if (fbRepliesRes.error && fbRepliesRes.replies.length === 0) {
+            remoteThreadNote = fbRepliesRes.error;
+          }
+          const ownId = fb.pageId?.trim() || "";
+          const ownName = (fb.pageName || "").trim().toLowerCase();
+          liveReplies = fbRepliesRes.replies.map((r) => ({
+            id: r.id,
+            text: r.text,
+            authorHandle: r.senderName || "Facebook user",
+            isOwnAccount:
+              (Boolean(ownId) && r.senderId === ownId) ||
+              (Boolean(ownName) && (r.senderName || "").trim().toLowerCase() === ownName),
+            ...(r.createdTime ? { createdAt: r.createdTime } : {}),
+            source: "live_api",
+          }));
+        }
+      }
+    } else if (target.platform === "tiktok") {
+      const bizTt = getTenantBusinessTikTok(channels);
+      channelConnected = Boolean(bizTt?.connected && bizTt.accessToken);
+      canAutoPublicReply = Boolean(channelConnected && hasRealCommentId);
+      canAutoPrivateDm = Boolean(channelConnected && resolvedRecipientId);
+    }
+
+    let summary = "Connected and ready for live replies.";
+    if (!channelConnected) {
+      summary = `${platformLabel} is not connected with OAuth. Connect in Settings > Channels or log replies manually.`;
+    } else if (!hasRealCommentId && !resolvedRecipientId) {
+      summary =
+        "Logged sample comment (no live social comment ID). Live API replies require synced comments from your connected page.";
+    } else if (privateReplyWindowExpired && !resolvedRecipientId) {
+      summary =
+        "Meta's 7-day Private Reply window has passed for this comment and no sender ID is stored yet. Public replies still work.";
+    }
+
+    const threadPayload: SocialLeadThreadResponse = {
+      lead: target,
+      liveReplies,
+      replyHistory: getEffectiveLeadReplyHistory(target),
+      relatedPostLeads: samePostLeads.filter((l) => l.id !== target.id).slice(0, 20),
+      commenterHistory,
+      postTrend: {
+        totalLeads: postMetrics.totalLeadsCount,
+        pendingCount: postMetrics.activeLeadsCount,
+        repliedCount: postMetrics.handledCount,
+        categoryBreakdown: postMetrics.categoryBreakdown,
+        avgResponseMinutes: postMetrics.avgResponseMinutes,
+      },
+      deliveryReadiness: {
+        channelConnected,
+        canAutoPublicReply,
+        canAutoPrivateDm,
+        privateReplyWindowExpired,
+        hasRecipientId: Boolean(resolvedRecipientId),
+        summary,
+      },
+      ...(remoteThreadNote ? { remoteThreadNote } : {}),
+    };
+
+    return jsonResponse(threadPayload);
+  }
+
   if (pathname === "/api/social-leads/ingest-comment" && method === "POST") {
     const user = await verifySupabaseUser(request);
     if (!user) return jsonResponse({ error: "Authentication required." }, 401);
@@ -1423,9 +1713,26 @@ export async function handleSocialLeadsRoute(
             ? catalogInfo.products.find((p) => p.id === target.productId)
             : undefined;
 
+    const platformLabel = platformDisplayName(target.platform);
+    const resolvedRecipientId =
+      (target.commenterId?.trim() ||
+        (await getTenantExternalContact(user.id, platformLabel, target.commenterHandle)) ||
+        (target.commenterName
+          ? await getTenantExternalContact(user.id, platformLabel, target.commenterName)
+          : undefined)) ??
+      undefined;
+    const alreadySentLiveDm = Boolean(
+      target.dmReplyText &&
+      target.dmDeliveryProvider &&
+      !target.dmDeliveryProvider.endsWith("_manual"),
+    );
+    const preferRecipientIdFirst = alreadySentLiveDm && Boolean(resolvedRecipientId);
+
     let delivery: {
       delivered: boolean;
       provider: string;
+      messageId?: string;
+      recipientId?: string;
       reason?: string;
       code?: string;
       remedialAction?: string;
@@ -1433,7 +1740,7 @@ export async function handleSocialLeadsRoute(
     } = {
       delivered: false,
       provider: `${target.platform}_manual`,
-      reason: `${platformDisplayName(target.platform)} is not connected with an OAuth access token. Connect it in Settings > Channels to send DMs automatically, or copy & send manually.`,
+      reason: `${platformLabel} is not connected with an OAuth access token. Connect it in Settings > Channels to send DMs automatically, or copy & send manually.`,
     };
     let liveAttempted = false;
 
@@ -1461,6 +1768,8 @@ export async function handleSocialLeadsRoute(
           const dmRes: {
             delivered: boolean;
             provider: string;
+            messageId?: string | undefined;
+            recipientId?: string | undefined;
             reason?: string | undefined;
             code?: string | undefined;
             remedialAction?: string | undefined;
@@ -1469,7 +1778,7 @@ export async function handleSocialLeadsRoute(
           } = igChannelForDm
             ? await (async () => {
                 const hasRealCommentId = isRealSocialCommentId(target.commentId);
-                if (!hasRealCommentId && !target.commenterId) {
+                if (!hasRealCommentId && !resolvedRecipientId) {
                   return {
                     delivered: false,
                     provider: "instagram_manual",
@@ -1480,11 +1789,17 @@ export async function handleSocialLeadsRoute(
                 }
                 const igOutcome = await createInstagramAdapter(igChannelForDm).sendDirectMessage({
                   commentId: hasRealCommentId ? target.commentId : undefined,
-                  recipientId: target.commenterId,
+                  recipientId: resolvedRecipientId,
+                  preferRecipientIdFirst,
                   text: input.message,
                 });
                 if (igOutcome.ok) {
-                  return { delivered: true, provider: "instagram_graph_api" };
+                  return {
+                    delivered: true,
+                    provider: "instagram_graph_api",
+                    ...(igOutcome.messageId ? { messageId: igOutcome.messageId } : {}),
+                    ...(igOutcome.recipientId ? { recipientId: igOutcome.recipientId } : {}),
+                  };
                 }
                 return {
                   delivered: false,
@@ -1500,7 +1815,8 @@ export async function handleSocialLeadsRoute(
                 pageAccessToken: ch.accessToken,
                 pageId: channels?.facebook?.pageId ?? "",
                 commentId: target.commentId,
-                commenterId: target.commenterId,
+                commenterId: resolvedRecipientId,
+                preferRecipientIdFirst,
                 message: input.message,
               });
           if (
@@ -1539,6 +1855,8 @@ export async function handleSocialLeadsRoute(
           delivery = {
             delivered: dmRes.delivered,
             provider: dmRes.provider,
+            ...(dmRes.messageId ? { messageId: dmRes.messageId } : {}),
+            ...(dmRes.recipientId ? { recipientId: dmRes.recipientId } : {}),
             ...(dmRes.reason ? { reason: dmRes.reason } : {}),
             ...(dmRes.code ? { code: dmRes.code } : {}),
             ...(dmRes.remedialAction ? { remedialAction: dmRes.remedialAction } : {}),
@@ -1551,7 +1869,7 @@ export async function handleSocialLeadsRoute(
           liveAttempted = true;
           const ttDelivery = await sendTikTokBusinessDirectMessage({
             channel: bizTt,
-            recipientId: target.commenterId,
+            recipientId: resolvedRecipientId,
             text: input.message,
           });
           delivery = {
@@ -1598,7 +1916,26 @@ export async function handleSocialLeadsRoute(
       });
     }
 
+    if (delivery.delivered && delivery.recipientId) {
+      await saveTenantExternalContact(
+        user.id,
+        platformLabel,
+        target.commenterName || target.commenterHandle,
+        delivery.recipientId,
+      );
+    }
+
     const nowIso = new Date().toISOString();
+    const resolvedProvider = delivery.delivered ? delivery.provider : `${target.platform}_manual`;
+    const newEntry: SocialLeadReplyEntry = {
+      id: `sr_${crypto.randomUUID().slice(0, 10)}`,
+      kind: "dm",
+      text: input.message,
+      provider: resolvedProvider,
+      delivered: delivery.delivered,
+      ...(delivery.messageId ? { remoteMessageId: delivery.messageId } : {}),
+      createdAt: nowIso,
+    };
     let updatedLead: SocialLeadRecord = target;
 
     await updateTenantSocialLeadsWorkspace(user.id, (cur) => ({
@@ -1616,11 +1953,15 @@ export async function handleSocialLeadsRoute(
           base.productName = selectedProduct.name;
           base.productPrice = selectedProduct.price;
         }
+        const existingHistory = getEffectiveLeadReplyHistory(l);
         updatedLead = {
           ...base,
+          ...(delivery.recipientId && !l.commenterId ? { commenterId: delivery.recipientId } : {}),
           status: nextStatus,
           dmReplyText: input.message,
-          dmDeliveryProvider: delivery.delivered ? delivery.provider : `${target.platform}_manual`,
+          dmDeliveryProvider: resolvedProvider,
+          ...(delivery.messageId ? { dmMessageId: delivery.messageId } : {}),
+          replyHistory: [...existingHistory, newEntry].slice(-25),
           repliedAt: l.repliedAt || nowIso,
           updatedAt: nowIso,
         };
@@ -1631,7 +1972,8 @@ export async function handleSocialLeadsRoute(
     return jsonResponse({
       lead: updatedLead,
       delivered: delivery.delivered,
-      provider: delivery.delivered ? delivery.provider : `${target.platform}_manual`,
+      provider: resolvedProvider,
+      ...(delivery.messageId ? { messageId: delivery.messageId } : {}),
       reason: delivery.reason,
     });
   }
@@ -1666,6 +2008,7 @@ export async function handleSocialLeadsRoute(
     let delivery: {
       delivered: boolean;
       provider: string;
+      messageId?: string;
       reason?: string;
       code?: string;
       remedialAction?: string;
@@ -1702,6 +2045,7 @@ export async function handleSocialLeadsRoute(
           const pubRes: {
             delivered: boolean;
             provider: string;
+            messageId?: string | undefined;
             reason?: string | undefined;
             code?: string | undefined;
             remedialAction?: string | undefined;
@@ -1722,7 +2066,11 @@ export async function handleSocialLeadsRoute(
                   message: input.message,
                 });
                 if (igOutcome.ok) {
-                  return { delivered: true, provider: "instagram_graph_api" };
+                  return {
+                    delivered: true,
+                    provider: "instagram_graph_api",
+                    ...(igOutcome.messageId ? { messageId: igOutcome.messageId } : {}),
+                  };
                 }
                 return {
                   delivered: false,
@@ -1775,6 +2123,7 @@ export async function handleSocialLeadsRoute(
           delivery = {
             delivered: pubRes.delivered,
             provider: pubRes.provider,
+            ...(pubRes.messageId ? { messageId: pubRes.messageId } : {}),
             ...(pubRes.reason ? { reason: pubRes.reason } : {}),
             ...(pubRes.code ? { code: pubRes.code } : {}),
             ...(pubRes.remedialAction ? { remedialAction: pubRes.remedialAction } : {}),
@@ -1835,6 +2184,16 @@ export async function handleSocialLeadsRoute(
     }
 
     const nowIso = new Date().toISOString();
+    const resolvedProvider = delivery.delivered ? delivery.provider : `${target.platform}_manual`;
+    const newEntry: SocialLeadReplyEntry = {
+      id: `sr_${crypto.randomUUID().slice(0, 10)}`,
+      kind: "public",
+      text: input.message,
+      provider: resolvedProvider,
+      delivered: delivery.delivered,
+      ...(delivery.messageId ? { remoteMessageId: delivery.messageId } : {}),
+      createdAt: nowIso,
+    };
     let updatedLead: SocialLeadRecord = target;
 
     await updateTenantSocialLeadsWorkspace(user.id, (cur) => ({
@@ -1842,13 +2201,14 @@ export async function handleSocialLeadsRoute(
       leads: cur.leads.map((l) => {
         if (l.id !== target.id) return l;
         const nextStatus = l.status === "pending" ? "replied_public" : l.status;
+        const existingHistory = getEffectiveLeadReplyHistory(l);
         updatedLead = {
           ...l,
           status: nextStatus,
           publicReplyText: input.message,
-          publicDeliveryProvider: delivery.delivered
-            ? delivery.provider
-            : `${target.platform}_manual`,
+          publicDeliveryProvider: resolvedProvider,
+          ...(delivery.messageId ? { publicReplyId: delivery.messageId } : {}),
+          replyHistory: [...existingHistory, newEntry].slice(-25),
           repliedAt: l.repliedAt || nowIso,
           updatedAt: nowIso,
         };
@@ -1859,7 +2219,8 @@ export async function handleSocialLeadsRoute(
     return jsonResponse({
       lead: updatedLead,
       delivered: delivery.delivered,
-      provider: delivery.delivered ? delivery.provider : `${target.platform}_manual`,
+      provider: resolvedProvider,
+      ...(delivery.messageId ? { messageId: delivery.messageId } : {}),
       reason: delivery.reason,
     });
   }

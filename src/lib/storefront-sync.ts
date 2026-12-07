@@ -75,6 +75,7 @@ import type {
   SocialLeadRecord,
   SocialLeadStatus,
   SocialLeadsWorkspaceResponse,
+  SocialLeadThreadResponse,
 } from "@/lib/social-leads";
 
 export interface MineStorefrontResponse {
@@ -2462,6 +2463,24 @@ export async function fetchSocialLeadsWorkspace(
   return json;
 }
 
+export async function fetchSocialLeadThread(leadId: string): Promise<SocialLeadThreadResponse> {
+  const token = await getAccessToken();
+  if (!token) {
+    throw new Error("Sign in to view comment threads.");
+  }
+  const res = await withImpersonationFetch(
+    `/api/social-leads/thread?leadId=${encodeURIComponent(leadId)}`,
+    {
+      headers: { Authorization: `Bearer ${token}` },
+    },
+  );
+  const json = (await res.json()) as SocialLeadThreadResponse & { error?: string };
+  if (!res.ok) {
+    throw new Error(json.error || "Could not load comment thread.");
+  }
+  return json;
+}
+
 export async function ingestManualSocialComment(payload: {
   platform: SocialLeadPlatform;
   commenterHandle: string;
@@ -2508,6 +2527,7 @@ export type SocialLeadReplyResult = {
   lead?: SocialLeadRecord | undefined;
   delivered?: boolean | undefined;
   provider?: string | undefined;
+  messageId?: string | undefined;
   reason?: string | undefined;
   error?: string | undefined;
   code?: string | undefined;
@@ -2522,6 +2542,7 @@ type RawSocialLeadReplyJson = {
   lead?: SocialLeadRecord;
   delivered?: boolean;
   provider?: string;
+  messageId?: string;
   reason?: string;
   error?: string;
   code?: string;
@@ -2539,6 +2560,7 @@ function parseSocialLeadReplyJson(
 ): SocialLeadReplyResult {
   const metaFields: Partial<SocialLeadReplyResult> = {
     ...(json.provider ? { provider: json.provider } : {}),
+    ...(json.messageId ? { messageId: json.messageId } : {}),
     ...(json.reason ? { reason: json.reason } : {}),
     ...(json.code ? { code: json.code } : {}),
     ...(json.remedialAction ? { remedialAction: json.remedialAction } : {}),
