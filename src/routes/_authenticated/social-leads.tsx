@@ -296,6 +296,7 @@ function SocialLeadsPage() {
   const [mobilePostViewOpen, setMobilePostViewOpen] = useState(false);
   const [mobileProductSheetOpen, setMobileProductSheetOpen] = useState(false);
   const [openLeadMenuId, setOpenLeadMenuId] = useState<string | null>(null);
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
   const [activeDrawerLeadId, setActiveDrawerLeadId] = useState<string | null>(null);
   const [drawerInitialTab, setDrawerInitialTab] = useState<"dm" | "public">("dm");
   const [logModalOpen, setLogModalOpen] = useState(false);
@@ -323,28 +324,35 @@ function SocialLeadsPage() {
   });
 
   useEffect(() => {
-    if (!filterDrawerOpen && !mobileProductSheetOpen && !openLeadMenuId) return;
+    if (!filterDrawerOpen && !mobileProductSheetOpen && !openLeadMenuId && !headerMenuOpen) {
+      return;
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setFilterDrawerOpen(false);
         setMobileProductSheetOpen(false);
         setOpenLeadMenuId(null);
+        setHeaderMenuOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [filterDrawerOpen, mobileProductSheetOpen, openLeadMenuId]);
+  }, [filterDrawerOpen, mobileProductSheetOpen, openLeadMenuId, headerMenuOpen]);
 
   useEffect(() => {
-    if (!openLeadMenuId) return;
+    if (!openLeadMenuId && !headerMenuOpen) return;
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target?.closest("[data-lead-menu-root]")) return;
-      setOpenLeadMenuId(null);
+      if (openLeadMenuId && !target?.closest("[data-lead-menu-root]")) {
+        setOpenLeadMenuId(null);
+      }
+      if (headerMenuOpen && !target?.closest("[data-header-menu-root]")) {
+        setHeaderMenuOpen(false);
+      }
     };
     document.addEventListener("mousedown", onPointerDown);
     return () => document.removeEventListener("mousedown", onPointerDown);
-  }, [openLeadMenuId]);
+  }, [openLeadMenuId, headerMenuOpen]);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -790,39 +798,133 @@ function SocialLeadsPage() {
     setQueueView("all");
   }
 
+  const paidLeadsCount = paidFormsWorkspace?.paidLeads?.length ?? 0;
+
   return (
     <AppShell
       title="Social Leads"
+      inlineHeaderAction
       headerAction={
-        <>
+        <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => void handleManualSync()}
-            className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap shrink-0"
-            disabled={isFetching || syncingComments}
-          >
-            <RefreshCw
-              size={14}
-              className={isFetching || syncingComments ? "animate-spin" : ""}
-              aria-hidden="true"
-            />
-            <span>
-              {syncingComments
-                ? "Syncing..."
+            onClick={() =>
+              void (activeSurface === "paid_forms" ? handleSyncLeadForms() : handleManualSync())
+            }
+            disabled={isFetching || syncingComments || syncingForms}
+            aria-label={
+              activeSurface === "paid_forms"
+                ? syncingForms
+                  ? "Syncing Forms"
+                  : "Sync Forms"
+                : syncingComments
+                  ? "Syncing social leads"
+                  : connectedChannels.tiktok
+                    ? "Sync & Refresh"
+                    : "Refresh"
+            }
+            title={
+              activeSurface === "paid_forms"
+                ? "Sync Forms"
                 : connectedChannels.tiktok
                   ? "Sync & Refresh"
-                  : "Refresh"}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setLogModalOpen(true)}
-            className="btn btn-primary btn-sm gap-1.5 whitespace-nowrap shrink-0"
+                  : "Refresh"
+            }
+            className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[#E5E2F5] bg-white text-[#16132B] shadow-2xs transition-colors hover:border-[#C6C0DE] hover:bg-[#FAF9FE] disabled:opacity-60"
           >
-            <MessageSquarePlus size={14} aria-hidden="true" />
-            <span>Log comment</span>
+            <RefreshCw
+              size={17}
+              className={
+                isFetching || syncingComments || syncingForms ? "animate-spin text-[#6039F5]" : ""
+              }
+              aria-hidden="true"
+            />
           </button>
-        </>
+
+          <div className="relative" data-header-menu-root>
+            <button
+              type="button"
+              onClick={() => setHeaderMenuOpen((open) => !open)}
+              aria-haspopup="menu"
+              aria-expanded={headerMenuOpen}
+              aria-label="Social leads options"
+              title="Options"
+              className={`inline-flex h-10 w-10 items-center justify-center rounded-xl border transition-colors ${
+                headerMenuOpen
+                  ? "border-[#6039F5] bg-[#F2EEFE] text-[#4C26DC]"
+                  : "border-[#E5E2F5] bg-white text-[#16132B] shadow-2xs hover:border-[#C6C0DE] hover:bg-[#FAF9FE]"
+              }`}
+            >
+              <MoreHorizontal size={18} aria-hidden="true" />
+            </button>
+
+            {headerMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Social leads options"
+                className="absolute right-0 top-full z-40 mt-2 w-60 rounded-2xl border border-[#E5E2F5] bg-white p-1.5 shadow-xl"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setHeaderMenuOpen(false);
+                    setLogModalOpen(true);
+                  }}
+                  className="flex min-h-[40px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#16132B] transition-colors hover:bg-[#F7F6FC]"
+                >
+                  <MessageSquarePlus
+                    size={15}
+                    className="shrink-0 text-[#6039F5]"
+                    aria-hidden="true"
+                  />
+                  <span>Log comment</span>
+                </button>
+
+                <div className="my-1 border-t border-[#F1EFF9]" />
+                <p className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-[#7B7699]">
+                  Lead Source
+                </p>
+
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={activeSurface === "organic"}
+                  onClick={() => {
+                    setActiveSurface("organic");
+                    setHeaderMenuOpen(false);
+                  }}
+                  className={`flex min-h-[40px] w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold transition-colors ${
+                    activeSurface === "organic"
+                      ? "bg-[#F2EEFE] text-[#4C26DC]"
+                      : "text-[#16132B] hover:bg-[#F7F6FC]"
+                  }`}
+                >
+                  <span className="truncate">Organic ({leads.length})</span>
+                  {activeSurface === "organic" && <Check size={14} aria-hidden="true" />}
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={activeSurface === "paid_forms"}
+                  onClick={() => {
+                    setActiveSurface("paid_forms");
+                    setHeaderMenuOpen(false);
+                  }}
+                  className={`mt-0.5 flex min-h-[40px] w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold transition-colors ${
+                    activeSurface === "paid_forms"
+                      ? "bg-[#F2EEFE] text-[#4C26DC]"
+                      : "text-[#16132B] hover:bg-[#F7F6FC]"
+                  }`}
+                >
+                  <span className="truncate">Paid Lead Ads ({paidLeadsCount})</span>
+                  {activeSurface === "paid_forms" && <Check size={14} aria-hidden="true" />}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
       }
     >
       {toast && (
@@ -843,48 +945,27 @@ function SocialLeadsPage() {
         </div>
       )}
 
-      {/* Top 2-Tab Surface Switcher: Organic Comments vs Paid Lead Ads */}
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E5E2F5] bg-white p-1.5">
-        <div
-          className="grid w-full grid-cols-2 items-center gap-1 sm:flex sm:w-auto"
-          role="tablist"
-          aria-label="Lead source view"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeSurface === "organic"}
-            onClick={() => setActiveSurface("organic")}
-            className={`min-h-[40px] rounded-xl px-3 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-[36px] sm:rounded-lg sm:px-3.5 ${
-              activeSurface === "organic"
-                ? "bg-[#16132B] text-white"
-                : "text-[#524E6E] hover:text-[#16132B]"
-            }`}
-          >
-            Organic ({leads.length})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeSurface === "paid_forms"}
-            onClick={() => setActiveSurface("paid_forms")}
-            className={`min-h-[40px] rounded-xl px-3 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-[36px] sm:rounded-lg sm:px-3.5 ${
-              activeSurface === "paid_forms"
-                ? "bg-[#16132B] text-white"
-                : "text-[#524E6E] hover:text-[#16132B]"
-            }`}
-          >
-            Paid Lead Ads ({paidFormsWorkspace?.paidLeads?.length ?? 0})
-          </button>
-        </div>
-
-        {activeSurface === "paid_forms" && (
-          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+      {activeSurface === "paid_forms" && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E5E2F5] bg-white px-3.5 py-2.5">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveSurface("organic")}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#E5E2F5] bg-[#FAF9FE] px-2.5 text-xs font-semibold text-[#16132B] hover:bg-[#F2EEFE]"
+            >
+              <ArrowLeft size={13} aria-hidden="true" />
+              <span>Organic</span>
+            </button>
+            <span className="text-xs font-bold text-[#16132B]">
+              Paid Lead Ads ({paidLeadsCount})
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={syncingForms}
               onClick={() => void handleSyncLeadForms()}
-              className="btn btn-ghost btn-sm flex-1 gap-1.5 text-xs whitespace-nowrap sm:flex-none"
+              className="btn btn-ghost btn-sm gap-1.5 text-xs whitespace-nowrap"
             >
               <RefreshCw
                 size={13}
@@ -896,14 +977,14 @@ function SocialLeadsPage() {
             <button
               type="button"
               onClick={() => setSandboxLeadModalOpen(true)}
-              className="btn btn-primary btn-sm flex-1 gap-1.5 text-xs whitespace-nowrap sm:flex-none"
+              className="btn btn-primary btn-sm gap-1.5 text-xs whitespace-nowrap"
             >
               <FileSpreadsheet size={13} aria-hidden="true" />
               <span>Add Sandbox Paid Lead</span>
             </button>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {activeSurface === "paid_forms" ? (
         <div className="space-y-4">
@@ -1091,30 +1172,30 @@ function SocialLeadsPage() {
         </div>
       ) : (
         <>
-          {/* A. Top Stat Bar — 2 columns x 2 rows on mobile/tablet, 4 columns on xl */}
+          {/* A. Compact Top Stat Bar — 2x2 on mobile/tablet, 4 across on lg+ */}
           <section
             aria-label="Social Leads performance summary"
-            className="mb-4 grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4"
+            className="mb-3 grid grid-cols-2 gap-2 sm:gap-2.5 lg:grid-cols-4"
           >
-            <div className="rounded-2xl border border-[#E5E2F5] bg-white p-4">
-              <span className="block truncate text-[11px] font-semibold uppercase tracking-wide text-[#524E6E]">
+            <div className="rounded-xl border border-[#E5E2F5] bg-white px-3 py-2 sm:px-3.5 sm:py-2.5">
+              <span className="block truncate text-[10px] font-semibold uppercase tracking-wide text-[#524E6E]">
                 Active Leads
               </span>
-              <p className="mt-1.5 text-xl font-bold text-[#16132B] tabular-nums sm:text-2xl">
+              <p className="mt-0.5 text-base font-bold leading-snug text-[#16132B] tabular-nums sm:text-lg">
                 {isLoading ? "—" : metrics.activeLeadsCount}
               </p>
-              <p className="mt-0.5 truncate text-[11px] text-[#524E6E] tabular-nums">
+              <p className="mt-0.5 truncate text-[10.5px] leading-tight text-[#524E6E] tabular-nums">
                 {metrics.suppressedNoiseCount > 0
                   ? `${metrics.suppressedNoiseCount} noise filtered`
                   : `${metrics.handledCount} handled`}
               </p>
             </div>
 
-            <div className="rounded-2xl border border-[#E5E2F5] bg-white p-4">
-              <span className="block truncate text-[11px] font-semibold uppercase tracking-wide text-[#524E6E]">
+            <div className="rounded-xl border border-[#E5E2F5] bg-white px-3 py-2 sm:px-3.5 sm:py-2.5">
+              <span className="block truncate text-[10px] font-semibold uppercase tracking-wide text-[#524E6E]">
                 Top Intents
               </span>
-              <div className="mt-1.5 grid grid-cols-2 gap-x-1.5 gap-y-1 text-[11px]">
+              <div className="mt-1 grid grid-cols-2 gap-1 text-[10.5px]">
                 {(
                   ["price", "purchase", "stock_size", "delivery"] as SocialLeadIntentCategory[]
                 ).map((cat) => (
@@ -1122,7 +1203,7 @@ function SocialLeadsPage() {
                     key={cat}
                     type="button"
                     onClick={() => setIntentFilter((cur) => (cur === cat ? "all" : cat))}
-                    className={`flex min-h-[30px] items-center justify-between gap-1 rounded-md px-1.5 text-left transition-colors ${
+                    className={`flex min-h-[22px] items-center justify-between gap-1 rounded px-1.5 py-0.5 text-left transition-colors ${
                       intentFilter === cat
                         ? "bg-[#F2EEFE] font-semibold text-[#4C26DC]"
                         : "text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B]"
@@ -1137,28 +1218,30 @@ function SocialLeadsPage() {
               </div>
             </div>
 
-            <div className="rounded-2xl border border-[#E5E2F5] bg-white p-4">
-              <span className="block truncate text-[11px] font-semibold uppercase tracking-wide text-[#524E6E]">
+            <div className="rounded-xl border border-[#E5E2F5] bg-white px-3 py-2 sm:px-3.5 sm:py-2.5">
+              <span className="block truncate text-[10px] font-semibold uppercase tracking-wide text-[#524E6E]">
                 Pipeline Value
               </span>
-              <p className="mt-1.5 truncate text-xl font-bold text-[#16132B] tabular-nums sm:text-2xl">
+              <p className="mt-0.5 truncate text-base font-bold leading-snug text-[#16132B] tabular-nums sm:text-lg">
                 {isLoading ? "—" : naira(metrics.potentialPipelineValue)}
               </p>
-              <p className="mt-0.5 truncate text-[11px] text-[#524E6E] tabular-nums">
+              <p className="mt-0.5 truncate text-[10.5px] leading-tight text-[#524E6E] tabular-nums">
                 {metrics.pricedLeadCount > 0
                   ? `${metrics.pricedLeadCount} linked ${metrics.pricedLeadCount === 1 ? "item" : "items"}`
                   : "Tag products to price"}
               </p>
             </div>
 
-            <div className="rounded-2xl border border-[#E5E2F5] bg-white p-4">
-              <span className="block truncate text-[11px] font-semibold uppercase tracking-wide text-[#524E6E]">
+            <div className="rounded-xl border border-[#E5E2F5] bg-white px-3 py-2 sm:px-3.5 sm:py-2.5">
+              <span className="block truncate text-[10px] font-semibold uppercase tracking-wide text-[#524E6E]">
                 Avg. Response
               </span>
-              <p className="mt-1.5 text-xl font-bold text-[#16132B] tabular-nums sm:text-2xl">
+              <p className="mt-0.5 text-base font-bold leading-snug text-[#16132B] tabular-nums sm:text-lg">
                 {isLoading ? "—" : formatAverageResponseTime(metrics.avgResponseMinutes)}
               </p>
-              <p className="mt-0.5 truncate text-[11px] text-[#524E6E]">Goal: under 1h</p>
+              <p className="mt-0.5 truncate text-[10.5px] leading-tight text-[#524E6E]">
+                Goal: under 1h
+              </p>
             </div>
           </section>
 

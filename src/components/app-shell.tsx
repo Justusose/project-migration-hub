@@ -313,12 +313,14 @@ export function AppShell({
   intro,
   fullBleed = false,
   headerAction,
+  inlineHeaderAction = false,
   children,
 }: {
   title: string;
   intro?: string;
   fullBleed?: boolean;
   headerAction?: ReactNode;
+  inlineHeaderAction?: boolean;
   children: ReactNode;
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -569,12 +571,24 @@ export function AppShell({
 
           {!fullBleed && (
             <header className="mb-4 space-y-1.5 sm:mb-5">
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div
+                className={
+                  inlineHeaderAction
+                    ? "flex flex-row items-center justify-between gap-3"
+                    : "flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+                }
+              >
                 <h1 className="min-w-0 text-2xl font-bold tracking-tight text-[#16132B] sm:text-3xl">
                   {title}
                 </h1>
                 {headerAction && (
-                  <div className="flex flex-wrap items-center gap-2 sm:shrink-0 sm:justify-end">
+                  <div
+                    className={
+                      inlineHeaderAction
+                        ? "flex shrink-0 items-center justify-end gap-2"
+                        : "flex flex-wrap items-center gap-2 sm:shrink-0 sm:justify-end"
+                    }
+                  >
                     {headerAction}
                   </div>
                 )}
