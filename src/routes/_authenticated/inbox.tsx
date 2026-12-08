@@ -142,6 +142,7 @@ function InboxPage() {
   const audioChunksRef = useRef<Blob[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const draftTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Meta M02 & M05 sheets
   const [humanAgentSheetOpen, setHumanAgentSheetOpen] = useState(false);
@@ -416,6 +417,16 @@ function InboxPage() {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [activeConvoId, activeMsgs.length]);
+
+  useEffect(() => {
+    const el = draftTextareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const maxHeight = Math.max(260, Math.floor(window.innerHeight * 0.6));
+    const nextHeight = Math.min(el.scrollHeight, maxHeight);
+    el.style.height = `${Math.max(44, nextHeight)}px`;
+    el.style.overflowY = el.scrollHeight > maxHeight ? "auto" : "hidden";
+  }, [draft, activeConvoId, recordingAudio]);
 
   // Recording timer
   useEffect(() => {
@@ -1665,6 +1676,7 @@ function InboxPage() {
                       </div>
                     ) : (
                       <textarea
+                        ref={draftTextareaRef}
                         aria-label="Message"
                         rows={1}
                         placeholder={
@@ -1680,7 +1692,7 @@ function InboxPage() {
                             void sendMessageBody(draft);
                           }
                         }}
-                        className="max-h-32 min-h-[44px] flex-1 resize-none rounded-2xl border border-[#DCD7F0] bg-[#F7F6FC] px-4 py-2.5 text-sm leading-relaxed text-[#16132B] placeholder:text-[#524E6E] focus:border-[#6039F5] focus:bg-white focus:outline-none"
+                        className="min-h-[44px] flex-1 resize-none rounded-2xl border border-[#DCD7F0] bg-[#F7F6FC] px-4 py-2.5 text-sm leading-relaxed text-[#16132B] placeholder:text-[#524E6E] focus:border-[#6039F5] focus:bg-white focus:outline-none"
                       />
                     )}
 
