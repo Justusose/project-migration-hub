@@ -886,6 +886,7 @@ export function slugifyShopName(input: string): string {
 export function normalizeNigerianWhatsApp(phone: string): string {
   const digits = phone.replace(/\D/g, "");
   if (!digits) return "";
+  if (digits.startsWith("2340") && digits.length === 14) return `234${digits.slice(4)}`;
   if (digits.startsWith("234") && digits.length >= 13) return digits;
   if (digits.startsWith("0") && digits.length === 11) return `234${digits.slice(1)}`;
   if (digits.length === 10 && /^[789]/.test(digits)) return `234${digits}`;

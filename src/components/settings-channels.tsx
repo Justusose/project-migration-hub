@@ -300,9 +300,13 @@ export function ChannelsSubPage({
   const [igLinkedPageName, setIgLinkedPageName] = useState("");
   const [pendingIgSwitch, setPendingIgSwitch] = useState<PendingIgSwitch | null>(null);
 
+  const [modalError, setModalError] = useState<string | null>(null);
+
   // Easy-connect + optional developer override fields
   const [waPhone, setWaPhone] = useState("");
   const [waPhoneNumberId, setWaPhoneNumberId] = useState("");
+  const [waWabaId, setWaWabaId] = useState("");
+  const [waRegisterPin, setWaRegisterPin] = useState("");
   const [waAccessToken, setWaAccessToken] = useState("");
   const [waVerifyToken, setWaVerifyToken] = useState("");
   const [waAppSecret, setWaAppSecret] = useState("");
@@ -462,11 +466,18 @@ export function ChannelsSubPage({
   }, [externalFeedback]);
 
   const openModal = (ch: SocialKey) => {
-    setShowAdvanced(false);
+    setModalError(null);
+    setShowAdvanced(
+      ch === "whatsapp" &&
+        Boolean(channelsStatus?.whatsapp.phoneNumberId) &&
+        channelsStatus?.whatsapp.connectionMode === "manual",
+    );
     setModalChannel(ch);
     if (ch === "whatsapp") {
       setWaPhone(channelsStatus?.whatsapp.displayPhone || defaultPhone || "");
       setWaPhoneNumberId(channelsStatus?.whatsapp.phoneNumberId || "");
+      setWaWabaId(channelsStatus?.whatsapp.wabaId || "");
+      setWaRegisterPin("");
       setWaAccessToken("");
       setWaVerifyToken("");
       setWaAppSecret("");
@@ -759,14 +770,30 @@ export function ChannelsSubPage({
 
   async function handleSaveConnection(confirmSwitch = false) {
     if (!modalChannel) return;
+    setModalError(null);
+    if (
+      modalChannel === "whatsapp" &&
+      waRegisterPin.trim() &&
+      !/^\d{6}$/.test(waRegisterPin.trim())
+    ) {
+      const msg = "Cloud API registration PIN must be exactly 6 digits.";
+      setModalError(msg);
+      onToast(msg);
+      return;
+    }
     setSaving(true);
     try {
       let payload: Record<string, string | boolean>;
       if (modalChannel === "whatsapp") {
+        const isManualCloud = Boolean(
+          waPhoneNumberId.trim() || waAccessToken.trim() || waWabaId.trim(),
+        );
         payload = {
           displayPhone: waPhone.trim(),
           phoneNumberId: waPhoneNumberId.trim(),
-          connectionMode: waPhoneNumberId.trim() || waAccessToken.trim() ? "manual" : "easy",
+          ...(waWabaId.trim() ? { wabaId: waWabaId.trim() } : {}),
+          ...(waRegisterPin.trim() ? { registerPin: waRegisterPin.trim() } : {}),
+          connectionMode: isManualCloud ? "manual" : "easy",
           ...(waAccessToken.trim() ? { accessToken: waAccessToken.trim() } : {}),
           ...(waVerifyToken.trim() ? { verifyToken: waVerifyToken.trim() } : {}),
           ...(waAppSecret.trim() ? { appSecret: waAppSecret.trim() } : {}),
@@ -809,20 +836,29 @@ export function ChannelsSubPage({
         return;
       }
       if (res.error) {
+        setModalError(res.error);
         onToast(res.error);
         return;
       }
 
-      if (modalChannel === "whatsapp" && waPhone.trim()) {
-        const { data: u } = await supabase.auth.getUser();
-        if (u.user) {
-          await supabase.from("profiles").update({ phone: waPhone.trim() }).eq("id", u.user.id);
+      if (modalChannel === "whatsapp") {
+        const syncedPhone = res.channels?.whatsapp.displayPhone || waPhone.trim();
+        if (syncedPhone) {
+          const { data: u } = await supabase.auth.getUser();
+          if (u.user) {
+            await supabase.from("profiles").update({ phone: syncedPhone }).eq("id", u.user.id);
+          }
         }
       }
 
       await onRefresh();
       setModalChannel(null);
-      onToast(`${channelLabel(modalChannel)} connected.`);
+      setModalError(null);
+      onToast(
+        modalChannel === "whatsapp" && res.channels?.whatsapp.displayPhone
+          ? `WhatsApp connected (${res.channels.whatsapp.displayPhone}).`
+          : `${channelLabel(modalChannel)} connected.`,
+      );
     } finally {
       setSaving(false);
     }
@@ -1417,10 +1453,13 @@ export function ChannelsSubPage({
                 {channelsStatus?.whatsapp.connected
                   ? `${channelsStatus.whatsapp.displayPhone || "WhatsApp connected"} · ${
                       channelsStatus.whatsapp.connectionMode === "oauth"
-                        ? "Connected with Meta"
-                        : channelsStatus.whatsapp.hasAccessToken
-                          ? "Cloud API active"
-                          : "Link mode"
+                        ? channelsStatus.whatsapp.coexistenceMode
+                          ? "Meta Embedded Signup (Coexistence)"
+                          : "Connected with Meta Cloud API"
+                        : channelsStatus.whatsapp.hasAccessToken &&
+                            channelsStatus.whatsapp.phoneNumberId
+                          ? "Cloud API verified"
+                          : "Easy Link mode (manual wa.me links)"
                     }`
                   : "Receive orders, send payment links, and reply from one inbox."}
               </p>
@@ -1439,6 +1478,16 @@ export function ChannelsSubPage({
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             {channelsStatus?.whatsapp.connected ? (
               <>
+                {!channelsStatus.whatsapp.phoneNumberId && canMetaOAuth && (
+                  <button
+                    type="button"
+                    onClick={() => setEmbeddedSignupOpen(true)}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-[#F7F6FC] px-3 text-xs font-semibold text-[#4C26DC] hover:bg-[#EFEBFB] whitespace-nowrap"
+                  >
+                    <Sparkles size={13} aria-hidden="true" />
+                    <span>Upgrade to Cloud API</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => openModal("whatsapp")}
@@ -1467,7 +1516,14 @@ export function ChannelsSubPage({
                   type="button"
                   disabled={oauthBusy !== null}
                   onClick={() => {
-                    if (canMetaOAuth) {
+                    const embeddedReady = Boolean(
+                      channelsStatus?.metaLoginConfigs?.some(
+                        (c) => c.useCase === "whatsapp_embedded" && c.configured,
+                      ),
+                    );
+                    if (canMetaOAuth && embeddedReady) {
+                      setEmbeddedSignupOpen(true);
+                    } else if (canMetaOAuth) {
                       void handleOneClickMeta("whatsapp");
                     } else {
                       openModal("whatsapp");
@@ -1646,6 +1702,16 @@ export function ChannelsSubPage({
                 <X size={18} />
               </button>
             </div>
+
+            {modalError && (
+              <div
+                role="alert"
+                className="mt-4 flex items-start gap-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] p-3 text-xs text-[#991B1B]"
+              >
+                <XCircle size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
+                <span>{modalError}</span>
+              </div>
+            )}
 
             {/* Automatic 1-click sign-in */}
             {modalChannel === "instagram" ? (
@@ -1934,17 +2000,36 @@ export function ChannelsSubPage({
 
                     {modalChannel === "whatsapp" && (
                       <>
-                        <div>
-                          <label className="block text-xs font-semibold text-[#28234A]">
-                            Meta Phone Number ID
-                          </label>
-                          <input
-                            type="text"
-                            placeholder="Optional"
-                            value={waPhoneNumberId}
-                            onChange={(e) => setWaPhoneNumberId(e.target.value)}
-                            className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 font-mono text-xs"
-                          />
+                        <p className="text-[11px] leading-relaxed text-[#524E6E]">
+                          Connect a real WhatsApp Business SIM number via Meta Cloud API. Selliboo
+                          verifies the number with Meta and subscribes your WABA webhook
+                          automatically.
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <div>
+                            <label className="block text-xs font-semibold text-[#28234A]">
+                              Meta Phone Number ID
+                            </label>
+                            <input
+                              type="text"
+                              placeholder="From WhatsApp Manager"
+                              value={waPhoneNumberId}
+                              onChange={(e) => setWaPhoneNumberId(e.target.value)}
+                              className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 font-mono text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-[#28234A]">
+                              WhatsApp Business Account ID (WABA)
+                            </label>
+                            <input
+                              type="text"
+                              placeholder="Optional — auto-detected"
+                              value={waWabaId}
+                              onChange={(e) => setWaWabaId(e.target.value)}
+                              className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 font-mono text-xs"
+                            />
+                          </div>
                         </div>
                         <div>
                           <label className="block text-xs font-semibold text-[#28234A]">
@@ -1955,11 +2040,28 @@ export function ChannelsSubPage({
                             placeholder={
                               channelsStatus?.whatsapp.hasAccessToken
                                 ? "Saved on server — leave blank to keep"
-                                : "Optional"
+                                : "Required for live Cloud API messaging"
                             }
                             value={waAccessToken}
                             onChange={(e) => setWaAccessToken(e.target.value)}
                             className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-[#28234A]">
+                            6-Digit Number Registration PIN (optional)
+                          </label>
+                          <input
+                            type="password"
+                            inputMode="numeric"
+                            maxLength={6}
+                            autoComplete="off"
+                            placeholder="Only if number is still Pending registration"
+                            value={waRegisterPin}
+                            onChange={(e) =>
+                              setWaRegisterPin(e.target.value.replace(/\D/g, "").slice(0, 6))
+                            }
+                            className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 font-mono text-xs"
                           />
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

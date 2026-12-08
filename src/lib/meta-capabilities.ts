@@ -1731,6 +1731,12 @@ export function getMetaAdAccountNumericId(adAccountId: string): string {
 
 export function buildMetaBillingHubUrl(adAccountId: string): string {
   const numericId = getMetaAdAccountNumericId(adAccountId);
+  if (!numericId) return "https://adsmanager.facebook.com/ads/manager/billing_hub/accounts/";
+  return `https://adsmanager.facebook.com/ads/manager/billing_hub/accounts/?act=${encodeURIComponent(numericId)}`;
+}
+
+export function buildMetaPaymentSettingsUrl(adAccountId: string): string {
+  const numericId = getMetaAdAccountNumericId(adAccountId);
   if (!numericId) return "https://business.facebook.com/billing_hub/payment_settings";
   return `https://business.facebook.com/billing_hub/payment_settings?asset_id=${encodeURIComponent(numericId)}`;
 }
@@ -1887,6 +1893,23 @@ export function describeMetaAdAccountStatus(
   }
 }
 
+function extractBalanceMinorFromFundingDisplay(
+  displayString: string | undefined,
+  currency = "NGN",
+): number | undefined {
+  if (!displayString) return undefined;
+  if (!/(?:balance|available|funds|prepaid|credit)/i.test(displayString)) return undefined;
+  const match = displayString.match(
+    /(?:₦|\$|€|£|NGN|USD|EUR|GBP)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i,
+  );
+  if (!match?.[1]) return undefined;
+  const numeric = Number(match[1].replace(/,/g, ""));
+  if (!Number.isFinite(numeric) || numeric < 0) return undefined;
+  const cleanCurrency = (currency || "NGN").trim().toUpperCase() || "NGN";
+  const multiplier = ZERO_DECIMAL_CURRENCIES.has(cleanCurrency) ? 1 : 100;
+  return Math.round(numeric * multiplier);
+}
+
 export function computeAdAccountBillingSummary(account: MetaAdAccountRecord): {
   billingModel: "prepaid" | "postpaid" | "unknown";
   balanceLabel: string;
@@ -1896,18 +1919,27 @@ export function computeAdAccountBillingSummary(account: MetaAdAccountRecord): {
   const spent = account.amountSpentMinor;
   const cap = account.spendCapNairaOrMinor;
   const rawBalance = account.balanceMinor;
+  const displayBalance = extractBalanceMinorFromFundingDisplay(
+    account.fundingSourceDisplay,
+    account.currency,
+  );
   const spendCapReached =
     cap !== undefined && cap > 0 && spent !== undefined ? spent >= cap : false;
 
   if (account.isPrepayAccount === true) {
-    // On Meta Marketing API prepaid accounts (e.g. Naira PayU), spend_cap holds total funded
-    // while amount_spent tracks cumulative spend; balance is often "0" when credit remains.
+    // On Meta Marketing API prepaid accounts (e.g. Naira PayU), spend_cap often holds total funded
+    // while amount_spent tracks cumulative spend; when spend_cap is 0, funding_source_details or
+    // balance may carry the remaining available prepaid funds.
     const computedRemaining =
       cap !== undefined && cap > 0 && spent !== undefined
         ? Math.max(0, cap - spent)
-        : rawBalance !== undefined
-          ? Math.max(0, rawBalance)
-          : undefined;
+        : rawBalance !== undefined && rawBalance > 0
+          ? rawBalance
+          : displayBalance !== undefined
+            ? displayBalance
+            : rawBalance !== undefined
+              ? Math.max(0, rawBalance)
+              : undefined;
     return {
       billingModel: "prepaid",
       balanceLabel: "Prepaid Funds Remaining",
@@ -1920,7 +1952,7 @@ export function computeAdAccountBillingSummary(account: MetaAdAccountRecord): {
     return {
       billingModel: "postpaid",
       balanceLabel: "Current Balance Due",
-      primaryBalanceMinor: rawBalance,
+      primaryBalanceMinor: rawBalance ?? displayBalance,
       spendCapReached,
     };
   }
@@ -1928,7 +1960,7 @@ export function computeAdAccountBillingSummary(account: MetaAdAccountRecord): {
   return {
     billingModel: "unknown",
     balanceLabel: "Current Balance",
-    primaryBalanceMinor: rawBalance,
+    primaryBalanceMinor: rawBalance ?? displayBalance,
     spendCapReached,
   };
 }

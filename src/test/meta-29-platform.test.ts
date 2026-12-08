@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildMetaAdsManagerUrl,
   buildMetaBillingHubUrl,
+  buildMetaPaymentSettingsUrl,
   checkAdAccountBillingReadiness,
   computeAdAccountBillingSummary,
   computeBinaryEvidenceScore,
@@ -602,12 +603,42 @@ describe("Selliboo Meta 29 Capabilities, Security Gates & Workflows", () => {
 
   it("parses Meta Ad Account billing/funding details and computes prepaid vs postpaid summaries", () => {
     expect(buildMetaBillingHubUrl("act_24681357")).toBe(
+      "https://adsmanager.facebook.com/ads/manager/billing_hub/accounts/?act=24681357",
+    );
+    expect(buildMetaPaymentSettingsUrl("act_24681357")).toBe(
       "https://business.facebook.com/billing_hub/payment_settings?asset_id=24681357",
     );
     expect(buildMetaAdsManagerUrl("act_24681357")).toBe(
       "https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=24681357",
     );
     expect(formatAdCurrencyMinor(2_500_000, "NGN")).toContain("25,000");
+
+    // Prepaid PayU Naira account with balance shown in funding_source_details when spend_cap is 0
+    const parsedDisplayPrepaid = parseMetaAdAccountGraphNode({
+      id: "act_112233",
+      name: "Naira Display Balance",
+      currency: "NGN",
+      timezone_name: "Africa/Lagos",
+      account_status: 1,
+      is_prepay_account: true,
+      spend_cap: "0",
+      amount_spent: "1500000",
+      balance: "0",
+      funding_source_details: {
+        id: "fs_payu_display",
+        display_string: "Available Funds (₦45,000.00)",
+        type: 20,
+      },
+    });
+    const displayPrepaidSummary = computeAdAccountBillingSummary({
+      ...parsedDisplayPrepaid,
+      id: "adacc_act_112233",
+      userId: "u_bill",
+      accessTier: "standard",
+      selected: false,
+      updatedAt: new Date().toISOString(),
+    });
+    expect(displayPrepaidSummary.primaryBalanceMinor).toBe(4_500_000);
 
     // Prepaid PayU Naira account: spend_cap=100,000 NGN, amount_spent=35,000 NGN -> 65,000 NGN remaining
     const parsedPrepaid = parseMetaAdAccountGraphNode({
@@ -745,7 +776,7 @@ describe("Selliboo Meta 29 Capabilities, Security Gates & Workflows", () => {
     expect(resUnsettled.ok).toBe(false);
     expect(resUnsettled.error?.code).toBe("POLICY_BLOCKED");
     expect(resUnsettled.error?.billingUrl).toBe(
-      "https://business.facebook.com/billing_hub/payment_settings?asset_id=unsettled",
+      "https://adsmanager.facebook.com/ads/manager/billing_hub/accounts/?act=unsettled",
     );
 
     const cNoCard = await createPausedCampaignHierarchy({
@@ -809,7 +840,7 @@ describe("Selliboo Meta 29 Capabilities, Security Gates & Workflows", () => {
     expect(resEmptyPrepay.ok).toBe(false);
     expect(resEmptyPrepay.error?.code).toBe("POLICY_BLOCKED");
     expect(resEmptyPrepay.error?.billingUrl).toBe(
-      "https://business.facebook.com/billing_hub/payment_settings?asset_id=empty_prepay",
+      "https://adsmanager.facebook.com/ads/manager/billing_hub/accounts/?act=empty_prepay",
     );
   });
 

@@ -15,6 +15,7 @@ import {
   resetMetaStoreCache,
 } from "../server/meta-platform.server";
 import { getTenantChannels, upsertTenantChannels } from "../server/storefront-store.server";
+import { normalizeNigerianWhatsApp } from "../lib/storefront-types";
 
 const ENV_KEYS = [
   "META_APP_ID",
@@ -1307,5 +1308,334 @@ describe("P03.3 — Official WhatsApp Embedded Signup & Coexistence", () => {
     );
     expect(conflictRes?.status).toBe(409);
     expect(((await conflictRes!.json()) as { code?: string }).code).toBe("meta_asset_conflict");
+  });
+});
+
+describe("Real WhatsApp Business Number Connection & Verification", () => {
+  it("normalizes Nigerian +2340 stray trunk zeros while preserving international numbers", () => {
+    expect(normalizeNigerianWhatsApp("+234 0803 123 4567")).toBe("2348031234567");
+    expect(normalizeNigerianWhatsApp("+234 803 123 4567")).toBe("2348031234567");
+    expect(normalizeNigerianWhatsApp("0803 123 4567")).toBe("2348031234567");
+    expect(normalizeNigerianWhatsApp("8031234567")).toBe("2348031234567");
+    expect(normalizeNigerianWhatsApp("+44 7700 900123")).toBe("447700900123");
+  });
+
+  it("verifies real Phone Number ID via Meta Graph API on POST /api/channels/whatsapp, auto-resolves WABA + display phone, subscribes webhooks, rejects invalid credentials, and blocks duplicates", async () => {
+    const userId = "u_wa_manual_real";
+    const supa = mockSupabaseForUser(userId);
+    const graphCalls: Array<{ url: string; method: string; body?: string | undefined }> = [];
+
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      const r = supa(url);
+      if (r) return r;
+      graphCalls.push({
+        url,
+        method: init?.method || "GET",
+        body: typeof init?.body === "string" ? init.body : undefined,
+      });
+
+      if (url.includes("/v21.0/phone_bad_99")) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              message: "Unsupported get request. Object with ID 'phone_bad_99' does not exist.",
+            },
+          }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (url.includes("/v21.0/phone_real_ng_1?") || url.endsWith("/v21.0/phone_real_ng_1")) {
+        return new Response(
+          JSON.stringify({
+            id: "phone_real_ng_1",
+            display_phone_number: "+234 803 555 0199",
+            verified_name: "Adanna Skincare Lagos",
+            quality_rating: "GREEN",
+            whatsapp_business_account: { id: "waba_auto_77", name: "Adanna WABA" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (url.includes("/v21.0/phone_real_ng_1/register")) {
+        return new Response(JSON.stringify({ success: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      if (url.includes("/v21.0/waba_auto_77/subscribed_apps")) {
+        return new Response(
+          JSON.stringify(
+            init?.method === "POST"
+              ? { success: true }
+              : { data: [{ whatsapp_business_api_data: { id: "123456789012345" } }] },
+          ),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    // Rejects invalid Phone Number ID honestly without saving
+    const badRes = await handleApiRequest(
+      makeAuthRequest("https://selliboo.com.ng/api/channels/whatsapp", {
+        method: "POST",
+        body: JSON.stringify({
+          phoneNumberId: "phone_bad_99",
+          accessToken: "EAAG_real_wa_tok",
+          connectionMode: "manual",
+        }),
+      }),
+    );
+    expect(badRes?.status).toBe(400);
+    expect(await getTenantChannels(userId)).toBeNull();
+
+    // Succeeds with real number verification, auto-resolved display_phone_number + wabaId, registration PIN, and WABA webhook
+    const okRes = await handleApiRequest(
+      makeAuthRequest("https://selliboo.com.ng/api/channels/whatsapp", {
+        method: "POST",
+        body: JSON.stringify({
+          phoneNumberId: "phone_real_ng_1",
+          accessToken: "EAAG_real_wa_tok",
+          registerPin: "246810",
+          connectionMode: "manual",
+        }),
+      }),
+    );
+    expect(okRes?.status).toBe(200);
+    const okJson = (await okRes!.json()) as {
+      channels?: {
+        whatsapp: {
+          connected: boolean;
+          phoneNumberId: string;
+          wabaId?: string;
+          displayPhone: string;
+          health?: { status: string; detail: string };
+        };
+      };
+    };
+    expect(okJson.channels?.whatsapp.connected).toBe(true);
+    expect(okJson.channels?.whatsapp.phoneNumberId).toBe("phone_real_ng_1");
+    expect(okJson.channels?.whatsapp.wabaId).toBe("waba_auto_77");
+    expect(okJson.channels?.whatsapp.displayPhone).toBe("+234 803 555 0199");
+    expect(okJson.channels?.whatsapp.health?.status).toBe("healthy");
+    expect(okJson.channels?.whatsapp.health?.detail).toContain("Adanna Skincare Lagos");
+    expect(graphCalls.some((c) => c.url.includes("/phone_real_ng_1/register"))).toBe(true);
+    expect(graphCalls.some((c) => c.url.includes("/waba_auto_77/subscribed_apps"))).toBe(true);
+
+    // Blocks duplicate binding of same Phone Number ID on another tenant
+    const intruderSupa = mockSupabaseForUser("u_wa_manual_intruder");
+    globalThis.fetch = vi.fn(async (input) => {
+      const r = intruderSupa(String(input));
+      if (r) return r;
+      throw new Error(`Unexpected fetch: ${String(input)}`);
+    });
+    const dupRes = await handleApiRequest(
+      makeAuthRequest("https://selliboo.com.ng/api/channels/whatsapp", {
+        method: "POST",
+        body: JSON.stringify({
+          phoneNumberId: "phone_real_ng_1",
+          accessToken: "EAAG_other_tok",
+          connectionMode: "manual",
+        }),
+      }),
+    );
+    expect(dupRes?.status).toBe(409);
+  });
+
+  it("discovers real WABA and phone numbers via debug_token granular_scopes when /me/businesses returns empty", async () => {
+    process.env["META_WHATSAPP_CONFIG_ID"] = "555444333222111";
+    const userId = "u_wa_granular";
+    const supa = mockSupabaseForUser(userId);
+
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input);
+      const r = supa(url);
+      if (r) return r;
+      if (url.includes("/oauth/access_token")) {
+        return new Response(JSON.stringify({ access_token: "EAAG_granular_wa_tok" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/debug_token")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              is_valid: true,
+              type: "SYSTEM_USER",
+              user_id: "meta_su_wa_1",
+              scopes: ["whatsapp_business_management", "whatsapp_business_messaging"],
+              granular_scopes: [
+                {
+                  scope: "whatsapp_business_management",
+                  target_ids: ["waba_gran_501"],
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/me/businesses")) {
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/v21.0/waba_gran_501?") || url.includes("/waba_gran_501?fields=")) {
+        return new Response(
+          JSON.stringify({
+            id: "waba_gran_501",
+            name: "Lagos Couture WABA",
+            owner_business_info: { id: "biz_gran_99", name: "Lagos Couture Ltd" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/waba_gran_501/phone_numbers")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "phone_gran_900",
+                display_phone_number: "+234 802 999 8811",
+                verified_name: "Lagos Couture",
+                quality_rating: "GREEN",
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/waba_gran_501/subscribed_apps")) {
+        return new Response(JSON.stringify({ success: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/me?")) {
+        return new Response(JSON.stringify({ id: "meta_su_wa_1", name: "System User" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const startRes = await handleApiRequest(
+      makeAuthRequest(
+        "https://selliboo.com.ng/api/oauth/meta/start?channel=whatsapp&origin=https://selliboo.com.ng",
+      ),
+    );
+    expect(startRes?.status).toBe(200);
+    const startJson = (await startRes!.json()) as { url: string };
+    const state = new URL(startJson.url).searchParams.get("state")!;
+
+    const cbRes = await handleApiRequest(
+      new Request(
+        `https://selliboo.com.ng/api/oauth/meta/callback?code=wa_code_1&state=${encodeURIComponent(state)}`,
+      ),
+    );
+    expect(cbRes?.status).toBe(200);
+    const msg = extractPostMessagePayload(await cbRes!.text());
+    expect(msg.type).toBe("OJA_META_OAUTH_SUCCESS");
+
+    const stored = await getTenantChannels(userId);
+    expect(stored?.whatsapp?.connected).toBe(true);
+    expect(stored?.whatsapp?.phoneNumberId).toBe("phone_gran_900");
+    expect(stored?.whatsapp?.wabaId).toBe("waba_gran_501");
+    expect(stored?.whatsapp?.businessId).toBe("biz_gran_99");
+    expect(stored?.whatsapp?.displayPhone).toBe("+234 802 999 8811");
+  });
+
+  it("auto-resolves missing WABA ID and Phone Number ID from auth code during Embedded Signup", async () => {
+    process.env["META_WHATSAPP_CONFIG_ID"] = "555444333222111";
+    const userId = "u_wa_finish_only";
+    const supa = mockSupabaseForUser(userId);
+
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input);
+      const r = supa(url);
+      if (r) return r;
+      if (url.includes("/oauth/access_token")) {
+        return new Response(JSON.stringify({ access_token: "EAAG_es_resolve_tok" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/debug_token")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              is_valid: true,
+              scopes: ["whatsapp_business_management", "whatsapp_business_messaging"],
+              granular_scopes: [
+                { scope: "whatsapp_business_management", target_ids: ["waba_es_only_1"] },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/waba_es_only_1/phone_numbers")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "phone_es_auto_1",
+                display_phone_number: "+234 805 444 3322",
+                verified_name: "Abuja Crafts",
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/v21.0/phone_es_auto_1")) {
+        return new Response(
+          JSON.stringify({
+            id: "phone_es_auto_1",
+            display_phone_number: "+234 805 444 3322",
+            verified_name: "Abuja Crafts",
+            quality_rating: "GREEN",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/waba_es_only_1/subscribed_apps")) {
+        return new Response(JSON.stringify({ success: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const res = await handleApiRequest(
+      makeAuthRequest("https://selliboo.com.ng/api/meta/embedded-signup/complete", {
+        method: "POST",
+        body: JSON.stringify({
+          code: "es_code_only_99",
+          coexistenceMode: true,
+        }),
+      }),
+    );
+    expect(res?.status).toBe(200);
+    const json = (await res!.json()) as {
+      ok: boolean;
+      wabaId: string;
+      phoneNumberId: string;
+      healthProof?: { status: string; displayPhone: string | null };
+    };
+    expect(json.ok).toBe(true);
+    expect(json.wabaId).toBe("waba_es_only_1");
+    expect(json.phoneNumberId).toBe("phone_es_auto_1");
+    expect(json.healthProof?.status).toBe("healthy");
+    expect(json.healthProof?.displayPhone).toBe("+234 805 444 3322");
   });
 });

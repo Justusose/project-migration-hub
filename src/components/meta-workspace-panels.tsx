@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
@@ -336,6 +336,96 @@ export function MetaAssetPickerModal({
 /* -------------------------------------------------------------------------- */
 /* 2. WhatsApp Embedded Signup & Coexistence Modal (M01 / P03)                */
 /* -------------------------------------------------------------------------- */
+interface FacebookSdkLoginResponse {
+  status?: string;
+  authResponse?: {
+    code?: string;
+    accessToken?: string;
+    userID?: string;
+  } | null;
+}
+
+interface FacebookSdkInstance {
+  init: (params: {
+    appId: string;
+    autoLogAppEvents?: boolean;
+    xfbml?: boolean;
+    version: string;
+  }) => void;
+  login: (
+    callback: (response: FacebookSdkLoginResponse) => void,
+    options: {
+      config_id: string;
+      response_type: "code";
+      override_response_type: boolean;
+      extras: {
+        setup: Record<string, unknown>;
+        featureType?: "whatsapp_business_app_onboarding";
+        sessionInfoVersion: "3";
+      };
+    },
+  ) => void;
+}
+
+declare global {
+  interface Window {
+    FB?: FacebookSdkInstance;
+    fbAsyncInit?: () => void;
+  }
+}
+
+let fbSdkLoadPromise: Promise<FacebookSdkInstance> | null = null;
+
+function loadFacebookSdk(appId: string, apiVersion: string): Promise<FacebookSdkInstance> {
+  if (typeof window === "undefined") {
+    return Promise.reject(new Error("Meta SDK is only available in the browser."));
+  }
+  const version = apiVersion || "v21.0";
+  if (window.FB) {
+    window.FB.init({ appId, autoLogAppEvents: true, xfbml: true, version });
+    return Promise.resolve(window.FB);
+  }
+  if (fbSdkLoadPromise) {
+    return fbSdkLoadPromise.then((fb) => {
+      fb.init({ appId, autoLogAppEvents: true, xfbml: true, version });
+      return fb;
+    });
+  }
+  fbSdkLoadPromise = new Promise<FacebookSdkInstance>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      fbSdkLoadPromise = null;
+      reject(new Error("Timed out loading Meta Embedded Signup SDK."));
+    }, 12_000);
+
+    window.fbAsyncInit = () => {
+      window.clearTimeout(timer);
+      if (!window.FB) {
+        fbSdkLoadPromise = null;
+        reject(new Error("Meta SDK initialized without window.FB."));
+        return;
+      }
+      window.FB.init({ appId, autoLogAppEvents: true, xfbml: true, version });
+      resolve(window.FB);
+    };
+
+    const existingScript = document.getElementById("facebook-jssdk") as HTMLScriptElement | null;
+    if (!existingScript) {
+      const script = document.createElement("script");
+      script.id = "facebook-jssdk";
+      script.async = true;
+      script.defer = true;
+      script.src = "https://connect.facebook.net/en_US/sdk.js";
+      script.onerror = () => {
+        window.clearTimeout(timer);
+        fbSdkLoadPromise = null;
+        reject(new Error("Could not load Meta SDK script (check ad-blocker settings)."));
+      };
+      document.head.appendChild(script);
+    }
+  });
+  return fbSdkLoadPromise;
+}
+
 export function WhatsAppEmbeddedSignupModal({
   open,
   onClose,
@@ -366,7 +456,18 @@ export function WhatsAppEmbeddedSignupModal({
   const [registerPin, setRegisterPin] = useState("");
   const [coexistenceMode, setCoexistenceMode] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [sdkBusy, setSdkBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+
+  const capturedRef = useRef<{
+    wabaId?: string;
+    phoneNumberId?: string;
+    businessId?: string;
+    code?: string;
+    coexistenceMode?: boolean;
+  }>({});
+  const autoCompletingRef = useRef(false);
 
   useEffect(() => {
     if (signupConfig && !signupConfig.coexistenceEligible) {
@@ -374,12 +475,266 @@ export function WhatsAppEmbeddedSignupModal({
     }
   }, [signupConfig]);
 
+  useEffect(() => {
+    if (!open) {
+      setSdkBusy(false);
+      setStatusNotice(null);
+      autoCompletingRef.current = false;
+      capturedRef.current = {};
+      return;
+    }
+
+    const finalizeCapturedEmbeddedSignup = async (override?: {
+      wabaId?: string;
+      phoneNumberId?: string;
+      businessId?: string;
+      code?: string;
+      coexistenceMode?: boolean;
+    }) => {
+      if (autoCompletingRef.current) return;
+      const snap = { ...capturedRef.current, ...override };
+      if (!snap.code && (!snap.wabaId || !snap.phoneNumberId)) return;
+      autoCompletingRef.current = true;
+      setSaving(true);
+      setStatusNotice("Verifying your real WhatsApp number and subscribing WABA webhooks…");
+      try {
+        const useCoex = snap.coexistenceMode ?? coexistenceMode;
+        const res = await completeWhatsAppEmbeddedSignupClient({
+          ...(snap.wabaId ? { wabaId: snap.wabaId } : {}),
+          ...(snap.phoneNumberId ? { phoneNumberId: snap.phoneNumberId } : {}),
+          ...(snap.businessId ? { businessId: snap.businessId } : {}),
+          ...(signupConfig?.configId ? { configId: signupConfig.configId } : {}),
+          ...(snap.code ? { code: snap.code } : {}),
+          coexistenceMode: useCoex,
+        });
+        if (!res.ok) {
+          const msg = res.error || "Could not finish WhatsApp Embedded Signup.";
+          setErrorMsg(msg);
+          setStatusNotice(null);
+          autoCompletingRef.current = false;
+          onToast(msg);
+          return;
+        }
+        await qc.invalidateQueries({ queryKey: ["metaOverview"] });
+        await onCompleted();
+        const proof = res.data?.healthProof;
+        if (proof?.status === "healthy") {
+          onToast(
+            proof.displayPhone
+              ? `Connected real WhatsApp number ${proof.displayPhone}.`
+              : "WhatsApp Cloud API number verified and webhook active.",
+          );
+        } else {
+          onToast(
+            `WhatsApp WABA saved with warning: ${proof?.phoneError || proof?.subscriptionError || "verify webhooks in Settings."}`,
+          );
+        }
+        setAuthCode("");
+        setRegisterPin("");
+        setStatusNotice(null);
+        onClose();
+      } finally {
+        setSaving(false);
+        setSdkBusy(false);
+      }
+    };
+
+    const handleWaMessage = (event: MessageEvent) => {
+      if (
+        event.origin !== "https://www.facebook.com" &&
+        event.origin !== "https://web.facebook.com"
+      ) {
+        return;
+      }
+      let payload: Record<string, unknown> | null = null;
+      if (typeof event.data === "string") {
+        try {
+          payload = JSON.parse(event.data) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+      } else if (event.data && typeof event.data === "object") {
+        payload = event.data as Record<string, unknown>;
+      }
+      if (!payload || payload["type"] !== "WA_EMBEDDED_SIGNUP") return;
+
+      const eventName = String(payload["event"] || "");
+      const eventData =
+        payload["data"] && typeof payload["data"] === "object"
+          ? (payload["data"] as Record<string, unknown>)
+          : {};
+
+      if (
+        eventName === "FINISH" ||
+        eventName === "FINISH_ONLY_WABA" ||
+        eventName === "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING"
+      ) {
+        const nextWaba = String(eventData["waba_id"] || "").trim();
+        const nextPhoneId = String(eventData["phone_number_id"] || "").trim();
+        const nextBizId = String(eventData["business_id"] || "").trim();
+        const isCoexEvent = eventName === "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING";
+        if (nextWaba) {
+          setWabaId(nextWaba);
+          capturedRef.current.wabaId = nextWaba;
+        }
+        if (nextPhoneId) {
+          setPhoneNumberId(nextPhoneId);
+          capturedRef.current.phoneNumberId = nextPhoneId;
+        }
+        if (nextBizId) {
+          setBusinessId(nextBizId);
+          capturedRef.current.businessId = nextBizId;
+        }
+        if (isCoexEvent) {
+          capturedRef.current.coexistenceMode = true;
+          setCoexistenceMode(true);
+        }
+        setStatusNotice(
+          nextPhoneId
+            ? "Captured WABA & Phone Number ID from Meta. Waiting for auth code…"
+            : "Captured WABA ID from Meta. Finishing phone lookup…",
+        );
+        if (capturedRef.current.code) {
+          void finalizeCapturedEmbeddedSignup();
+        }
+      } else if (eventName === "CANCEL") {
+        const step = String(eventData["current_step"] || "");
+        setSdkBusy(false);
+        setStatusNotice(
+          step
+            ? `Meta Embedded Signup paused at "${step}". You can retry or complete manually below.`
+            : "Meta Embedded Signup cancelled.",
+        );
+      } else if (eventName === "ERROR") {
+        const msg = String(eventData["error_message"] || "Meta Embedded Signup reported an error.");
+        setSdkBusy(false);
+        setStatusNotice(null);
+        setErrorMsg(msg);
+      }
+    };
+
+    window.addEventListener("message", handleWaMessage);
+    return () => window.removeEventListener("message", handleWaMessage);
+  }, [open, coexistenceMode, signupConfig?.configId, qc, onCompleted, onToast, onClose]);
+
   if (!open) return null;
+
+  const coexistenceAllowed = signupConfig ? signupConfig.coexistenceEligible : true;
+
+  async function handleStartLiveEmbeddedSignup() {
+    setErrorMsg(null);
+    setStatusNotice(null);
+    if (!signupConfig?.appId || !signupConfig?.configId) {
+      if (onLaunchEmbeddedOAuth) {
+        onLaunchEmbeddedOAuth();
+      } else {
+        setErrorMsg(
+          "META_APP_ID and META_WHATSAPP_CONFIG_ID must be configured on the server to launch the in-popup wizard.",
+        );
+      }
+      return;
+    }
+    capturedRef.current = { coexistenceMode };
+    autoCompletingRef.current = false;
+    setSdkBusy(true);
+    setStatusNotice("Opening Meta WhatsApp Embedded Signup window…");
+    try {
+      const fb = await loadFacebookSdk(signupConfig.appId, signupConfig.apiVersion);
+      fb.login(
+        (response) => {
+          const code = response?.authResponse?.code?.trim();
+          if (!code) {
+            setSdkBusy(false);
+            setStatusNotice((prev) =>
+              prev === "Opening Meta WhatsApp Embedded Signup window…"
+                ? "Popup closed before authorization completed."
+                : prev,
+            );
+            return;
+          }
+          setAuthCode(code);
+          capturedRef.current.code = code;
+          setStatusNotice("Authorization received — verifying real WhatsApp number…");
+
+          const finalizeAfterWait = async () => {
+            if (autoCompletingRef.current) return;
+            autoCompletingRef.current = true;
+            setSaving(true);
+            try {
+              const snap = capturedRef.current;
+              const useCoex = snap.coexistenceMode ?? coexistenceMode;
+              const res = await completeWhatsAppEmbeddedSignupClient({
+                ...(snap.wabaId ? { wabaId: snap.wabaId } : {}),
+                ...(snap.phoneNumberId ? { phoneNumberId: snap.phoneNumberId } : {}),
+                ...(snap.businessId ? { businessId: snap.businessId } : {}),
+                ...(signupConfig.configId ? { configId: signupConfig.configId } : {}),
+                code,
+                coexistenceMode: useCoex,
+              });
+              if (!res.ok) {
+                const msg = res.error || "Could not complete WhatsApp Embedded Signup.";
+                setErrorMsg(msg);
+                setStatusNotice(null);
+                autoCompletingRef.current = false;
+                onToast(msg);
+                return;
+              }
+              await qc.invalidateQueries({ queryKey: ["metaOverview"] });
+              await onCompleted();
+              const proof = res.data?.healthProof;
+              onToast(
+                proof?.displayPhone
+                  ? `Connected real WhatsApp number ${proof.displayPhone}.`
+                  : "WhatsApp Cloud API WABA verified and webhook active.",
+              );
+              setAuthCode("");
+              setRegisterPin("");
+              setStatusNotice(null);
+              onClose();
+            } finally {
+              setSaving(false);
+              setSdkBusy(false);
+            }
+          };
+
+          // Give WA_EMBEDDED_SIGNUP postMessage a brief 650ms window if authResponse returned first
+          if (capturedRef.current.wabaId && capturedRef.current.phoneNumberId) {
+            void finalizeAfterWait();
+          } else {
+            window.setTimeout(() => {
+              void finalizeAfterWait();
+            }, 650);
+          }
+        },
+        {
+          config_id: signupConfig.configId,
+          response_type: "code",
+          override_response_type: true,
+          extras: {
+            setup: {},
+            ...(coexistenceMode && coexistenceAllowed
+              ? { featureType: "whatsapp_business_app_onboarding" }
+              : {}),
+            sessionInfoVersion: "3",
+          },
+        },
+      );
+    } catch (err) {
+      setSdkBusy(false);
+      setStatusNotice(null);
+      setErrorMsg(
+        err instanceof Error
+          ? `${err.message} You can still use "Import via Meta OAuth" or enter IDs below.`
+          : "Could not open Meta Embedded Signup popup.",
+      );
+    }
+  }
 
   async function handleSubmit() {
     setErrorMsg(null);
-    if (!wabaId.trim() || !phoneNumberId.trim()) {
-      const msg = "Enter both your WhatsApp Business Account ID (WABA ID) and Phone Number ID.";
+    if ((!wabaId.trim() || !phoneNumberId.trim()) && !authCode.trim()) {
+      const msg =
+        "Launch Meta Embedded Signup above, or enter both your WABA ID and Phone Number ID.";
       setErrorMsg(msg);
       onToast(msg);
       return;
@@ -392,9 +747,9 @@ export function WhatsAppEmbeddedSignupModal({
     setSaving(true);
     try {
       const res = await completeWhatsAppEmbeddedSignupClient({
-        wabaId: wabaId.trim(),
+        ...(wabaId.trim() ? { wabaId: wabaId.trim() } : {}),
         ...(wabaName.trim() ? { wabaName: wabaName.trim() } : {}),
-        phoneNumberId: phoneNumberId.trim(),
+        ...(phoneNumberId.trim() ? { phoneNumberId: phoneNumberId.trim() } : {}),
         ...(displayPhone.trim() ? { displayPhone: displayPhone.trim() } : {}),
         ...(verifiedName.trim() ? { verifiedName: verifiedName.trim() } : {}),
         ...(businessId.trim() ? { businessId: businessId.trim() } : {}),
@@ -414,9 +769,11 @@ export function WhatsAppEmbeddedSignupModal({
       const proof = res.data?.healthProof;
       if (proof?.status === "healthy") {
         onToast(
-          coexistenceMode
-            ? "WhatsApp Embedded Signup verified in Coexistence mode (mobile app + Cloud API synced)."
-            : "WhatsApp Cloud API WABA verified and webhook subscription active.",
+          proof.displayPhone
+            ? `Connected real WhatsApp number ${proof.displayPhone}.`
+            : coexistenceMode
+              ? "WhatsApp Embedded Signup verified in Coexistence mode (mobile app + Cloud API synced)."
+              : "WhatsApp Cloud API WABA verified and webhook subscription active.",
         );
       } else {
         onToast(
@@ -430,8 +787,6 @@ export function WhatsAppEmbeddedSignupModal({
       setSaving(false);
     }
   }
-
-  const coexistenceAllowed = signupConfig ? signupConfig.coexistenceEligible : true;
 
   return (
     <div
@@ -448,12 +803,11 @@ export function WhatsAppEmbeddedSignupModal({
         <div className="flex items-start justify-between gap-4 border-b border-[#F2EEFE] pb-3.5">
           <div>
             <h3 className="text-lg font-bold text-[#16132B]">
-              WhatsApp Embedded Signup &amp; Coexistence
+              Connect Real WhatsApp Business Number
             </h3>
             <p className="mt-1 text-xs text-[#524E6E]">
-              Onboard a WhatsApp Business Account (WABA) and Phone Number ID via Meta Embedded
-              Signup, verify phone status, subscribe WABA webhooks, and optionally keep the mobile
-              app active.
+              Verify a live SIM phone number (SMS/Voice OTP) or scan QR to keep your existing
+              WhatsApp Business mobile app working alongside Selliboo Cloud API.
             </p>
           </div>
           <button
@@ -467,30 +821,66 @@ export function WhatsAppEmbeddedSignupModal({
         </div>
 
         <div className="mt-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] px-3.5 py-2.5 text-xs">
-            <div>
-              <p className="font-semibold text-[#16132B]">
-                {signupConfig?.hasEmbeddedConfigId
-                  ? `Embedded Signup Ready (${signupConfig.envVarUsed || "META_WHATSAPP_CONFIG_ID"})`
-                  : "Embedded Signup Config ID not set"}
-              </p>
-              <p className="text-[11px] text-[#524E6E]">
-                {signupConfig?.hasEmbeddedConfigId
-                  ? `Config ID: ${signupConfig.configId} · API ${signupConfig.apiVersion}`
-                  : "Set META_WHATSAPP_CONFIG_ID on the server or finish onboarding with your WABA & Phone Number IDs below."}
-              </p>
+          <div className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3.5 text-xs space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="font-semibold text-[#16132B]">
+                  {signupConfig?.hasEmbeddedConfigId
+                    ? `Embedded Signup Ready (${signupConfig.envVarUsed || "META_WHATSAPP_CONFIG_ID"})`
+                    : "Standard Meta OAuth & Manual WABA Setup"}
+                </p>
+                <p className="text-[11px] text-[#524E6E]">
+                  {signupConfig?.hasEmbeddedConfigId
+                    ? `Config ID: ${signupConfig.configId} · API ${signupConfig.apiVersion}`
+                    : "Set META_WHATSAPP_CONFIG_ID for Meta's guided SIM / QR onboarding popup, or import your existing WABA below."}
+                </p>
+              </div>
             </div>
-            {onLaunchEmbeddedOAuth && signupConfig?.configured && (
-              <button
-                type="button"
-                onClick={onLaunchEmbeddedOAuth}
-                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#FAF9FE]"
-              >
-                <ExternalLink size={12} />
-                <span>Launch Meta Signup</span>
-              </button>
+
+            {signupConfig?.configured && (
+              <div className="flex flex-wrap items-center gap-2">
+                {signupConfig.hasEmbeddedConfigId && (
+                  <button
+                    type="button"
+                    disabled={sdkBusy || saving}
+                    onClick={() => void handleStartLiveEmbeddedSignup()}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+                  >
+                    {sdkBusy ? (
+                      <Loader2 size={13} className="animate-spin" />
+                    ) : (
+                      <Sparkles size={13} />
+                    )}
+                    <span>
+                      {sdkBusy ? "Completing Meta Signup…" : "Launch Embedded Signup Wizard"}
+                    </span>
+                  </button>
+                )}
+                {onLaunchEmbeddedOAuth && (
+                  <button
+                    type="button"
+                    disabled={sdkBusy || saving}
+                    onClick={onLaunchEmbeddedOAuth}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#FAF9FE] disabled:opacity-60"
+                  >
+                    <ExternalLink size={12} />
+                    <span>
+                      {signupConfig.hasEmbeddedConfigId
+                        ? "Import via Meta OAuth"
+                        : "Connect via Meta OAuth"}
+                    </span>
+                  </button>
+                )}
+              </div>
             )}
           </div>
+
+          {statusNotice && (
+            <div className="flex items-start gap-2 rounded-xl border border-[#DFD8FC] bg-[#F7F6FC] p-3 text-xs text-[#28234A]">
+              <Loader2 size={15} className="mt-0.5 shrink-0 animate-spin text-[#6039F5]" />
+              <span>{statusNotice}</span>
+            </div>
+          )}
 
           {errorMsg && (
             <div className="flex items-start gap-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] p-3 text-xs text-[#991B1B]">
@@ -579,7 +969,7 @@ export function WhatsAppEmbeddedSignupModal({
                 value={authCode}
                 onChange={(e) => setAuthCode(e.target.value)}
                 autoComplete="off"
-                placeholder="Paste one-time Embedded Signup code if returned by Meta popup"
+                placeholder="Filled automatically by Meta wizard, or paste one-time code"
                 className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 font-mono text-xs"
               />
             </div>
@@ -638,7 +1028,7 @@ export function WhatsAppEmbeddedSignupModal({
           </button>
           <button
             type="button"
-            disabled={saving}
+            disabled={saving || sdkBusy}
             onClick={() => void handleSubmit()}
             className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-5 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
           >

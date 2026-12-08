@@ -314,6 +314,7 @@ export function AppShell({
   fullBleed = false,
   headerAction,
   inlineHeaderAction = false,
+  compactHeader = false,
   children,
 }: {
   title: string;
@@ -321,6 +322,7 @@ export function AppShell({
   fullBleed?: boolean;
   headerAction?: ReactNode;
   inlineHeaderAction?: boolean;
+  compactHeader?: boolean;
   children: ReactNode;
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -570,15 +572,23 @@ export function AppShell({
           )}
 
           {!fullBleed && (
-            <header className="mb-4 space-y-1.5 sm:mb-5">
+            <header
+              className={compactHeader ? "mb-3 space-y-1 sm:mb-4" : "mb-4 space-y-1.5 sm:mb-5"}
+            >
               <div
                 className={
                   inlineHeaderAction
-                    ? "flex flex-row items-center justify-between gap-3"
+                    ? "flex flex-row items-center justify-between gap-2.5"
                     : "flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
                 }
               >
-                <h1 className="min-w-0 text-2xl font-bold tracking-tight text-[#16132B] sm:text-3xl">
+                <h1
+                  className={
+                    compactHeader
+                      ? "min-w-0 text-lg font-bold tracking-tight text-[#16132B] sm:text-xl"
+                      : "min-w-0 text-2xl font-bold tracking-tight text-[#16132B] sm:text-3xl"
+                  }
+                >
                   {title}
                 </h1>
                 {headerAction && (
@@ -594,7 +604,15 @@ export function AppShell({
                 )}
               </div>
               {intro && (
-                <p className="muted hidden max-w-3xl text-sm sm:block sm:text-base">{intro}</p>
+                <p
+                  className={
+                    compactHeader
+                      ? "muted hidden max-w-3xl text-xs sm:block sm:text-sm"
+                      : "muted hidden max-w-3xl text-sm sm:block sm:text-base"
+                  }
+                >
+                  {intro}
+                </p>
               )}
             </header>
           )}

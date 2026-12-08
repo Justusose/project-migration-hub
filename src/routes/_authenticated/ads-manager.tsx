@@ -1,24 +1,30 @@
-import { useCallback, useEffect, useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   AlertTriangle,
+  Ban,
   CheckCircle2,
+  ChevronRight,
   CreditCard,
   ExternalLink,
   Filter,
+  History,
   Link2,
   Loader2,
   Megaphone,
   PauseCircle,
+  Pencil,
   PlayCircle,
   Plus,
   RefreshCw,
-  ShieldAlert,
-  Sparkles,
+  Search,
+  Settings2,
+  ShieldCheck,
   Star,
   Trash2,
   Users,
   Wallet,
+  X,
 } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { startMetaOAuth } from "@/lib/storefront-sync";
@@ -36,6 +42,7 @@ import {
 import {
   buildMetaAdsManagerUrl,
   buildMetaBillingHubUrl,
+  buildMetaPaymentSettingsUrl,
   checkAdAccountBillingReadiness,
   computeAdAccountBillingSummary,
   describeMetaAdAccountStatus,
@@ -75,16 +82,32 @@ interface SpendConfirmState {
 
 function getAccountStatusStyle(tone: "active" | "warning" | "error"): string {
   if (tone === "active") {
-    return "bg-[#ECFDF3] text-[#166534] border-[#BBF7D0]";
+    return "bg-[#ECFDF3] text-[#166534]";
   }
   if (tone === "error") {
-    return "bg-[#FEF3F2] text-[#B42318] border-[#FECDCA]";
+    return "bg-[#FEF3F2] text-[#B42318]";
   }
-  return "bg-[#FFFBEB] text-[#92400E] border-[#FDE68A]";
+  return "bg-[#FFFBEB] text-[#92400E]";
+}
+
+function formatObjectiveLabel(objective: MetaCampaignEntity["objective"]): string {
+  switch (objective) {
+    case "OUTCOME_SALES":
+      return "Sales";
+    case "OUTCOME_LEADS":
+      return "Leads";
+    case "OUTCOME_ENGAGEMENT":
+      return "Engagement";
+    case "OUTCOME_TRAFFIC":
+      return "Traffic";
+    default:
+      return objective;
+  }
 }
 
 function AdsManagerPage() {
-  const [tab, setTab] = useState<"accounts" | "campaigns" | "partnerships" | "audit">("campaigns");
+  const [tab, setTab] = useState<"campaigns" | "partnerships">("campaigns");
+  const [accountsDrawerOpen, setAccountsDrawerOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [syncingAccountId, setSyncingAccountId] = useState<string | null>(null);
@@ -102,10 +125,12 @@ function AdsManagerPage() {
   const [rateLimit, setRateLimit] = useState<MetaRateLimitSnapshot | null>(null);
   const [marketingTier, setMarketingTier] = useState<"development" | "standard">("development");
   const [partnerships, setPartnerships] = useState<BrandedContentGrantRecord[]>([]);
+
   const [campaignAccountFilter, setCampaignAccountFilter] = useState<string>("");
+  const [campaignSearch, setCampaignSearch] = useState<string>("");
   const [disconnectTarget, setDisconnectTarget] = useState<MetaAdAccountRecord | null>(null);
 
-  // Paused-first campaign wizard
+  // Paused-first campaign wizard drawer/modal
   const [showWizard, setShowWizard] = useState(false);
   const [wAdAccountId, setWAdAccountId] = useState("");
   const [wPageId, setWPageId] = useState("");
@@ -130,6 +155,7 @@ function AdsManagerPage() {
   const [ackSpend, setAckSpend] = useState(false);
 
   // Creator partnership request form
+  const [partnershipModalOpen, setPartnershipModalOpen] = useState(false);
   const [pCreatorHandle, setPCreatorHandle] = useState("");
   const [pContentId, setPContentId] = useState("");
   const [pPlatform, setPPlatform] = useState<"facebook" | "instagram">("facebook");
@@ -147,6 +173,29 @@ function AdsManagerPage() {
     setErrorMsg(null);
     setErrorBillingUrl(null);
   }
+
+  useEffect(() => {
+    if (
+      !accountsDrawerOpen &&
+      !showWizard &&
+      !spendConfirm &&
+      !disconnectTarget &&
+      !partnershipModalOpen
+    ) {
+      return;
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setAccountsDrawerOpen(false);
+        setShowWizard(false);
+        setSpendConfirm(null);
+        setDisconnectTarget(null);
+        setPartnershipModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [accountsDrawerOpen, showWizard, spendConfirm, disconnectTarget, partnershipModalOpen]);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -490,6 +539,7 @@ function AdsManagerPage() {
       setPCreatorHandle("");
       setPCaptionPreview("");
       setPPermalink("");
+      setPartnershipModalOpen(false);
       await refresh();
       showToast("Creator partnership permission requested.");
     } finally {
@@ -517,16 +567,67 @@ function AdsManagerPage() {
     }
   }
 
-  const eligibleGrants = partnerships.filter(
-    (g) => g.grantStatus === "active" && g.allowlistStatus === "eligible",
+  const eligibleGrants = useMemo(
+    () =>
+      partnerships.filter((g) => g.grantStatus === "active" && g.allowlistStatus === "eligible"),
+    [partnerships],
   );
-  const defaultAdAccount = adAccounts.find((a) => a.selected) ?? adAccounts[0];
-  const accountsWithBillingIssues = adAccounts.filter(
-    (a) => !checkAdAccountBillingReadiness(a).ready,
+  const defaultAdAccount = useMemo(
+    () => adAccounts.find((a) => a.selected) ?? adAccounts[0],
+    [adAccounts],
   );
-  const visibleCampaigns = campaignAccountFilter
-    ? campaigns.filter((c) => c.adAccountId === campaignAccountFilter)
-    : campaigns;
+  const defaultBillingSummary = useMemo(
+    () => (defaultAdAccount ? computeAdAccountBillingSummary(defaultAdAccount) : null),
+    [defaultAdAccount],
+  );
+  const defaultStatusInfo = useMemo(
+    () =>
+      defaultAdAccount
+        ? describeMetaAdAccountStatus(
+            defaultAdAccount.accountStatus,
+            defaultAdAccount.disableReason,
+          )
+        : null,
+    [defaultAdAccount],
+  );
+  const accountsWithBillingIssues = useMemo(
+    () => adAccounts.filter((a) => !checkAdAccountBillingReadiness(a).ready),
+    [adAccounts],
+  );
+
+  const visibleCampaigns = useMemo(() => {
+    const q = campaignSearch.trim().toLowerCase();
+    return campaigns.filter((c) => {
+      if (campaignAccountFilter && c.adAccountId !== campaignAccountFilter) return false;
+      if (!q) return true;
+      return (
+        c.name.toLowerCase().includes(q) ||
+        c.adAccountId.toLowerCase().includes(q) ||
+        c.objective.toLowerCase().includes(q)
+      );
+    });
+  }, [campaigns, campaignAccountFilter, campaignSearch]);
+
+  const campaignStats = useMemo(() => {
+    let active = 0;
+    let paused = 0;
+    let totalDailyMinor = 0;
+    for (const c of campaigns) {
+      if (c.status === "ACTIVE") {
+        active++;
+        totalDailyMinor += c.dailyBudgetMinor;
+      } else {
+        paused++;
+      }
+    }
+    return {
+      total: campaigns.length,
+      active,
+      paused,
+      totalDailyMinor,
+      currency: defaultAdAccount?.currency || campaigns[0]?.currency || "NGN",
+    };
+  }, [campaigns, defaultAdAccount]);
 
   const confirmAccount = spendConfirm
     ? adAccounts.find((a) => a.adAccountId === spendConfirm.adAccountId)
@@ -542,64 +643,94 @@ function AdsManagerPage() {
   return (
     <AppShell
       title="Ads Manager"
-      intro="Manage connected Meta ad accounts and direct Meta billing, launch PAUSED campaigns with spend confirmation, and run Creator Partnership ads."
+      intro="Manage connected Meta ad accounts and direct billing, launch PAUSED campaigns safely, and boost Creator Partnerships."
+      inlineHeaderAction
+      compactHeader
       headerAction={
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-2">
           <button
             type="button"
-            disabled={connectingAds}
-            onClick={() => void handleConnectAdAccount()}
-            className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap shrink-0"
+            onClick={() => setAccountsDrawerOpen(true)}
+            aria-label={`Ad Accounts & Billing (${adAccounts.length})`}
+            title="Ad Accounts & Billing"
+            className="relative inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[#E5E2F5] bg-white text-[#16132B] shadow-2xs transition-colors hover:border-[#C6C0DE] hover:bg-[#FAF9FE]"
           >
-            {connectingAds ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Link2 className="h-3.5 w-3.5" />
+            <Wallet size={17} aria-hidden="true" />
+            {adAccounts.length > 0 && (
+              <span
+                className={`absolute -right-1 -top-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[10px] font-bold text-white tabular-nums ${
+                  accountsWithBillingIssues.length > 0 ? "bg-[#B42318]" : "bg-[#16132B]"
+                }`}
+              >
+                {adAccounts.length}
+              </span>
             )}
-            <span>
-              {connectingAds
-                ? "Connecting…"
-                : adAccounts.length > 0
-                  ? "Reconnect Ad Account"
-                  : "Connect Meta Ad Account"}
-            </span>
           </button>
+
+          <Link
+            to="/ads-manager/audit"
+            aria-label={`Ad Spend Audit Log (${audits.length})`}
+            title="Ad Spend Audit Log"
+            className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[#E5E2F5] bg-white text-[#16132B] shadow-2xs transition-colors hover:border-[#C6C0DE] hover:bg-[#FAF9FE]"
+          >
+            <History size={17} aria-hidden="true" />
+          </Link>
+
           <button
             type="button"
             disabled={busy || syncingAccountId !== null}
             onClick={() => void handleSyncAccounts()}
-            className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap shrink-0"
+            aria-label="Sync Ad Accounts"
+            title="Sync Ad Accounts"
+            className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[#E5E2F5] bg-white text-[#16132B] shadow-2xs transition-colors hover:border-[#C6C0DE] hover:bg-[#FAF9FE] disabled:opacity-60"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />
-            <span>Sync Ad Accounts</span>
+            <RefreshCw
+              size={17}
+              className={busy ? "animate-spin text-[#6039F5]" : ""}
+              aria-hidden="true"
+            />
           </button>
+
           <button
             type="button"
             onClick={() => {
-              setShowWizard((v) => !v);
               setTab("campaigns");
+              setShowWizard(true);
             }}
-            className="btn btn-primary btn-sm gap-1.5 whitespace-nowrap shrink-0"
+            aria-label="New PAUSED Campaign"
+            title="New PAUSED Campaign"
+            className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[#6039F5] text-white shadow-2xs transition-colors hover:bg-[#4C26DC] sm:w-auto sm:gap-1.5 sm:px-3.5"
           >
-            <Plus className="h-3.5 w-3.5" />
-            <span>New PAUSED Campaign</span>
+            <Plus size={17} aria-hidden="true" />
+            <span className="hidden text-xs font-semibold sm:inline">New Campaign</span>
           </button>
         </div>
       }
     >
       {toastMsg && (
-        <div className="mb-4 flex items-center gap-2 rounded-xl border border-[#BBF7D0] bg-[#ECFDF3] px-4 py-3 text-sm font-medium text-[#166534]">
-          <CheckCircle2 className="h-4 w-4 shrink-0" />
-          <span>{toastMsg}</span>
+        <div
+          role="status"
+          aria-live="polite"
+          className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-[#BBF7D0] bg-[#ECFDF3] px-4 py-2.5 text-xs sm:text-sm font-medium text-[#166534]"
+        >
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{toastMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setToastMsg(null)}
+            aria-label="Dismiss notification"
+            className="text-[#166534]/75 hover:text-[#166534]"
+          >
+            <X size={15} />
+          </button>
         </div>
       )}
 
       {oauthFallbackUrl && (
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#DDD6FE] bg-[#F5F3FF] px-4 py-3 text-sm text-[#312E81]">
-          <span>
-            Your browser blocked the sign-in popup. Continue Meta Ads authorization directly in a
-            new tab:
-          </span>
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#DDD6FE] bg-[#F5F3FF] px-4 py-3 text-xs sm:text-sm text-[#312E81]">
+          <span>Popup blocked by browser. Continue Meta Ads sign-in in a new tab:</span>
           <a
             href={oauthFallbackUrl}
             target="_blank"
@@ -607,15 +738,15 @@ function AdsManagerPage() {
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#6039F5] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#4C26DC] whitespace-nowrap shrink-0"
           >
             <span>Open Meta Ads sign-in</span>
-            <ExternalLink className="h-3.5 w-3.5" />
+            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
           </a>
         </div>
       )}
 
       {errorMsg && (
-        <div className="mb-4 flex flex-wrap items-start justify-between gap-3 rounded-xl border border-[#FECDCA] bg-[#FEF3F2] px-4 py-3 text-sm text-[#B42318]">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#FECDCA] bg-[#FEF3F2] px-4 py-3 text-xs sm:text-sm text-[#B42318]">
           <div className="flex items-start gap-2">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             <span>{errorMsg}</span>
           </div>
           {errorBillingUrl && (
@@ -625,640 +756,351 @@ function AdsManagerPage() {
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#B42318] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#912018] whitespace-nowrap shrink-0"
             >
-              <span>Add Funds / Billing</span>
-              <ExternalLink className="h-3.5 w-3.5" />
+              <CreditCard className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Add Funds</span>
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
             </a>
           )}
         </div>
       )}
 
-      {/* Tier + Ad Accounts + Rate Budget Strip */}
-      <div className="mb-6 grid grid-cols-1 gap-4 md:grid-cols-3">
-        <div className="card p-4">
-          <div className="text-xs font-semibold text-[#524E6E]">Marketing API Access Tier</div>
-          <div className="mt-1 flex items-center gap-2">
-            <span className="text-lg font-bold capitalize text-[#16132B]">{marketingTier}</span>
-            <span
-              className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${
-                marketingTier === "standard"
-                  ? "bg-[#ECFDF3] text-[#166534]"
-                  : "bg-[#FEF3C7] text-[#92400E]"
-              }`}
-            >
-              {marketingTier === "standard" ? "Live Activation Enabled" : "PAUSED-Only Sandbox"}
-            </span>
-          </div>
-          <p className="mt-1 text-xs text-[#524E6E]">
-            {marketingTier === "standard"
-              ? "Standard access verified; owner confirmation & billing check required before spend activation."
-              : "Development tier enforces PAUSED-first creation until Meta approves Marketing Standard Access."}
-          </p>
-        </div>
-
-        <div className="card p-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="text-xs font-semibold text-[#524E6E]">Authorized Ad Accounts</div>
-            {adAccounts.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setTab("accounts")}
-                className="text-xs font-semibold text-[#6039F5] hover:underline whitespace-nowrap shrink-0"
-              >
-                Manage accounts
-              </button>
-            )}
-          </div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-lg font-bold text-[#16132B] tabular-nums">
-              {adAccounts.length}
-            </span>
-            {accountsWithBillingIssues.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setTab("accounts")}
-                className="text-xs font-semibold text-[#B42318] hover:underline"
-              >
-                {accountsWithBillingIssues.length} billing attention needed
-              </button>
-            )}
-          </div>
-          {adAccounts.length === 0 ? (
-            <div className="mt-2 space-y-1.5">
-              <p className="text-xs text-[#524E6E]">
-                Connect your Meta Ad Account only when you are ready to run ads. Your inbox channels
-                stay untouched.
+      {/* Executive Overview Strip: 2x2 Compact Grid (Account Balance, Campaigns, Tier, API Quota) */}
+      <section aria-label="Ads Manager overview" className="mb-4 grid grid-cols-2 gap-2 sm:gap-2.5">
+        {/* Active Ad Account & Live Balance Card */}
+        <div className="flex min-w-0 flex-col justify-between rounded-xl border border-[#E5E2F5] bg-white p-2.5 sm:p-3">
+          <div className="flex items-start justify-between gap-1.5">
+            <div className="min-w-0">
+              <p className="truncate text-[10px] font-semibold uppercase tracking-wide text-[#524E6E]">
+                {defaultAdAccount && defaultBillingSummary
+                  ? defaultBillingSummary.balanceLabel
+                  : "Ad Account Balance"}
               </p>
+              {loading ? (
+                <div className="mt-1 h-5 w-20 animate-pulse rounded bg-[#F1EFF9]" />
+              ) : defaultAdAccount && defaultBillingSummary ? (
+                <div className="mt-0.5 flex flex-wrap items-baseline gap-1.5">
+                  <p className="truncate text-base font-bold text-[#16132B] tabular-nums sm:text-lg">
+                    {defaultBillingSummary.primaryBalanceMinor !== undefined
+                      ? formatAdCurrencyMinor(
+                          defaultBillingSummary.primaryBalanceMinor,
+                          defaultAdAccount.currency,
+                        )
+                      : "Sync needed"}
+                  </p>
+                  {defaultStatusInfo && (
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${getAccountStatusStyle(defaultStatusInfo.tone)}`}
+                    >
+                      {defaultStatusInfo.shortLabel}
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <p className="mt-0.5 text-sm font-bold text-[#16132B]">Not connected</p>
+              )}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1">
+              {defaultAdAccount && (
+                <a
+                  href={buildMetaBillingHubUrl(defaultAdAccount.adAccountId)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Add funds in Meta direct billing"
+                  title="Add Funds (Direct Billing)"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[#F2EEFE] text-[#4C26DC] transition-colors hover:bg-[#E7DFFE] sm:h-8 sm:w-8"
+                >
+                  <CreditCard size={14} aria-hidden="true" />
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => setAccountsDrawerOpen(true)}
+                aria-label="Manage Ad Accounts"
+                title="Open Ad Accounts Drawer"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[#E5E2F5] bg-[#FAF9FE] text-[#16132B] transition-colors hover:border-[#C6C0DE] sm:h-8 sm:w-8"
+              >
+                <ChevronRight size={14} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-1.5 flex items-center justify-between gap-1.5 border-t border-[#F1EFF9] pt-1.5 text-[10px] text-[#524E6E] sm:text-[11px]">
+            {defaultAdAccount ? (
+              <>
+                <span className="truncate font-medium text-[#16132B]">
+                  {defaultAdAccount.name} · {defaultAdAccount.currency}
+                </span>
+                <span className="shrink-0 tabular-nums">
+                  Spent{" "}
+                  {formatAdCurrencyMinor(
+                    defaultAdAccount.amountSpentMinor,
+                    defaultAdAccount.currency,
+                  )}
+                </span>
+              </>
+            ) : (
               <button
                 type="button"
                 disabled={connectingAds}
                 onClick={() => void handleConnectAdAccount()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#6039F5] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60 whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 truncate font-semibold text-[#6039F5] hover:underline disabled:opacity-60"
               >
                 {connectingAds ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
+                  <Loader2 size={12} className="shrink-0 animate-spin" aria-hidden="true" />
                 ) : (
-                  <Link2 className="h-3 w-3" />
+                  <Link2 size={12} className="shrink-0" aria-hidden="true" />
                 )}
-                <span>{connectingAds ? "Connecting…" : "Connect Meta Ad Account"}</span>
-              </button>
-            </div>
-          ) : adAccounts.length === 1 && defaultAdAccount ? (
-            <p className="mt-1 truncate text-xs text-[#524E6E]">
-              {defaultAdAccount.name} · {defaultAdAccount.currency} ·{" "}
-              {
-                describeMetaAdAccountStatus(
-                  defaultAdAccount.accountStatus,
-                  defaultAdAccount.disableReason,
-                ).shortLabel
-              }
-            </p>
-          ) : (
-            <div className="mt-1.5">
-              <label htmlFor="active-ad-account-select" className="sr-only">
-                Default Ad Account
-              </label>
-              <select
-                id="active-ad-account-select"
-                disabled={busy}
-                value={defaultAdAccount?.adAccountId || wAdAccountId || adAccounts[0]!.adAccountId}
-                onChange={(e) => void handleSetDefaultAdAccount(e.target.value)}
-                className="w-full rounded-lg border border-[#C6C0DE] bg-white px-2.5 py-1.5 text-xs font-medium text-[#16132B]"
-              >
-                {adAccounts.map((acc) => (
-                  <option key={acc.adAccountId} value={acc.adAccountId}>
-                    {acc.name} ({acc.currency}){acc.selected ? " · Default" : ""}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-        </div>
-
-        <div className="card p-4">
-          <div className="text-xs font-semibold text-[#524E6E]">Ad Account Rate Utilization</div>
-          <div className="mt-1 text-lg font-bold text-[#16132B] tabular-nums">
-            {rateLimit?.adAccountUtilPct ?? 0}%
-          </div>
-          <p className="mt-1 text-xs text-[#524E6E] tabular-nums">
-            App calls {rateLimit?.callCountPct ?? 0}% · CPU {rateLimit?.totalCpuTimePct ?? 0}%
-          </p>
-        </div>
-      </div>
-
-      {/* Sub-navigation Tabs */}
-      <div className="mb-5 flex flex-wrap items-center gap-2">
-        {(
-          [
-            ["accounts", `Ad Accounts (${adAccounts.length})`, Wallet],
-            ["campaigns", `Campaigns (${campaigns.length})`, Megaphone],
-            ["partnerships", `Creator Partnerships (${partnerships.length})`, Users],
-            ["audit", `Ad Spend Audit Log (${audits.length})`, ShieldAlert],
-          ] as const
-        ).map(([key, label, Icon]) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setTab(key)}
-            className={`inline-flex min-h-[38px] items-center gap-2 rounded-xl px-4 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
-              tab === key
-                ? "bg-[#16132B] text-white"
-                : "border border-[#E5E2F5] bg-white text-[#524E6E] hover:text-[#16132B]"
-            }`}
-          >
-            <Icon className="h-3.5 w-3.5" />
-            <span>{label}</span>
-          </button>
-        ))}
-      </div>
-
-      {/* Ad Accounts & Direct Meta Billing Tab */}
-      {tab === "accounts" && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5E2F5] bg-white px-4 py-3.5">
-            <div className="space-y-0.5">
-              <div className="flex items-center gap-2 text-sm font-bold text-[#16132B]">
-                <CreditCard className="h-4 w-4 text-[#6039F5]" />
-                <span>Direct Meta Billing</span>
-              </div>
-              <p className="text-xs text-[#524E6E]">
-                You pay Meta directly on your own Ad Account (PayU Naira prepaid top-up, Verve,
-                Mastercard, or USD card). Selliboo checks live status and balance before activating
-                any campaign.
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={busy || syncingAccountId !== null}
-                onClick={() => void handleSyncAccounts()}
-                className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap shrink-0"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />
-                <span>Refresh All</span>
-              </button>
-              <button
-                type="button"
-                disabled={connectingAds}
-                onClick={() => void handleConnectAdAccount()}
-                className="btn btn-primary btn-sm gap-1.5 whitespace-nowrap shrink-0"
-              >
-                {connectingAds ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Link2 className="h-3.5 w-3.5" />
-                )}
-                <span>
-                  {adAccounts.length > 0 ? "Add / Reconnect Account" : "Connect Ad Account"}
+                <span className="truncate">
+                  {connectingAds ? "Connecting…" : "Connect Ad Account"}
                 </span>
               </button>
-            </div>
+            )}
           </div>
-
-          {adAccounts.length === 0 ? (
-            <div className="card p-10 text-center">
-              <p className="text-sm font-semibold text-[#16132B]">
-                No Meta Ad Accounts connected yet.
-              </p>
-              <p className="mx-auto mt-1 max-w-md text-xs text-[#524E6E]">
-                Connect an Ad Account from Meta Business Suite to inspect live spend, prepaid/card
-                balance, payment methods, and launch PAUSED campaigns.
-              </p>
-              <button
-                type="button"
-                disabled={connectingAds}
-                onClick={() => void handleConnectAdAccount()}
-                className="btn btn-primary btn-sm mt-4 gap-1.5"
-              >
-                <Link2 className="h-3.5 w-3.5" />
-                <span>Connect Meta Ad Account</span>
-              </button>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              {adAccounts.map((acc) => {
-                const statusInfo = describeMetaAdAccountStatus(
-                  acc.accountStatus,
-                  acc.disableReason,
-                );
-                const billingSummary = computeAdAccountBillingSummary(acc);
-                const billingReadiness = checkAdAccountBillingReadiness(acc);
-                const billingUrl = buildMetaBillingHubUrl(acc.adAccountId);
-                const adsManagerUrl = buildMetaAdsManagerUrl(acc.adAccountId);
-                const linkedCampaignCount = campaigns.filter(
-                  (c) => c.adAccountId === acc.adAccountId,
-                ).length;
-                const isSyncingThis = syncingAccountId === acc.adAccountId;
-
-                return (
-                  <div key={acc.adAccountId} className="card p-5">
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2.5">
-                          <h2 className="text-base font-bold text-[#16132B]">{acc.name}</h2>
-                          {acc.selected && (
-                            <span className="inline-flex items-center gap-1 text-xs font-bold text-[#6039F5]">
-                              <Star className="h-3.5 w-3.5 fill-[#6039F5]" />
-                              Default for Store
-                            </span>
-                          )}
-                          <span
-                            className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-bold ${getAccountStatusStyle(statusInfo.tone)}`}
-                          >
-                            {statusInfo.label}
-                          </span>
-                        </div>
-                        <p className="mt-1 font-mono text-xs text-[#524E6E]">
-                          {acc.adAccountId} · {acc.currency} · {acc.timezoneName}
-                          {acc.businessName ? ` · ${acc.businessName}` : ""}
-                          {acc.lastSyncedAt
-                            ? ` · Synced ${new Date(acc.lastSyncedAt).toLocaleString()}`
-                            : ""}
-                        </p>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        <a
-                          href={billingUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="btn btn-primary btn-sm gap-1.5 whitespace-nowrap shrink-0"
-                        >
-                          <CreditCard className="h-3.5 w-3.5" />
-                          <span>Add Funds / Billing</span>
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
-                        <a
-                          href={adsManagerUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap shrink-0"
-                        >
-                          <span>Open in Meta Ads Manager</span>
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
-                      </div>
-                    </div>
-
-                    {/* Spend & Balance Telemetry Grid */}
-                    <div className="my-4 grid grid-cols-2 gap-4 border-y border-[#E5E2F5] py-3.5 lg:grid-cols-4">
-                      <div>
-                        <div className="text-[11px] font-semibold uppercase tracking-wide text-[#524E6E]">
-                          Amount Spent
-                        </div>
-                        <div className="mt-1 text-base font-bold text-[#16132B] tabular-nums">
-                          {formatAdCurrencyMinor(acc.amountSpentMinor, acc.currency)}
-                        </div>
-                        <div className="text-[11px] text-[#524E6E]">Lifetime Meta spend</div>
-                      </div>
-
-                      <div>
-                        <div className="text-[11px] font-semibold uppercase tracking-wide text-[#524E6E]">
-                          {billingSummary.balanceLabel}
-                        </div>
-                        <div className="mt-1 text-base font-bold text-[#16132B] tabular-nums">
-                          {formatAdCurrencyMinor(billingSummary.primaryBalanceMinor, acc.currency)}
-                        </div>
-                        <div className="text-[11px] text-[#524E6E]">
-                          {billingSummary.billingModel === "prepaid"
-                            ? "Prepaid / PayU Naira model"
-                            : billingSummary.billingModel === "postpaid"
-                              ? "Postpaid / Card cycle balance"
-                              : "Sync to fetch billing model"}
-                        </div>
-                      </div>
-
-                      <div>
-                        <div className="text-[11px] font-semibold uppercase tracking-wide text-[#524E6E]">
-                          Account Spend Cap
-                        </div>
-                        <div className="mt-1 text-base font-bold text-[#16132B] tabular-nums">
-                          {acc.spendCapNairaOrMinor && acc.spendCapNairaOrMinor > 0
-                            ? formatAdCurrencyMinor(acc.spendCapNairaOrMinor, acc.currency)
-                            : "No cap set"}
-                        </div>
-                        <div className="text-[11px] text-[#524E6E]">
-                          {billingSummary.spendCapReached
-                            ? "Spend cap reached"
-                            : "Managed in Meta Billing Hub"}
-                        </div>
-                      </div>
-
-                      <div>
-                        <div className="text-[11px] font-semibold uppercase tracking-wide text-[#524E6E]">
-                          Payment Method
-                        </div>
-                        <div
-                          className={`mt-1 text-sm font-bold ${
-                            acc.hasPaymentMethod === false ? "text-[#B42318]" : "text-[#16132B]"
-                          }`}
-                        >
-                          {acc.fundingSourceDisplay
-                            ? acc.fundingSourceDisplay
-                            : acc.hasPaymentMethod === true
-                              ? "Payment method attached"
-                              : acc.hasPaymentMethod === false
-                                ? "No payment method attached"
-                                : "Sync to verify"}
-                        </div>
-                        <div className="text-[11px] text-[#524E6E]">
-                          Read-only via Meta funding details
-                        </div>
-                      </div>
-                    </div>
-
-                    {(!billingReadiness.ready || billingReadiness.warning) && (
-                      <div
-                        className={`mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs ${
-                          !billingReadiness.ready
-                            ? "border-[#FECDCA] bg-[#FEF3F2] text-[#B42318]"
-                            : "border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]"
-                        }`}
-                      >
-                        <div className="flex items-start gap-2">
-                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                          <span>
-                            {billingReadiness.blockingReason || billingReadiness.warning}{" "}
-                            {billingReadiness.remediation}
-                          </span>
-                        </div>
-                        <a
-                          href={billingUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 font-bold underline whitespace-nowrap shrink-0"
-                        >
-                          <span>Add Funds / Billing</span>
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
-                      </div>
-                    )}
-
-                    {/* Account Controls Row */}
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={busy || acc.selected}
-                          onClick={() => void handleSetDefaultAdAccount(acc.adAccountId)}
-                          className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap shrink-0"
-                        >
-                          <Star
-                            className={`h-3.5 w-3.5 ${acc.selected ? "fill-[#6039F5] text-[#6039F5]" : ""}`}
-                          />
-                          <span>{acc.selected ? "Default Account" : "Set as Default"}</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy || isSyncingThis}
-                          onClick={() => void handleSyncAccounts(acc.adAccountId)}
-                          className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap shrink-0"
-                        >
-                          <RefreshCw
-                            className={`h-3.5 w-3.5 ${isSyncingThis ? "animate-spin" : ""}`}
-                          />
-                          <span>{isSyncingThis ? "Refreshing…" : "Refresh / Sync"}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCampaignAccountFilter(acc.adAccountId);
-                            setTab("campaigns");
-                          }}
-                          className="btn btn-ghost btn-sm gap-1.5 whitespace-nowrap shrink-0"
-                        >
-                          <Filter className="h-3.5 w-3.5" />
-                          <span>Filter Campaigns ({linkedCampaignCount})</span>
-                        </button>
-                      </div>
-
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => setDisconnectTarget(acc)}
-                        className="btn btn-ghost btn-sm gap-1.5 text-[#B42318] whitespace-nowrap shrink-0"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        <span>Remove / Disconnect</span>
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
         </div>
-      )}
 
-      {/* PAUSED-First Creation Wizard */}
-      {showWizard && (
-        <form onSubmit={handleCreatePausedCampaign} className="card mb-6 space-y-4 p-5">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <h2 className="text-base font-bold text-[#16132B]">
-                Create PAUSED Campaign, Ad Set & Ad
-              </h2>
-              <p className="text-xs text-[#524E6E]">
-                All new campaigns start strictly PAUSED with zero spend until explicitly confirmed.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowWizard(false)}
-              className="text-xs font-semibold text-[#524E6E] hover:text-[#16132B]"
-            >
-              Cancel
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div>
-              <label className="block text-xs font-semibold text-[#16132B] mb-1">Ad Account</label>
-              <select
-                value={wAdAccountId}
-                onChange={(e) => setWAdAccountId(e.target.value)}
-                className="field text-sm"
-                required
-              >
-                {adAccounts.length === 0 ? (
-                  <option value="act_sandbox">Sandbox Ad Account (Sync to link live)</option>
-                ) : (
-                  adAccounts.map((acc) => (
-                    <option key={acc.adAccountId} value={acc.adAccountId}>
-                      {acc.name} ({acc.adAccountId})
-                    </option>
-                  ))
-                )}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#16132B] mb-1">
-                Campaign Name
-              </label>
-              <input
-                required
-                value={wCampaignName}
-                onChange={(e) => setWCampaignName(e.target.value)}
-                placeholder="e.g. Ramadan Silk Collection Sales"
-                className="field text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#16132B] mb-1">Objective</label>
-              <select
-                value={wObjective}
-                onChange={(e) => setWObjective(e.target.value as MetaCampaignEntity["objective"])}
-                className="field text-sm"
-              >
-                <option value="OUTCOME_SALES">Outcome Sales</option>
-                <option value="OUTCOME_LEADS">Outcome Leads</option>
-                <option value="OUTCOME_ENGAGEMENT">Outcome Engagement</option>
-                <option value="OUTCOME_TRAFFIC">Outcome Traffic</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div>
-              <label className="block text-xs font-semibold text-[#16132B] mb-1">
-                Daily Budget (
-                {adAccounts.find((a) => a.adAccountId === wAdAccountId)?.currency || "NGN"})
-              </label>
-              <input
-                type="number"
-                min={500}
-                step={500}
-                required
-                value={wDailyBudgetNaira}
-                onChange={(e) => setWDailyBudgetNaira(Math.max(500, Number(e.target.value) || 500))}
-                className="field text-sm tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#16132B] mb-1">Ad Set Name</label>
-              <input
-                required
-                value={wAdSetName}
-                onChange={(e) => setWAdSetName(e.target.value)}
-                className="field text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#16132B] mb-1">
-                Creator Partnership Post (Optional)
-              </label>
-              <select
-                value={wPartnershipId}
-                onChange={(e) => setWPartnershipId(e.target.value)}
-                className="field text-sm"
-              >
-                <option value="">None (Standard Brand Ad)</option>
-                {eligibleGrants.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.creatorHandle} · {g.contentId}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="block text-xs font-semibold text-[#16132B] mb-1">Ad Headline</label>
-              <input
-                required
-                value={wHeadline}
-                onChange={(e) => setWHeadline(e.target.value)}
-                className="field text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#16132B] mb-1">
-                Destination Storefront URL
-              </label>
-              <input
-                type="url"
-                required
-                value={wDestinationUrl}
-                onChange={(e) => setWDestinationUrl(e.target.value)}
-                className="field text-sm"
-              />
-            </div>
-          </div>
-
+        {/* Campaigns Summary Card */}
+        <div className="flex min-w-0 flex-col justify-between rounded-xl border border-[#E5E2F5] bg-white p-2.5 sm:p-3">
           <div>
-            <label className="block text-xs font-semibold text-[#16132B] mb-1">Primary Copy</label>
-            <textarea
-              required
-              rows={2}
-              value={wPrimaryText}
-              onChange={(e) => setWPrimaryText(e.target.value)}
-              className="field text-sm"
-            />
+            <p className="truncate text-[10px] font-semibold uppercase tracking-wide text-[#524E6E]">
+              Campaigns
+            </p>
+            <p className="mt-0.5 text-base font-bold text-[#16132B] tabular-nums sm:text-lg">
+              {loading ? "—" : campaignStats.total}
+            </p>
           </div>
-
-          <div className="flex justify-end gap-2">
-            <button type="submit" disabled={busy} className="btn btn-primary btn-sm">
-              {busy ? "Creating PAUSED Campaign…" : "Create as PAUSED"}
-            </button>
+          <div className="mt-1.5 flex items-center justify-between gap-1.5 border-t border-[#F1EFF9] pt-1.5 text-[10px] text-[#524E6E] tabular-nums sm:text-[11px]">
+            <span className="truncate">
+              <strong className="text-[#166534]">{campaignStats.active}</strong> active ·{" "}
+              <strong className="text-[#92400E]">{campaignStats.paused}</strong> paused
+            </span>
+            <span className="shrink-0">
+              {formatAdCurrencyMinor(campaignStats.totalDailyMinor, campaignStats.currency)}/d
+            </span>
           </div>
-        </form>
-      )}
+        </div>
 
+        {/* Marketing API Tier Card */}
+        <div className="flex min-w-0 flex-col justify-between rounded-xl border border-[#E5E2F5] bg-white p-2.5 sm:p-3">
+          <div>
+            <div className="flex items-center justify-between gap-1.5">
+              <p className="truncate text-[10px] font-semibold uppercase tracking-wide text-[#524E6E]">
+                API Access Tier
+              </p>
+              <ShieldCheck
+                size={14}
+                className={`shrink-0 ${marketingTier === "standard" ? "text-[#166534]" : "text-[#92400E]"}`}
+                aria-hidden="true"
+              />
+            </div>
+            <p className="mt-0.5 truncate text-base font-bold capitalize text-[#16132B] sm:text-lg">
+              {marketingTier}
+            </p>
+          </div>
+          <p className="mt-1.5 truncate border-t border-[#F1EFF9] pt-1.5 text-[10px] text-[#524E6E] sm:text-[11px]">
+            {marketingTier === "standard" ? "Live activation enabled" : "PAUSED-first sandbox"}
+          </p>
+        </div>
+
+        {/* Rate Limit & Utilization Card */}
+        <div className="flex min-w-0 flex-col justify-between rounded-xl border border-[#E5E2F5] bg-white p-2.5 sm:p-3">
+          <div>
+            <div className="flex items-center justify-between gap-1.5">
+              <p className="truncate text-[10px] font-semibold uppercase tracking-wide text-[#524E6E]">
+                API Utilization
+              </p>
+              <span className="shrink-0 text-[11px] font-bold text-[#16132B] tabular-nums">
+                {rateLimit?.adAccountUtilPct ?? 0}%
+              </span>
+            </div>
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#F1EFF9]">
+              <div
+                className="h-full rounded-full bg-[#6039F5] transition-[width]"
+                style={{
+                  width: `${Math.min(100, Math.max(2, rateLimit?.adAccountUtilPct ?? 0))}%`,
+                }}
+              />
+            </div>
+          </div>
+          <p className="mt-1.5 truncate border-t border-[#F1EFF9] pt-1.5 text-[10px] text-[#524E6E] tabular-nums sm:text-[11px]">
+            App {rateLimit?.callCountPct ?? 0}% · CPU {rateLimit?.totalCpuTimePct ?? 0}%
+          </p>
+        </div>
+      </section>
+
+      {/* Clean 2-Tab Navigation (Campaigns & Creator Partnerships) + Quick Links */}
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E5E2F5] bg-white p-1.5">
+        <div
+          className="grid w-full grid-cols-2 items-center gap-1 sm:flex sm:w-auto"
+          role="tablist"
+          aria-label="Ads Manager sections"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "campaigns"}
+            onClick={() => setTab("campaigns")}
+            className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-3.5 text-xs font-bold transition-colors whitespace-nowrap sm:min-h-[36px] sm:rounded-lg ${
+              tab === "campaigns"
+                ? "bg-[#16132B] text-white"
+                : "text-[#524E6E] hover:text-[#16132B]"
+            }`}
+          >
+            <Megaphone size={14} aria-hidden="true" />
+            <span>Campaigns ({campaigns.length})</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "partnerships"}
+            onClick={() => setTab("partnerships")}
+            className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-3.5 text-xs font-bold transition-colors whitespace-nowrap sm:min-h-[36px] sm:rounded-lg ${
+              tab === "partnerships"
+                ? "bg-[#16132B] text-white"
+                : "text-[#524E6E] hover:text-[#16132B]"
+            }`}
+          >
+            <Users size={14} aria-hidden="true" />
+            <span>Partnerships ({partnerships.length})</span>
+          </button>
+        </div>
+
+        <div className="hidden items-center gap-1.5 pr-1 sm:flex">
+          <button
+            type="button"
+            onClick={() => setAccountsDrawerOpen(true)}
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-[#524E6E] transition-colors hover:bg-[#F7F6FC] hover:text-[#16132B]"
+          >
+            <Wallet size={14} className="text-[#6039F5]" aria-hidden="true" />
+            <span>Ad Accounts ({adAccounts.length})</span>
+          </button>
+          <Link
+            to="/ads-manager/audit"
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-[#524E6E] transition-colors hover:bg-[#F7F6FC] hover:text-[#16132B]"
+          >
+            <History size={14} className="text-[#6039F5]" aria-hidden="true" />
+            <span>Audit Log ({audits.length})</span>
+          </Link>
+        </div>
+      </div>
+
+      {/* Campaigns View */}
       {tab === "campaigns" && (
         <div className="space-y-3">
-          {adAccounts.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E5E2F5] bg-white px-4 py-2.5">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-[#524E6E]">
-                <Filter className="h-3.5 w-3.5 text-[#6039F5]" />
-                <label htmlFor="campaign-account-filter" className="font-semibold text-[#16132B]">
+          {/* Compact Search + Account Filter Bar */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 min-w-[180px]">
+              <Search
+                size={15}
+                aria-hidden="true"
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#7B7699]"
+              />
+              <input
+                type="search"
+                value={campaignSearch}
+                onChange={(e) => setCampaignSearch(e.target.value)}
+                placeholder="Search campaigns..."
+                aria-label="Search campaigns"
+                className="field !min-h-[42px] !pl-9 !text-sm"
+              />
+            </div>
+
+            {adAccounts.length > 0 && (
+              <div className="flex items-center gap-1.5">
+                <label htmlFor="campaign-account-filter" className="sr-only">
                   Filter by Ad Account
                 </label>
-                <select
-                  id="campaign-account-filter"
-                  value={campaignAccountFilter}
-                  onChange={(e) => setCampaignAccountFilter(e.target.value)}
-                  className="rounded-lg border border-[#C6C0DE] bg-white px-2.5 py-1 text-xs font-medium text-[#16132B]"
-                >
-                  <option value="">All Ad Accounts ({campaigns.length})</option>
-                  {adAccounts.map((acc) => (
-                    <option key={acc.adAccountId} value={acc.adAccountId}>
-                      {acc.name} ({acc.adAccountId})
-                    </option>
-                  ))}
-                </select>
+                <div className="relative">
+                  <Filter
+                    size={13}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[#6039F5]"
+                  />
+                  <select
+                    id="campaign-account-filter"
+                    value={campaignAccountFilter}
+                    onChange={(e) => setCampaignAccountFilter(e.target.value)}
+                    className="min-h-[42px] rounded-xl border border-[#C6C0DE] bg-white pl-8 pr-7 text-xs font-semibold text-[#16132B]"
+                  >
+                    <option value="">All Accounts ({campaigns.length})</option>
+                    {adAccounts.map((acc) => (
+                      <option key={acc.adAccountId} value={acc.adAccountId}>
+                        {acc.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 {campaignAccountFilter && (
                   <button
                     type="button"
                     onClick={() => setCampaignAccountFilter("")}
-                    className="font-semibold text-[#6039F5] hover:underline"
+                    aria-label="Clear account filter"
+                    title="Clear filter"
+                    className="inline-flex h-[42px] w-[42px] items-center justify-center rounded-xl border border-[#E5E2F5] bg-white text-[#524E6E] hover:text-[#16132B]"
                   >
-                    Show all accounts
+                    <X size={15} aria-hidden="true" />
                   </button>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={() => setTab("accounts")}
-                className="text-xs font-semibold text-[#6039F5] hover:underline"
-              >
-                Check balances & billing →
-              </button>
-            </div>
-          )}
+            )}
+          </div>
 
-          <div className="card overflow-x-auto">
-            <table>
-              <thead>
-                <tr>
-                  <th>Campaign</th>
-                  <th>Objective & Ad Set</th>
-                  <th>Daily Budget</th>
-                  <th>Status</th>
-                  <th>Performance</th>
-                  <th className="text-right">Controls</th>
-                </tr>
-              </thead>
-              <tbody>
+          {loading ? (
+            <div className="space-y-2.5" aria-busy="true" aria-label="Loading campaigns">
+              {[1, 2, 3].map((idx) => (
+                <div
+                  key={idx}
+                  className="animate-pulse rounded-2xl border border-[#E5E2F5] bg-white p-4"
+                >
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="h-4 w-44 rounded bg-[#F1EFF9]" />
+                    <div className="h-5 w-16 rounded bg-[#F2EEFE]" />
+                  </div>
+                  <div className="mt-3 h-4 w-2/3 rounded bg-[#F7F6FC]" />
+                </div>
+              ))}
+            </div>
+          ) : visibleCampaigns.length === 0 ? (
+            <div className="rounded-2xl border border-[#E5E2F5] bg-white p-8 text-center">
+              <Megaphone size={28} className="mx-auto text-[#6039F5]" aria-hidden="true" />
+              <p className="mt-3 text-sm font-bold text-[#16132B]">
+                {campaignAccountFilter || campaignSearch
+                  ? "No campaigns match your filter"
+                  : "No campaigns created yet"}
+              </p>
+              <p className="mx-auto mt-1 max-w-md text-xs text-[#524E6E]">
+                {campaignAccountFilter || campaignSearch
+                  ? "Clear your filter to view all campaigns across your connected ad accounts."
+                  : "All new campaigns start strictly PAUSED with zero spend until you confirm."}
+              </p>
+              <div className="mt-4 flex justify-center gap-2">
+                {campaignAccountFilter || campaignSearch ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCampaignAccountFilter("");
+                      setCampaignSearch("");
+                    }}
+                    className="btn btn-ghost btn-sm text-xs"
+                  >
+                    Show all campaigns
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowWizard(true)}
+                    className="btn btn-primary btn-sm gap-1.5 text-xs"
+                  >
+                    <Plus size={14} aria-hidden="true" />
+                    <span>New PAUSED Campaign</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Mobile Campaign Cards (< md) */}
+              <div className="space-y-2.5 md:hidden">
                 {visibleCampaigns.map((c) => {
                   const cSets = adSets.filter((s) => s.campaignId === c.id);
                   const cAds = ads.filter((a) => a.campaignId === c.id);
@@ -1266,55 +1108,124 @@ function AdsManagerPage() {
                   const acc = adAccounts.find((a) => a.adAccountId === c.adAccountId);
                   const billingCheck = checkAdAccountBillingReadiness(acc, c.dailyBudgetMinor);
                   return (
-                    <tr key={c.id}>
-                      <td>
-                        <div className="font-semibold text-[#16132B]">{c.name}</div>
-                        <div className="font-mono text-[11px] text-[#524E6E]">
-                          {c.adAccountId} · {c.metaCampaignId || "Local PAUSED draft"}
-                        </div>
-                        {c.status !== "ACTIVE" && !billingCheck.ready && (
-                          <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] font-semibold text-[#B42318]">
-                            <span>Account billing / status attention needed</span>
-                            {billingCheck.billingUrl && (
-                              <a
-                                href={billingCheck.billingUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-0.5 underline"
-                              >
-                                Add Funds / Billing ↗
-                              </a>
-                            )}
+                    <article
+                      key={c.id}
+                      className="rounded-2xl border border-[#E5E2F5] bg-white p-4 space-y-3"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h2 className="truncate text-sm font-bold text-[#16132B]">{c.name}</h2>
+                            <span
+                              className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                                c.status === "ACTIVE"
+                                  ? "bg-[#ECFDF3] text-[#166534]"
+                                  : "bg-[#FEF3C7] text-[#92400E]"
+                              }`}
+                            >
+                              {c.status}
+                            </span>
                           </div>
-                        )}
-                      </td>
-                      <td>
-                        <div className="text-xs font-semibold text-[#16132B]">{c.objective}</div>
-                        <div className="text-xs text-[#524E6E]">
-                          {cSets.length} ad set · {cAds.length} ad
+                          <p className="mt-0.5 truncate font-mono text-[11px] text-[#524E6E]">
+                            {acc?.name || c.adAccountId} · {formatObjectiveLabel(c.objective)} ·{" "}
+                            {cSets.length} set · {cAds.length} ad
+                          </p>
                         </div>
-                      </td>
-                      <td className="font-mono text-sm font-semibold text-[#16132B] tabular-nums">
-                        {formatAdCurrencyMinor(c.dailyBudgetMinor, c.currency)}/day
-                      </td>
-                      <td>
-                        <span
-                          className={`inline-block rounded-md px-2 py-0.5 text-xs font-bold ${
-                            c.status === "ACTIVE"
-                              ? "bg-[#ECFDF3] text-[#166534]"
-                              : "bg-[#FEF3C7] text-[#92400E]"
-                          }`}
+
+                        <a
+                          href={buildMetaAdsManagerUrl(c.adAccountId)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          aria-label={`Open ${c.name} in Meta Ads Manager`}
+                          title="Open in Meta Ads Manager"
+                          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#E5E2F5] bg-[#FAF9FE] text-[#524E6E] hover:text-[#16132B]"
                         >
-                          {c.status}
-                        </span>
-                      </td>
-                      <td className="text-xs text-[#524E6E] tabular-nums">
-                        {c.impressions.toLocaleString()} impr · {c.clicks.toLocaleString()} clicks
-                      </td>
-                      <td className="whitespace-nowrap text-right">
-                        <div className="inline-flex items-center gap-2">
+                          <ExternalLink size={15} aria-hidden="true" />
+                        </a>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2 rounded-xl bg-[#F7F6FC] p-2.5 text-center">
+                        <div>
+                          <span className="block text-[10px] font-semibold text-[#524E6E]">
+                            Daily Cap
+                          </span>
+                          <span className="text-xs font-bold text-[#16132B] tabular-nums">
+                            {formatAdCurrencyMinor(c.dailyBudgetMinor, c.currency)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="block text-[10px] font-semibold text-[#524E6E]">
+                            Impressions
+                          </span>
+                          <span className="text-xs font-bold text-[#16132B] tabular-nums">
+                            {c.impressions.toLocaleString()}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="block text-[10px] font-semibold text-[#524E6E]">
+                            Clicks
+                          </span>
+                          <span className="text-xs font-bold text-[#16132B] tabular-nums">
+                            {c.clicks.toLocaleString()}
+                          </span>
+                        </div>
+                      </div>
+
+                      {c.status !== "ACTIVE" && !billingCheck.ready && (
+                        <div className="flex items-center justify-between gap-2 rounded-xl border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-[11px] font-semibold text-[#B42318]">
+                          <span className="truncate">Billing attention needed</span>
+                          {billingCheck.billingUrl && (
+                            <a
+                              href={billingCheck.billingUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex shrink-0 items-center gap-1 underline"
+                            >
+                              Add Funds
+                              <ExternalLink size={11} aria-hidden="true" />
+                            </a>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-end gap-2 border-t border-[#F1EFF9] pt-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBudgetDraft(dailyMajor);
+                            setAckSpend(false);
+                            setSpendConfirm({
+                              entityType: "campaign",
+                              entityId: c.id,
+                              entityName: c.name,
+                              adAccountId: c.adAccountId,
+                              currency: c.currency || acc?.currency || "NGN",
+                              action: "update_budget",
+                              dailyBudgetNaira: dailyMajor,
+                            });
+                          }}
+                          aria-label={`Edit budget for ${c.name}`}
+                          className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#E5E2F5] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#FAF9FE]"
+                        >
+                          <Pencil size={14} aria-hidden="true" />
+                          <span>Budget</span>
+                        </button>
+
+                        {c.status === "ACTIVE" ? (
                           <button
                             type="button"
+                            disabled={busy}
+                            onClick={() => void handlePauseCampaign(c.id)}
+                            aria-label={`Pause ${c.name}`}
+                            className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-3 text-xs font-semibold text-[#92400E]"
+                          >
+                            <PauseCircle size={15} aria-hidden="true" />
+                            <span>Pause</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busy}
                             onClick={() => {
                               setBudgetDraft(dailyMajor);
                               setAckSpend(false);
@@ -1324,97 +1235,928 @@ function AdsManagerPage() {
                                 entityName: c.name,
                                 adAccountId: c.adAccountId,
                                 currency: c.currency || acc?.currency || "NGN",
-                                action: "update_budget",
+                                action: "activate",
                                 dailyBudgetNaira: dailyMajor,
                               });
                             }}
-                            className="btn btn-ghost btn-sm"
+                            aria-label={`Activate ${c.name}`}
+                            className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#6039F5] px-3 text-xs font-semibold text-white hover:bg-[#4C26DC]"
                           >
-                            Edit Budget
+                            <PlayCircle size={15} aria-hidden="true" />
+                            <span>Activate</span>
                           </button>
-                          {c.status === "ACTIVE" ? (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void handlePauseCampaign(c.id)}
-                              className="btn btn-ghost btn-sm gap-1 text-[#92400E]"
-                            >
-                              <PauseCircle className="h-3.5 w-3.5" />
-                              <span>Pause</span>
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => {
-                                setBudgetDraft(dailyMajor);
-                                setAckSpend(false);
-                                setSpendConfirm({
-                                  entityType: "campaign",
-                                  entityId: c.id,
-                                  entityName: c.name,
-                                  adAccountId: c.adAccountId,
-                                  currency: c.currency || acc?.currency || "NGN",
-                                  action: "activate",
-                                  dailyBudgetNaira: dailyMajor,
-                                });
-                              }}
-                              className="btn btn-primary btn-sm gap-1"
-                            >
-                              <PlayCircle className="h-3.5 w-3.5" />
-                              <span>Activate</span>
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
+                        )}
+                      </div>
+                    </article>
                   );
                 })}
-                {!loading && visibleCampaigns.length === 0 && (
-                  <tr>
-                    <td colSpan={6} className="py-10 text-center text-sm text-[#524E6E]">
-                      {campaignAccountFilter ? (
-                        <span>
-                          No campaigns under Ad Account{" "}
-                          <strong className="font-mono">{campaignAccountFilter}</strong>.{" "}
-                          <button
-                            type="button"
-                            onClick={() => setCampaignAccountFilter("")}
-                            className="font-semibold text-[#6039F5] hover:underline"
-                          >
-                            Show all campaigns
-                          </button>
-                        </span>
-                      ) : (
-                        <span>
-                          No campaigns yet. Click <strong>New PAUSED Campaign</strong> to build your
-                          first Meta campaign safely.
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+              </div>
+
+              {/* Tablet & Desktop Campaign Table (md+) */}
+              <div className="hidden overflow-x-auto rounded-2xl border border-[#E5E2F5] bg-white md:block">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Campaign</th>
+                      <th>Objective</th>
+                      <th className="text-right">Daily Budget</th>
+                      <th>Status</th>
+                      <th className="text-right">Performance</th>
+                      <th className="text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleCampaigns.map((c) => {
+                      const cSets = adSets.filter((s) => s.campaignId === c.id);
+                      const cAds = ads.filter((a) => a.campaignId === c.id);
+                      const dailyMajor = Math.round(c.dailyBudgetMinor / 100);
+                      const acc = adAccounts.find((a) => a.adAccountId === c.adAccountId);
+                      const billingCheck = checkAdAccountBillingReadiness(acc, c.dailyBudgetMinor);
+                      return (
+                        <tr key={c.id} className="hover:bg-[#FAF9FE]">
+                          <td>
+                            <div className="font-semibold text-[#16132B]">{c.name}</div>
+                            <div className="font-mono text-[11px] text-[#524E6E]">
+                              {acc?.name || c.adAccountId} ·{" "}
+                              {c.metaCampaignId || "Local PAUSED draft"}
+                            </div>
+                            {c.status !== "ACTIVE" && !billingCheck.ready && (
+                              <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] font-semibold text-[#B42318]">
+                                <span>Billing attention needed</span>
+                                {billingCheck.billingUrl && (
+                                  <a
+                                    href={billingCheck.billingUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-0.5 underline"
+                                  >
+                                    Add Funds ↗
+                                  </a>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                          <td>
+                            <div className="text-xs font-semibold text-[#16132B]">
+                              {formatObjectiveLabel(c.objective)}
+                            </div>
+                            <div className="text-[11px] text-[#524E6E]">
+                              {cSets.length} set · {cAds.length} ad
+                            </div>
+                          </td>
+                          <td className="text-right font-mono text-sm font-semibold text-[#16132B] tabular-nums">
+                            {formatAdCurrencyMinor(c.dailyBudgetMinor, c.currency)}/d
+                          </td>
+                          <td>
+                            <span
+                              className={`inline-block rounded-md px-2 py-0.5 text-[11px] font-bold ${
+                                c.status === "ACTIVE"
+                                  ? "bg-[#ECFDF3] text-[#166534]"
+                                  : "bg-[#FEF3C7] text-[#92400E]"
+                              }`}
+                            >
+                              {c.status}
+                            </span>
+                          </td>
+                          <td className="text-right text-xs text-[#524E6E] tabular-nums">
+                            {c.impressions.toLocaleString()} impr · {c.clicks.toLocaleString()}{" "}
+                            clicks
+                          </td>
+                          <td className="whitespace-nowrap text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setBudgetDraft(dailyMajor);
+                                  setAckSpend(false);
+                                  setSpendConfirm({
+                                    entityType: "campaign",
+                                    entityId: c.id,
+                                    entityName: c.name,
+                                    adAccountId: c.adAccountId,
+                                    currency: c.currency || acc?.currency || "NGN",
+                                    action: "update_budget",
+                                    dailyBudgetNaira: dailyMajor,
+                                  });
+                                }}
+                                aria-label={`Edit daily budget for ${c.name}`}
+                                title="Edit Budget"
+                                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E2F5] bg-white text-[#524E6E] hover:border-[#C6C0DE] hover:text-[#16132B]"
+                              >
+                                <Pencil size={14} aria-hidden="true" />
+                              </button>
+
+                              {c.status === "ACTIVE" ? (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handlePauseCampaign(c.id)}
+                                  aria-label={`Pause ${c.name}`}
+                                  title="Pause Campaign"
+                                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#FDE68A] bg-[#FFFBEB] text-[#92400E] hover:bg-[#FEF3C7]"
+                                >
+                                  <PauseCircle size={15} aria-hidden="true" />
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setBudgetDraft(dailyMajor);
+                                    setAckSpend(false);
+                                    setSpendConfirm({
+                                      entityType: "campaign",
+                                      entityId: c.id,
+                                      entityName: c.name,
+                                      adAccountId: c.adAccountId,
+                                      currency: c.currency || acc?.currency || "NGN",
+                                      action: "activate",
+                                      dailyBudgetNaira: dailyMajor,
+                                    });
+                                  }}
+                                  aria-label={`Activate ${c.name}`}
+                                  title="Activate Campaign"
+                                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-[#6039F5] text-white hover:bg-[#4C26DC]"
+                                >
+                                  <PlayCircle size={15} aria-hidden="true" />
+                                </button>
+                              )}
+
+                              <a
+                                href={buildMetaAdsManagerUrl(c.adAccountId)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                aria-label={`Open ${c.name} in Meta Ads Manager`}
+                                title="Open in Meta Ads Manager"
+                                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E2F5] bg-white text-[#524E6E] hover:border-[#C6C0DE] hover:text-[#16132B]"
+                              >
+                                <ExternalLink size={14} aria-hidden="true" />
+                              </a>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
         </div>
       )}
 
+      {/* Creator Partnerships View */}
       {tab === "partnerships" && (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <form onSubmit={handleRequestPartnership} className="card space-y-3 p-5 lg:col-span-5">
-            <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-[#6039F5]" />
-              <h2 className="text-base font-bold text-[#16132B]">
-                Request Branded Content Permission
-              </h2>
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2 rounded-2xl border border-[#E5E2F5] bg-white px-4 py-3">
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-[#16132B]">Creator Partnerships</h2>
+              <p className="truncate text-xs text-[#524E6E]">
+                Manage creator ad boost permissions and launch Partnership Ads.
+              </p>
             </div>
-            <p className="text-xs text-[#524E6E]">
-              Request ad boost permission from an approved creator post before launching Partnership
-              Ads.
-            </p>
+            <button
+              type="button"
+              onClick={() => setPartnershipModalOpen(true)}
+              aria-label="Request partnership permission"
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] whitespace-nowrap shrink-0"
+            >
+              <Plus size={15} aria-hidden="true" />
+              <span>Request</span>
+            </button>
+          </div>
+
+          {partnerships.length === 0 ? (
+            <div className="rounded-2xl border border-[#E5E2F5] bg-white p-8 text-center">
+              <Users size={28} className="mx-auto text-[#6039F5]" aria-hidden="true" />
+              <p className="mt-3 text-sm font-bold text-[#16132B]">
+                No creator partnership grants yet
+              </p>
+              <p className="mx-auto mt-1 max-w-md text-xs text-[#524E6E]">
+                Request ad boost access from a creator&apos;s tagged Facebook or Instagram post
+                before launching Partnership Ads.
+              </p>
+              <button
+                type="button"
+                onClick={() => setPartnershipModalOpen(true)}
+                className="btn btn-primary btn-sm mt-4 gap-1.5 text-xs"
+              >
+                <Plus size={14} aria-hidden="true" />
+                <span>Request Permission</span>
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* Mobile Partnership Cards (< md) */}
+              <div className="space-y-2.5 md:hidden">
+                {partnerships.map((g) => (
+                  <article
+                    key={g.id}
+                    className="rounded-2xl border border-[#E5E2F5] bg-white p-4 space-y-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate text-sm font-bold text-[#16132B]">
+                            {g.creatorHandle}
+                          </span>
+                          <span
+                            className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                              g.grantStatus === "active"
+                                ? "bg-[#ECFDF3] text-[#166534]"
+                                : g.grantStatus === "revoked"
+                                  ? "bg-[#FEF3F2] text-[#B42318]"
+                                  : "bg-[#FEF3C7] text-[#92400E]"
+                            }`}
+                          >
+                            {g.grantStatus}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 font-mono text-[11px] text-[#524E6E]">
+                          {g.contentId} · {g.brandPageName}
+                        </p>
+                      </div>
+                    </div>
+
+                    <p className="line-clamp-2 text-xs text-[#524E6E]">{g.captionPreview}</p>
+
+                    <div className="flex items-center justify-end gap-2 border-t border-[#F1EFF9] pt-2.5">
+                      {g.grantStatus !== "active" && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handlePartnershipStatus(g.id, "approve_sandbox")}
+                          aria-label={`Sandbox approve ${g.creatorHandle}`}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#E5E2F5] bg-white px-3 text-xs font-semibold text-[#16132B]"
+                        >
+                          <CheckCircle2 size={14} className="text-[#166534]" aria-hidden="true" />
+                          <span>Approve</span>
+                        </button>
+                      )}
+                      {g.grantStatus === "active" && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            setWPartnershipId(g.id);
+                            setShowWizard(true);
+                            setTab("campaigns");
+                          }}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#6039F5] px-3 text-xs font-semibold text-white"
+                        >
+                          <Megaphone size={14} aria-hidden="true" />
+                          <span>Boost PAUSED</span>
+                        </button>
+                      )}
+                      {g.grantStatus !== "revoked" && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handlePartnershipStatus(g.id, "revoke")}
+                          aria-label={`Revoke ${g.creatorHandle}`}
+                          title="Revoke"
+                          className="inline-flex h-[38px] w-[38px] items-center justify-center rounded-xl border border-[#FECDCA] bg-[#FEF3F2] text-[#B42318]"
+                        >
+                          <Ban size={14} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                ))}
+              </div>
+
+              {/* Tablet & Desktop Partnerships Table (md+) */}
+              <div className="hidden overflow-x-auto rounded-2xl border border-[#E5E2F5] bg-white md:block">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Creator & Content</th>
+                      <th>Status & Allowlist</th>
+                      <th className="text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {partnerships.map((g) => (
+                      <tr key={g.id} className="hover:bg-[#FAF9FE]">
+                        <td>
+                          <div className="font-semibold text-[#16132B]">{g.creatorHandle}</div>
+                          <div className="font-mono text-[11px] text-[#524E6E]">
+                            {g.contentId} · {g.brandPageName}
+                          </div>
+                          <p className="mt-1 max-w-xl truncate text-xs text-[#524E6E]">
+                            {g.captionPreview}
+                          </p>
+                        </td>
+                        <td>
+                          <span
+                            className={`inline-block rounded-md px-2 py-0.5 text-[11px] font-bold ${
+                              g.grantStatus === "active"
+                                ? "bg-[#ECFDF3] text-[#166534]"
+                                : g.grantStatus === "revoked"
+                                  ? "bg-[#FEF3F2] text-[#B42318]"
+                                  : "bg-[#FEF3C7] text-[#92400E]"
+                            }`}
+                          >
+                            {g.grantStatus} · {g.allowlistStatus}
+                          </span>
+                        </td>
+                        <td className="whitespace-nowrap text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            {g.grantStatus !== "active" && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void handlePartnershipStatus(g.id, "approve_sandbox")
+                                }
+                                aria-label={`Sandbox approve ${g.creatorHandle}`}
+                                title="Sandbox Approve"
+                                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E2F5] bg-white text-[#166534] hover:bg-[#ECFDF3]"
+                              >
+                                <CheckCircle2 size={15} aria-hidden="true" />
+                              </button>
+                            )}
+                            {g.grantStatus === "active" && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => {
+                                  setWPartnershipId(g.id);
+                                  setShowWizard(true);
+                                  setTab("campaigns");
+                                }}
+                                aria-label={`Boost ${g.creatorHandle} as PAUSED campaign`}
+                                title="Boost as PAUSED"
+                                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#6039F5] px-3 text-xs font-semibold text-white hover:bg-[#4C26DC]"
+                              >
+                                <Megaphone size={14} aria-hidden="true" />
+                                <span>Boost</span>
+                              </button>
+                            )}
+                            {g.grantStatus !== "revoked" && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handlePartnershipStatus(g.id, "revoke")}
+                                aria-label={`Revoke ${g.creatorHandle}`}
+                                title="Revoke"
+                                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#FECDCA] bg-white text-[#B42318] hover:bg-[#FEF3F2]"
+                              >
+                                <Ban size={14} aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* RIGHT DRAWER: Ad Accounts & Direct Meta Billing */}
+      {accountsDrawerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-[#16132B]/45 backdrop-blur-[2px]"
+          onClick={() => setAccountsDrawerOpen(false)}
+        >
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ad-accounts-drawer-title"
+            onClick={(e) => e.stopPropagation()}
+            className="flex h-full max-h-dvh w-full flex-col bg-white shadow-2xl sm:max-w-lg"
+          >
+            {/* Sticky Drawer Header */}
+            <div className="flex items-center justify-between gap-3 border-b border-[#E5E2F5] px-5 py-4">
+              <div className="min-w-0">
+                <h2
+                  id="ad-accounts-drawer-title"
+                  className="truncate text-base font-bold text-[#16132B]"
+                >
+                  Ad Accounts &amp; Billing
+                </h2>
+                <p className="text-xs text-[#524E6E] tabular-nums">
+                  {adAccounts.length} connected · Direct Meta Billing
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={busy || syncingAccountId !== null}
+                  onClick={() => void handleSyncAccounts()}
+                  aria-label="Sync all ad accounts"
+                  title="Sync All"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[#E5E2F5] bg-[#FAF9FE] text-[#16132B] hover:border-[#C6C0DE] disabled:opacity-60"
+                >
+                  <RefreshCw
+                    size={15}
+                    className={busy ? "animate-spin text-[#6039F5]" : ""}
+                    aria-hidden="true"
+                  />
+                </button>
+                <button
+                  type="button"
+                  disabled={connectingAds}
+                  onClick={() => void handleConnectAdAccount()}
+                  aria-label={
+                    adAccounts.length > 0
+                      ? "Add or reconnect Ad Account"
+                      : "Connect Meta Ad Account"
+                  }
+                  title={adAccounts.length > 0 ? "Add / Reconnect Account" : "Connect Account"}
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[#6039F5] text-white hover:bg-[#4C26DC] disabled:opacity-60"
+                >
+                  {connectingAds ? (
+                    <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Link2 size={15} aria-hidden="true" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAccountsDrawerOpen(false)}
+                  aria-label="Close Ad Accounts drawer"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[#E5E2F5] bg-white text-[#524E6E] hover:text-[#16132B]"
+                >
+                  <X size={16} aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            {/* Scrollable Drawer Body */}
+            <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
+              <div className="rounded-xl border border-[#E5E2F5] bg-[#FAF9FE] p-3.5 text-xs text-[#524E6E]">
+                <p className="font-bold text-[#16132B]">Direct Meta Billing</p>
+                <p className="mt-1 leading-relaxed">
+                  Payments go straight to Meta on your own Ad Account (PayU Naira prepaid top-up,
+                  Verve, Mastercard, or USD card). Tap <strong>Add Funds</strong> to enter your
+                  deposit amount and payment method directly in Meta Billing.
+                </p>
+              </div>
+
+              {adAccounts.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-[#C6C0DE] p-8 text-center">
+                  <Wallet size={28} className="mx-auto text-[#6039F5]" aria-hidden="true" />
+                  <p className="mt-3 text-sm font-bold text-[#16132B]">
+                    No Meta Ad Accounts connected
+                  </p>
+                  <p className="mt-1 text-xs text-[#524E6E]">
+                    Connect an Ad Account to inspect live balances, payment methods, and launch
+                    PAUSED campaigns. Your inbox channels stay untouched.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={connectingAds}
+                    onClick={() => void handleConnectAdAccount()}
+                    className="btn btn-primary btn-sm mt-4 gap-1.5 text-xs"
+                  >
+                    <Link2 size={14} aria-hidden="true" />
+                    <span>Connect Meta Ad Account</span>
+                  </button>
+                </div>
+              ) : (
+                adAccounts.map((acc) => {
+                  const statusInfo = describeMetaAdAccountStatus(
+                    acc.accountStatus,
+                    acc.disableReason,
+                  );
+                  const billingSummary = computeAdAccountBillingSummary(acc);
+                  const billingReadiness = checkAdAccountBillingReadiness(acc);
+                  const billingUrl = buildMetaBillingHubUrl(acc.adAccountId);
+                  const paymentSettingsUrl = buildMetaPaymentSettingsUrl(acc.adAccountId);
+                  const adsManagerUrl = buildMetaAdsManagerUrl(acc.adAccountId);
+                  const linkedCampaignCount = campaigns.filter(
+                    (c) => c.adAccountId === acc.adAccountId,
+                  ).length;
+                  const isSyncingThis = syncingAccountId === acc.adAccountId;
+
+                  return (
+                    <div
+                      key={acc.adAccountId}
+                      className="rounded-2xl border border-[#E5E2F5] bg-white p-4 space-y-3"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="truncate text-sm font-bold text-[#16132B]">
+                              {acc.name}
+                            </h3>
+                            {acc.selected && (
+                              <Star
+                                size={13}
+                                className="fill-[#6039F5] text-[#6039F5]"
+                                aria-label="Default Ad Account"
+                              />
+                            )}
+                            <span
+                              className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${getAccountStatusStyle(statusInfo.tone)}`}
+                            >
+                              {statusInfo.label}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 truncate font-mono text-[11px] text-[#524E6E]">
+                            {acc.adAccountId} · {acc.currency} · {acc.timezoneName}
+                          </p>
+                        </div>
+
+                        <a
+                          href={billingUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-[#6039F5] px-3 text-xs font-semibold text-white hover:bg-[#4C26DC] whitespace-nowrap"
+                        >
+                          <CreditCard size={13} aria-hidden="true" />
+                          <span>Add Funds</span>
+                          <ExternalLink size={11} aria-hidden="true" />
+                        </a>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3 rounded-xl bg-[#F7F6FC] p-3 text-xs">
+                        <div>
+                          <span className="block text-[10px] font-semibold uppercase tracking-wide text-[#524E6E]">
+                            {billingSummary.balanceLabel}
+                          </span>
+                          <span className="mt-0.5 block text-sm font-bold text-[#16132B] tabular-nums">
+                            {billingSummary.primaryBalanceMinor !== undefined
+                              ? formatAdCurrencyMinor(
+                                  billingSummary.primaryBalanceMinor,
+                                  acc.currency,
+                                )
+                              : "Sync needed"}
+                          </span>
+                        </div>
+
+                        <div>
+                          <span className="block text-[10px] font-semibold uppercase tracking-wide text-[#524E6E]">
+                            Amount Spent
+                          </span>
+                          <span className="mt-0.5 block text-sm font-bold text-[#16132B] tabular-nums">
+                            {formatAdCurrencyMinor(acc.amountSpentMinor, acc.currency)}
+                          </span>
+                        </div>
+
+                        <div>
+                          <span className="block text-[10px] font-semibold uppercase tracking-wide text-[#524E6E]">
+                            Spend Cap
+                          </span>
+                          <span className="mt-0.5 block font-semibold text-[#16132B] tabular-nums">
+                            {acc.spendCapNairaOrMinor && acc.spendCapNairaOrMinor > 0
+                              ? formatAdCurrencyMinor(acc.spendCapNairaOrMinor, acc.currency)
+                              : "No cap set"}
+                          </span>
+                        </div>
+
+                        <div>
+                          <span className="block text-[10px] font-semibold uppercase tracking-wide text-[#524E6E]">
+                            Payment Method
+                          </span>
+                          <span
+                            className={`mt-0.5 block truncate font-semibold ${
+                              acc.hasPaymentMethod === false ? "text-[#B42318]" : "text-[#16132B]"
+                            }`}
+                          >
+                            {acc.fundingSourceDisplay
+                              ? acc.fundingSourceDisplay
+                              : acc.hasPaymentMethod === true
+                                ? "Attached"
+                                : acc.hasPaymentMethod === false
+                                  ? "Missing"
+                                  : "Sync to check"}
+                          </span>
+                        </div>
+                      </div>
+
+                      {(!billingReadiness.ready || billingReadiness.warning) && (
+                        <div
+                          className={`flex items-start justify-between gap-2 rounded-xl border px-3 py-2 text-[11px] ${
+                            !billingReadiness.ready
+                              ? "border-[#FECDCA] bg-[#FEF3F2] text-[#B42318]"
+                              : "border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]"
+                          }`}
+                        >
+                          <span>{billingReadiness.blockingReason || billingReadiness.warning}</span>
+                          <a
+                            href={billingUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="shrink-0 font-bold underline"
+                          >
+                            Billing ↗
+                          </a>
+                        </div>
+                      )}
+
+                      {/* Compact Icon Action Bar */}
+                      <div className="flex items-center justify-between gap-1 border-t border-[#F1EFF9] pt-2.5">
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={busy || acc.selected}
+                            onClick={() => void handleSetDefaultAdAccount(acc.adAccountId)}
+                            aria-label={
+                              acc.selected ? "Default account" : `Set ${acc.name} as default`
+                            }
+                            title={acc.selected ? "Default Account" : "Set as Default"}
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E2F5] bg-white text-[#524E6E] hover:text-[#16132B] disabled:opacity-60"
+                          >
+                            <Star
+                              size={15}
+                              className={acc.selected ? "fill-[#6039F5] text-[#6039F5]" : ""}
+                              aria-hidden="true"
+                            />
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={busy || isSyncingThis}
+                            onClick={() => void handleSyncAccounts(acc.adAccountId)}
+                            aria-label={`Sync ${acc.name}`}
+                            title="Refresh / Sync Account"
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E2F5] bg-white text-[#524E6E] hover:text-[#16132B] disabled:opacity-60"
+                          >
+                            <RefreshCw
+                              size={15}
+                              className={isSyncingThis ? "animate-spin text-[#6039F5]" : ""}
+                              aria-hidden="true"
+                            />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCampaignAccountFilter(acc.adAccountId);
+                              setTab("campaigns");
+                              setAccountsDrawerOpen(false);
+                            }}
+                            aria-label={`Filter campaigns for ${acc.name} (${linkedCampaignCount})`}
+                            title={`Filter Campaigns (${linkedCampaignCount})`}
+                            className="inline-flex h-9 items-center gap-1 rounded-lg border border-[#E5E2F5] bg-white px-2 text-[11px] font-semibold text-[#524E6E] hover:text-[#16132B]"
+                          >
+                            <Filter size={13} aria-hidden="true" />
+                            <span className="tabular-nums">{linkedCampaignCount}</span>
+                          </button>
+
+                          <a
+                            href={paymentSettingsUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={`Payment settings for ${acc.name}`}
+                            title="Payment Method Settings"
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E2F5] bg-white text-[#524E6E] hover:text-[#16132B]"
+                          >
+                            <Settings2 size={15} aria-hidden="true" />
+                          </a>
+
+                          <a
+                            href={adsManagerUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={`Open ${acc.name} in Meta Ads Manager`}
+                            title="Open in Meta Ads Manager"
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E2F5] bg-white text-[#524E6E] hover:text-[#16132B]"
+                          >
+                            <ExternalLink size={15} aria-hidden="true" />
+                          </a>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setDisconnectTarget(acc)}
+                          aria-label={`Disconnect ${acc.name}`}
+                          title="Remove / Disconnect Account"
+                          className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#FECDCA] bg-[#FEF3F2] text-[#B42318] hover:bg-[#FEE4E2]"
+                        >
+                          <Trash2 size={15} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* SLIDE-OVER / MODAL: Create PAUSED Campaign */}
+      {showWizard && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-[#16132B]/45 backdrop-blur-[2px]"
+          onClick={() => setShowWizard(false)}
+        >
+          <form
+            onSubmit={handleCreatePausedCampaign}
+            onClick={(e) => e.stopPropagation()}
+            className="flex h-full max-h-dvh w-full flex-col bg-white shadow-2xl sm:max-w-lg"
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-[#E5E2F5] px-5 py-4">
+              <div>
+                <h2 className="text-base font-bold text-[#16132B]">New PAUSED Campaign</h2>
+                <p className="text-xs text-[#524E6E]">
+                  Starts strictly PAUSED with zero spend until explicitly confirmed.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowWizard(false)}
+                aria-label="Close campaign builder"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[#E5E2F5] bg-[#FAF9FE] text-[#524E6E] hover:text-[#16132B]"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto p-5">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#16132B]">
+                    Ad Account
+                  </label>
+                  <select
+                    value={wAdAccountId}
+                    onChange={(e) => setWAdAccountId(e.target.value)}
+                    className="field text-sm"
+                    required
+                  >
+                    {adAccounts.length === 0 ? (
+                      <option value="act_sandbox">Sandbox Ad Account</option>
+                    ) : (
+                      adAccounts.map((acc) => (
+                        <option key={acc.adAccountId} value={acc.adAccountId}>
+                          {acc.name} ({acc.currency})
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#16132B]">
+                    Objective
+                  </label>
+                  <select
+                    value={wObjective}
+                    onChange={(e) =>
+                      setWObjective(e.target.value as MetaCampaignEntity["objective"])
+                    }
+                    className="field text-sm"
+                  >
+                    <option value="OUTCOME_SALES">Outcome Sales</option>
+                    <option value="OUTCOME_LEADS">Outcome Leads</option>
+                    <option value="OUTCOME_ENGAGEMENT">Outcome Engagement</option>
+                    <option value="OUTCOME_TRAFFIC">Outcome Traffic</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#16132B]">
+                  Campaign Name
+                </label>
+                <input
+                  required
+                  value={wCampaignName}
+                  onChange={(e) => setWCampaignName(e.target.value)}
+                  placeholder="e.g. Ramadan Silk Collection Sales"
+                  className="field text-sm"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#16132B]">
+                    Daily Budget (
+                    {adAccounts.find((a) => a.adAccountId === wAdAccountId)?.currency || "NGN"})
+                  </label>
+                  <input
+                    type="number"
+                    min={500}
+                    step={500}
+                    required
+                    value={wDailyBudgetNaira}
+                    onChange={(e) =>
+                      setWDailyBudgetNaira(Math.max(500, Number(e.target.value) || 500))
+                    }
+                    className="field text-sm tabular-nums"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#16132B]">
+                    Ad Set Name
+                  </label>
+                  <input
+                    required
+                    value={wAdSetName}
+                    onChange={(e) => setWAdSetName(e.target.value)}
+                    className="field text-sm"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#16132B]">
+                  Creator Partnership Post (Optional)
+                </label>
+                <select
+                  value={wPartnershipId}
+                  onChange={(e) => setWPartnershipId(e.target.value)}
+                  className="field text-sm"
+                >
+                  <option value="">None (Standard Brand Ad)</option>
+                  {eligibleGrants.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.creatorHandle} · {g.contentId}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#16132B]">
+                  Ad Headline
+                </label>
+                <input
+                  required
+                  value={wHeadline}
+                  onChange={(e) => setWHeadline(e.target.value)}
+                  className="field text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#16132B]">
+                  Destination Storefront URL
+                </label>
+                <input
+                  type="url"
+                  required
+                  value={wDestinationUrl}
+                  onChange={(e) => setWDestinationUrl(e.target.value)}
+                  className="field text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#16132B]">
+                  Primary Copy
+                </label>
+                <textarea
+                  required
+                  rows={3}
+                  value={wPrimaryText}
+                  onChange={(e) => setWPrimaryText(e.target.value)}
+                  className="field text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-[#E5E2F5] px-5 py-4">
+              <button
+                type="button"
+                onClick={() => setShowWizard(false)}
+                className="btn btn-ghost btn-sm"
+              >
+                Cancel
+              </button>
+              <button type="submit" disabled={busy} className="btn btn-primary btn-sm">
+                {busy ? "Creating PAUSED…" : "Create as PAUSED"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL / SHEET: Request Creator Partnership Permission */}
+      {partnershipModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#16132B]/45 p-4 backdrop-blur-[2px]"
+          onClick={() => setPartnershipModalOpen(false)}
+        >
+          <form
+            onSubmit={handleRequestPartnership}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl space-y-3.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-[#16132B]">Request Partnership Permission</h2>
+              <button
+                type="button"
+                onClick={() => setPartnershipModalOpen(false)}
+                aria-label="Close partnership modal"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E2F5] bg-[#FAF9FE] text-[#524E6E]"
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            </div>
+
             <div>
-              <label className="block text-xs font-semibold text-[#16132B] mb-1">
+              <label className="mb-1 block text-xs font-semibold text-[#16132B]">
                 Creator Handle
               </label>
               <input
@@ -1425,9 +2167,10 @@ function AdsManagerPage() {
                 className="field text-sm"
               />
             </div>
-            <div className="grid grid-cols-2 gap-2">
+
+            <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label className="block text-xs font-semibold text-[#16132B] mb-1">Platform</label>
+                <label className="mb-1 block text-xs font-semibold text-[#16132B]">Platform</label>
                 <select
                   value={pPlatform}
                   onChange={(e) => setPPlatform(e.target.value as "facebook" | "instagram")}
@@ -1438,7 +2181,7 @@ function AdsManagerPage() {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-[#16132B] mb-1">
+                <label className="mb-1 block text-xs font-semibold text-[#16132B]">
                   Content / Post ID
                 </label>
                 <input
@@ -1450,8 +2193,9 @@ function AdsManagerPage() {
                 />
               </div>
             </div>
+
             <div>
-              <label className="block text-xs font-semibold text-[#16132B] mb-1">
+              <label className="mb-1 block text-xs font-semibold text-[#16132B]">
                 Caption Preview
               </label>
               <input
@@ -1462,8 +2206,9 @@ function AdsManagerPage() {
                 className="field text-sm"
               />
             </div>
+
             <div>
-              <label className="block text-xs font-semibold text-[#16132B] mb-1">
+              <label className="mb-1 block text-xs font-semibold text-[#16132B]">
                 Permalink URL (optional)
               </label>
               <input
@@ -1474,142 +2219,36 @@ function AdsManagerPage() {
                 className="field text-sm"
               />
             </div>
-            <button type="submit" disabled={busy} className="btn btn-primary btn-sm w-full">
-              Send Partnership Permission Request
-            </button>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPartnershipModalOpen(false)}
+                className="btn btn-ghost btn-sm"
+              >
+                Cancel
+              </button>
+              <button type="submit" disabled={busy} className="btn btn-primary btn-sm">
+                {busy ? "Sending…" : "Send Request"}
+              </button>
+            </div>
           </form>
-
-          <div className="card overflow-x-auto lg:col-span-7">
-            <table>
-              <thead>
-                <tr>
-                  <th>Creator & Content</th>
-                  <th>Grant / Allowlist</th>
-                  <th className="text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {partnerships.map((g) => (
-                  <tr key={g.id}>
-                    <td>
-                      <div className="font-semibold text-[#16132B]">{g.creatorHandle}</div>
-                      <div className="font-mono text-[11px] text-[#524E6E]">
-                        {g.contentId} · {g.brandPageName}
-                      </div>
-                      <p className="mt-1 text-xs text-[#524E6E]">{g.captionPreview}</p>
-                    </td>
-                    <td>
-                      <span
-                        className={`inline-block rounded-md px-2 py-0.5 text-xs font-bold ${
-                          g.grantStatus === "active"
-                            ? "bg-[#ECFDF3] text-[#166534]"
-                            : g.grantStatus === "revoked"
-                              ? "bg-[#FEF3F2] text-[#B42318]"
-                              : "bg-[#FEF3C7] text-[#92400E]"
-                        }`}
-                      >
-                        {g.grantStatus} · {g.allowlistStatus}
-                      </span>
-                    </td>
-                    <td className="whitespace-nowrap text-right">
-                      <div className="inline-flex gap-2">
-                        {g.grantStatus !== "active" && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handlePartnershipStatus(g.id, "approve_sandbox")}
-                            className="btn btn-ghost btn-sm"
-                          >
-                            Sandbox Approve
-                          </button>
-                        )}
-                        {g.grantStatus === "active" && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => {
-                              setWPartnershipId(g.id);
-                              setShowWizard(true);
-                              setTab("campaigns");
-                            }}
-                            className="btn btn-primary btn-sm"
-                          >
-                            Boost as PAUSED
-                          </button>
-                        )}
-                        {g.grantStatus !== "revoked" && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handlePartnershipStatus(g.id, "revoke")}
-                            className="btn btn-ghost btn-sm text-[#B42318]"
-                          >
-                            Revoke
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-                {partnerships.length === 0 && (
-                  <tr>
-                    <td colSpan={3} className="py-10 text-center text-sm text-[#524E6E]">
-                      No creator partnership grants requested yet.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {tab === "audit" && (
-        <div className="card overflow-x-auto">
-          <table>
-            <thead>
-              <tr>
-                <th>Time</th>
-                <th>Actor</th>
-                <th>Action</th>
-                <th>Before → After</th>
-                <th>Spend Modal</th>
-              </tr>
-            </thead>
-            <tbody>
-              {audits.map((a) => (
-                <tr key={a.id}>
-                  <td className="text-xs text-[#524E6E] tabular-nums whitespace-nowrap">
-                    {new Date(a.createdAt).toLocaleString()}
-                  </td>
-                  <td className="text-xs font-medium text-[#16132B]">{a.actorEmail}</td>
-                  <td className="font-mono text-xs font-bold text-[#6039F5]">
-                    {a.entityType}:{a.action}
-                  </td>
-                  <td className="font-mono text-[11px] text-[#524E6E]">
-                    {JSON.stringify(a.beforeState)} → {JSON.stringify(a.afterState)}
-                  </td>
-                  <td className="text-xs font-semibold">
-                    {a.confirmedSpendModal ? "Confirmed" : "N/A"}
-                  </td>
-                </tr>
-              ))}
-              {audits.length === 0 && (
-                <tr>
-                  <td colSpan={5} className="py-10 text-center text-sm text-[#524E6E]">
-                    No campaign mutations logged yet.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
         </div>
       )}
 
       {/* Owner Spend & Activation Confirmation Modal */}
       {spendConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#16132B]/50 p-4 backdrop-blur-[2px]"
+          onClick={() => {
+            setSpendConfirm(null);
+            setAckSpend(false);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl"
+          >
             <h3 className="text-lg font-bold text-[#16132B]">
               {spendConfirm.action === "activate"
                 ? "Confirm Live Ad Spend Activation"
@@ -1623,8 +2262,8 @@ function AdsManagerPage() {
             {spendConfirm.action === "activate" && !confirmBillingCheck.ready && (
               <div className="mt-4 space-y-3 rounded-xl border border-[#FECDCA] bg-[#FEF3F2] p-3.5 text-xs text-[#B42318]">
                 <div className="flex items-start gap-2 font-bold">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span>Ad Account Billing & Status Check Failed</span>
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>Ad Account Billing &amp; Status Check Failed</span>
                 </div>
                 <p>{confirmBillingCheck.blockingReason}</p>
                 {confirmBillingCheck.remediation && (
@@ -1638,8 +2277,9 @@ function AdsManagerPage() {
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1.5 rounded-lg bg-[#B42318] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#912018]"
                     >
-                      <span>Add Funds / Billing</span>
-                      <ExternalLink className="h-3.5 w-3.5" />
+                      <CreditCard className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Add Funds</span>
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
                     </a>
                   )}
                   {confirmAccount && (
@@ -1653,6 +2293,7 @@ function AdsManagerPage() {
                         className={`h-3.5 w-3.5 ${
                           syncingAccountId === confirmAccount.adAccountId ? "animate-spin" : ""
                         }`}
+                        aria-hidden="true"
                       />
                       <span>Re-check Status</span>
                     </button>
@@ -1673,7 +2314,7 @@ function AdsManagerPage() {
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 font-bold underline"
                     >
-                      Add Funds / Billing ↗
+                      Add Funds ↗
                     </a>
                   )}
                 </div>
@@ -1681,7 +2322,7 @@ function AdsManagerPage() {
 
             {spendConfirm.action === "update_budget" ? (
               <div className="mt-4">
-                <label className="block text-xs font-semibold text-[#16132B] mb-1">
+                <label className="mb-1 block text-xs font-semibold text-[#16132B]">
                   New Daily Budget ({spendConfirm.currency})
                 </label>
                 <input
@@ -1763,8 +2404,14 @@ function AdsManagerPage() {
 
       {/* Disconnect Ad Account Confirmation Modal */}
       {disconnectTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#16132B]/50 p-4 backdrop-blur-[2px]"
+          onClick={() => setDisconnectTarget(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl"
+          >
             <h3 className="text-lg font-bold text-[#16132B]">Disconnect Meta Ad Account</h3>
             <p className="mt-2 text-sm text-[#524E6E]">
               Remove <strong className="text-[#16132B]">{disconnectTarget.name}</strong> (

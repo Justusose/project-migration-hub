@@ -8,6 +8,7 @@ import {
   MESSENGER_UTILITY_LIBRARY_SAMPLES,
   buildStructuredMetaError,
   extractPageMentionIds,
+  getMetaAdAccountNumericId,
   isNonPromotionalUtilityTemplate,
   parseMetaAdAccountGraphNode,
   redactSensitiveDiagnosticText,
@@ -27,6 +28,7 @@ import {
   type MetaCapabilityId,
 } from "../lib/meta-permissions";
 import { buildWebhookCallbackRegistry } from "../lib/meta-webhook-subscriptions";
+import { introspectMetaAccessToken } from "./meta-permissions.server";
 import { resolveAdminActor } from "./admin.server";
 import {
   buildTenantMetaWebhookHealthReport,
@@ -140,22 +142,26 @@ const CancelDiscoverySchema = z.object({
   sessionId: z.string().trim().min(4).max(80).optional(),
 });
 
-const EmbeddedSignupCompleteSchema = z.object({
-  wabaId: z.string().trim().min(3).max(80),
-  wabaName: z.string().trim().max(120).optional(),
-  phoneNumberId: z.string().trim().min(3).max(80),
-  displayPhone: z.string().trim().max(40).optional(),
-  verifiedName: z.string().trim().max(120).optional(),
-  businessId: z.string().trim().max(80).optional(),
-  configId: z.string().trim().max(40).optional(),
-  coexistenceMode: z.boolean().default(false),
-  registerPin: z
-    .string()
-    .trim()
-    .regex(/^\d{6}$/, "Registration PIN must be exactly 6 digits.")
-    .optional(),
-  code: z.string().trim().max(1000).optional(),
-});
+const EmbeddedSignupCompleteSchema = z
+  .object({
+    wabaId: z.string().trim().max(80).default(""),
+    wabaName: z.string().trim().max(120).optional(),
+    phoneNumberId: z.string().trim().max(80).default(""),
+    displayPhone: z.string().trim().max(40).optional(),
+    verifiedName: z.string().trim().max(120).optional(),
+    businessId: z.string().trim().max(80).optional(),
+    configId: z.string().trim().max(40).optional(),
+    coexistenceMode: z.boolean().default(false),
+    registerPin: z
+      .string()
+      .trim()
+      .regex(/^\d{6}$/, "Registration PIN must be exactly 6 digits.")
+      .optional(),
+    code: z.string().trim().max(1000).optional(),
+  })
+  .refine((d) => Boolean((d.wabaId.length >= 3 && d.phoneNumberId.length >= 3) || d.code), {
+    message: "Enter your WABA ID and Phone Number ID, or finish Meta Embedded Signup.",
+  });
 
 const HumanAgentReplySchema = z.object({
   channel: z.enum(["Facebook", "Instagram"]),
@@ -1308,15 +1314,20 @@ export async function handleMetaPlatformRoute(
       );
     }
 
-    const conflict = await findOtherTenantUsingWhatsAppPhone(d.phoneNumberId, user.id);
-    if (conflict) {
-      return deps.jsonResponse(
-        {
-          error: `WhatsApp phone number ${d.displayPhone || d.phoneNumberId} is already connected to another Selliboo workspace.`,
-          code: "meta_asset_conflict",
-        },
-        409,
-      );
+    let resolvedWabaId = d.wabaId.trim();
+    let resolvedPhoneNumberId = d.phoneNumberId.trim();
+
+    if (resolvedPhoneNumberId) {
+      const conflict = await findOtherTenantUsingWhatsAppPhone(resolvedPhoneNumberId, user.id);
+      if (conflict) {
+        return deps.jsonResponse(
+          {
+            error: `WhatsApp phone number ${d.displayPhone || resolvedPhoneNumberId} is already connected to another Selliboo workspace.`,
+            code: "meta_asset_conflict",
+          },
+          409,
+        );
+      }
     }
 
     const metaAppId = process.env["META_APP_ID"]?.trim() || "";
@@ -1376,6 +1387,77 @@ export async function handleMetaPlatformRoute(
       }
     }
 
+    // Auto-resolve missing WABA ID or Phone Number ID from exchanged Embedded Signup token when Meta omits them (e.g. FINISH_ONLY_WABA)
+    if (token && (!resolvedWabaId || !resolvedPhoneNumberId)) {
+      if (!resolvedWabaId && metaAppId && metaAppSecret) {
+        const introspected = await introspectMetaAccessToken({
+          accessToken: token,
+          provider: "meta",
+          fallbackGrantedScopes: [
+            "whatsapp_business_management",
+            "whatsapp_business_messaging",
+            "business_management",
+          ],
+        }).catch(() => null);
+        for (const gs of introspected?.granularScopes ?? []) {
+          if (
+            gs.scope === "whatsapp_business_management" ||
+            gs.scope === "whatsapp_business_messaging"
+          ) {
+            const target = gs.targetIds?.find((id) => Boolean(String(id || "").trim()));
+            if (target) {
+              resolvedWabaId = target.trim();
+              break;
+            }
+          }
+        }
+      }
+      if (resolvedWabaId && !resolvedPhoneNumberId) {
+        try {
+          const phonesRes = await fetch(
+            `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(resolvedWabaId)}/phone_numbers?fields=id,display_phone_number,verified_name,quality_rating`,
+            { headers: { Authorization: `Bearer ${token}` } },
+          );
+          const phonesJson = (await phonesRes.json()) as {
+            data?: Array<{ id?: string; display_phone_number?: string; verified_name?: string }>;
+          };
+          const firstPhone = phonesJson.data?.find((p) => Boolean(p.id));
+          if (firstPhone?.id) {
+            resolvedPhoneNumberId = firstPhone.id.trim();
+          }
+        } catch {
+          // Handled below if still missing
+        }
+      }
+    }
+
+    if (!resolvedWabaId || !resolvedPhoneNumberId) {
+      return deps.jsonResponse(
+        {
+          error:
+            "Meta completed the login step, but did not return a WhatsApp Business phone number yet. Finish adding/verifying your phone number in Meta WhatsApp Manager or enter your WABA ID and Phone Number ID below.",
+          code: "wa_asset_ids_missing",
+        },
+        400,
+      );
+    }
+
+    if (!d.phoneNumberId.trim()) {
+      const conflictAfterResolve = await findOtherTenantUsingWhatsAppPhone(
+        resolvedPhoneNumberId,
+        user.id,
+      );
+      if (conflictAfterResolve) {
+        return deps.jsonResponse(
+          {
+            error: `WhatsApp phone number ${d.displayPhone || resolvedPhoneNumberId} is already connected to another Selliboo workspace.`,
+            code: "meta_asset_conflict",
+          },
+          409,
+        );
+      }
+    }
+
     let resolvedDisplayPhone = d.displayPhone || "";
     let resolvedVerifiedName = d.verifiedName || "";
     let resolvedQualityRating: string | undefined;
@@ -1410,7 +1492,7 @@ export async function handleMetaPlatformRoute(
       // 1. Verify phone number identity & quality rating
       try {
         const phoneRes = await fetch(
-          `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(d.phoneNumberId)}?fields=id,display_phone_number,verified_name,quality_rating`,
+          `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(resolvedPhoneNumberId)}?fields=id,display_phone_number,verified_name,quality_rating`,
           { headers: { Authorization: `Bearer ${token}` } },
         );
         await recordMetaResponseRateHeaders(phoneRes.headers);
@@ -1446,13 +1528,13 @@ export async function handleMetaPlatformRoute(
       // 2. Subscribe app to WABA webhooks (with readback & drift persistence)
       subscriptionResult = await subscribeMetaAssetWebhook({
         asset: {
-          id: `asset_wa_${d.phoneNumberId}`,
+          id: `asset_wa_${resolvedPhoneNumberId}`,
           userId: user.id,
-          assetId: d.phoneNumberId,
-          wabaId: d.wabaId,
+          assetId: resolvedPhoneNumberId,
+          wabaId: resolvedWabaId,
           assetType: "whatsapp_waba",
           provider: "whatsapp_embedded",
-          name: d.wabaName || resolvedVerifiedName || `WABA ${d.wabaId}`,
+          name: d.wabaName || resolvedVerifiedName || `WABA ${resolvedWabaId}`,
           tasks: ["MANAGE", "MESSAGING"],
           grantedScopes: [
             "whatsapp_business_management",
@@ -1475,7 +1557,7 @@ export async function handleMetaPlatformRoute(
         registrationResult = { attempted: true };
         try {
           const regRes = await fetch(
-            `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(d.phoneNumberId)}/register`,
+            `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(resolvedPhoneNumberId)}/register`,
             {
               method: "POST",
               headers: {
@@ -1534,7 +1616,7 @@ export async function handleMetaPlatformRoute(
       healthDetailParts.push(
         d.coexistenceMode
           ? `WhatsApp Embedded Signup verified (Coexistence active · SMB App + Cloud API)`
-          : `WhatsApp Embedded Signup verified (${resolvedVerifiedName || resolvedDisplayPhone || d.phoneNumberId})`,
+          : `WhatsApp Embedded Signup verified (${resolvedVerifiedName || resolvedDisplayPhone || resolvedPhoneNumberId})`,
       );
     } else {
       if (!phoneCheck.ok) healthDetailParts.push(`Phone check: ${phoneCheck.error}`);
@@ -1548,8 +1630,8 @@ export async function handleMetaPlatformRoute(
     const waSnapshot = evaluateMetaChannelCapabilitySnapshot({
       channel: "whatsapp",
       provider: "meta",
-      assetId: d.phoneNumberId,
-      assetName: resolvedVerifiedName || resolvedDisplayPhone || d.phoneNumberId,
+      assetId: resolvedPhoneNumberId,
+      assetName: resolvedVerifiedName || resolvedDisplayPhone || resolvedPhoneNumberId,
       tokenStatus: token ? (phoneCheck.ok ? "valid" : "unverified") : "missing",
       grantedScopes: token ? grantedWaScopes : [],
       declinedScopes: [],
@@ -1563,14 +1645,14 @@ export async function handleMetaPlatformRoute(
       grantedScopes: token ? grantedWaScopes : [],
       assets: [
         {
-          id: `asset_wa_${d.phoneNumberId}`,
-          assetId: d.phoneNumberId,
-          wabaId: d.wabaId,
+          id: `asset_wa_${resolvedPhoneNumberId}`,
+          assetId: resolvedPhoneNumberId,
+          wabaId: resolvedWabaId,
           assetType: "whatsapp_waba",
           provider: "whatsapp_embedded",
-          name: d.wabaName || resolvedVerifiedName || `WABA ${d.wabaId}`,
-          handle: resolvedDisplayPhone || d.phoneNumberId,
-          parentBusinessId: d.businessId || d.wabaId,
+          name: d.wabaName || resolvedVerifiedName || `WABA ${resolvedWabaId}`,
+          handle: resolvedDisplayPhone || resolvedPhoneNumberId,
+          parentBusinessId: d.businessId || resolvedWabaId,
           ...(metaAppId ? { appId: metaAppId } : {}),
           ...(effectiveConfigId ? { configId: effectiveConfigId } : {}),
           tokenType:
@@ -1591,10 +1673,10 @@ export async function handleMetaPlatformRoute(
     if (!token) {
       await setAssetSubscriptionHealth({
         userId: user.id,
-        assetId: d.phoneNumberId,
+        assetId: resolvedPhoneNumberId,
         assetType: "whatsapp_waba",
         providerKey: "whatsapp_waba",
-        targetId: d.wabaId,
+        targetId: resolvedWabaId,
         subscriptionScope: "waba",
         status: "failed",
         subscribedFields: [],
@@ -1610,15 +1692,15 @@ export async function handleMetaPlatformRoute(
       whatsapp: {
         connected: true,
         connectionMode: "oauth",
-        phoneNumberId: d.phoneNumberId,
-        wabaId: d.wabaId,
+        phoneNumberId: resolvedPhoneNumberId,
+        wabaId: resolvedWabaId,
         ...(d.businessId ? { businessId: d.businessId } : {}),
         ...(metaAppId ? { appId: metaAppId } : {}),
         ...(effectiveConfigId ? { configId: effectiveConfigId } : {}),
         tokenType:
           resolvedCfg.tokenType === "system_user_token" ? "system_user_token" : "meta_user_token",
         coexistenceMode: d.coexistenceMode,
-        displayPhone: resolvedDisplayPhone || resolvedVerifiedName || d.phoneNumberId,
+        displayPhone: resolvedDisplayPhone || resolvedVerifiedName || resolvedPhoneNumberId,
         ...(token ? { accessToken: token } : {}),
         capabilitiesSnapshot: waSnapshot,
         lastHealthCheck: {
@@ -1640,8 +1722,8 @@ export async function handleMetaPlatformRoute(
       coexistenceMode: d.coexistenceMode,
       appId: metaAppId || null,
       configId: effectiveConfigId || null,
-      wabaId: d.wabaId,
-      phoneNumberId: d.phoneNumberId,
+      wabaId: resolvedWabaId,
+      phoneNumberId: resolvedPhoneNumberId,
       subscriptionResult,
       registrationResult,
       healthProof: {
@@ -2905,35 +2987,32 @@ export async function handleMetaPlatformRoute(
     return deps.jsonResponse({ ok: true, ...snapshot });
   }
 
-  // ── M07: Ads Manager ───────────────────────────────────────────────────────
-  if (pathname === "/api/meta/ads/workspace" && method === "GET") {
-    const [workspace, overview] = await Promise.all([
-      getAdsWorkspaceForUser(user.id),
-      getTenantMetaConnectionsOverview(user.id),
-    ]);
-    return deps.jsonResponse({
-      ...workspace,
-      assets: overview.assets,
-    });
+  async function resolveAdAccountVaultToken(
+    userId: string,
+    targetAdAccountId: string,
+    adAssets: MetaAssetRecord[],
+  ): Promise<string | null> {
+    const numeric = getMetaAdAccountNumericId(targetAdAccountId);
+    const candidateIds = [
+      targetAdAccountId,
+      ...(numeric ? [`act_${numeric}`, numeric] : []),
+      ...adAssets.map((a) => a.assetId),
+    ];
+    const seen = new Set<string>();
+    for (const id of candidateIds) {
+      const clean = id.trim();
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      const tok = await getMetaVaultToken({ userId, assetId: clean });
+      if (tok) return tok;
+    }
+    return null;
   }
 
-  if (pathname === "/api/meta/ads/accounts/sync" && method === "POST") {
-    let targetAdAccountId: string | undefined;
-    try {
-      const text = await request.text();
-      if (text.trim()) {
-        const parsed = JSON.parse(text) as { adAccountId?: unknown };
-        if (typeof parsed.adAccountId === "string" && parsed.adAccountId.trim()) {
-          targetAdAccountId = parsed.adAccountId.trim();
-        }
-      }
-    } catch {
-      return deps.jsonResponse({ error: "Invalid JSON payload." }, 400);
-    }
-
+  async function syncUserAdAccountsFromGraph(userId: string, targetAdAccountId?: string) {
     const [overview, workspace] = await Promise.all([
-      getTenantMetaConnectionsOverview(user.id),
-      getAdsWorkspaceForUser(user.id),
+      getTenantMetaConnectionsOverview(userId),
+      getAdsWorkspaceForUser(userId),
     ]);
     const existingById = new Map(workspace.adAccounts.map((a) => [a.adAccountId, a]));
     const adAssets = overview.assets.filter(
@@ -2976,10 +3055,52 @@ export async function handleMetaPlatformRoute(
       (t) => !targetAdAccountId || t.adAccountId === targetAdAccountId,
     );
 
+    const fullFields = [
+      "id",
+      "name",
+      "business{id,name}",
+      "currency",
+      "timezone_name",
+      "account_status",
+      "disable_reason",
+      "amount_spent",
+      "balance",
+      "spend_cap",
+      "is_prepay_account",
+      "min_daily_budget",
+      "funding_source_details{id,display_string,type}",
+    ].join(",");
+    const fallbackFields = [
+      "id",
+      "name",
+      "currency",
+      "timezone_name",
+      "account_status",
+      "disable_reason",
+      "amount_spent",
+      "balance",
+      "spend_cap",
+      "is_prepay_account",
+      "min_daily_budget",
+      "funding_source_details",
+    ].join(",");
+    const minimalFields = [
+      "id",
+      "name",
+      "currency",
+      "timezone_name",
+      "account_status",
+      "disable_reason",
+      "amount_spent",
+      "balance",
+      "spend_cap",
+      "is_prepay_account",
+    ].join(",");
+
     const synced: Array<Parameters<typeof syncTenantAdAccounts>[1][number]> = [];
     for (const target of targets) {
       const prev = existingById.get(target.adAccountId);
-      const tok = await getMetaVaultToken({ userId: user.id, assetId: target.adAccountId });
+      const tok = await resolveAdAccountVaultToken(userId, target.adAccountId, adAssets);
       let parsedNode = parseMetaAdAccountGraphNode(
         {
           id: target.adAccountId,
@@ -2991,36 +3112,27 @@ export async function handleMetaPlatformRoute(
       );
 
       if (tok) {
-        try {
-          const fields = [
-            "id",
-            "name",
-            "business{id,name}",
-            "currency",
-            "timezone_name",
-            "account_status",
-            "disable_reason",
-            "amount_spent",
-            "balance",
-            "spend_cap",
-            "is_prepay_account",
-            "min_daily_budget",
-            "funding_source_details{id,display_string,type}",
-          ].join(",");
-          const res = await fetch(
-            `https://graph.facebook.com/v21.0/${encodeURIComponent(target.adAccountId)}?fields=${encodeURIComponent(fields)}`,
-            { headers: { Authorization: `Bearer ${tok}` } },
-          );
-          await recordMetaResponseRateHeaders(res.headers);
-          if (res.ok) {
-            const j = (await res.json()) as Record<string, unknown>;
-            parsedNode = parseMetaAdAccountGraphNode(j, {
-              ...prev,
-              adAccountId: target.adAccountId,
-            });
+        const numeric = getMetaAdAccountNumericId(target.adAccountId);
+        const graphAccountId = numeric ? `act_${numeric}` : target.adAccountId;
+        for (const fields of [fullFields, fallbackFields, minimalFields]) {
+          try {
+            const res = await fetch(
+              `https://graph.facebook.com/v21.0/${encodeURIComponent(graphAccountId)}?fields=${encodeURIComponent(fields)}`,
+              { headers: { Authorization: `Bearer ${tok}` } },
+            );
+            await recordMetaResponseRateHeaders(res.headers);
+            if (res.ok) {
+              const j = (await res.json()) as Record<string, unknown>;
+              parsedNode = parseMetaAdAccountGraphNode(j, {
+                ...prev,
+                adAccountId: target.adAccountId,
+              });
+              break;
+            }
+          } catch {
+            // Try fallback field set or keep cached metadata
+            break;
           }
-        } catch {
-          // Keep cached ad account metadata
         }
       }
 
@@ -3033,8 +3145,72 @@ export async function handleMetaPlatformRoute(
 
     const adAccounts =
       synced.length > 0
-        ? await syncTenantAdAccounts(user.id, synced, { preserveSelection: true })
+        ? await syncTenantAdAccounts(userId, synced, { preserveSelection: true })
         : workspace.adAccounts;
+    return { adAccounts, workspace, overview };
+  }
+
+  // ── M07: Ads Manager ───────────────────────────────────────────────────────
+  if (pathname === "/api/meta/ads/workspace" && method === "GET") {
+    const [initialWorkspace, overview] = await Promise.all([
+      getAdsWorkspaceForUser(user.id),
+      getTenantMetaConnectionsOverview(user.id),
+    ]);
+    let workspace = initialWorkspace;
+
+    const adAssets = overview.assets.filter(
+      (a) => a.assetType === "ad_account" && a.state !== "disconnected",
+    );
+    const staleThresholdMs = 2 * 60 * 1000;
+    const nowMs = Date.now();
+    const needsFreshSync =
+      (adAssets.length > 0 && workspace.adAccounts.length === 0) ||
+      workspace.adAccounts.some(
+        (acc) =>
+          !acc.lastSyncedAt ||
+          !Number.isFinite(Date.parse(acc.lastSyncedAt)) ||
+          nowMs - Date.parse(acc.lastSyncedAt) > staleThresholdMs,
+      );
+
+    if (needsFreshSync) {
+      const sampleId = workspace.adAccounts[0]?.adAccountId || adAssets[0]?.assetId || "";
+      const hasToken = sampleId
+        ? await resolveAdAccountVaultToken(user.id, sampleId, adAssets)
+        : null;
+      if (hasToken) {
+        try {
+          const syncedRes = await syncUserAdAccountsFromGraph(user.id);
+          workspace = {
+            ...workspace,
+            adAccounts: syncedRes.adAccounts,
+          };
+        } catch {
+          // Non-fatal; return cached workspace
+        }
+      }
+    }
+
+    return deps.jsonResponse({
+      ...workspace,
+      assets: overview.assets,
+    });
+  }
+
+  if (pathname === "/api/meta/ads/accounts/sync" && method === "POST") {
+    let targetAdAccountId: string | undefined;
+    try {
+      const text = await request.text();
+      if (text.trim()) {
+        const parsed = JSON.parse(text) as { adAccountId?: unknown };
+        if (typeof parsed.adAccountId === "string" && parsed.adAccountId.trim()) {
+          targetAdAccountId = parsed.adAccountId.trim();
+        }
+      }
+    } catch {
+      return deps.jsonResponse({ error: "Invalid JSON payload." }, 400);
+    }
+
+    const { adAccounts } = await syncUserAdAccountsFromGraph(user.id, targetAdAccountId);
     return deps.jsonResponse({ ok: true, adAccounts });
   }
 

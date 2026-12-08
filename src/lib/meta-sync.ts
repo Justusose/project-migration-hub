@@ -270,9 +270,9 @@ export async function fetchWhatsAppEmbeddedSignupConfig(): Promise<WhatsAppEmbed
 }
 
 export async function completeWhatsAppEmbeddedSignupClient(payload: {
-  wabaId: string;
+  wabaId?: string;
   wabaName?: string;
-  phoneNumberId: string;
+  phoneNumberId?: string;
   displayPhone?: string;
   verifiedName?: string;
   businessId?: string;

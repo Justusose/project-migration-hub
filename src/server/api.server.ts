@@ -867,14 +867,26 @@ const SendWhatsAppBodySchema = z.object({
   attachPaystackLink: z.boolean().default(false),
 });
 
-const ConnectWhatsAppSchema = z.object({
-  displayPhone: z.string().trim().min(7, "Enter your business WhatsApp number").max(30),
-  phoneNumberId: z.string().trim().max(80).default(""),
-  connectionMode: z.enum(["oauth", "easy", "manual"]).optional(),
-  accessToken: z.string().trim().max(500).optional(),
-  verifyToken: z.string().trim().max(120).optional(),
-  appSecret: z.string().trim().max(120).optional(),
-});
+const ConnectWhatsAppSchema = z
+  .object({
+    displayPhone: z.string().trim().max(30).default(""),
+    phoneNumberId: z.string().trim().max(80).default(""),
+    wabaId: z.string().trim().max(80).default(""),
+    connectionMode: z.enum(["oauth", "easy", "manual"]).optional(),
+    accessToken: z.string().trim().max(500).optional(),
+    verifyToken: z.string().trim().max(120).optional(),
+    appSecret: z.string().trim().max(120).optional(),
+    registerPin: z.string().trim().max(10).optional(),
+  })
+  .refine(
+    (d) => d.displayPhone.replace(/\D/g, "").length >= 7 || d.phoneNumberId.trim().length >= 3,
+    {
+      message: "Enter your business WhatsApp number or Cloud API Phone Number ID",
+    },
+  )
+  .refine((d) => !d.registerPin || /^\d{6}$/.test(d.registerPin.trim()), {
+    message: "Cloud API registration PIN must be exactly 6 digits",
+  });
 
 const ConnectInstagramSchema = z
   .object({
@@ -5403,32 +5415,270 @@ async function handleConnectChannel(
       );
     }
     const d = parsed.data;
-    const mode = d.connectionMode ?? (d.phoneNumberId || d.accessToken ? "manual" : "easy");
-    await upsertTenantChannels(user.id, (cur) => {
-      const nextToken = d.accessToken || cur.whatsapp?.accessToken;
-      return {
+    const existingChannels = await getTenantChannels(user.id);
+    const cleanPhoneNumberId = d.phoneNumberId.trim();
+    const cleanDisplayInput = d.displayPhone.trim();
+    const mode =
+      d.connectionMode ??
+      (cleanPhoneNumberId || d.accessToken?.trim() || d.wabaId.trim() ? "manual" : "easy");
+
+    if (mode === "manual") {
+      const nextToken =
+        d.accessToken?.trim() ||
+        existingChannels?.whatsapp?.accessToken?.trim() ||
+        process.env["WHATSAPP_ACCESS_TOKEN"]?.trim() ||
+        "";
+      if (!cleanPhoneNumberId) {
+        return jsonResponse(
+          {
+            error:
+              "Enter your Meta WhatsApp Phone Number ID (from Meta WhatsApp Manager) to connect via Cloud API.",
+          },
+          400,
+        );
+      }
+      if (!nextToken) {
+        return jsonResponse(
+          {
+            error: "Enter your Permanent Cloud API Access Token alongside your Phone Number ID.",
+          },
+          400,
+        );
+      }
+
+      const dupWa = await findOtherTenantUsingWhatsAppPhone(cleanPhoneNumberId, user.id);
+      if (dupWa) {
+        return jsonResponse(
+          {
+            error: `WhatsApp Phone Number ID ${cleanPhoneNumberId} is already connected to another Selliboo workspace.`,
+            code: "meta_asset_conflict",
+          },
+          409,
+        );
+      }
+
+      let resolvedDisplayPhone = cleanDisplayInput;
+      let resolvedVerifiedName = "";
+      let resolvedQualityRating = "";
+      let resolvedWabaId =
+        d.wabaId.trim() ||
+        (cleanPhoneNumberId === existingChannels?.whatsapp?.phoneNumberId
+          ? existingChannels.whatsapp.wabaId?.trim() || ""
+          : "");
+
+      try {
+        const phoneRes = await fetch(
+          `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(cleanPhoneNumberId)}?fields=id,display_phone_number,verified_name,quality_rating,whatsapp_business_account`,
+          { headers: { Authorization: `Bearer ${nextToken}` } },
+        );
+        const phoneJson = (await phoneRes.json()) as {
+          id?: string;
+          display_phone_number?: string;
+          verified_name?: string;
+          quality_rating?: string;
+          whatsapp_business_account?: { id?: string; name?: string };
+          error?: { message?: string; code?: number };
+        };
+        if (!phoneRes.ok || phoneJson.error || !phoneJson.id) {
+          return jsonResponse(
+            {
+              error: redactSensitiveDiagnosticText(
+                phoneJson.error?.message ||
+                  `Meta rejected this WhatsApp Phone Number ID or Access Token (HTTP ${phoneRes.status}).`,
+              ),
+            },
+            400,
+          );
+        }
+        if (phoneJson.display_phone_number?.trim()) {
+          resolvedDisplayPhone = phoneJson.display_phone_number.trim();
+        }
+        if (phoneJson.verified_name?.trim()) {
+          resolvedVerifiedName = phoneJson.verified_name.trim();
+        }
+        if (phoneJson.quality_rating?.trim()) {
+          resolvedQualityRating = phoneJson.quality_rating.trim();
+        }
+        if (!resolvedWabaId && phoneJson.whatsapp_business_account?.id?.trim()) {
+          resolvedWabaId = phoneJson.whatsapp_business_account.id.trim();
+        }
+      } catch (err) {
+        return jsonResponse(
+          {
+            error: redactSensitiveDiagnosticText(
+              err instanceof Error
+                ? `Could not reach Meta Graph API to verify WhatsApp number: ${err.message}`
+                : "Could not reach Meta Graph API to verify your WhatsApp Phone Number ID.",
+            ),
+          },
+          502,
+        );
+      }
+
+      const pin = d.registerPin?.trim();
+      let regSuffix = "";
+      if (pin) {
+        try {
+          const regRes = await fetch(
+            `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(cleanPhoneNumberId)}/register`,
+            {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${nextToken}`,
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({
+                messaging_product: "whatsapp",
+                pin,
+              }),
+            },
+          );
+          const regJson = (await regRes.json()) as {
+            success?: boolean;
+            error?: { message?: string };
+          };
+          if (!regRes.ok || regJson.success === false) {
+            return jsonResponse(
+              {
+                error: redactSensitiveDiagnosticText(
+                  regJson.error?.message ||
+                    `WhatsApp number registration with PIN failed (HTTP ${regRes.status}).`,
+                ),
+              },
+              400,
+            );
+          }
+          regSuffix = " · Number registered";
+        } catch (err) {
+          return jsonResponse(
+            {
+              error: redactSensitiveDiagnosticText(
+                err instanceof Error
+                  ? `Could not register WhatsApp number: ${err.message}`
+                  : "Could not reach Meta WhatsApp registration endpoint.",
+              ),
+            },
+            502,
+          );
+        }
+      }
+
+      let waWebhookSuffix = "";
+      let waWebhookFailed = false;
+      if (resolvedWabaId) {
+        const subRes = await ensureMetaAssetWebhookSubscription({
+          userId: user.id,
+          asset: {
+            assetId: cleanPhoneNumberId,
+            assetType: "whatsapp_waba",
+            provider: "whatsapp_embedded",
+            wabaId: resolvedWabaId,
+            grantedScopes: ["whatsapp_business_management", "whatsapp_business_messaging"],
+            apiVersion: META_GRAPH_API_VERSION,
+          },
+          token: nextToken,
+        }).catch(() => null);
+        if (subRes?.ok) {
+          waWebhookSuffix = " · WABA webhooks active";
+        } else if (subRes?.error) {
+          waWebhookFailed = true;
+          waWebhookSuffix = ` · Webhook warning: ${subRes.error}`;
+        }
+      }
+
+      const finalDisplayPhone =
+        resolvedDisplayPhone || cleanDisplayInput || resolvedVerifiedName || cleanPhoneNumberId;
+      const waGrantedScopes = [
+        "whatsapp_business_management",
+        "whatsapp_business_messaging",
+        ...(resolvedWabaId ? ["business_management"] : []),
+      ];
+      const waSnapshot = evaluateMetaChannelCapabilitySnapshot({
+        channel: "whatsapp",
+        provider: "meta",
+        assetId: cleanPhoneNumberId,
+        assetName: resolvedVerifiedName || finalDisplayPhone,
+        tokenStatus: "valid",
+        grantedScopes: waGrantedScopes,
+        declinedScopes: [],
+        optedInCapabilities: ["wa_connect", "wa_messaging"] as MetaCapabilityId[],
+        checkedAt: now,
+      });
+
+      await upsertDiscoveredMetaAssets({
+        userId: user.id,
+        provider: "whatsapp_embedded",
+        grantedScopes: waGrantedScopes,
+        assets: [
+          {
+            id: `asset_wa_${cleanPhoneNumberId}`,
+            assetId: cleanPhoneNumberId,
+            ...(resolvedWabaId ? { wabaId: resolvedWabaId } : {}),
+            assetType: "whatsapp_waba",
+            provider: "whatsapp_embedded",
+            name: resolvedVerifiedName || finalDisplayPhone,
+            handle: finalDisplayPhone,
+            ...(resolvedWabaId ? { parentBusinessId: resolvedWabaId } : {}),
+            tokenType: "system_user_token",
+            tasks: ["MANAGE", "MESSAGING"],
+            selected: true,
+            state: waWebhookFailed ? "discovered" : "subscribed_healthy",
+            ...(resolvedVerifiedName ? { verifiedName: resolvedVerifiedName } : {}),
+            ...(resolvedQualityRating ? { qualityRating: resolvedQualityRating } : {}),
+            apiVersion: META_GRAPH_API_VERSION,
+            lastCheckedAt: now,
+            rawToken: nextToken,
+          },
+        ],
+      }).catch(() => null);
+
+      await upsertTenantChannels(user.id, (cur) => ({
         ...cur,
         whatsapp: {
           connected: true,
-          connectionMode: mode,
-          phoneNumberId: d.phoneNumberId,
-          displayPhone: d.displayPhone,
+          connectionMode: "manual",
+          phoneNumberId: cleanPhoneNumberId,
+          ...(resolvedWabaId ? { wabaId: resolvedWabaId } : {}),
+          displayPhone: finalDisplayPhone,
           accessToken: nextToken,
           verifyToken: d.verifyToken || cur.whatsapp?.verifyToken,
           appSecret: d.appSecret || cur.whatsapp?.appSecret,
-          lastHealthCheck:
-            d.phoneNumberId && nextToken
-              ? { status: "healthy", detail: "Cloud API credentials saved", checkedAt: now }
-              : {
-                  status: "warning",
-                  detail: "Easy Link Mode active · Customers can order & pay on WhatsApp",
-                  checkedAt: now,
-                },
+          capabilitiesSnapshot: waSnapshot,
+          lastHealthCheck: {
+            status: waWebhookFailed ? "warning" : "healthy",
+            detail: `Cloud API verified (${resolvedVerifiedName || finalDisplayPhone}${resolvedQualityRating ? ` · Quality ${resolvedQualityRating}` : ""})${regSuffix}${waWebhookSuffix}`,
+            checkedAt: now,
+          },
           updatedAt: now,
         },
-      };
-    });
-    await updateStorefrontPhoneForUser(user.id, d.displayPhone);
+      }));
+      await updateStorefrontPhoneForUser(user.id, finalDisplayPhone);
+    } else {
+      if (cleanDisplayInput.replace(/\D/g, "").length < 7) {
+        return jsonResponse(
+          { error: "Enter a valid WhatsApp phone number (at least 7 digits)." },
+          400,
+        );
+      }
+      await upsertTenantChannels(user.id, (cur) => ({
+        ...cur,
+        whatsapp: {
+          connected: true,
+          connectionMode: "easy",
+          phoneNumberId: "",
+          displayPhone: cleanDisplayInput,
+          verifyToken: d.verifyToken || cur.whatsapp?.verifyToken,
+          appSecret: d.appSecret || cur.whatsapp?.appSecret,
+          lastHealthCheck: {
+            status: "warning",
+            detail: "Easy Link Mode active · Customers can order & pay on WhatsApp",
+            checkedAt: now,
+          },
+          updatedAt: now,
+        },
+      }));
+      await updateStorefrontPhoneForUser(user.id, cleanDisplayInput);
+    }
   } else if (channel === "instagram") {
     const parsed = ConnectInstagramSchema.safeParse(rawBody);
     if (!parsed.success) {
@@ -7646,12 +7896,66 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
     }> = [];
 
     if (shouldCheckWhatsApp) {
+      const seenWabaIds = new Set<string>();
+      const pushWabaNode = async (
+        w: WaWabaNode,
+        bizMeta?: { id?: string; name?: string },
+      ): Promise<void> => {
+        if (!w.id && !w.phone_numbers?.data?.length) return;
+        const phoneNodes: WaPhoneNode[] = [...(w.phone_numbers?.data ?? [])];
+        const phoneNext = sanitizeSafeMetaGraphNextUrl(w.phone_numbers?.paging?.next);
+        if (phoneNext) {
+          const extraPhones = await fetchAllMetaGraphPages<WaPhoneNode>(phoneNext, accessToken, 5);
+          if (extraPhones.ok) phoneNodes.push(...extraPhones.items);
+        }
+        if (w.id && phoneNodes.length === 0) {
+          try {
+            const directPhones = await fetchAllMetaGraphPages<WaPhoneNode>(
+              `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(w.id)}/phone_numbers?fields=id,display_phone_number,verified_name,quality_rating`,
+              accessToken,
+              5,
+            );
+            if (directPhones.ok) {
+              for (const p of directPhones.items) {
+                if (p.id && !phoneNodes.some((x) => x.id === p.id)) {
+                  phoneNodes.push(p);
+                }
+              }
+            }
+          } catch {
+            // Non-fatal
+          }
+        }
+        if (w.id) seenWabaIds.add(w.id);
+        discoveredWabas.push({
+          ...(bizMeta?.id ? { businessId: bizMeta.id } : {}),
+          ...(bizMeta?.name ? { businessName: bizMeta.name } : {}),
+          ...(w.id ? { id: w.id } : {}),
+          ...(w.name ? { name: w.name } : {}),
+          phone_numbers: phoneNodes,
+        });
+      };
+
       try {
-        const bizPages = await fetchAllMetaGraphPages<MetaBusinessNode>(
-          "https://graph.facebook.com/v21.0/me/businesses?fields=id,name,owned_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating}}",
+        let bizPages = await fetchAllMetaGraphPages<MetaBusinessNode>(
+          `https://graph.facebook.com/${META_GRAPH_API_VERSION}/me/businesses?fields=id,name,owned_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating}},client_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating}}`,
           accessToken,
           10,
         );
+        if (!bizPages.ok) {
+          bizPages = await fetchAllMetaGraphPages<MetaBusinessNode>(
+            `https://graph.facebook.com/${META_GRAPH_API_VERSION}/me/businesses?fields=id,name,owned_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating}}`,
+            accessToken,
+            10,
+          );
+        }
+        if (!bizPages.ok) {
+          bizPages = await fetchAllMetaGraphPages<MetaBusinessNode>(
+            `https://graph.facebook.com/${META_GRAPH_API_VERSION}/me/businesses?fields=id,name`,
+            accessToken,
+            10,
+          );
+        }
         if (bizPages.ok) {
           for (const b of bizPages.items) {
             if (b.id && !discoveredBusinesses.some((x) => x.id === b.id)) {
@@ -7672,25 +7976,88 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
               );
               if (extraWabas.ok) wabaNodes.push(...extraWabas.items);
             }
-            for (const w of wabaNodes) {
-              const phoneNodes: WaPhoneNode[] = [...(w.phone_numbers?.data ?? [])];
-              const phoneNext = sanitizeSafeMetaGraphNextUrl(w.phone_numbers?.paging?.next);
-              if (phoneNext) {
-                const extraPhones = await fetchAllMetaGraphPages<WaPhoneNode>(
-                  phoneNext,
+            const clientNext = sanitizeSafeMetaGraphNextUrl(
+              b.client_whatsapp_business_accounts?.paging?.next,
+            );
+            if (clientNext) {
+              const extraClientWabas = await fetchAllMetaGraphPages<WaWabaNode>(
+                clientNext,
+                accessToken,
+                5,
+              );
+              if (extraClientWabas.ok) wabaNodes.push(...extraClientWabas.items);
+            }
+            if (
+              b.id &&
+              !b.owned_whatsapp_business_accounts &&
+              !b.client_whatsapp_business_accounts
+            ) {
+              for (const edge of [
+                "owned_whatsapp_business_accounts",
+                "client_whatsapp_business_accounts",
+              ]) {
+                const edgePages = await fetchAllMetaGraphPages<WaWabaNode>(
+                  `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(b.id)}/${edge}?fields=id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating}`,
                   accessToken,
                   5,
-                );
-                if (extraPhones.ok) phoneNodes.push(...extraPhones.items);
+                ).catch(() => ({ ok: false as const, items: [] as WaWabaNode[] }));
+                if (edgePages.ok) wabaNodes.push(...edgePages.items);
               }
-              discoveredWabas.push({
-                ...(b.id ? { businessId: b.id } : {}),
-                ...(b.name ? { businessName: b.name } : {}),
-                ...(w.id ? { id: w.id } : {}),
-                ...(w.name ? { name: w.name } : {}),
-                phone_numbers: phoneNodes,
+            }
+            for (const w of wabaNodes) {
+              if (w.id && seenWabaIds.has(w.id)) continue;
+              await pushWabaNode(w, {
+                ...(b.id ? { id: b.id } : {}),
+                ...(b.name ? { name: b.name } : {}),
               });
             }
+          }
+        }
+
+        // Direct fallback via debug_token granular_scopes target_ids (Embedded Signup / client WABAs)
+        const granularWabaIds = new Set<string>();
+        for (const gs of introspected.granularScopes ?? []) {
+          if (
+            gs.scope === "whatsapp_business_management" ||
+            gs.scope === "whatsapp_business_messaging"
+          ) {
+            for (const targetId of gs.targetIds ?? []) {
+              const cleanTargetId = String(targetId || "").trim();
+              if (cleanTargetId && !seenWabaIds.has(cleanTargetId)) {
+                granularWabaIds.add(cleanTargetId);
+              }
+            }
+          }
+        }
+        for (const wabaId of granularWabaIds) {
+          if (seenWabaIds.has(wabaId)) continue;
+          try {
+            const wabaRes = await fetch(
+              `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(wabaId)}?fields=id,name,owner_business_info{id,name},phone_numbers{id,display_phone_number,verified_name,quality_rating}`,
+              { headers: { Authorization: `Bearer ${accessToken}` } },
+            );
+            if (wabaRes.ok) {
+              const wabaJson = (await wabaRes.json()) as WaWabaNode & {
+                owner_business_info?: { id?: string; name?: string };
+              };
+              const ownerBizId = wabaJson.owner_business_info?.id;
+              const ownerBizName = wabaJson.owner_business_info?.name;
+              if (ownerBizId && !discoveredBusinesses.some((x) => x.id === ownerBizId)) {
+                discoveredBusinesses.push({
+                  id: ownerBizId,
+                  name: ownerBizName || `Business ${ownerBizId}`,
+                });
+              }
+              await pushWabaNode(
+                { ...wabaJson, id: wabaJson.id || wabaId },
+                {
+                  ...(ownerBizId ? { id: ownerBizId } : {}),
+                  ...(ownerBizName ? { name: ownerBizName } : {}),
+                },
+              );
+            }
+          } catch {
+            // Non-fatal
           }
         }
       } catch {
@@ -7737,11 +8104,31 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
           "min_daily_budget",
           "funding_source_details{id,display_string,type}",
         ].join(",");
-        const adPages = await fetchAllMetaGraphPages<DiscoveredAdAccountNode>(
+        let adPages = await fetchAllMetaGraphPages<DiscoveredAdAccountNode>(
           `https://graph.facebook.com/${META_GRAPH_API_VERSION}/me/adaccounts?fields=${encodeURIComponent(adFields)}&limit=25`,
           accessToken,
           10,
         );
+        if (!adPages.ok) {
+          const coreAdFields = [
+            "id",
+            "name",
+            "currency",
+            "timezone_name",
+            "account_status",
+            "disable_reason",
+            "amount_spent",
+            "balance",
+            "spend_cap",
+            "is_prepay_account",
+            "min_daily_budget",
+          ].join(",");
+          adPages = await fetchAllMetaGraphPages<DiscoveredAdAccountNode>(
+            `https://graph.facebook.com/${META_GRAPH_API_VERSION}/me/adaccounts?fields=${encodeURIComponent(coreAdFields)}&limit=25`,
+            accessToken,
+            10,
+          );
+        }
         if (adPages.ok) {
           discoveredAdAccounts.push(...adPages.items);
         }
@@ -8360,7 +8747,9 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
             ? "Facebook sign-in completed, but Meta did not share any Facebook Page. Click Connect Facebook again, tap “Edit access” (or “Opt in to current Pages”), tick the checkbox beside your Facebook Page, and continue."
             : verifiedState.channel === "instagram"
               ? "Meta sign-in completed, but no Instagram Professional account was returned. Make sure your Instagram account is switched to Business/Creator, linked to your Facebook Page, and ticked in Meta's permission screen."
-              : "Meta sign-in completed, but Meta returned 0 active Facebook Pages, Instagram accounts, or WhatsApp numbers. Try again and make sure your business asset checkboxes are ticked.";
+              : verifiedState.channel === "whatsapp"
+                ? "Meta sign-in completed, but no WhatsApp Business phone number was found on your authorized WABA. Use WhatsApp Embedded Signup to verify a real phone number, or paste your Cloud API Phone Number ID and token."
+                : "Meta sign-in completed, but Meta returned 0 active Facebook Pages, Instagram accounts, or WhatsApp numbers. Try again and make sure your business asset checkboxes are ticked.";
     if (isBundleChannel && connectedFbName && !connectedIgHandle) {
       finalMessage +=
         " No linked Instagram Business account was returned yet—ensure your Instagram Professional account is linked to your Facebook Page or use Direct Instagram Login.";
@@ -9106,32 +9495,43 @@ async function runTenantChannelsHealthCheck(
     !platformFilter || platformFilter === p;
 
   let waHealth: ChannelHealthStatus | undefined;
+  let waResolvedDisplayPhone: string | undefined;
+  let waResolvedWabaId: string | undefined;
   if (checkPlatform("whatsapp") && cur?.whatsapp?.connected) {
     const token = cur.whatsapp.accessToken?.trim() || process.env["WHATSAPP_ACCESS_TOKEN"]?.trim();
     const phoneId = cur.whatsapp.phoneNumberId?.trim();
     if (phoneId && token) {
       try {
         const r = await fetch(
-          `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneId)}?fields=display_phone_number,verified_name,quality_rating`,
+          `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(phoneId)}?fields=display_phone_number,verified_name,quality_rating,whatsapp_business_account`,
           { headers: { Authorization: `Bearer ${token}` } },
         );
         const j = (await r.json()) as {
           verified_name?: string;
           display_phone_number?: string;
           quality_rating?: string;
+          whatsapp_business_account?: { id?: string; name?: string };
           error?: { message?: string };
         };
         if (r.ok) {
+          if (j.display_phone_number?.trim()) {
+            waResolvedDisplayPhone = j.display_phone_number.trim();
+          }
+          const effectiveWabaId =
+            cur.whatsapp.wabaId?.trim() || j.whatsapp_business_account?.id?.trim() || "";
+          if (!cur.whatsapp.wabaId?.trim() && effectiveWabaId) {
+            waResolvedWabaId = effectiveWabaId;
+          }
           let waWebhookSuffix = "";
           let waSubDegraded = false;
-          if (cur.whatsapp.wabaId?.trim()) {
+          if (effectiveWabaId) {
             const waSub = await ensureMetaAssetWebhookSubscription({
               userId,
               asset: {
                 assetId: phoneId,
                 assetType: "whatsapp_waba",
                 provider: "whatsapp_embedded",
-                wabaId: cur.whatsapp.wabaId.trim(),
+                wabaId: effectiveWabaId,
                 parentBusinessId: cur.whatsapp.businessId,
                 grantedScopes: cur.whatsapp.capabilitiesSnapshot?.grantedScopes ?? [],
                 coexistenceMode: cur.whatsapp.coexistenceMode,
@@ -9399,8 +9799,17 @@ async function runTenantChannelsHealthCheck(
   ) {
     await upsertTenantChannels(userId, (prev) => ({
       ...prev,
-      ...(prev.whatsapp && waHealth
-        ? { whatsapp: { ...prev.whatsapp, lastHealthCheck: waHealth } }
+      ...(prev.whatsapp && (waHealth || waResolvedDisplayPhone || waResolvedWabaId)
+        ? {
+            whatsapp: {
+              ...prev.whatsapp,
+              ...(waHealth ? { lastHealthCheck: waHealth } : {}),
+              ...(waResolvedDisplayPhone && !prev.whatsapp.displayPhone
+                ? { displayPhone: waResolvedDisplayPhone }
+                : {}),
+              ...(waResolvedWabaId && !prev.whatsapp.wabaId ? { wabaId: waResolvedWabaId } : {}),
+            },
+          }
         : {}),
       ...(prev.instagram && (igHealth || igSnapshotUpdate)
         ? {
