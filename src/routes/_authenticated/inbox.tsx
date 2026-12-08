@@ -1,168 +1,109 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   ArrowLeft,
   Check,
-  ChevronDown,
+  CheckCheck,
   Clock,
-  CreditCard,
+  ExternalLink,
   FileText,
   Image as ImageIcon,
-  Lock,
+  MessageSquare,
+  MessageSquarePlus,
   Mic,
-  PanelRightOpen,
   Plus,
   RefreshCw,
   Search,
   Send,
+  Settings,
+  ShieldCheck,
   ShoppingBag,
   Sparkles,
   Square,
-  Trash2,
-  UserPlus,
+  UserCheck,
   Users,
   X,
   Zap,
 } from "lucide-react";
-import { supabase } from "@/integrations/supabase/client";
 import { AppShell, Empty, naira, useProfile } from "@/components/app-shell";
 import { AuthenticatedImage, VoiceNotePlayer } from "@/components/inbox-media";
+import { CustomerAvatar, OptionMenu, ResponsiveSheet } from "@/components/inbox-ui";
+import { supabase } from "@/integrations/supabase/client";
+import { buildCatalogQuoteText, computePriceRange } from "@/lib/catalog";
 import {
-  isPaidRevenueStatus,
-  normalizeNigerianWhatsApp,
-  parseInboxMessageBody,
-  type InboxQuickReply,
-  type InboxStaffMember,
-  type ThreadStatusLabel,
-} from "@/lib/storefront-types";
+  computeResponseStats,
+  fileToBase64,
+  formatBubbleTime,
+  formatDurationMinutes,
+  formatRelativeTime,
+  formatSecondsClock,
+  groupMessagesByDay,
+  ORDER_STATUS_LABEL,
+  THREAD_STATUS_LABEL,
+} from "@/lib/inbox-helpers";
+import {
+  fetchConversationPolicy,
+  fetchUtilityTemplatesWorkspace,
+  sendHumanAgentReplyClient,
+  sendUtilityTemplateClient,
+} from "@/lib/meta-sync";
 import {
   fetchCatalogWorkspace,
   fetchInboxWorkspace,
   reconcilePendingStorefrontItems,
   requestSuggestedReply,
   resolveSuggestedReply,
-  saveQuickReplies,
-  saveStaffTeam,
   saveThreadMeta,
   sendChannelReply,
   sendWhatsAppOrBuildLink,
   uploadInboxMedia,
 } from "@/lib/storefront-sync";
 import {
-  fetchConversationPolicy,
-  fetchScopedContactProfile,
-  fetchUtilityTemplatesWorkspace,
-  sendHumanAgentReplyClient,
-  sendUtilityTemplateClient,
-} from "@/lib/meta-sync";
-import { buildCatalogQuoteText, computePriceRange } from "@/lib/catalog";
+  normalizeNigerianWhatsApp,
+  parseInboxMessageBody,
+  type InboxQuickReply,
+  type InboxStaffMember,
+  type ThreadStatusLabel,
+} from "@/lib/storefront-types";
 
 export const Route = createFileRoute("/_authenticated/inbox")({
+  validateSearch: (search: Record<string, unknown>): { chat?: string } => {
+    const raw = search["chat"];
+    return typeof raw === "string" && raw.trim() ? { chat: raw.trim() } : {};
+  },
   head: () => ({
     meta: [
       { title: "Inbox · selliboo" },
       {
         name: "description",
         content:
-          "Reply to customers on WhatsApp, Instagram, and Facebook in one place alongside their orders.",
+          "Reply to customers on WhatsApp, Instagram, and Facebook in a fast, WhatsApp-style inbox alongside their orders.",
       },
       { property: "og:title", content: "Inbox · selliboo" },
       {
         property: "og:description",
         content:
-          "Reply to customers on WhatsApp, Instagram, and Facebook in one place alongside their orders.",
+          "Reply to customers on WhatsApp, Instagram, and Facebook in a fast, WhatsApp-style inbox alongside their orders.",
       },
     ],
   }),
   component: InboxPage,
 });
 
-function formatRelativeTime(iso: string): string {
-  const diffMin = Math.round((Date.now() - new Date(iso).getTime()) / 60_000);
-  if (diffMin < 1) return "just now";
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.round(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  return new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
-}
-
-function formatDurationMinutes(min: number | null): string {
-  if (min === null || !Number.isFinite(min)) return "—";
-  if (min < 1) return "<1m";
-  if (min < 60) return `${Math.round(min)}m`;
-  const h = Math.floor(min / 60);
-  const rem = Math.round(min % 60);
-  return rem > 0 ? `${h}h ${rem}m` : `${h}h`;
-}
-
-function computeResponseStats(msgs: Array<{ sender: string; created_at: string }>): {
-  firstReplyMin: number | null;
-  avgReplyMin: number | null;
-  waitingMin: number | null;
-} {
-  if (msgs.length === 0) {
-    return { firstReplyMin: null, avgReplyMin: null, waitingMin: null };
-  }
-  const replyDelays: number[] = [];
-  let pendingCustomerAt: number | null = null;
-
-  for (const m of msgs) {
-    const ts = new Date(m.created_at).getTime();
-    if (m.sender === "customer") {
-      if (pendingCustomerAt === null) pendingCustomerAt = ts;
-    } else {
-      if (pendingCustomerAt !== null && ts >= pendingCustomerAt) {
-        replyDelays.push((ts - pendingCustomerAt) / 60_000);
-        pendingCustomerAt = null;
-      }
-    }
-  }
-
-  const waitingMin =
-    pendingCustomerAt !== null ? Math.max(0, (Date.now() - pendingCustomerAt) / 60_000) : null;
-  const firstReplyMin = replyDelays.length > 0 ? (replyDelays[0] ?? null) : null;
-  const avgReplyMin =
-    replyDelays.length > 0 ? replyDelays.reduce((sum, n) => sum + n, 0) / replyDelays.length : null;
-
-  return { firstReplyMin, avgReplyMin, waitingMin };
-}
-
-function fileToBase64(file: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ""));
-    reader.onerror = () => reject(new Error("Failed to read file"));
-    reader.readAsDataURL(file);
-  });
-}
-
-const ORDER_STATUS_LABEL: Record<string, string> = {
-  awaiting: "Awaiting payment",
-  paid: "Paid",
-  delivery: "In delivery",
-  delivered: "Delivered",
-};
-
-const THREAD_STATUS_LABEL: Record<ThreadStatusLabel, string> = {
-  needs_action: "Needs action",
-  waiting_customer: "Waiting customer",
-  handled: "Handled",
-};
+type FilterTab = "all" | "needs" | "WhatsApp" | "Instagram" | "Facebook" | "TikTok";
 
 function InboxPage() {
+  const { chat: routeChatId } = Route.useSearch();
+  const navigate = useNavigate();
   const qc = useQueryClient();
   const { data: profile } = useProfile();
 
-  const [filterTab, setFilterTab] = useState<
-    "all" | "needs" | "WhatsApp" | "Instagram" | "Facebook" | "TikTok"
-  >("all");
+  const [filterTab, setFilterTab] = useState<FilterTab>("all");
   const [assigneeFilter, setAssigneeFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
-  const [selectedId, setSelectedId] = useState<string>("");
-  const [mobilePane, setMobilePane] = useState<"list" | "chat">("list");
-  const [mobileOrderDrawerOpen, setMobileOrderDrawerOpen] = useState(false);
+  const [desktopSelectedId, setDesktopSelectedId] = useState<string>("");
 
   const [draft, setDraft] = useState("");
   const [composerMode, setComposerMode] = useState<"you" | "customer">("you");
@@ -178,6 +119,21 @@ function InboxPage() {
     missingPermissions?: string[] | undefined;
   } | null>(null);
 
+  // Composer "+" attachment tray + focused sheets
+  const [toolsTrayOpen, setToolsTrayOpen] = useState(false);
+  const [quickSheetOpen, setQuickSheetOpen] = useState(false);
+  const [quickSearch, setQuickSearch] = useState("");
+  const [quoteSheetOpen, setQuoteSheetOpen] = useState(false);
+  const [assignSheetOpen, setAssignSheetOpen] = useState(false);
+  const [staffFilterSheetOpen, setStaffFilterSheetOpen] = useState(false);
+
+  // Catalog Quote builder state
+  const [quoteProdId, setQuoteProdId] = useState("");
+  const [quoteVariantId, setQuoteVariantId] = useState("");
+  const [quoteQty, setQuoteQty] = useState("1");
+  const [quoteDeliveryMethod, setQuoteDeliveryMethod] = useState<"delivery" | "pickup">("delivery");
+  const [quoteZoneId, setQuoteZoneId] = useState("");
+
   // Media recording & upload state
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [recordingAudio, setRecordingAudio] = useState(false);
@@ -185,53 +141,15 @@ function InboxPage() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
-  // Inline customer WhatsApp save
-  const [phoneInput, setPhoneInput] = useState("");
-  const [editingPhone, setEditingPhone] = useState(false);
-
-  // Internal note local buffer per active thread
-  const [noteBuffer, setNoteBuffer] = useState("");
-  const [savingNote, setSavingNote] = useState(false);
-
-  // Quick replies drawer/modal
-  const [quickPanelOpen, setQuickPanelOpen] = useState(false);
-  const [qrTitle, setQrTitle] = useState("");
-  const [qrBody, setQrBody] = useState("");
-
-  // Catalog Quote builder drawer
-  const [quotePanelOpen, setQuotePanelOpen] = useState(false);
-  const [quoteProdId, setQuoteProdId] = useState("");
-  const [quoteVariantId, setQuoteVariantId] = useState("");
-  const [quoteQty, setQuoteQty] = useState("1");
-  const [quoteDeliveryMethod, setQuoteDeliveryMethod] = useState<"delivery" | "pickup">("delivery");
-  const [quoteZoneId, setQuoteZoneId] = useState("");
-
-  // New conversation modal
-  const [newChatOpen, setNewChatOpen] = useState(false);
-  const [newName, setNewName] = useState("");
-  const [newPhone, setNewPhone] = useState("");
-  const [newChannel, setNewChannel] = useState("WhatsApp");
-  const [newFirstMsg, setNewFirstMsg] = useState("");
-
-  // Order builder inside right-hand card
-  const [newOrderOpen, setNewOrderOpen] = useState(false);
-  const [orderProdId, setOrderProdId] = useState("");
-  const [orderQty, setOrderQty] = useState("1");
-  const [sendingPayLinkOrderId, setSendingPayLinkOrderId] = useState<string | null>(null);
-
-  // Team management modal (P3)
-  const [teamModalOpen, setTeamModalOpen] = useState(false);
-  const [staffName, setStaffName] = useState("");
-  const [staffRole, setStaffRole] = useState("Sales rep");
-
-  // Meta M02 & M05: Human Agent + Messenger Utility Template modals
-  const [humanAgentModalOpen, setHumanAgentModalOpen] = useState(false);
+  // Meta M02 & M05 sheets
+  const [humanAgentSheetOpen, setHumanAgentSheetOpen] = useState(false);
   const [humanAgentReason, setHumanAgentReason] = useState("Order dispatch & delivery support");
   const [humanAgentMessage, setHumanAgentMessage] = useState("");
   const [humanAgentSending, setHumanAgentSending] = useState(false);
 
-  const [utilitySendOpen, setUtilitySendOpen] = useState(false);
+  const [utilitySheetOpen, setUtilitySheetOpen] = useState(false);
   const [utilityTemplateId, setUtilityTemplateId] = useState("");
   const [utilityOrderNum, setUtilityOrderNum] = useState("");
   const [utilityVarNote, setUtilityVarNote] = useState("");
@@ -282,15 +200,6 @@ function InboxPage() {
     },
   });
 
-  const { data: products = [] } = useQuery({
-    queryKey: ["products"],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("products").select("*").order("created_at");
-      if (error) throw error;
-      return data;
-    },
-  });
-
   const { data: customers = [] } = useQuery({
     queryKey: ["customerPhones"],
     queryFn: async () => {
@@ -313,7 +222,6 @@ function InboxPage() {
   });
 
   const workspace = workspaceData?.workspace;
-  const channelsStatus = workspaceData?.channels;
   const catalogProducts = useMemo(
     () => (catalogData?.products ?? []).filter((p) => p.available),
     [catalogData?.products],
@@ -323,7 +231,6 @@ function InboxPage() {
     [catalogData?.deliveryAreas],
   );
 
-  // Derived message lookup per conversation
   const msgsByConvo = useMemo(() => {
     const map = new Map<string, typeof allMessages>();
     for (const m of allMessages) {
@@ -353,8 +260,11 @@ function InboxPage() {
     return map;
   }, [allOrders]);
 
-  const staffList: InboxStaffMember[] = workspace?.staff ?? [];
-  const quickReplies: InboxQuickReply[] = workspace?.quickReplies ?? [];
+  const staffList: InboxStaffMember[] = useMemo(() => workspace?.staff ?? [], [workspace?.staff]);
+  const quickReplies: InboxQuickReply[] = useMemo(
+    () => workspace?.quickReplies ?? [],
+    [workspace?.quickReplies],
+  );
 
   // Enrich + sort conversations strictly by Needs Action first, then Waiting customer, then Handled
   const enrichedThreads = useMemo(() => {
@@ -432,18 +342,22 @@ function InboxPage() {
     });
   }, [enrichedThreads, filterTab, assigneeFilter, searchQuery]);
 
+  // On mobile (< md), chat pane opens ONLY when routeChatId is present in URL (?chat=<id>).
+  // On desktop/tablet (md+), fall back cleanly to desktopSelectedId or top thread so the workspace feels ready.
+  const effectiveSelectedId = routeChatId || desktopSelectedId;
   const activeThread = useMemo(() => {
     return (
-      filteredThreads.find((t) => t.convo.id === selectedId) ??
-      enrichedThreads.find((t) => t.convo.id === selectedId) ??
+      filteredThreads.find((t) => t.convo.id === effectiveSelectedId) ??
+      enrichedThreads.find((t) => t.convo.id === effectiveSelectedId) ??
       filteredThreads[0] ??
       enrichedThreads[0] ??
       null
     );
-  }, [filteredThreads, enrichedThreads, selectedId]);
+  }, [filteredThreads, enrichedThreads, effectiveSelectedId]);
 
   const activeConvo = activeThread?.convo ?? null;
-  const activeMsgs = activeThread?.threadMsgs ?? [];
+  const activeMsgs = useMemo(() => activeThread?.threadMsgs ?? [], [activeThread?.threadMsgs]);
+  const groupedDays = useMemo(() => groupMessagesByDay(activeMsgs), [activeMsgs]);
   const activePhone = activeThread?.customer?.phone || "";
   const activeWaDigits = normalizeNigerianWhatsApp(activePhone);
   const activeOrders = activeThread?.orders ?? [];
@@ -483,29 +397,6 @@ function InboxPage() {
     },
   });
 
-  const {
-    data: scopedProfileData,
-    isFetching: refreshingScopedProfile,
-    refetch: refetchScopedProfile,
-  } = useQuery({
-    queryKey: [
-      "metaScopedProfile",
-      activeConvoId,
-      activeConvo?.channel,
-      activeConvo?.customer_name,
-    ],
-    enabled: Boolean(activeConvo && isMetaInboxChannel),
-    queryFn: async () => {
-      if (!activeConvo || !isMetaInboxChannel) return null;
-      const provider = activeConvo.channel.toLowerCase() as "facebook" | "instagram" | "whatsapp";
-      const res = await fetchScopedContactProfile({
-        provider,
-        customerName: activeConvo.customer_name,
-      });
-      return res.ok ? (res.data?.profile ?? null) : null;
-    },
-  });
-
   const { data: utilityWorkspace } = useQuery({
     queryKey: ["metaUtilityWorkspace"],
     enabled: activeConvo?.channel === "Facebook",
@@ -515,17 +406,16 @@ function InboxPage() {
     },
   });
 
-  // Keep internal note buffer synced when switching threads
+  // Reset transient per-thread state & scroll feed to bottom when switching chats or messages arrive
   useEffect(() => {
-    if (!activeConvoId) {
-      setNoteBuffer("");
-      return;
-    }
-    setNoteBuffer(workspace?.threadMeta[activeConvoId]?.internalNote ?? "");
-    setEditingPhone(false);
-    setPhoneInput(activePhone);
     setLastWaUrl(null);
-  }, [activeConvoId, workspace?.threadMeta, activePhone]);
+    setReplyPermissionError(null);
+    setToolsTrayOpen(false);
+  }, [activeConvoId]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [activeConvoId, activeMsgs.length]);
 
   // Recording timer
   useEffect(() => {
@@ -547,6 +437,15 @@ function InboxPage() {
     void qc.invalidateQueries({ queryKey: ["inboxNeedsCount"] });
   };
 
+  function openConversation(convoId: string) {
+    setDesktopSelectedId(convoId);
+    void navigate({ to: "/inbox", search: { chat: convoId } });
+  }
+
+  function closeMobileConversation() {
+    void navigate({ to: "/inbox", search: {} });
+  }
+
   async function handleSyncNow() {
     setSyncing(true);
     try {
@@ -558,24 +457,6 @@ function InboxPage() {
     } finally {
       setSyncing(false);
     }
-  }
-
-  async function handleSaveCustomerPhone() {
-    if (!activeConvo || !phoneInput.trim()) {
-      say("Enter a WhatsApp number");
-      return;
-    }
-    const phone = phoneInput.trim();
-    if (activeThread?.customer) {
-      await supabase.from("customers").update({ phone }).eq("id", activeThread.customer.id);
-    } else {
-      await supabase
-        .from("customers")
-        .insert({ name: activeConvo.customer_name, phone, channel: activeConvo.channel });
-    }
-    setEditingPhone(false);
-    refreshAll();
-    say("WhatsApp number saved");
   }
 
   async function handleSetThreadStatus(nextStatus: ThreadStatusLabel) {
@@ -593,22 +474,7 @@ function InboxPage() {
     refreshAll();
     const staffNameFound = staffList.find((s) => s.id === assignedToId)?.name;
     say(staffNameFound ? `Assigned to ${staffNameFound}` : "Conversation unassigned");
-  }
-
-  async function handleSaveInternalNote() {
-    if (!activeConvo) return;
-    setSavingNote(true);
-    const res = await saveThreadMeta({
-      conversationId: activeConvo.id,
-      internalNote: noteBuffer,
-    });
-    setSavingNote(false);
-    if (res.error) {
-      say(res.error);
-      return;
-    }
-    refreshAll();
-    say("Internal note saved");
+    setAssignSheetOpen(false);
   }
 
   async function sendMessageBody(
@@ -671,9 +537,7 @@ function InboxPage() {
           });
           say(res.error || "Reconnect channel permissions in Settings.");
         } else {
-          say(
-            res.delivered ? `Sent on ${activeConvo.channel} & saved` : res.reason || "Reply saved",
-          );
+          say(res.delivered ? `Sent on ${activeConvo.channel}` : res.reason || "Reply saved");
         }
         return;
       }
@@ -698,12 +562,12 @@ function InboxPage() {
         }
         if (waRes.data?.sentViaCloudApi) {
           setLastWaUrl(null);
-          say("Reply sent via WhatsApp Cloud API");
+          say("Sent on WhatsApp");
         } else {
           setLastWaUrl(waRes.data?.whatsappUrl ?? null);
           say(
             waRes.data?.cloudApiError
-              ? "Saved. Click Open WhatsApp to send."
+              ? "Saved. Tap Open WhatsApp to send."
               : "Saved — tap Open WhatsApp to send.",
           );
         }
@@ -722,6 +586,7 @@ function InboxPage() {
   async function handleGenerateAiDraft() {
     if (!activeConvo) return;
     setSuggestingAi(true);
+    setToolsTrayOpen(false);
     try {
       const orderSummary = activeOrders
         .slice(0, 3)
@@ -748,7 +613,7 @@ function InboxPage() {
         return;
       }
       refreshAll();
-      say("Draft ready for your approval");
+      say("Reply draft ready");
     } finally {
       setSuggestingAi(false);
     }
@@ -765,7 +630,7 @@ function InboxPage() {
     if (!activeConvo) return;
     await resolveSuggestedReply(activeConvo.id, "dismiss");
     refreshAll();
-    say("Suggested reply dismissed");
+    say("Draft dismissed");
   }
 
   async function handleImageSelected(file: File | null) {
@@ -774,6 +639,7 @@ function InboxPage() {
       say("Choose an image under 5 MB");
       return;
     }
+    setToolsTrayOpen(false);
     setUploadingMedia(true);
     try {
       const base64Data = await fileToBase64(file);
@@ -853,184 +719,6 @@ function InboxPage() {
     }
   }
 
-  async function handleOrderStatusChange(orderId: string, status: string) {
-    const { error } = await supabase.from("orders").update({ status }).eq("id", orderId);
-    if (error) {
-      say(error.message);
-      return;
-    }
-    refreshAll();
-    say(`Order marked ${ORDER_STATUS_LABEL[status] || status}`);
-  }
-
-  async function handleSendOrderPaystackLink(ord: (typeof allOrders)[number]) {
-    if (!activeConvo) return;
-    setSendingPayLinkOrderId(ord.id);
-    try {
-      const baseMsg = `Hello ${activeConvo.customer_name}, here is your payment link for Order #${ord.order_number} (${ord.items}, ${naira(ord.total)}).`;
-      const { data, error } = await sendWhatsAppOrBuildLink({
-        customerName: activeConvo.customer_name,
-        customerPhone: activePhone || undefined,
-        orderNumber: ord.order_number,
-        itemsSummary: ord.items,
-        amount: ord.total,
-        attachPaystackLink: true,
-        message: baseMsg,
-      });
-      if (error || !data) {
-        say(error || "Could not prepare payment link");
-        return;
-      }
-
-      await supabase.from("messages").insert({
-        conversation_id: activeConvo.id,
-        sender: "you",
-        body: data.finalMessage,
-      });
-      await supabase
-        .from("conversations")
-        .update({ mode: "oja", updated_at: new Date().toISOString() })
-        .eq("id", activeConvo.id);
-
-      if (data.whatsappUrl && !data.sentViaCloudApi) {
-        setLastWaUrl(data.whatsappUrl);
-      }
-      refreshAll();
-      say(
-        data.sentViaCloudApi
-          ? "Paystack link sent on WhatsApp & logged"
-          : "Paystack link added — tap Open WhatsApp to send",
-      );
-    } finally {
-      setSendingPayLinkOrderId(null);
-    }
-  }
-
-  async function handleCreateOrderFromSidebar() {
-    if (!activeConvo) return;
-    const prod = products.find((p) => p.id === orderProdId) ?? products[0];
-    if (!prod) {
-      say("Add products on the Website page first");
-      return;
-    }
-    const qty = Math.max(1, parseInt(orderQty, 10) || 1);
-    const { data: latest } = await supabase
-      .from("orders")
-      .select("order_number")
-      .order("order_number", { ascending: false })
-      .limit(1);
-    const nextNum = (latest?.[0]?.order_number ?? 1000) + 1;
-    const total = prod.price * qty;
-
-    const { error } = await supabase.from("orders").insert({
-      order_number: nextNum,
-      customer_name: activeConvo.customer_name,
-      items: `${qty} × ${prod.name}`,
-      total,
-      status: "awaiting",
-      channel: activeConvo.channel,
-    });
-    if (error) {
-      say(error.message);
-      return;
-    }
-
-    setNewOrderOpen(false);
-    setOrderQty("1");
-    refreshAll();
-    say(`Order #${nextNum} created`);
-  }
-
-  async function handleCreateConversation() {
-    if (!newName.trim()) {
-      say("Enter the customer name");
-      return;
-    }
-    const { data, error } = await supabase
-      .from("conversations")
-      .insert({ customer_name: newName.trim(), channel: newChannel, mode: "you" })
-      .select()
-      .single();
-    if (error || !data) {
-      say(error?.message || "Could not create chat");
-      return;
-    }
-
-    if (newFirstMsg.trim()) {
-      await supabase
-        .from("messages")
-        .insert({ conversation_id: data.id, sender: "customer", body: newFirstMsg.trim() });
-    }
-    if (newPhone.trim()) {
-      const existing = customerByLowerName.get(newName.trim().toLowerCase());
-      if (existing) {
-        await supabase.from("customers").update({ phone: newPhone.trim() }).eq("id", existing.id);
-      } else {
-        await supabase
-          .from("customers")
-          .insert({ name: newName.trim(), phone: newPhone.trim(), channel: newChannel });
-      }
-    }
-
-    setNewChatOpen(false);
-    setNewName("");
-    setNewPhone("");
-    setNewFirstMsg("");
-    setSelectedId(data.id);
-    setMobilePane("chat");
-    refreshAll();
-    say("Conversation added");
-  }
-
-  async function handleAddQuickReply() {
-    if (!qrTitle.trim() || !qrBody.trim()) {
-      say("Enter both title and message");
-      return;
-    }
-    const next: InboxQuickReply[] = [
-      ...quickReplies,
-      {
-        id: `qr_${Date.now().toString(36)}`,
-        title: qrTitle.trim(),
-        body: qrBody.trim(),
-        channel: "all",
-      },
-    ];
-    await saveQuickReplies(next);
-    setQrTitle("");
-    setQrBody("");
-    refreshAll();
-    say("Quick reply saved");
-  }
-
-  async function handleDeleteQuickReply(id: string) {
-    const next = quickReplies.filter((q) => q.id !== id);
-    await saveQuickReplies(next);
-    refreshAll();
-  }
-
-  async function handleAddStaffMember() {
-    if (!staffName.trim()) return;
-    const next: InboxStaffMember[] = [
-      ...staffList,
-      {
-        id: `st_${Date.now().toString(36)}`,
-        name: staffName.trim(),
-        role: staffRole.trim() || "Staff",
-      },
-    ];
-    await saveStaffTeam(next);
-    setStaffName("");
-    refreshAll();
-    say("Team member added");
-  }
-
-  async function handleRemoveStaffMember(id: string) {
-    const next = staffList.filter((s) => s.id !== id);
-    await saveStaffTeam(next);
-    refreshAll();
-  }
-
   async function handleSendHumanAgentReply() {
     if (!activeConvo) return;
     if (activeConvo.channel !== "Facebook" && activeConvo.channel !== "Instagram") return;
@@ -1056,14 +744,14 @@ function InboxPage() {
         sender: "you",
         body: `[Human Agent] ${humanAgentMessage.trim()}`,
       });
-      setHumanAgentModalOpen(false);
+      setHumanAgentSheetOpen(false);
       setHumanAgentMessage("");
       void refetchPolicy();
       refreshAll();
       say(
         res.data?.delivered
           ? `Human Agent reply sent on ${activeConvo.channel}`
-          : res.data?.reason || "Human Agent reply logged with policy audit.",
+          : res.data?.reason || "Human Agent reply logged.",
       );
     } finally {
       setHumanAgentSending(false);
@@ -1074,7 +762,7 @@ function InboxPage() {
     if (!activeConvo) return;
     const pickedId = utilityTemplateId || utilityWorkspace?.templates[0]?.id || "";
     if (!pickedId) {
-      say("Save or adopt a Messenger Utility Template in Settings → Templates first.");
+      say("Save a Messenger Utility Template in Settings → Templates first.");
       return;
     }
     setUtilitySending(true);
@@ -1091,7 +779,7 @@ function InboxPage() {
         ...(orderNum !== undefined && Number.isFinite(orderNum) ? { orderNumber: orderNum } : {}),
       });
       if (!res.ok) {
-        say(res.error || "Could not dispatch Messenger utility template.");
+        say(res.error || "Could not send Messenger utility update.");
         return;
       }
       await supabase.from("messages").insert({
@@ -1099,139 +787,194 @@ function InboxPage() {
         sender: "you",
         body: `[Messenger Utility] Sent order update for #${orderNum ?? "1001"}`,
       });
-      setUtilitySendOpen(false);
+      setUtilitySheetOpen(false);
       setUtilityVarNote("");
       refreshAll();
       say(
         res.data?.delivered
-          ? "Messenger utility notification sent via Graph API."
-          : res.data?.reason || "Messenger utility notification logged.",
+          ? "Messenger utility notification sent."
+          : res.data?.reason || "Utility notification logged.",
       );
     } finally {
       setUtilitySending(false);
     }
   }
 
-  const sellerIdentityLine = useMemo(() => {
-    const biz = profile?.business_name || "Your shop";
-    const parts: string[] = [];
-    if (channelsStatus?.whatsapp.connected && channelsStatus.whatsapp.displayPhone) {
-      parts.push(`WhatsApp ${channelsStatus.whatsapp.displayPhone}`);
-    } else if (profile?.phone) {
-      parts.push(`WhatsApp ${profile.phone}`);
-    }
-    if (channelsStatus?.instagram.connected) {
-      parts.push(
-        channelsStatus.instagram.handle
-          ? `@${channelsStatus.instagram.handle}`
-          : "Instagram connected",
-      );
-    }
-    if (channelsStatus?.facebook.connected) {
-      parts.push(channelsStatus.facebook.pageName || "Facebook connected");
-    }
-    return parts.length > 0 ? `${biz} · ${parts.join(" / ")}` : biz;
-  }, [profile, channelsStatus]);
+  const filteredQuickReplies = useMemo(() => {
+    const q = quickSearch.trim().toLowerCase();
+    if (!q) return quickReplies;
+    return quickReplies.filter(
+      (item) => item.title.toLowerCase().includes(q) || item.body.toLowerCase().includes(q),
+    );
+  }, [quickReplies, quickSearch]);
 
   const liveDraftWaUrl =
     activeWaDigits && draft.trim()
       ? `https://wa.me/${activeWaDigits}?text=${encodeURIComponent(draft.trim())}`
       : null;
 
+  const assignedStaffName = activeThread?.meta?.assignedToId
+    ? staffList.find((s) => s.id === activeThread.meta?.assignedToId)?.name
+    : undefined;
+
+  const activeAssigneeFilterName =
+    assigneeFilter === "all"
+      ? null
+      : assigneeFilter === "unassigned"
+        ? "Unassigned"
+        : staffList.find((s) => s.id === assigneeFilter)?.name || "Staff";
+
+  const showMobileThread = Boolean(routeChatId && activeConvo);
+
+  const policyRestricted = Boolean(
+    isMetaInboxChannel &&
+    metaPolicyData?.policy &&
+    (metaPolicyData.policy.recommendedMode !== "standard_reply" ||
+      metaPolicyData.policy.optedOut ||
+      metaPolicyData.policy.blockedReason),
+  );
+
   return (
     <AppShell title="Inbox" fullBleed>
-      <div className="flex flex-col min-h-[calc(100vh-56px)] lg:h-screen bg-[#F7F6FC]">
-        {/* Top Inbox Toolbar */}
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E2F5] bg-white px-4 py-3 sm:px-6">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2.5">
-              <h1 className="text-lg sm:text-xl font-bold tracking-tight text-[#16132B]">Inbox</h1>
-              <span className="text-xs font-medium text-[#524E6E] tabular-nums">
-                {needsActionCount} needs action · {convs.length} total
-              </span>
-            </div>
-            <p className="mt-0.5 text-xs text-[#524E6E] truncate">
-              Replying as <span className="font-semibold text-[#16132B]">{sellerIdentityLine}</span>{" "}
-              ·{" "}
-              <Link to="/settings" className="font-medium text-[#6039F5] hover:underline">
-                Channel settings
-              </Link>
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setTeamModalOpen(true)}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F2EEFE] whitespace-nowrap"
-            >
-              <Users size={14} aria-hidden="true" />
-              <span>Team ({staffList.length})</span>
-            </button>
-            <button
-              type="button"
-              disabled={syncing}
-              onClick={() => {
-                void handleSyncNow();
-              }}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F2EEFE] disabled:opacity-60 whitespace-nowrap"
-            >
-              <RefreshCw size={14} className={syncing ? "animate-spin" : ""} aria-hidden="true" />
-              <span>{syncing ? "Syncing…" : "Sync"}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setNewChatOpen(true)}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] whitespace-nowrap"
-            >
-              <Plus size={14} aria-hidden="true" />
-              <span>New chat</span>
-            </button>
-          </div>
-        </header>
-
+      <div className="flex h-[calc(100dvh-56px)] flex-col bg-[#F7F6FC] lg:h-dvh">
         {toast && (
           <div
             role="status"
-            className="border-b border-[#16132B] bg-[#16132B] px-4 py-2 text-xs font-medium text-white sm:px-6"
+            className="z-30 bg-[#16132B] px-4 py-2 text-center text-xs font-medium text-white"
           >
             {toast}
           </div>
         )}
 
-        {/* 3-Pane Responsive Workspace */}
-        <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[300px_1fr] xl:grid-cols-[320px_1fr_340px]">
-          {/* PANE 1: Thread List (sorted by Needs Action) */}
+        {/* Responsive WhatsApp-style Split Workspace: Fullscreen mobile Chats OR Chat Thread, 2-Pane Desktop */}
+        <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[330px_1fr] lg:grid-cols-[360px_1fr]">
+          {/* VIEW 1: Dedicated Chats List */}
           <section
-            aria-label="Conversation threads"
+            aria-label="Chats"
             className={`${
-              mobilePane === "chat" ? "hidden md:flex" : "flex"
-            } flex-col min-h-0 border-r border-[#E5E2F5] bg-white`}
+              showMobileThread ? "hidden md:flex" : "flex"
+            } min-h-0 flex-col border-r border-[#E5E2F5] bg-white`}
           >
-            <div className="border-b border-[#E5E2F5] p-3 space-y-2.5">
-              {/* Search */}
+            {/* Clean WhatsApp-style Chats Header */}
+            <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[#F1EFF9] px-4">
+              <div className="min-w-0">
+                <div className="flex items-baseline gap-2">
+                  <h1 className="text-lg font-bold tracking-tight text-[#16132B]">Chats</h1>
+                  {needsActionCount > 0 && (
+                    <span className="font-mono text-xs font-semibold text-[#6039F5] tabular-nums">
+                      {needsActionCount} unread
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-0.5">
+                <Link
+                  to="/inbox/new"
+                  aria-label="Start new chat"
+                  title="New chat"
+                  className="inline-flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded-xl text-[#16132B] transition-colors hover:bg-[#F7F6FC]"
+                >
+                  <MessageSquarePlus size={19} aria-hidden="true" />
+                </Link>
+
+                <OptionMenu
+                  label="Chats menu"
+                  items={[
+                    {
+                      id: "sync",
+                      label: syncing ? "Syncing inbox…" : "Sync messages",
+                      icon: (
+                        <RefreshCw
+                          size={15}
+                          className={syncing ? "animate-spin text-[#6039F5]" : ""}
+                        />
+                      ),
+                      disabled: syncing,
+                      onSelect: () => {
+                        void handleSyncNow();
+                      },
+                    },
+                    {
+                      id: "quick-replies",
+                      label: `Quick replies (${quickReplies.length})`,
+                      icon: <Zap size={15} />,
+                      onSelect: () => {
+                        void navigate({ to: "/inbox/quick-replies" });
+                      },
+                    },
+                    {
+                      id: "team",
+                      label: `Team & assignments (${staffList.length})`,
+                      icon: <Users size={15} />,
+                      onSelect: () => {
+                        void navigate({ to: "/inbox/team" });
+                      },
+                    },
+                    ...(staffList.length > 0
+                      ? [
+                          {
+                            id: "filter-staff",
+                            label:
+                              assigneeFilter === "all"
+                                ? "Filter by staff"
+                                : `Staff: ${activeAssigneeFilterName}`,
+                            icon: <UserCheck size={15} />,
+                            active: assigneeFilter !== "all",
+                            onSelect: () => setStaffFilterSheetOpen(true),
+                          },
+                        ]
+                      : []),
+                    {
+                      id: "settings",
+                      label: "Channel settings",
+                      icon: <Settings size={15} />,
+                      onSelect: () => {
+                        void navigate({ to: "/settings", search: { tab: "channels" } });
+                      },
+                    },
+                  ]}
+                />
+              </div>
+            </header>
+
+            {/* Search & Compact Channel Filter */}
+            <div className="shrink-0 space-y-2.5 border-b border-[#F1EFF9] px-3.5 py-2.5">
               <div className="relative">
                 <Search
                   size={15}
-                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#524E6E]"
                   aria-hidden="true"
+                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[#524E6E]"
                 />
                 <input
                   type="search"
                   aria-label="Search chats, customers, or orders"
-                  placeholder="Search name, message, #order…"
+                  placeholder="Search chats, numbers, #order…"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full min-h-[38px] rounded-lg border border-[#C6C0DE] bg-[#F7F6FC] pl-9 pr-3 text-sm text-[#16132B] placeholder:text-[#524E6E] focus:border-[#6039F5] focus:bg-white focus:outline-none"
+                  className="w-full min-h-[40px] rounded-xl bg-[#F4F3FA] pl-9 pr-8 text-sm text-[#16132B] placeholder:text-[#524E6E] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#6039F5]/25"
                 />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    aria-label="Clear search"
+                    onClick={() => setSearchQuery("")}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-[#524E6E] hover:bg-[#E5E2F5]"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
               </div>
 
-              {/* Segmented Filter Controls */}
-              <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+              <div
+                className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
+                role="group"
+                aria-label="Filter conversations"
+              >
                 {(
                   [
-                    ["all", `All (${convs.length})`],
-                    ["needs", `Needs (${needsActionCount})`],
+                    ["all", "All"],
+                    ["needs", `Unread (${needsActionCount})`],
                     ["WhatsApp", "WhatsApp"],
                     ["Instagram", "Instagram"],
                     ["Facebook", "Facebook"],
@@ -1241,11 +984,12 @@ function InboxPage() {
                   <button
                     key={key}
                     type="button"
+                    aria-pressed={filterTab === key}
                     onClick={() => setFilterTab(key)}
-                    className={`px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    className={`min-h-[34px] rounded-lg px-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                       filterTab === key
-                        ? "bg-[#6039F5] text-white"
-                        : "bg-[#F7F6FC] text-[#28234A] hover:bg-[#E5E2F5]"
+                        ? "bg-[#16132B] text-white"
+                        : "bg-[#F4F3FA] text-[#524E6E] hover:bg-[#E5E2F5] hover:text-[#16132B]"
                     }`}
                   >
                     {label}
@@ -1253,51 +997,47 @@ function InboxPage() {
                 ))}
               </div>
 
-              {/* Staff Assignee Filter (P3) */}
-              {staffList.length > 0 && (
-                <div className="flex items-center gap-2">
-                  <label
-                    htmlFor="assignee-filter"
-                    className="text-[11px] font-medium text-[#524E6E] shrink-0"
+              {activeAssigneeFilterName && (
+                <div className="flex items-center justify-between text-xs text-[#4C26DC]">
+                  <span className="font-medium">Showing chats for {activeAssigneeFilterName}</span>
+                  <button
+                    type="button"
+                    onClick={() => setAssigneeFilter("all")}
+                    className="font-semibold hover:underline"
                   >
-                    Assignee:
-                  </label>
-                  <select
-                    id="assignee-filter"
-                    value={assigneeFilter}
-                    onChange={(e) => setAssigneeFilter(e.target.value)}
-                    className="flex-1 min-h-[32px] rounded-md border border-[#C6C0DE] bg-white px-2 text-xs text-[#16132B]"
-                  >
-                    <option value="all">All team</option>
-                    <option value="unassigned">Unassigned</option>
-                    {staffList.map((st) => (
-                      <option key={st.id} value={st.id}>
-                        {st.name}
-                      </option>
-                    ))}
-                  </select>
+                    Clear
+                  </button>
                 </div>
               )}
             </div>
 
-            <div className="flex-1 overflow-y-auto divide-y divide-[#F2EEFE]">
+            {/* Thread List */}
+            <div className="flex-1 overflow-y-auto divide-y divide-[#F5F3FB]">
               {convsLoading ? (
                 <div className="p-4 space-y-3">
-                  {[1, 2, 3].map((n) => (
-                    <div key={n} className="h-16 animate-pulse rounded-lg bg-[#F2EEFE]" />
+                  {[1, 2, 3, 4].map((n) => (
+                    <div key={n} className="flex items-center gap-3">
+                      <div className="h-11 w-11 shrink-0 animate-pulse rounded-full bg-[#F2EEFE]" />
+                      <div className="flex-1 space-y-2">
+                        <div className="h-3.5 w-32 animate-pulse rounded bg-[#F2EEFE]" />
+                        <div className="h-3 w-48 animate-pulse rounded bg-[#F7F6FC]" />
+                      </div>
+                    </div>
                   ))}
                 </div>
               ) : filteredThreads.length === 0 ? (
                 <Empty>
                   {searchQuery
-                    ? "No conversations match that search."
-                    : "No chats here yet. Storefront orders, WhatsApp messages, and Instagram DMs appear here."}
+                    ? "No chats match that search."
+                    : "No chats here yet. Tap the new chat icon above or connect a channel in Settings."}
                 </Empty>
               ) : (
                 filteredThreads.map((t) => {
-                  const isSelected = activeConvo?.id === t.convo.id;
+                  const isSelected =
+                    activeConvo?.id === t.convo.id &&
+                    (showMobileThread || Boolean(desktopSelectedId || !routeChatId));
                   const parsedPreview = t.lastMsg ? parseInboxMessageBody(t.lastMsg.body) : null;
-                  const previewText = parsedPreview
+                  const basePreview = parsedPreview
                     ? parsedPreview.text ||
                       (parsedPreview.media[0]?.kind === "audio"
                         ? "Voice note"
@@ -1305,6 +1045,7 @@ function InboxPage() {
                           ? "Photo"
                           : "Message")
                     : "No messages yet";
+                  const previewPrefix = t.lastMsg && t.lastMsg.sender !== "customer" ? "You: " : "";
                   const assignedMember = t.meta?.assignedToId
                     ? staffList.find((s) => s.id === t.meta?.assignedToId)
                     : undefined;
@@ -1314,61 +1055,70 @@ function InboxPage() {
                       key={t.convo.id}
                       type="button"
                       aria-current={isSelected ? "true" : undefined}
-                      onClick={() => {
-                        setSelectedId(t.convo.id);
-                        setMobilePane("chat");
-                        setLastWaUrl(null);
-                        setReplyPermissionError(null);
-                      }}
-                      className={`w-full text-left px-4 py-3.5 transition-colors hover:bg-[#F7F6FC] ${
-                        isSelected ? "bg-[#F2EEFE]" : "bg-white"
+                      onClick={() => openConversation(t.convo.id)}
+                      className={`flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors hover:bg-[#F9F8FD] ${
+                        isSelected ? "md:bg-[#F2EEFE]" : "bg-white"
                       }`}
                     >
-                      <div className="flex items-baseline justify-between gap-2">
-                        <span className="font-semibold text-sm text-[#16132B] truncate">
-                          {t.convo.customer_name}
-                        </span>
-                        <span className="font-mono text-[11px] text-[#524E6E] tabular-nums shrink-0">
-                          {formatRelativeTime(t.convo.updated_at)}
-                        </span>
-                      </div>
+                      <CustomerAvatar name={t.convo.customer_name} channel={t.convo.channel} />
 
-                      <p className="mt-1 text-xs text-[#524E6E] truncate">{previewText}</p>
-
-                      {/* Clean zero-pill metadata line */}
-                      <div className="mt-1.5 flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[11px]">
-                        <span className="font-medium text-[#28234A]">{t.convo.channel}</span>
-                        <span aria-hidden="true" className="text-[#7A7499]">
-                          ·
-                        </span>
-                        <span
-                          className={
-                            t.status === "needs_action"
-                              ? "font-semibold text-[#B45309]"
-                              : t.status === "waiting_customer"
-                                ? "font-medium text-[#6039F5]"
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="truncate text-[15px] font-semibold text-[#16132B]">
+                            {t.convo.customer_name}
+                          </span>
+                          <span
+                            className={`font-mono text-[11px] tabular-nums shrink-0 ${
+                              t.status === "needs_action"
+                                ? "font-semibold text-[#6039F5]"
                                 : "text-[#524E6E]"
-                          }
-                        >
-                          {THREAD_STATUS_LABEL[t.status]}
-                        </span>
-                        {t.stats.waitingMin !== null && t.status === "needs_action" && (
-                          <>
-                            <span aria-hidden="true" className="text-[#7A7499]">
-                              ·
-                            </span>
-                            <span className="font-mono text-[#B45309] tabular-nums">
-                              {formatDurationMinutes(t.stats.waitingMin)} wait
-                            </span>
-                          </>
-                        )}
-                        {assignedMember && (
-                          <>
-                            <span aria-hidden="true" className="text-[#7A7499]">
-                              ·
-                            </span>
-                            <span className="text-[#28234A]">{assignedMember.name}</span>
-                          </>
+                            }`}
+                          >
+                            {formatRelativeTime(t.convo.updated_at)}
+                          </span>
+                        </div>
+
+                        <div className="mt-0.5 flex items-center justify-between gap-2">
+                          <p
+                            className={`truncate text-[13px] ${
+                              t.status === "needs_action"
+                                ? "font-medium text-[#16132B]"
+                                : "text-[#524E6E]"
+                            }`}
+                          >
+                            {previewPrefix}
+                            {basePreview}
+                          </p>
+
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {t.status === "needs_action" ? (
+                              <span
+                                aria-label="Needs reply"
+                                className="h-2.5 w-2.5 rounded-full bg-[#6039F5]"
+                              />
+                            ) : (
+                              <CheckCheck
+                                size={14}
+                                aria-hidden="true"
+                                className={
+                                  t.status === "handled" ? "text-[#16A34A]" : "text-[#9B95B8]"
+                                }
+                              />
+                            )}
+                          </div>
+                        </div>
+
+                        {(assignedMember || t.orders.length > 0) && (
+                          <p className="mt-1 truncate text-[11px] text-[#7A7499]">
+                            {[
+                              assignedMember ? assignedMember.name : null,
+                              t.orders.length > 0
+                                ? `${t.orders.length} ${t.orders.length === 1 ? "order" : "orders"}`
+                                : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </p>
                         )}
                       </div>
                     </button>
@@ -1378,249 +1128,326 @@ function InboxPage() {
             </div>
           </section>
 
-          {/* PANE 2: Active Chat View + Media Playback + Approval Queue + Composer */}
+          {/* VIEW 2: Dedicated WhatsApp-Style Chat Thread */}
           <section
             aria-label="Active conversation"
             className={`${
-              mobilePane === "list" ? "hidden md:flex" : "flex"
-            } flex-col min-h-0 min-w-0 bg-[#F9FBFA] xl:border-r xl:border-[#E5E2F5]`}
+              !showMobileThread ? "hidden md:flex" : "flex"
+            } min-h-0 min-w-0 flex-col bg-[#F2F0F8]`}
           >
             {!activeConvo || !activeThread ? (
               <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-                <p className="text-base font-semibold text-[#16132B]">Select a customer thread</p>
+                <div className="flex h-14 w-14 items-center justify-center rounded-full bg-white text-[#6039F5] border border-[#E5E2F5]">
+                  <MessageSquare size={24} aria-hidden="true" />
+                </div>
+                <p className="mt-3 text-base font-bold text-[#16132B]">Select a conversation</p>
                 <p className="mt-1 max-w-sm text-sm text-[#524E6E]">
-                  Choose a conversation on the left or start a new chat to reply on WhatsApp or
-                  Instagram.
+                  Pick a customer on the left or start a new chat to reply on WhatsApp, Instagram,
+                  or Facebook.
                 </p>
+                <Link to="/inbox/new" className="btn btn-primary btn-sm mt-4 gap-1.5">
+                  <MessageSquarePlus size={15} aria-hidden="true" />
+                  <span>New chat</span>
+                </Link>
               </div>
             ) : (
               <>
-                {/* Thread Header */}
-                <div className="border-b border-[#E5E2F5] bg-white px-4 py-3 sm:px-5">
-                  <div className="flex flex-wrap items-center justify-between gap-2.5">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <button
-                        type="button"
-                        aria-label="Back to threads"
-                        onClick={() => setMobilePane("list")}
-                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#C6C0DE] text-[#16132B] md:hidden shrink-0"
-                      >
-                        <ArrowLeft size={16} />
-                      </button>
-                      <div className="min-w-0">
-                        <h2 className="text-base sm:text-lg font-bold text-[#16132B] truncate">
+                {/* WhatsApp-Style Chat Header: Back + Clickable Contact Info + Orders Icon + Option Menu */}
+                <header className="flex h-14 sm:h-16 shrink-0 items-center justify-between gap-2 border-b border-[#E5E2F5] bg-white px-2.5 sm:px-4">
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2.5">
+                    <button
+                      type="button"
+                      aria-label="Back to chats"
+                      onClick={closeMobileConversation}
+                      className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[#16132B] hover:bg-[#F7F6FC] md:hidden"
+                    >
+                      <ArrowLeft size={20} aria-hidden="true" />
+                    </button>
+
+                    <Link
+                      to="/inbox/customer"
+                      search={{ chat: activeConvo.id }}
+                      className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl px-1.5 py-1 text-left transition-colors hover:bg-[#F7F6FC] no-underline"
+                    >
+                      <CustomerAvatar
+                        name={activeConvo.customer_name}
+                        channel={activeConvo.channel}
+                        size="sm"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <h2 className="truncate text-[15px] sm:text-base font-bold text-[#16132B]">
                           {activeConvo.customer_name}
                         </h2>
-                        <div className="flex items-center flex-wrap gap-x-2 text-xs text-[#524E6E]">
+                        <p className="truncate text-[11px] text-[#524E6E]">
                           <span>{activeConvo.channel}</span>
-                          {activePhone && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="font-mono tabular-nums">{activePhone}</span>
-                            </>
-                          )}
-                          <span aria-hidden="true">·</span>
-                          <span className="inline-flex items-center gap-1 font-mono tabular-nums">
-                            <Clock size={12} aria-hidden="true" />
-                            {activeThread.stats.avgReplyMin !== null
-                              ? `Avg reply ${formatDurationMinutes(activeThread.stats.avgReplyMin)}`
-                              : "No replies yet"}
+                          <span aria-hidden="true" className="mx-1 text-[#9B95B8]">
+                            ·
                           </span>
-                        </div>
+                          <span>
+                            {assignedStaffName
+                              ? assignedStaffName
+                              : activeThread.stats.avgReplyMin !== null
+                                ? `Avg ${formatDurationMinutes(activeThread.stats.avgReplyMin)}`
+                                : "Tap for contact & orders"}
+                          </span>
+                        </p>
                       </div>
-                    </div>
-
-                    <div className="flex items-center flex-wrap gap-2">
-                      {/* Status selector */}
-                      <div className="relative">
-                        <select
-                          aria-label="Thread status"
-                          value={activeThread.status}
-                          onChange={(e) => {
-                            void handleSetThreadStatus(e.target.value as ThreadStatusLabel);
-                          }}
-                          className="min-h-[36px] appearance-none rounded-lg border border-[#C6C0DE] bg-white pl-2.5 pr-7 text-xs font-semibold text-[#16132B]"
-                        >
-                          <option value="needs_action">Needs action</option>
-                          <option value="waiting_customer">Waiting customer</option>
-                          <option value="handled">Handled</option>
-                        </select>
-                        <ChevronDown
-                          size={13}
-                          className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[#524E6E]"
-                        />
-                      </div>
-
-                      {/* Staff assignment selector (P3) */}
-                      <div className="relative">
-                        <select
-                          aria-label="Assign to staff"
-                          value={activeThread.meta?.assignedToId ?? ""}
-                          onChange={(e) => {
-                            void handleAssignStaff(e.target.value);
-                          }}
-                          className="min-h-[36px] appearance-none rounded-lg border border-[#C6C0DE] bg-white pl-2.5 pr-7 text-xs font-medium text-[#16132B]"
-                        >
-                          <option value="">Unassigned</option>
-                          {staffList.map((st) => (
-                            <option key={st.id} value={st.id}>
-                              {st.name}
-                            </option>
-                          ))}
-                        </select>
-                        <ChevronDown
-                          size={13}
-                          className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[#524E6E]"
-                        />
-                      </div>
-
-                      {/* Tablet/Mobile toggle for Order & Notes panel */}
-                      <button
-                        type="button"
-                        onClick={() => setMobileOrderDrawerOpen(true)}
-                        className="inline-flex xl:hidden min-h-[36px] items-center gap-1.5 rounded-lg border border-[#6039F5]/30 bg-[#EEF7F3] px-3 text-xs font-semibold text-[#16132B]"
-                      >
-                        <PanelRightOpen size={14} aria-hidden="true" />
-                        <span>Orders ({activeOrders.length})</span>
-                      </button>
-                    </div>
+                    </Link>
                   </div>
 
-                  {/* Meta Messaging Policy Window Strip (M02 & M05) */}
-                  {isMetaInboxChannel && metaPolicyData?.policy && (
-                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 py-2 text-[11px]">
-                      <div className="flex flex-wrap items-center gap-2 text-[#28234A]">
-                        <span
-                          className={`font-bold ${
-                            metaPolicyData.policy.recommendedMode === "standard_reply"
-                              ? "text-[#065F46]"
-                              : metaPolicyData.policy.recommendedMode === "human_agent"
-                                ? "text-[#4C26DC]"
-                                : "text-[#B42318]"
-                          }`}
-                        >
-                          {metaPolicyData.policy.recommendedMode === "standard_reply"
-                            ? "24h Standard Window Open"
-                            : metaPolicyData.policy.recommendedMode === "human_agent"
-                              ? "7-Day Human Agent Window"
-                              : metaPolicyData.policy.optedOut
-                                ? "Customer Opted Out"
-                                : metaPolicyData.policy.recommendedMode === "utility_template"
-                                  ? "Utility Template Required"
-                                  : "Outside Messaging Window"}
+                  {/* Minimal Header Icons + Option Menu */}
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <Link
+                      to="/inbox/customer"
+                      search={{ chat: activeConvo.id }}
+                      aria-label={`Customer profile and orders (${activeOrders.length})`}
+                      title="Customer info & orders"
+                      className="relative inline-flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded-xl text-[#16132B] transition-colors hover:bg-[#F7F6FC]"
+                    >
+                      <ShoppingBag size={18} aria-hidden="true" />
+                      {activeOrders.length > 0 && (
+                        <span className="absolute right-1.5 top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#6039F5] px-1 font-mono text-[9px] font-bold text-white tabular-nums">
+                          {activeOrders.length}
                         </span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {metaPolicyData.policy.blockedReason?.message ||
-                            (metaPolicyData.policy.recommendedMode === "standard_reply"
-                              ? "Standard 24-hour customer reply window active"
-                              : metaPolicyData.policy.recommendedMode === "human_agent"
-                                ? "Manual support reply allowed up to 7 days"
-                                : "Approved transactional utility template ready")}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {(activeConvo.channel === "Facebook" ||
-                          activeConvo.channel === "Instagram") && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setHumanAgentMessage(draft);
-                              setHumanAgentModalOpen(true);
-                            }}
-                            className="rounded-md border border-[#C6C0DE] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#16132B] hover:bg-[#F2EEFE]"
-                          >
-                            Human Agent Reply
-                          </button>
-                        )}
-                        {activeConvo.channel === "Facebook" && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setUtilityOrderNum(
-                                activeOrders[0]?.order_number
-                                  ? String(activeOrders[0].order_number)
-                                  : "",
-                              );
-                              setUtilitySendOpen(true);
-                            }}
-                            className="rounded-md border border-[#C6C0DE] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#6039F5] hover:bg-[#F2EEFE]"
-                          >
-                            Send Utility Update
-                          </button>
-                        )}
-                      </div>
+                      )}
+                    </Link>
+
+                    <OptionMenu
+                      label="Conversation options"
+                      items={[
+                        {
+                          id: "customer-info",
+                          label: `Customer info & orders (${activeOrders.length})`,
+                          icon: <ShoppingBag size={15} />,
+                          onSelect: () => {
+                            void navigate({
+                              to: "/inbox/customer",
+                              search: { chat: activeConvo.id },
+                            });
+                          },
+                        },
+                        {
+                          id: "status-needs",
+                          label: "Mark: Needs action",
+                          icon: <Clock size={15} />,
+                          active: activeThread.status === "needs_action",
+                          onSelect: () => {
+                            void handleSetThreadStatus("needs_action");
+                          },
+                        },
+                        {
+                          id: "status-waiting",
+                          label: "Mark: Waiting customer",
+                          icon: <Check size={15} />,
+                          active: activeThread.status === "waiting_customer",
+                          onSelect: () => {
+                            void handleSetThreadStatus("waiting_customer");
+                          },
+                        },
+                        {
+                          id: "status-handled",
+                          label: "Mark: Handled",
+                          icon: <CheckCheck size={15} />,
+                          active: activeThread.status === "handled",
+                          onSelect: () => {
+                            void handleSetThreadStatus("handled");
+                          },
+                        },
+                        {
+                          id: "assign-staff",
+                          label: assignedStaffName
+                            ? `Assigned: ${assignedStaffName}`
+                            : "Assign to staff",
+                          icon: <Users size={15} />,
+                          onSelect: () => setAssignSheetOpen(true),
+                        },
+                        {
+                          id: "ai-draft",
+                          label: suggestingAi ? "Drafting reply…" : "Draft AI reply",
+                          icon: <Sparkles size={15} />,
+                          disabled: suggestingAi,
+                          onSelect: () => {
+                            void handleGenerateAiDraft();
+                          },
+                        },
+                        {
+                          id: "toggle-mode",
+                          label:
+                            composerMode === "you" ? "Log customer message" : "Switch to My reply",
+                          icon: <MessageSquare size={15} />,
+                          onSelect: () =>
+                            setComposerMode((m) => (m === "you" ? "customer" : "you")),
+                        },
+                        ...(activeConvo.channel === "Facebook" ||
+                        activeConvo.channel === "Instagram"
+                          ? [
+                              {
+                                id: "human-agent",
+                                label: "Human Agent reply (7-day)",
+                                icon: <ShieldCheck size={15} />,
+                                onSelect: () => {
+                                  setHumanAgentMessage(draft);
+                                  setHumanAgentSheetOpen(true);
+                                },
+                              },
+                            ]
+                          : []),
+                        ...(activeConvo.channel === "Facebook"
+                          ? [
+                              {
+                                id: "utility-update",
+                                label: "Send Messenger Utility Update",
+                                icon: <FileText size={15} />,
+                                onSelect: () => {
+                                  setUtilityOrderNum(
+                                    activeOrders[0]?.order_number
+                                      ? String(activeOrders[0].order_number)
+                                      : "",
+                                  );
+                                  setUtilitySheetOpen(true);
+                                },
+                              },
+                            ]
+                          : []),
+                      ]}
+                    />
+                  </div>
+                </header>
+
+                {/* Contextual Meta Policy Strip (only appears when restricted or outside 24h window) */}
+                {policyRestricted && metaPolicyData?.policy && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E2F5] bg-[#FAF9FE] px-4 py-2 text-xs">
+                    <div className="min-w-0 text-[#28234A]">
+                      <span className="font-bold text-[#4C26DC]">
+                        {metaPolicyData.policy.recommendedMode === "human_agent"
+                          ? "7-day Human Agent window"
+                          : metaPolicyData.policy.optedOut
+                            ? "Customer opted out"
+                            : metaPolicyData.policy.recommendedMode === "utility_template"
+                              ? "Utility template required"
+                              : "Outside 24h window"}
+                      </span>
+                      <span aria-hidden="true" className="mx-1.5 text-[#9B95B8]">
+                        ·
+                      </span>
+                      <span className="text-[#524E6E]">
+                        {metaPolicyData.policy.blockedReason?.message ||
+                          "Use approved support options"}
+                      </span>
                     </div>
-                  )}
-                </div>
-
-                {/* Message Feed */}
-                <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6 space-y-4">
-                  {activeMsgs.length === 0 ? (
-                    <p className="text-center text-sm text-[#524E6E] py-8">
-                      No messages in this thread yet. Send a reply or log the customer&apos;s
-                      message below.
-                    </p>
-                  ) : (
-                    activeMsgs.map((m) => {
-                      const isCust = m.sender === "customer";
-                      const parsed = parseInboxMessageBody(m.body);
-                      return (
-                        <div
-                          key={m.id}
-                          className={`flex flex-col ${isCust ? "items-start" : "items-end"}`}
+                    <div className="flex items-center gap-2">
+                      {(activeConvo.channel === "Facebook" ||
+                        activeConvo.channel === "Instagram") && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHumanAgentMessage(draft);
+                            setHumanAgentSheetOpen(true);
+                          }}
+                          className="min-h-[32px] rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-[11px] font-semibold text-[#16132B] hover:bg-[#F2EEFE]"
                         >
-                          <div className="mb-1 flex items-center gap-2 text-[11px] text-[#524E6E]">
-                            <span className="font-semibold text-[#28234A]">
-                              {isCust ? activeConvo.customer_name : profile?.business_name || "You"}
-                            </span>
-                            <span className="font-mono tabular-nums">
-                              {formatRelativeTime(m.created_at)}
-                            </span>
-                          </div>
+                          Human Agent
+                        </button>
+                      )}
+                      {activeConvo.channel === "Facebook" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUtilityOrderNum(
+                              activeOrders[0]?.order_number
+                                ? String(activeOrders[0].order_number)
+                                : "",
+                            );
+                            setUtilitySheetOpen(true);
+                          }}
+                          className="min-h-[32px] rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-[11px] font-semibold text-[#6039F5] hover:bg-[#F2EEFE]"
+                        >
+                          Utility update
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
 
-                          <div
-                            className={`max-w-[88%] sm:max-w-[75%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed space-y-2.5 ${
-                              isCust
-                                ? "bg-white border border-[#E5E2F5] text-[#16132B]"
-                                : "bg-[#6039F5] text-white"
-                            }`}
-                          >
-                            {parsed.media.map((item, idx) =>
-                              item.kind === "image" ? (
-                                <AuthenticatedImage
-                                  key={`${m.id}-img-${idx}`}
-                                  url={item.url}
-                                  alt={item.label}
-                                  isSeller={!isCust}
-                                  onZoom={(resolved) => setZoomedImageUrl(resolved)}
-                                />
-                              ) : (
-                                <VoiceNotePlayer
-                                  key={`${m.id}-aud-${idx}`}
-                                  url={item.url}
-                                  label={item.label}
-                                  isSeller={!isCust}
-                                />
-                              ),
-                            )}
-                            {parsed.text && (
-                              <p className="whitespace-pre-wrap break-words">{parsed.text}</p>
-                            )}
-                          </div>
+                {/* WhatsApp-Style Message Feed */}
+                <div className="flex-1 overflow-y-auto px-3 py-4 sm:px-6 space-y-5">
+                  {activeMsgs.length === 0 ? (
+                    <div className="mx-auto my-10 max-w-xs rounded-2xl bg-white/90 px-4 py-4 text-center text-xs text-[#524E6E] border border-[#E5E2F5]">
+                      No messages yet with {activeConvo.customer_name}. Send your first message
+                      below.
+                    </div>
+                  ) : (
+                    groupedDays.map((group) => (
+                      <div key={group.dayKey} className="space-y-2.5">
+                        <div className="flex justify-center">
+                          <span className="rounded-lg bg-white/85 px-2.5 py-1 text-[11px] font-medium text-[#524E6E] border border-[#E5E2F5]/70">
+                            {group.dayLabel}
+                          </span>
                         </div>
-                      );
-                    })
+
+                        {group.items.map((m) => {
+                          const isCust = m.sender === "customer";
+                          const parsed = parseInboxMessageBody(m.body);
+                          return (
+                            <div
+                              key={m.id}
+                              className={`flex ${isCust ? "justify-start" : "justify-end"}`}
+                            >
+                              <div
+                                className={`max-w-[84%] sm:max-w-[70%] px-3.5 py-2 text-[14px] leading-relaxed shadow-2xs space-y-2 ${
+                                  isCust
+                                    ? "rounded-2xl rounded-tl-sm border border-[#E5E2F5] bg-white text-[#16132B]"
+                                    : "rounded-2xl rounded-tr-sm bg-[#6039F5] text-white"
+                                }`}
+                              >
+                                {parsed.media.map((item, idx) =>
+                                  item.kind === "image" ? (
+                                    <AuthenticatedImage
+                                      key={`${m.id}-img-${idx}`}
+                                      url={item.url}
+                                      alt={item.label}
+                                      isSeller={!isCust}
+                                      onZoom={(resolved) => setZoomedImageUrl(resolved)}
+                                    />
+                                  ) : (
+                                    <VoiceNotePlayer
+                                      key={`${m.id}-aud-${idx}`}
+                                      url={item.url}
+                                      label={item.label}
+                                      isSeller={!isCust}
+                                    />
+                                  ),
+                                )}
+
+                                {parsed.text && (
+                                  <p className="whitespace-pre-wrap break-words">{parsed.text}</p>
+                                )}
+
+                                <div
+                                  className={`flex items-center justify-end gap-1 font-mono text-[10px] tabular-nums ${
+                                    isCust ? "text-[#7A7499]" : "text-white/80"
+                                  }`}
+                                >
+                                  <span>{formatBubbleTime(m.created_at)}</span>
+                                  {!isCust && <CheckCheck size={12} aria-hidden="true" />}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ))
                   )}
+                  <div ref={messagesEndRef} />
                 </div>
 
-                {/* Suggested Reply Approval Queue Card */}
+                {/* Suggested AI Reply Approval Card */}
                 {activePendingSuggestion && activePendingSuggestion.status === "pending" && (
-                  <div className="mx-3 mb-2 rounded-xl border border-[#F4B63F] bg-[#FFFBEB] p-3.5 sm:mx-5">
+                  <div className="mx-3 mb-2 rounded-2xl border border-[#F4B63F] bg-[#FFFBEB] p-3.5 sm:mx-5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 text-xs font-bold text-[#7A4A00]">
                         <Sparkles size={14} aria-hidden="true" />
-                        <span>Suggested reply · Waiting for your approval</span>
+                        <span>Suggested reply</span>
                       </div>
                       <div className="flex items-center gap-2">
                         <button
@@ -1629,44 +1456,40 @@ function InboxPage() {
                             setDraft(activePendingSuggestion.draft);
                             void handleDismissSuggestion();
                           }}
-                          className="rounded-md border border-[#D9B978] bg-white px-2.5 py-1 text-xs font-semibold text-[#5C3D0A] hover:bg-[#FEF3C7]"
+                          className="min-h-[32px] rounded-lg border border-[#D9B978] bg-white px-2.5 text-xs font-semibold text-[#5C3D0A]"
                         >
-                          Edit in box
+                          Edit
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            void handleDismissSuggestion();
-                          }}
-                          className="rounded-md px-2 py-1 text-xs font-medium text-[#7A4A00] hover:underline"
+                          onClick={() => void handleDismissSuggestion()}
+                          className="min-h-[32px] px-2 text-xs font-medium text-[#7A4A00] hover:underline"
                         >
                           Dismiss
                         </button>
                         <button
                           type="button"
                           disabled={sending}
-                          onClick={() => {
-                            void handleApproveSuggestion();
-                          }}
-                          className="inline-flex items-center gap-1 rounded-md bg-[#6039F5] px-3 py-1 text-xs font-semibold text-white hover:bg-[#4C26DC]"
+                          onClick={() => void handleApproveSuggestion()}
+                          className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-[#6039F5] px-3 text-xs font-semibold text-white hover:bg-[#4C26DC]"
                         >
                           <Check size={13} />
-                          <span>Approve &amp; send</span>
+                          <span>Send</span>
                         </button>
                       </div>
                     </div>
-                    <p className="mt-2 whitespace-pre-wrap text-sm text-[#16132B]">
+                    <p className="mt-1.5 whitespace-pre-wrap text-sm text-[#16132B]">
                       {activePendingSuggestion.draft}
                     </p>
                   </div>
                 )}
 
-                {/* Composer */}
-                <div className="border-t border-[#E5E2F5] bg-white px-3 py-3 sm:px-5 sm:py-4">
+                {/* WhatsApp-Simple Bottom Composer */}
+                <div className="shrink-0 border-t border-[#E5E2F5] bg-white px-3 py-2.5 sm:px-5 sm:py-3">
                   {replyPermissionError && (
                     <div
                       role="alert"
-                      className="mb-3 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B]"
+                      className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B]"
                     >
                       <div className="flex min-w-0 flex-1 items-start gap-2">
                         <AlertTriangle
@@ -1692,1102 +1515,663 @@ function InboxPage() {
                             permissions: replyPermissionError.channel,
                             reconnect: replyPermissionError.channel,
                           }}
-                          className="rounded-lg border border-[#FECACA] bg-white px-2.5 py-1 font-semibold text-[#B42318] hover:bg-[#FFF5F5] whitespace-nowrap"
+                          className="rounded-lg border border-[#FECACA] bg-white px-2.5 py-1 font-semibold text-[#B42318] whitespace-nowrap"
                         >
-                          Fix permissions in Settings
+                          Fix in Settings
                         </Link>
                         <button
                           type="button"
                           aria-label="Dismiss permission warning"
                           onClick={() => setReplyPermissionError(null)}
-                          className="text-[#991B1B] hover:opacity-75"
+                          className="p-1 text-[#991B1B]"
                         >
                           <X size={14} />
                         </button>
                       </div>
                     </div>
                   )}
-                  {/* Quick Replies Strip */}
-                  {quickPanelOpen && (
-                    <div className="mb-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3">
-                      <div className="flex items-center justify-between gap-2 mb-2">
-                        <span className="text-xs font-bold text-[#16132B]">
-                          Saved quick replies
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setQuickPanelOpen(false)}
-                          className="text-xs text-[#524E6E] hover:text-[#16132B]"
-                        >
-                          Hide
-                        </button>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-40 overflow-y-auto">
-                        {quickReplies.map((qr) => (
-                          <div
-                            key={qr.id}
-                            className="flex items-start justify-between gap-2 rounded-lg border border-[#E5E2F5] bg-white p-2.5"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setDraft((d) => (d ? `${d}\n${qr.body}` : qr.body));
-                                setComposerMode("you");
-                                setQuickPanelOpen(false);
-                              }}
-                              className="text-left flex-1 min-w-0"
-                            >
-                              <p className="text-xs font-semibold text-[#6039F5] truncate">
-                                {qr.title}
-                              </p>
-                              <p className="mt-0.5 text-xs text-[#524E6E] line-clamp-2">
-                                {qr.body}
-                              </p>
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={`Delete quick reply ${qr.title}`}
-                              onClick={() => {
-                                void handleDeleteQuickReply(qr.id);
-                              }}
-                              className="p-1 text-[#524E6E] hover:text-[#B42318]"
-                            >
-                              <Trash2 size={13} />
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                      <div className="mt-2.5 flex flex-wrap gap-2 border-t border-[#E5E2F5] pt-2.5">
-                        <input
-                          type="text"
-                          placeholder="Title (e.g. Pickup hours)"
-                          value={qrTitle}
-                          onChange={(e) => setQrTitle(e.target.value)}
-                          className="min-h-[34px] flex-1 min-w-[120px] rounded-md border border-[#C6C0DE] bg-white px-2.5 text-xs"
-                        />
-                        <input
-                          type="text"
-                          placeholder="Reply text…"
-                          value={qrBody}
-                          onChange={(e) => setQrBody(e.target.value)}
-                          className="min-h-[34px] flex-[2] min-w-[180px] rounded-md border border-[#C6C0DE] bg-white px-2.5 text-xs"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void handleAddQuickReply();
-                          }}
-                          className="min-h-[34px] rounded-md bg-[#6039F5] px-3 text-xs font-semibold text-white hover:bg-[#4C26DC]"
-                        >
-                          Save reply
-                        </button>
-                      </div>
-                    </div>
-                  )}
 
-                  {/* Catalog Quote Picker Panel */}
-                  {quotePanelOpen && (
-                    <div className="mb-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3">
-                      <div className="flex items-center justify-between mb-2">
-                        <span className="text-xs font-bold uppercase tracking-wide text-[#16132B]">
-                          Insert catalog quote
-                        </span>
-                        <div className="flex items-center gap-3">
-                          <Link
-                            to="/catalog"
-                            className="text-[11px] font-semibold text-[#6039F5] hover:underline"
-                          >
-                            Manage Catalog
-                          </Link>
-                          <button
-                            type="button"
-                            onClick={() => setQuotePanelOpen(false)}
-                            aria-label="Close catalog quote picker"
-                            className="text-xs text-[#524E6E] hover:text-[#16132B]"
-                          >
-                            <X size={14} />
-                          </button>
-                        </div>
-                      </div>
-                      {catalogProducts.length === 0 ? (
-                        <p className="text-xs text-[#524E6E]">
-                          Add available items on the{" "}
-                          <Link to="/catalog" className="font-semibold text-[#6039F5] underline">
-                            Catalog page
-                          </Link>{" "}
-                          to insert accurate quotes.
-                        </p>
-                      ) : (
-                        <div className="space-y-2">
-                          <div className="grid gap-2 sm:grid-cols-2">
-                            <select
-                              aria-label="Catalog product"
-                              value={quoteProdId || catalogProducts[0]?.id || ""}
-                              onChange={(e) => {
-                                const nextId = e.target.value;
-                                setQuoteProdId(nextId);
-                                const nextP = catalogProducts.find((p) => p.id === nextId);
-                                setQuoteVariantId(
-                                  nextP?.variants.find((v) => v.available)?.id || "",
-                                );
-                              }}
-                              className="min-h-[34px] rounded-md border border-[#C6C0DE] bg-white px-2.5 text-xs"
-                            >
-                              {catalogProducts.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  {p.name} ({computePriceRange(p).display})
-                                </option>
-                              ))}
-                            </select>
-                            {(() => {
-                              const picked =
-                                catalogProducts.find((p) => p.id === quoteProdId) ||
-                                catalogProducts[0];
-                              const activeVars = picked?.variants.filter((v) => v.available) ?? [];
-                              if (activeVars.length === 0) {
-                                return (
-                                  <input
-                                    type="number"
-                                    min={1}
-                                    aria-label="Quote quantity"
-                                    value={quoteQty}
-                                    onChange={(e) => setQuoteQty(e.target.value)}
-                                    placeholder="Qty"
-                                    className="min-h-[34px] rounded-md border border-[#C6C0DE] bg-white px-2.5 text-xs tabular-nums"
-                                  />
-                                );
-                              }
-                              return (
-                                <select
-                                  aria-label="Product variant"
-                                  value={quoteVariantId || activeVars[0]?.id || ""}
-                                  onChange={(e) => setQuoteVariantId(e.target.value)}
-                                  className="min-h-[34px] rounded-md border border-[#C6C0DE] bg-white px-2.5 text-xs"
-                                >
-                                  {activeVars.map((v) => (
-                                    <option key={v.id} value={v.id}>
-                                      {v.title} — {naira(v.price)}
-                                    </option>
-                                  ))}
-                                </select>
-                              );
-                            })()}
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-2">
-                            <input
-                              type="number"
-                              min={1}
-                              aria-label="Quantity"
-                              value={quoteQty}
-                              onChange={(e) => setQuoteQty(e.target.value)}
-                              className="w-16 min-h-[34px] rounded-md border border-[#C6C0DE] bg-white px-2 text-xs tabular-nums"
-                            />
-                            <select
-                              aria-label="Delivery method"
-                              value={quoteDeliveryMethod}
-                              onChange={(e) =>
-                                setQuoteDeliveryMethod(e.target.value as "delivery" | "pickup")
-                              }
-                              className="min-h-[34px] rounded-md border border-[#C6C0DE] bg-white px-2 text-xs"
-                            >
-                              <option value="delivery">Delivery</option>
-                              <option value="pickup">Store pickup (₦0)</option>
-                            </select>
-                            {quoteDeliveryMethod === "delivery" &&
-                              catalogDeliveryAreas.length > 0 && (
-                                <select
-                                  aria-label="Delivery area"
-                                  value={quoteZoneId || catalogDeliveryAreas[0]?.id || ""}
-                                  onChange={(e) => setQuoteZoneId(e.target.value)}
-                                  className="flex-1 min-w-[140px] min-h-[34px] rounded-md border border-[#C6C0DE] bg-white px-2 text-xs"
-                                >
-                                  {catalogDeliveryAreas.map((d) => (
-                                    <option key={d.id} value={d.id}>
-                                      {d.zone} ({naira(d.fee)})
-                                    </option>
-                                  ))}
-                                </select>
-                              )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const picked =
-                                  catalogProducts.find((p) => p.id === quoteProdId) ||
-                                  catalogProducts[0];
-                                if (!picked) return;
-                                const activeVars = picked.variants.filter((v) => v.available);
-                                const pickedVar =
-                                  activeVars.find((v) => v.id === quoteVariantId) || activeVars[0];
-                                const pickedZone =
-                                  catalogDeliveryAreas.find((d) => d.id === quoteZoneId) ||
-                                  catalogDeliveryAreas[0] ||
-                                  null;
-                                const text = buildCatalogQuoteText({
-                                  businessName: profile?.business_name || "Our shop",
-                                  customerName: activeConvo.customer_name,
-                                  lines: [
-                                    {
-                                      name: picked.name,
-                                      ...(pickedVar ? { variantTitle: pickedVar.title } : {}),
-                                      qty: Math.max(1, parseInt(quoteQty, 10) || 1),
-                                      unitPrice: pickedVar ? pickedVar.price : picked.price,
-                                    },
-                                  ],
-                                  deliveryMethod: quoteDeliveryMethod,
-                                  deliveryArea: pickedZone,
-                                  note: picked.quoteNotes,
-                                });
-                                setDraft((d) => (d ? `${d}\n\n${text}` : text));
-                                setComposerMode("you");
-                                setQuotePanelOpen(false);
-                              }}
-                              className="min-h-[34px] rounded-md bg-[#6039F5] px-3 text-xs font-semibold text-white hover:bg-[#4C26DC] whitespace-nowrap"
-                            >
-                              Insert quote
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Top Composer Toolbar */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-                    <div className="flex items-center gap-1 rounded-lg bg-[#F2EEFE] p-1">
+                  {composerMode === "customer" && (
+                    <div className="mb-2 flex items-center justify-between rounded-xl bg-[#FFFBEB] px-3 py-1.5 text-xs text-[#7A4A00]">
+                      <span className="font-semibold">
+                        Logging what {activeConvo.customer_name} sent
+                      </span>
                       <button
                         type="button"
                         onClick={() => setComposerMode("you")}
-                        className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
-                          composerMode === "you"
-                            ? "bg-white text-[#16132B] shadow-xs"
-                            : "text-[#524E6E]"
-                        }`}
+                        className="font-bold underline"
                       >
-                        My reply
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setComposerMode("customer")}
-                        className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
-                          composerMode === "customer"
-                            ? "bg-white text-[#16132B] shadow-xs"
-                            : "text-[#524E6E]"
-                        }`}
-                      >
-                        Log customer note
+                        Switch to My reply
                       </button>
                     </div>
+                  )}
 
-                    <div className="flex items-center flex-wrap gap-1.5">
+                  {composerMode === "you" && (liveDraftWaUrl || lastWaUrl) && (
+                    <div className="mb-2 flex items-center justify-between rounded-xl bg-[#ECFDF5] px-3 py-1.5 text-xs text-[#065F46]">
+                      <span className="font-medium">Ready to send via WhatsApp app</span>
+                      <a
+                        href={liveDraftWaUrl || lastWaUrl || "#"}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => {
+                          if (liveDraftWaUrl && draft.trim()) {
+                            void sendMessageBody(draft);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 font-bold text-[#047857] hover:underline"
+                      >
+                        <span>{liveDraftWaUrl ? "Send on WhatsApp" : "Open WhatsApp"}</span>
+                        <ExternalLink size={12} aria-hidden="true" />
+                      </a>
+                    </div>
+                  )}
+
+                  {/* Clean "+" Attachment & Tools Popover Grid */}
+                  {toolsTrayOpen && (
+                    <div className="mb-2.5 grid grid-cols-2 gap-2 rounded-2xl border border-[#E5E2F5] bg-[#FAF9FE] p-2.5 sm:grid-cols-4">
                       <button
                         type="button"
-                        onClick={() => {
-                          setQuotePanelOpen((o) => !o);
-                          setQuickPanelOpen(false);
-                        }}
-                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
+                        disabled={uploadingMedia || recordingAudio}
+                        onClick={() => fileInputRef.current?.click()}
+                        className="flex min-h-[54px] items-center gap-2.5 rounded-xl bg-white px-3 py-2 text-left text-xs font-semibold text-[#16132B] border border-[#E5E2F5] hover:border-[#6039F5]"
                       >
-                        <FileText size={13} className="text-[#6039F5]" />
-                        <span>Quote</span>
+                        <ImageIcon
+                          size={16}
+                          className="shrink-0 text-[#6039F5]"
+                          aria-hidden="true"
+                        />
+                        <span>{uploadingMedia ? "Uploading…" : "Photo"}</span>
                       </button>
 
                       <button
                         type="button"
                         onClick={() => {
-                          setQuickPanelOpen((o) => !o);
-                          setQuotePanelOpen(false);
+                          setToolsTrayOpen(false);
+                          setQuoteSheetOpen(true);
                         }}
-                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
+                        className="flex min-h-[54px] items-center gap-2.5 rounded-xl bg-white px-3 py-2 text-left text-xs font-semibold text-[#16132B] border border-[#E5E2F5] hover:border-[#6039F5]"
                       >
-                        <Zap size={13} className="text-[#6039F5]" />
+                        <FileText
+                          size={16}
+                          className="shrink-0 text-[#059669]"
+                          aria-hidden="true"
+                        />
+                        <span>Catalog quote</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolsTrayOpen(false);
+                          setQuickSheetOpen(true);
+                        }}
+                        className="flex min-h-[54px] items-center gap-2.5 rounded-xl bg-white px-3 py-2 text-left text-xs font-semibold text-[#16132B] border border-[#E5E2F5] hover:border-[#6039F5]"
+                      >
+                        <Zap size={16} className="shrink-0 text-[#D97706]" aria-hidden="true" />
                         <span>Quick replies</span>
                       </button>
 
                       <button
                         type="button"
                         disabled={suggestingAi}
-                        onClick={() => {
-                          void handleGenerateAiDraft();
-                        }}
-                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60"
+                        onClick={() => void handleGenerateAiDraft()}
+                        className="flex min-h-[54px] items-center gap-2.5 rounded-xl bg-white px-3 py-2 text-left text-xs font-semibold text-[#16132B] border border-[#E5E2F5] hover:border-[#6039F5] disabled:opacity-50"
                       >
-                        <Sparkles size={13} className="text-[#6039F5]" />
-                        <span>{suggestingAi ? "Drafting…" : "Draft AI reply"}</span>
+                        <Sparkles
+                          size={16}
+                          className="shrink-0 text-[#6039F5]"
+                          aria-hidden="true"
+                        />
+                        <span>{suggestingAi ? "Drafting…" : "AI draft"}</span>
                       </button>
                     </div>
-                  </div>
+                  )}
 
-                  <textarea
-                    aria-label="Message"
-                    rows={2}
-                    placeholder={
-                      composerMode === "you"
-                        ? `Reply to ${activeConvo.customer_name} via ${activeConvo.channel}…`
-                        : `Log what ${activeConvo.customer_name} sent…`
-                    }
-                    value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                        e.preventDefault();
-                        void sendMessageBody(draft);
-                      }
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleImageSelected(e.target.files?.[0] ?? null);
                     }}
-                    className="w-full rounded-xl border border-[#7A7499] bg-white px-3.5 py-2.5 text-sm text-[#16132B] focus:border-[#6039F5] focus:outline-none focus:ring-2 focus:ring-[#6039F5]/20 resize-y"
                   />
 
-                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-                    {/* Media Attachments */}
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        ref={fileInputRef}
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp,image/gif"
-                        className="hidden"
-                        onChange={(e) => {
-                          void handleImageSelected(e.target.files?.[0] ?? null);
-                        }}
-                      />
-                      <button
-                        type="button"
-                        disabled={uploadingMedia || recordingAudio}
-                        onClick={() => fileInputRef.current?.click()}
-                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-medium text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-50"
-                      >
-                        <ImageIcon size={14} />
-                        <span>{uploadingMedia ? "Uploading…" : "Photo"}</span>
-                      </button>
+                  <div className="flex items-end gap-2">
+                    <button
+                      type="button"
+                      aria-label={
+                        toolsTrayOpen ? "Close attachment tools" : "Open attachment tools"
+                      }
+                      aria-expanded={toolsTrayOpen}
+                      onClick={() => setToolsTrayOpen((v) => !v)}
+                      className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border transition-transform ${
+                        toolsTrayOpen
+                          ? "rotate-45 border-[#16132B] bg-[#16132B] text-white"
+                          : "border-[#E5E2F5] bg-[#F7F6FC] text-[#16132B] hover:bg-[#F2EEFE]"
+                      }`}
+                    >
+                      <Plus size={20} aria-hidden="true" />
+                    </button>
 
-                      <button
-                        type="button"
-                        disabled={uploadingMedia}
-                        onClick={() => {
-                          void toggleVoiceRecording();
-                        }}
-                        className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
-                          recordingAudio
-                            ? "border-[#B42318] bg-[#FEF3F2] text-[#B42318]"
-                            : "border-[#C6C0DE] bg-white text-[#16132B] hover:bg-[#F7F6FC]"
-                        }`}
-                      >
-                        {recordingAudio ? <Square size={12} /> : <Mic size={14} />}
-                        <span className="font-mono tabular-nums">
-                          {recordingAudio ? `Stop ${recordSeconds}s` : "Voice note"}
+                    {recordingAudio ? (
+                      <div className="flex min-h-[44px] flex-1 items-center justify-between rounded-2xl border border-[#FECACA] bg-[#FEF2F2] px-4">
+                        <span className="font-mono text-xs font-semibold text-[#B42318] tabular-nums">
+                          Recording voice note · {formatSecondsClock(recordSeconds)}
                         </span>
-                      </button>
-                    </div>
-
-                    {/* Send Controls */}
-                    <div className="flex items-center flex-wrap gap-2">
-                      {composerMode === "you" && liveDraftWaUrl && (
-                        <a
-                          href={liveDraftWaUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={() => {
+                        <span className="text-[11px] font-medium text-[#991B1B]">
+                          Tap stop to send
+                        </span>
+                      </div>
+                    ) : (
+                      <textarea
+                        aria-label="Message"
+                        rows={1}
+                        placeholder={
+                          composerMode === "you"
+                            ? `Message ${activeConvo.customer_name}…`
+                            : `Log what ${activeConvo.customer_name} sent…`
+                        }
+                        value={draft}
+                        onChange={(e) => setDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                            e.preventDefault();
                             void sendMessageBody(draft);
-                          }}
-                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#6039F5] bg-white px-3 text-xs font-semibold text-[#6039F5] hover:bg-[#EEF7F3]"
-                        >
-                          <span>Send on WhatsApp</span>
-                        </a>
-                      )}
-                      {lastWaUrl && !liveDraftWaUrl && (
-                        <a
-                          href={lastWaUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#6039F5] bg-white px-3 text-xs font-semibold text-[#6039F5] hover:bg-[#EEF7F3]"
-                        >
-                          <span>Open WhatsApp</span>
-                        </a>
-                      )}
+                          }
+                        }}
+                        className="max-h-32 min-h-[44px] flex-1 resize-none rounded-2xl border border-[#DCD7F0] bg-[#F7F6FC] px-4 py-2.5 text-sm leading-relaxed text-[#16132B] placeholder:text-[#524E6E] focus:border-[#6039F5] focus:bg-white focus:outline-none"
+                      />
+                    )}
+
+                    {recordingAudio ? (
                       <button
                         type="button"
-                        disabled={sending || uploadingMedia}
-                        onClick={() => {
-                          void sendMessageBody(draft);
-                        }}
-                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-4 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+                        aria-label="Stop and send voice note"
+                        onClick={() => void toggleVoiceRecording()}
+                        className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#B42318] text-white shadow-xs hover:bg-[#991B1B]"
                       >
-                        <Send size={13} />
-                        <span>
-                          {sending
-                            ? "Sending…"
-                            : composerMode === "you"
-                              ? "Save & send reply"
-                              : "Save log"}
-                        </span>
+                        <Square size={16} aria-hidden="true" />
                       </button>
-                    </div>
+                    ) : draft.trim().length > 0 || sending || uploadingMedia ? (
+                      <button
+                        type="button"
+                        aria-label="Send message"
+                        disabled={sending || uploadingMedia}
+                        onClick={() => void sendMessageBody(draft)}
+                        className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#6039F5] text-white shadow-xs transition-colors hover:bg-[#4C26DC] disabled:opacity-60"
+                      >
+                        <Send size={18} aria-hidden="true" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label="Record voice note"
+                        onClick={() => void toggleVoiceRecording()}
+                        className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#6039F5] text-white shadow-xs transition-colors hover:bg-[#4C26DC]"
+                      >
+                        <Mic size={19} aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
                 </div>
               </>
             )}
           </section>
-
-          {/* PANE 3: Order Card + Customer Contact + Internal Notes + Response Stats (Desktop inline, Tablet/Mobile slide-over) */}
-          {activeConvo && activeThread && (
-            <aside
-              aria-label="Customer order and notes"
-              className={`${
-                mobileOrderDrawerOpen
-                  ? "fixed inset-0 z-40 flex justify-end bg-black/45 xl:static xl:inset-auto xl:bg-transparent"
-                  : "hidden xl:flex xl:flex-col"
-              } min-h-0`}
-              onClick={() => setMobileOrderDrawerOpen(false)}
-            >
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className="flex h-full w-full max-w-[360px] flex-col overflow-y-auto bg-white xl:max-w-none"
-              >
-                <div className="flex items-center justify-between border-b border-[#E5E2F5] px-4 py-3 xl:hidden">
-                  <span className="text-sm font-bold text-[#16132B]">Order card &amp; notes</span>
-                  <button
-                    type="button"
-                    aria-label="Close order drawer"
-                    onClick={() => setMobileOrderDrawerOpen(false)}
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#C6C0DE]"
-                  >
-                    <X size={16} />
-                  </button>
-                </div>
-
-                {/* Order Card Section */}
-                <div className="border-b border-[#E5E2F5] p-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#16132B]">
-                      <ShoppingBag size={15} className="text-[#6039F5]" />
-                      <span>Customer orders ({activeOrders.length})</span>
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOrderProdId(products[0]?.id ?? "");
-                        setNewOrderOpen((v) => !v);
-                      }}
-                      className="text-xs font-semibold text-[#6039F5] hover:underline"
-                    >
-                      {newOrderOpen ? "Cancel" : "+ New order"}
-                    </button>
-                  </div>
-
-                  {/* Inline Order Builder */}
-                  {newOrderOpen && (
-                    <div className="mt-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3 space-y-2.5">
-                      {products.length === 0 ? (
-                        <p className="text-xs text-[#524E6E]">
-                          Add products on the{" "}
-                          <Link to="/catalog" className="font-semibold underline">
-                            Catalog page
-                          </Link>{" "}
-                          first.
-                        </p>
-                      ) : (
-                        <>
-                          <select
-                            aria-label="Select product"
-                            value={orderProdId}
-                            onChange={(e) => setOrderProdId(e.target.value)}
-                            className="w-full min-h-[36px] rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs"
-                          >
-                            {products.map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {p.name} ({naira(p.price)})
-                              </option>
-                            ))}
-                          </select>
-                          <div className="flex items-center gap-2">
-                            <input
-                              type="number"
-                              min={1}
-                              aria-label="Quantity"
-                              value={orderQty}
-                              onChange={(e) => setOrderQty(e.target.value)}
-                              className="w-20 min-h-[36px] rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-mono tabular-nums"
-                            />
-                            <span className="flex-1 text-right text-xs font-bold text-[#16132B] font-mono tabular-nums">
-                              {naira(
-                                (products.find((p) => p.id === orderProdId)?.price ?? 0) *
-                                  Math.max(1, parseInt(orderQty, 10) || 1),
-                              )}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              void handleCreateOrderFromSidebar();
-                            }}
-                            className="w-full min-h-[36px] rounded-lg bg-[#6039F5] text-xs font-semibold text-white hover:bg-[#4C26DC]"
-                          >
-                            Create order
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  )}
-
-                  {activeOrders.length === 0 ? (
-                    <p className="mt-2.5 text-xs text-[#524E6E]">
-                      No orders yet for {activeConvo.customer_name}. Create one above when they are
-                      ready to buy.
-                    </p>
-                  ) : (
-                    <div className="mt-3 space-y-2.5">
-                      {activeOrders.slice(0, 4).map((ord) => (
-                        <div
-                          key={ord.id}
-                          className="rounded-xl border border-[#E5E2F5] bg-[#F9FBFA] p-3 space-y-2"
-                        >
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span className="font-mono text-xs font-bold text-[#16132B] tabular-nums">
-                              #{ord.order_number}
-                            </span>
-                            <span className="font-mono text-sm font-bold text-[#16132B] tabular-nums">
-                              {naira(ord.total)}
-                            </span>
-                          </div>
-                          <p className="text-xs text-[#28234A] leading-snug">{ord.items}</p>
-
-                          <div className="flex items-center justify-between gap-2 pt-1">
-                            <select
-                              aria-label={`Status for order #${ord.order_number}`}
-                              value={ord.status}
-                              onChange={(e) => {
-                                void handleOrderStatusChange(ord.id, e.target.value);
-                              }}
-                              className={`min-h-[30px] rounded-md border px-2 text-[11px] font-semibold ${
-                                ord.status === "awaiting"
-                                  ? "border-[#F4B63F] bg-[#FFFBEB] text-[#7A4A00]"
-                                  : "border-[#C6C0DE] bg-[#F2EEFE] text-[#4C26DC]"
-                              }`}
-                            >
-                              <option value="awaiting">Awaiting payment</option>
-                              <option value="paid">Paid</option>
-                              <option value="delivery">In delivery</option>
-                              <option value="delivered">Delivered</option>
-                            </select>
-
-                            {ord.status === "awaiting" && (
-                              <button
-                                type="button"
-                                disabled={sendingPayLinkOrderId === ord.id}
-                                onClick={() => {
-                                  void handleSendOrderPaystackLink(ord);
-                                }}
-                                className="inline-flex min-h-[30px] items-center gap-1 rounded-md bg-[#6039F5] px-2.5 text-[11px] font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
-                              >
-                                <CreditCard size={12} />
-                                <span>
-                                  {sendingPayLinkOrderId === ord.id ? "Sending…" : "Paystack link"}
-                                </span>
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* Contact Number & Total Spend */}
-                <div className="border-b border-[#E5E2F5] p-4 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-bold uppercase tracking-wide text-[#524E6E]">
-                      Customer details
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={() => setEditingPhone((v) => !v)}
-                      className="text-xs font-semibold text-[#6039F5] hover:underline"
-                    >
-                      {activePhone ? (editingPhone ? "Cancel" : "Edit") : "Add WhatsApp"}
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2 text-xs">
-                    <div>
-                      <span className="text-[#524E6E] block">Total spent</span>
-                      <span className="font-mono font-bold text-sm text-[#16132B] tabular-nums">
-                        {naira(
-                          activeOrders
-                            .filter((o) => isPaidRevenueStatus(o.status))
-                            .reduce((s, o) => s + o.total, 0),
-                        )}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-[#524E6E] block">First reply</span>
-                      <span className="font-mono font-bold text-sm text-[#16132B] tabular-nums">
-                        {formatDurationMinutes(activeThread.stats.firstReplyMin)}
-                      </span>
-                    </div>
-                  </div>
-
-                  {(editingPhone || !activePhone) && (
-                    <div className="flex gap-1.5 pt-1">
-                      <input
-                        type="tel"
-                        placeholder="0803 000 0000"
-                        value={phoneInput}
-                        onChange={(e) => setPhoneInput(e.target.value)}
-                        className="flex-1 min-h-[34px] rounded-lg border border-[#C6C0DE] px-2.5 text-xs font-mono"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void handleSaveCustomerPhone();
-                        }}
-                        className="min-h-[34px] rounded-lg bg-[#6039F5] px-3 text-xs font-semibold text-white hover:bg-[#4C26DC]"
-                      >
-                        Save
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Scoped Customer Profile Drawer Card (M02: Business Asset User Profile Access) */}
-                  {isMetaInboxChannel && scopedProfileData && (
-                    <div className="mt-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3 text-xs space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-[#16132B]">
-                          Scoped {activeConvo.channel} Profile
-                        </span>
-                        <button
-                          type="button"
-                          disabled={refreshingScopedProfile}
-                          onClick={async () => {
-                            const provider = activeConvo.channel.toLowerCase() as
-                              "facebook" | "instagram" | "whatsapp";
-                            await fetchScopedContactProfile({
-                              provider,
-                              customerName: activeConvo.customer_name,
-                              refresh: true,
-                            });
-                            void refetchScopedProfile();
-                          }}
-                          className="text-[11px] font-semibold text-[#6039F5] hover:underline"
-                        >
-                          {refreshingScopedProfile ? "Refreshing…" : "Refresh"}
-                        </button>
-                      </div>
-                      <p className="text-[#16132B]">
-                        <strong>{scopedProfileData.displayName}</strong>{" "}
-                        <span className="font-mono text-[10px] text-[#524E6E]">
-                          ({scopedProfileData.scopedUserId})
-                        </span>
-                      </p>
-                      <p className="text-[11px] text-[#524E6E]">
-                        Profile Access:{" "}
-                        <span className="font-semibold text-[#16132B]">
-                          {scopedProfileData.profileAccessAvailable
-                            ? "Live Business Asset User Profile Access"
-                            : "Standard Scoped Fallback (Pending Meta feature approval)"}
-                        </span>
-                      </p>
-                    </div>
-                  )}
-                </div>
-
-                {/* Internal Team Notes (Never sent to customer) */}
-                <div className="p-4 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-[#524E6E]">
-                      <Lock size={12} aria-hidden="true" />
-                      <span>Internal notes</span>
-                    </h3>
-                    <span className="text-[11px] text-[#524E6E]">Team only</span>
-                  </div>
-                  <textarea
-                    rows={4}
-                    aria-label="Internal team note"
-                    placeholder="Private note about delivery preference, size, or follow-up… Never sent to the customer."
-                    value={noteBuffer}
-                    onChange={(e) => setNoteBuffer(e.target.value)}
-                    className="w-full rounded-xl border border-[#C6C0DE] bg-[#FFFDF7] p-2.5 text-xs text-[#16132B] focus:border-[#6039F5] focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    disabled={savingNote}
-                    onClick={() => {
-                      void handleSaveInternalNote();
-                    }}
-                    className="w-full min-h-[36px] rounded-lg border border-[#C6C0DE] bg-white text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60"
-                  >
-                    {savingNote ? "Saving note…" : "Save internal note"}
-                  </button>
-                </div>
-              </div>
-            </aside>
-          )}
         </div>
       </div>
 
-      {/* Image Lightbox Modal */}
+      {/* Focused Bottom Sheets & Dialogs */}
+      <ResponsiveSheet
+        open={quickSheetOpen}
+        title="Quick replies"
+        subtitle="Tap a reply to insert it into your message"
+        onClose={() => setQuickSheetOpen(false)}
+      >
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="relative flex-1">
+              <Search
+                size={14}
+                aria-hidden="true"
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#524E6E]"
+              />
+              <input
+                type="search"
+                aria-label="Search quick replies"
+                placeholder="Search saved replies…"
+                value={quickSearch}
+                onChange={(e) => setQuickSearch(e.target.value)}
+                className="w-full min-h-[40px] rounded-xl bg-[#F4F3FA] pl-8 pr-3 text-xs text-[#16132B] focus:outline-none"
+              />
+            </div>
+            <Link
+              to="/inbox/quick-replies"
+              className="shrink-0 text-xs font-semibold text-[#6039F5] hover:underline"
+            >
+              Manage
+            </Link>
+          </div>
+
+          {filteredQuickReplies.length === 0 ? (
+            <p className="py-6 text-center text-xs text-[#524E6E]">
+              No quick replies found. Tap &ldquo;Manage&rdquo; to add one.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {filteredQuickReplies.map((qr) => (
+                <button
+                  key={qr.id}
+                  type="button"
+                  onClick={() => {
+                    setDraft((d) => (d ? `${d}\n${qr.body}` : qr.body));
+                    setComposerMode("you");
+                    setQuickSheetOpen(false);
+                  }}
+                  className="block w-full rounded-xl border border-[#E5E2F5] bg-white p-3 text-left transition-colors hover:border-[#6039F5] hover:bg-[#FAF9FE]"
+                >
+                  <p className="text-xs font-bold text-[#6039F5]">{qr.title}</p>
+                  <p className="mt-1 text-xs text-[#524E6E] line-clamp-2">{qr.body}</p>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </ResponsiveSheet>
+
+      <ResponsiveSheet
+        open={quoteSheetOpen}
+        title="Insert catalog quote"
+        subtitle="Build a clean price & delivery quote from your catalog"
+        onClose={() => setQuoteSheetOpen(false)}
+      >
+        {catalogProducts.length === 0 ? (
+          <div className="py-6 text-center space-y-3">
+            <p className="text-xs text-[#524E6E]">
+              Add available items in your Catalog first to insert accurate quotes.
+            </p>
+            <Link to="/catalog" className="btn btn-primary btn-sm">
+              Open Catalog
+            </Link>
+          </div>
+        ) : (
+          <div className="space-y-3.5">
+            <label className="block space-y-1">
+              <span className="text-xs font-semibold text-[#16132B]">Product</span>
+              <select
+                aria-label="Catalog product"
+                value={quoteProdId || catalogProducts[0]?.id || ""}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setQuoteProdId(nextId);
+                  const nextP = catalogProducts.find((p) => p.id === nextId);
+                  setQuoteVariantId(nextP?.variants.find((v) => v.available)?.id || "");
+                }}
+                className="field !min-h-[42px] !text-sm"
+              >
+                {catalogProducts.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({computePriceRange(p).display})
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {(() => {
+              const picked =
+                catalogProducts.find((p) => p.id === quoteProdId) || catalogProducts[0];
+              const activeVars = picked?.variants.filter((v) => v.available) ?? [];
+              if (activeVars.length === 0) return null;
+              return (
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold text-[#16132B]">Variant / Option</span>
+                  <select
+                    aria-label="Product variant"
+                    value={quoteVariantId || activeVars[0]?.id || ""}
+                    onChange={(e) => setQuoteVariantId(e.target.value)}
+                    className="field !min-h-[42px] !text-sm"
+                  >
+                    {activeVars.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.title} — {naira(v.price)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              );
+            })()}
+
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold text-[#16132B]">Quantity</span>
+                <input
+                  type="number"
+                  min={1}
+                  aria-label="Quote quantity"
+                  value={quoteQty}
+                  onChange={(e) => setQuoteQty(e.target.value)}
+                  className="field !min-h-[42px] font-mono !text-sm tabular-nums"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold text-[#16132B]">Fulfillment</span>
+                <select
+                  aria-label="Delivery method"
+                  value={quoteDeliveryMethod}
+                  onChange={(e) => setQuoteDeliveryMethod(e.target.value as "delivery" | "pickup")}
+                  className="field !min-h-[42px] !text-sm"
+                >
+                  <option value="delivery">Delivery</option>
+                  <option value="pickup">Store pickup (₦0)</option>
+                </select>
+              </label>
+            </div>
+
+            {quoteDeliveryMethod === "delivery" && catalogDeliveryAreas.length > 0 && (
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold text-[#16132B]">Delivery area</span>
+                <select
+                  aria-label="Delivery area"
+                  value={quoteZoneId || catalogDeliveryAreas[0]?.id || ""}
+                  onChange={(e) => setQuoteZoneId(e.target.value)}
+                  className="field !min-h-[42px] !text-sm"
+                >
+                  {catalogDeliveryAreas.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.zone} ({naira(d.fee)})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                if (!activeConvo) return;
+                const picked =
+                  catalogProducts.find((p) => p.id === quoteProdId) || catalogProducts[0];
+                if (!picked) return;
+                const activeVars = picked.variants.filter((v) => v.available);
+                const pickedVar = activeVars.find((v) => v.id === quoteVariantId) || activeVars[0];
+                const pickedZone =
+                  catalogDeliveryAreas.find((d) => d.id === quoteZoneId) ||
+                  catalogDeliveryAreas[0] ||
+                  null;
+                const text = buildCatalogQuoteText({
+                  businessName: profile?.business_name || "Our shop",
+                  customerName: activeConvo.customer_name,
+                  lines: [
+                    {
+                      name: picked.name,
+                      ...(pickedVar ? { variantTitle: pickedVar.title } : {}),
+                      qty: Math.max(1, parseInt(quoteQty, 10) || 1),
+                      unitPrice: pickedVar ? pickedVar.price : picked.price,
+                    },
+                  ],
+                  deliveryMethod: quoteDeliveryMethod,
+                  deliveryArea: pickedZone,
+                  note: picked.quoteNotes,
+                });
+                setDraft((d) => (d ? `${d}\n\n${text}` : text));
+                setComposerMode("you");
+                setQuoteSheetOpen(false);
+              }}
+              className="btn btn-primary w-full"
+            >
+              Insert quote into message
+            </button>
+          </div>
+        )}
+      </ResponsiveSheet>
+
+      <ResponsiveSheet
+        open={assignSheetOpen}
+        title="Assign conversation"
+        subtitle={activeConvo ? `Choose who handles ${activeConvo.customer_name}` : undefined}
+        onClose={() => setAssignSheetOpen(false)}
+      >
+        <div className="space-y-2">
+          <button
+            type="button"
+            onClick={() => void handleAssignStaff("")}
+            className={`flex min-h-[46px] w-full items-center justify-between rounded-xl border px-3.5 text-sm font-medium ${
+              !activeThread?.meta?.assignedToId
+                ? "border-[#6039F5] bg-[#F2EEFE] text-[#4C26DC]"
+                : "border-[#E5E2F5] bg-white text-[#16132B]"
+            }`}
+          >
+            <span>Unassigned</span>
+            {!activeThread?.meta?.assignedToId && <Check size={16} />}
+          </button>
+
+          {staffList.map((st) => {
+            const active = activeThread?.meta?.assignedToId === st.id;
+            return (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => void handleAssignStaff(st.id)}
+                className={`flex min-h-[48px] w-full items-center justify-between rounded-xl border px-3.5 text-left ${
+                  active
+                    ? "border-[#6039F5] bg-[#F2EEFE] text-[#4C26DC]"
+                    : "border-[#E5E2F5] bg-white text-[#16132B]"
+                }`}
+              >
+                <span>
+                  <span className="block text-sm font-semibold">{st.name}</span>
+                  <span className="block text-xs text-[#524E6E]">{st.role}</span>
+                </span>
+                {active && <Check size={16} />}
+              </button>
+            );
+          })}
+
+          <div className="pt-2 text-center">
+            <Link
+              to="/inbox/team"
+              className="inline-flex min-h-[38px] items-center gap-1.5 text-xs font-semibold text-[#6039F5] hover:underline"
+            >
+              <Users size={14} aria-hidden="true" />
+              <span>Manage team members</span>
+            </Link>
+          </div>
+        </div>
+      </ResponsiveSheet>
+
+      <ResponsiveSheet
+        open={staffFilterSheetOpen}
+        title="Filter chats by staff"
+        onClose={() => setStaffFilterSheetOpen(false)}
+      >
+        <div className="space-y-2">
+          {[
+            { id: "all", name: "All team", role: "Show every conversation" },
+            { id: "unassigned", name: "Unassigned", role: "Not yet assigned" },
+            ...staffList,
+          ].map((opt) => {
+            const active = assigneeFilter === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  setAssigneeFilter(opt.id);
+                  setStaffFilterSheetOpen(false);
+                }}
+                className={`flex min-h-[46px] w-full items-center justify-between rounded-xl border px-3.5 text-left ${
+                  active
+                    ? "border-[#6039F5] bg-[#F2EEFE] text-[#4C26DC]"
+                    : "border-[#E5E2F5] bg-white text-[#16132B]"
+                }`}
+              >
+                <span>
+                  <span className="block text-sm font-semibold">{opt.name}</span>
+                  <span className="block text-xs text-[#524E6E]">{opt.role}</span>
+                </span>
+                {active && <Check size={16} />}
+              </button>
+            );
+          })}
+        </div>
+      </ResponsiveSheet>
+
+      <ResponsiveSheet
+        open={Boolean(humanAgentSheetOpen && activeConvo)}
+        title="Human Agent manual reply"
+        subtitle={
+          activeConvo
+            ? `Manual support reply within 7 days for ${activeConvo.customer_name} (no AI or automated broadcasts)`
+            : undefined
+        }
+        onClose={() => setHumanAgentSheetOpen(false)}
+      >
+        <div className="space-y-3.5">
+          <label className="block space-y-1">
+            <span className="text-xs font-semibold text-[#16132B]">
+              Support reason (logged for Meta audit)
+            </span>
+            <input
+              type="text"
+              value={humanAgentReason}
+              onChange={(e) => setHumanAgentReason(e.target.value)}
+              placeholder="e.g. Order dispatch tracking inquiry"
+              className="field"
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-xs font-semibold text-[#16132B]">Manual support reply</span>
+            <textarea
+              rows={4}
+              value={humanAgentMessage}
+              onChange={(e) => setHumanAgentMessage(e.target.value)}
+              placeholder="Write a helpful human reply resolving their order or support issue…"
+              className="field"
+            />
+          </label>
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setHumanAgentSheetOpen(false)}
+              className="btn btn-ghost btn-sm"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={humanAgentSending}
+              onClick={() => void handleSendHumanAgentReply()}
+              className="btn btn-primary btn-sm"
+            >
+              {humanAgentSending ? "Sending…" : "Send Human Agent reply"}
+            </button>
+          </div>
+        </div>
+      </ResponsiveSheet>
+
+      <ResponsiveSheet
+        open={Boolean(utilitySheetOpen && activeConvo)}
+        title="Send Messenger Utility Update"
+        subtitle={
+          activeConvo
+            ? `Dispatches a non-promotional UTILITY template to ${activeConvo.customer_name}`
+            : undefined
+        }
+        onClose={() => setUtilitySheetOpen(false)}
+      >
+        {!utilityWorkspace || utilityWorkspace.templates.length === 0 ? (
+          <div className="space-y-3 py-2 text-xs text-[#524E6E]">
+            <p>
+              No Messenger utility templates saved yet. Create or adopt one in Settings → Message
+              templates.
+            </p>
+            <Link to="/settings" search={{ tab: "templates" }} className="btn btn-primary btn-sm">
+              Open template settings
+            </Link>
+          </div>
+        ) : (
+          <div className="space-y-3.5">
+            <label className="block space-y-1">
+              <span className="text-xs font-semibold text-[#16132B]">Utility template</span>
+              <select
+                value={utilityTemplateId || utilityWorkspace.templates[0]?.id || ""}
+                onChange={(e) => setUtilityTemplateId(e.target.value)}
+                className="field"
+              >
+                {utilityWorkspace.templates.map((tpl) => (
+                  <option key={tpl.id} value={tpl.id}>
+                    {tpl.name} ({tpl.status})
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-semibold text-[#16132B]">Order Number</span>
+              <input
+                type="number"
+                value={utilityOrderNum}
+                onChange={(e) => setUtilityOrderNum(e.target.value)}
+                placeholder="1001"
+                className="field font-mono tabular-nums"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-semibold text-[#16132B]">
+                Update detail / tracking note
+              </span>
+              <input
+                type="text"
+                value={utilityVarNote}
+                onChange={(e) => setUtilityVarNote(e.target.value)}
+                placeholder="e.g. Rider dispatched from Lekki hub"
+                className="field"
+              />
+            </label>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setUtilitySheetOpen(false)}
+                className="btn btn-ghost btn-sm"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={utilitySending}
+                onClick={() => void handleSendUtilityTemplateMessage()}
+                className="btn btn-primary btn-sm"
+              >
+                {utilitySending ? "Sending…" : "Send Utility Update"}
+              </button>
+            </div>
+          </div>
+        )}
+      </ResponsiveSheet>
+
+      {/* Full-Size Image Lightbox */}
       {zoomedImageUrl && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4"
           onClick={() => setZoomedImageUrl(null)}
         >
           <button
             type="button"
             aria-label="Close image preview"
             onClick={() => setZoomedImageUrl(null)}
-            className="absolute right-4 top-4 rounded-full bg-white/15 p-2 text-white hover:bg-white/25"
+            className="absolute right-4 top-4 flex h-11 w-11 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
           >
             <X size={20} />
           </button>
           <img
             src={zoomedImageUrl}
             alt="Full size attachment"
-            className="max-h-[88vh] max-w-[92vw] rounded-lg object-contain"
+            className="max-h-[88vh] max-w-[92vw] rounded-xl object-contain"
             onClick={(e) => e.stopPropagation()}
           />
-        </div>
-      )}
-
-      {/* New Chat Modal */}
-      {newChatOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 p-4 pt-16"
-          onClick={() => setNewChatOpen(false)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="New conversation"
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl bg-white p-6 space-y-4 shadow-lg"
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-[#16132B]">New conversation</h2>
-              <button
-                type="button"
-                aria-label="Close modal"
-                onClick={() => setNewChatOpen(false)}
-                className="rounded-lg p-1.5 text-[#524E6E] hover:bg-[#F7F6FC]"
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <label className="block text-xs font-semibold text-[#16132B]">
-              Customer name
-              <input
-                className="mt-1 w-full min-h-[42px] rounded-lg border border-[#7A7499] px-3 text-sm"
-                placeholder="e.g. Chidi Okonkwo"
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-              />
-            </label>
-            <label className="block text-xs font-semibold text-[#16132B]">
-              WhatsApp / phone (optional)
-              <input
-                type="tel"
-                className="mt-1 w-full min-h-[42px] rounded-lg border border-[#7A7499] px-3 text-sm font-mono"
-                placeholder="0803 123 4567"
-                value={newPhone}
-                onChange={(e) => setNewPhone(e.target.value)}
-              />
-            </label>
-            <label className="block text-xs font-semibold text-[#16132B]">
-              Channel
-              <select
-                className="mt-1 w-full min-h-[42px] rounded-lg border border-[#7A7499] bg-white px-3 text-sm"
-                value={newChannel}
-                onChange={(e) => setNewChannel(e.target.value)}
-              >
-                <option>WhatsApp</option>
-                <option>Instagram</option>
-                <option>Facebook</option>
-                <option>Website</option>
-              </select>
-            </label>
-            <label className="block text-xs font-semibold text-[#16132B]">
-              First message from customer (optional)
-              <textarea
-                rows={3}
-                className="mt-1 w-full rounded-lg border border-[#7A7499] p-3 text-sm"
-                value={newFirstMsg}
-                onChange={(e) => setNewFirstMsg(e.target.value)}
-              />
-            </label>
-            <button
-              type="button"
-              onClick={() => {
-                void handleCreateConversation();
-              }}
-              className="w-full min-h-[44px] rounded-lg bg-[#6039F5] text-sm font-semibold text-white hover:bg-[#4C26DC]"
-            >
-              Add conversation
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Team Staff Assignment Modal (P3) */}
-      {teamModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 p-4 pt-16"
-          onClick={() => setTeamModalOpen(false)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Team assignment"
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl bg-white p-6 space-y-4 shadow-lg"
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-[#16132B]">Staff &amp; assignment</h2>
-              <button
-                type="button"
-                aria-label="Close modal"
-                onClick={() => setTeamModalOpen(false)}
-                className="rounded-lg p-1.5 text-[#524E6E] hover:bg-[#F7F6FC]"
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <p className="text-xs text-[#524E6E]">
-              Add teammates so you can assign customer conversations and track response speed.
-            </p>
-
-            <div className="space-y-2 max-h-48 overflow-y-auto">
-              {staffList.length === 0 ? (
-                <p className="rounded-lg bg-[#F7F6FC] p-3 text-xs text-[#524E6E]">
-                  No staff added yet. Add your first team member below.
-                </p>
-              ) : (
-                staffList.map((st) => (
-                  <div
-                    key={st.id}
-                    className="flex items-center justify-between rounded-lg border border-[#E5E2F5] px-3 py-2"
-                  >
-                    <div>
-                      <p className="text-sm font-semibold text-[#16132B]">{st.name}</p>
-                      <p className="text-xs text-[#524E6E]">{st.role}</p>
-                    </div>
-                    <button
-                      type="button"
-                      aria-label={`Remove ${st.name}`}
-                      onClick={() => {
-                        void handleRemoveStaffMember(st.id);
-                      }}
-                      className="rounded p-1.5 text-[#524E6E] hover:text-[#B42318]"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
-
-            <div className="border-t border-[#E5E2F5] pt-3 space-y-2.5">
-              <input
-                type="text"
-                placeholder="Staff name (e.g. Tunde)"
-                value={staffName}
-                onChange={(e) => setStaffName(e.target.value)}
-                className="w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 text-sm"
-              />
-              <input
-                type="text"
-                placeholder="Role (e.g. Sales rep, Dispatch)"
-                value={staffRole}
-                onChange={(e) => setStaffRole(e.target.value)}
-                className="w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 text-sm"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  void handleAddStaffMember();
-                }}
-                className="inline-flex w-full min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-[#6039F5] text-xs font-semibold text-white hover:bg-[#4C26DC]"
-              >
-                <UserPlus size={14} />
-                <span>Add team member</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Human Agent 7-Day Manual Support Reply Modal (M02) */}
-      {humanAgentModalOpen && activeConvo && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
-          onClick={() => setHumanAgentModalOpen(false)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Human Agent Manual Reply"
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl border border-[#E5E2F5] bg-white p-6 space-y-4 shadow-xl"
-          >
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-lg font-bold text-[#16132B]">Human Agent Manual Reply</h2>
-                <p className="mt-0.5 text-xs text-[#524E6E]">
-                  Strict Meta policy: manual human support only (never AI/automated broadcasts)
-                  within 7 days of {activeConvo.customer_name}&apos;s message.
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Close modal"
-                onClick={() => setHumanAgentModalOpen(false)}
-                className="rounded-lg p-1.5 text-[#524E6E] hover:bg-[#F7F6FC]"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <label className="block text-xs font-semibold text-[#16132B]">
-              Support reason (logged for Meta audit)
-              <input
-                type="text"
-                value={humanAgentReason}
-                onChange={(e) => setHumanAgentReason(e.target.value)}
-                placeholder="e.g. Order dispatch tracking inquiry"
-                className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 text-sm"
-              />
-            </label>
-
-            <label className="block text-xs font-semibold text-[#16132B]">
-              Manual support reply
-              <textarea
-                rows={4}
-                value={humanAgentMessage}
-                onChange={(e) => setHumanAgentMessage(e.target.value)}
-                placeholder="Write a helpful human reply resolving their order or support issue…"
-                className="mt-1 w-full rounded-lg border border-[#7A7499] p-3 text-sm"
-              />
-            </label>
-
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setHumanAgentModalOpen(false)}
-                className="min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-4 text-xs font-semibold text-[#16132B]"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={humanAgentSending}
-                onClick={() => void handleSendHumanAgentReply()}
-                className="min-h-[40px] rounded-lg bg-[#6039F5] px-4 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
-              >
-                {humanAgentSending ? "Sending…" : "Send Human Agent Reply"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Messenger Utility Template Dispatch Modal (M05) */}
-      {utilitySendOpen && activeConvo && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
-          onClick={() => setUtilitySendOpen(false)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Send Messenger Utility Update"
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl border border-[#E5E2F5] bg-white p-6 space-y-4 shadow-xl"
-          >
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-lg font-bold text-[#16132B]">Send Messenger Utility Update</h2>
-                <p className="mt-0.5 text-xs text-[#524E6E]">
-                  Dispatches a strictly non-promotional <code className="font-mono">UTILITY</code>{" "}
-                  template to {activeConvo.customer_name}.
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Close modal"
-                onClick={() => setUtilitySendOpen(false)}
-                className="rounded-lg p-1.5 text-[#524E6E] hover:bg-[#F7F6FC]"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            {!utilityWorkspace || utilityWorkspace.templates.length === 0 ? (
-              <p className="rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-3 text-xs text-[#524E6E]">
-                No Messenger utility templates saved yet. Visit{" "}
-                <Link
-                  to="/settings"
-                  search={{ tab: "templates" }}
-                  className="font-semibold text-[#6039F5] underline"
-                >
-                  Settings → Message templates
-                </Link>{" "}
-                to adopt a preset or create one.
-              </p>
-            ) : (
-              <>
-                <label className="block text-xs font-semibold text-[#16132B]">
-                  Select utility template
-                  <select
-                    value={utilityTemplateId || utilityWorkspace.templates[0]?.id || ""}
-                    onChange={(e) => setUtilityTemplateId(e.target.value)}
-                    className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] bg-white px-3 text-sm"
-                  >
-                    {utilityWorkspace.templates.map((tpl) => (
-                      <option key={tpl.id} value={tpl.id}>
-                        {tpl.name} ({tpl.status})
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="block text-xs font-semibold text-[#16132B]">
-                  Order Number
-                  <input
-                    type="number"
-                    value={utilityOrderNum}
-                    onChange={(e) => setUtilityOrderNum(e.target.value)}
-                    placeholder="1001"
-                    className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 font-mono text-sm"
-                  />
-                </label>
-
-                <label className="block text-xs font-semibold text-[#16132B]">
-                  Update detail / tracking note
-                  <input
-                    type="text"
-                    value={utilityVarNote}
-                    onChange={(e) => setUtilityVarNote(e.target.value)}
-                    placeholder="e.g. Rider dispatched from Lekki hub"
-                    className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 text-sm"
-                  />
-                </label>
-
-                <div className="flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setUtilitySendOpen(false)}
-                    className="min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-4 text-xs font-semibold"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    disabled={utilitySending}
-                    onClick={() => void handleSendUtilityTemplateMessage()}
-                    className="min-h-[40px] rounded-lg bg-[#6039F5] px-4 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
-                  >
-                    {utilitySending ? "Sending…" : "Send Utility Update"}
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
         </div>
       )}
     </AppShell>

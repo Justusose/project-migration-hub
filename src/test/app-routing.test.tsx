@@ -58,7 +58,7 @@ describe("App routing", () => {
     expect(trackMatches.at(-1)?.routeId).toBe("/shop/$slug_/track");
   });
 
-  it("matches /payments and /manage-accounts routes", () => {
+  it("matches /payments, /manage-accounts, and /inbox subpages routes", () => {
     const router = createRouter({ routeTree, context: { queryClient: new QueryClient() } });
 
     const matches = router.matchRoutes("/payments");
@@ -66,6 +66,16 @@ describe("App routing", () => {
 
     const manageMatches = router.matchRoutes("/manage-accounts");
     expect(manageMatches.at(-1)?.routeId).toBe("/_authenticated/manage-accounts");
+
+    expect(router.matchRoutes("/inbox").at(-1)?.routeId).toBe("/_authenticated/inbox");
+    expect(router.matchRoutes("/inbox/new").at(-1)?.routeId).toBe("/_authenticated/inbox_/new");
+    expect(router.matchRoutes("/inbox/team").at(-1)?.routeId).toBe("/_authenticated/inbox_/team");
+    expect(router.matchRoutes("/inbox/quick-replies").at(-1)?.routeId).toBe(
+      "/_authenticated/inbox_/quick-replies",
+    );
+    expect(router.matchRoutes("/inbox/customer").at(-1)?.routeId).toBe(
+      "/_authenticated/inbox_/customer",
+    );
   });
 
   it("matches /doc/$token public invoice and receipt route", () => {
