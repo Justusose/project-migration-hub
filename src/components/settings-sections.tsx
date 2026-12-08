@@ -42,11 +42,13 @@ import {
   createUtilityTemplateClient,
   fetchMetaOverview,
   fetchUtilityTemplatesWorkspace,
+  type MetaConnectionsOverviewResponse,
   saveUtilityRuleClient,
   setConsentRecordClient,
   triggerSelfServeMetaDeletionClient,
   unlinkFacebookIdentityClient,
 } from "@/lib/meta-sync";
+import { invalidateChannelRelatedQueries, refreshChannelsFast } from "@/lib/channel-cache-sync";
 import {
   formatNaira,
   type BillingInvoice,
@@ -138,7 +140,7 @@ export function BusinessProfileSubPage({
         if (!popup || popup.closed) {
           window.clearInterval(watch);
           setIdentityBusy(false);
-          void qc.invalidateQueries({ queryKey: ["metaOverview"] });
+          void refreshChannelsFast(qc);
         }
       }, 600);
     } catch {
@@ -148,15 +150,27 @@ export function BusinessProfileSubPage({
   }
 
   async function handleUnlinkFacebookIdentity() {
+    const prevOverview = qc.getQueryData<MetaConnectionsOverviewResponse>(["metaOverview"]);
+    qc.setQueryData<MetaConnectionsOverviewResponse | undefined>(["metaOverview"], (cur) =>
+      cur ? { ...cur, linkedIdentity: null } : cur,
+    );
     setIdentityBusy(true);
     try {
       const res = await unlinkFacebookIdentityClient();
       if (!res.ok) {
+        if (prevOverview !== undefined) {
+          qc.setQueryData(["metaOverview"], prevOverview);
+        }
         onToast(res.error || "Could not unlink Facebook identity.");
         return;
       }
-      await qc.invalidateQueries({ queryKey: ["metaOverview"] });
+      invalidateChannelRelatedQueries(qc);
       onToast("Facebook account unlinked from your Selliboo profile.");
+    } catch {
+      if (prevOverview !== undefined) {
+        qc.setQueryData(["metaOverview"], prevOverview);
+      }
+      onToast("Could not unlink Facebook identity.");
     } finally {
       setIdentityBusy(false);
     }

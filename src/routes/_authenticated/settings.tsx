@@ -27,6 +27,7 @@ import {
   TemplatesSubPage,
 } from "@/components/settings-sections";
 import { SecuritySubPage } from "@/components/settings-security";
+import { invalidateChannelRelatedQueries, refreshChannelsFast } from "@/lib/channel-cache-sync";
 import { fetchSettingsWorkspace, type SettingsWorkspaceResponse } from "@/lib/storefront-sync";
 import type { TenantSettingsWorkspace } from "@/lib/storefront-types";
 
@@ -225,6 +226,7 @@ function SettingsPage() {
   );
 
   const handleRefreshWorkspace = useCallback(async () => {
+    invalidateChannelRelatedQueries(qc);
     await Promise.all([
       qc.invalidateQueries({ queryKey: ["settingsWorkspace"], refetchType: "all" }),
       qc.invalidateQueries({ queryKey: ["tenantChannels"], refetchType: "all" }),
@@ -246,13 +248,13 @@ function SettingsPage() {
         : "TikTok connection did not complete.");
     setChannelFeedback({ tone: tiktok === "connected" ? "success" : "error", message: msg });
     showToast(msg);
-    void handleRefreshWorkspace();
+    void refreshChannelsFast(qc);
     void navigate({
       to: "/settings",
       search: { tab: "channels" },
       replace: true,
     });
-  }, [tiktok, tiktok_msg, showToast, handleRefreshWorkspace, navigate]);
+  }, [tiktok, tiktok_msg, showToast, qc, navigate]);
 
   const handledMetaReturnRef = useRef<string | null>(null);
   useEffect(() => {
@@ -273,13 +275,13 @@ function SettingsPage() {
       setChannelFeedback({ tone: meta === "connected" ? "success" : "error", message: msg });
       showToast(msg);
     }
-    void handleRefreshWorkspace();
+    void refreshChannelsFast(qc);
     void navigate({
       to: "/settings",
       search: { tab: "channels" },
       replace: true,
     });
-  }, [meta, meta_msg, meta_session, showToast, handleRefreshWorkspace, navigate]);
+  }, [meta, meta_msg, meta_session, showToast, qc, navigate]);
 
   const activeNavMeta = FLAT_NAV_ITEMS.find((i) => i.id === activeTab) ?? FLAT_NAV_ITEMS[0];
 

@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -27,6 +28,14 @@ import type {
   TenantChannelsPublicStatus,
   TikTokPublicChannelSlot,
 } from "@/lib/storefront-types";
+import {
+  buildOptimisticDisconnectedChannels,
+  invalidateChannelRelatedQueries,
+  refreshChannelsFast,
+  restoreChannelCaches,
+  snapshotChannelCaches,
+  syncChannelCachesFromStatus,
+} from "@/lib/channel-cache-sync";
 import {
   connectTenantChannel,
   disconnectTenantChannel,
@@ -269,6 +278,8 @@ export function ChannelsSubPage({
   onClearExternalFeedback,
   onClearPermissionSearch,
 }: ChannelsSubPageProps) {
+  const qc = useQueryClient();
+  const oauthPopupSucceededRef = useRef(false);
   const [checkingHealth, setCheckingHealth] = useState(false);
   const [oauthBusy, setOauthBusy] = useState<SocialKey | "all" | null>(null);
   const [refreshingIgToken, setRefreshingIgToken] = useState(false);
@@ -411,6 +422,7 @@ export function ChannelsSubPage({
       if (!allowed) return;
 
       if (event.data?.type === "OJA_META_OAUTH_SUCCESS") {
+        oauthPopupSucceededRef.current = true;
         setOauthBusy(null);
         setTiktokBusy(false);
         setModalChannel(null);
@@ -425,7 +437,7 @@ export function ChannelsSubPage({
         const okMsg = event.data?.message || "Channel connected.";
         setBannerFeedback({ tone: needsPick ? "info" : "success", message: okMsg });
         onToast(okMsg);
-        void onRefresh();
+        void refreshChannelsFast(qc);
       } else if (event.data?.type === "OJA_META_OAUTH_ERROR") {
         setOauthBusy(null);
         setTiktokBusy(false);
@@ -436,7 +448,7 @@ export function ChannelsSubPage({
     };
     window.addEventListener("message", handleMessage);
     return () => window.removeEventListener("message", handleMessage);
-  }, [onRefresh, onToast]);
+  }, [qc, onToast]);
 
   useEffect(() => {
     if (initialDiscoverySessionId) {
@@ -524,6 +536,9 @@ export function ChannelsSubPage({
         if (popup.closed) {
           window.clearInterval(watch);
           onDone();
+          if (!oauthPopupSucceededRef.current) {
+            void refreshChannelsFast(qc);
+          }
         }
       }, 600);
       return;
@@ -560,6 +575,7 @@ export function ChannelsSubPage({
           : target === "whatsapp"
             ? "WhatsApp"
             : "Meta";
+    oauthPopupSucceededRef.current = false;
     setBannerFeedback(null);
     onClearExternalFeedback?.();
     setOauthBusy(target);
@@ -628,6 +644,7 @@ export function ChannelsSubPage({
       });
       return;
     }
+    oauthPopupSucceededRef.current = false;
     setBannerFeedback(null);
     onClearExternalFeedback?.();
     setOauthBusy("instagram");
@@ -703,16 +720,19 @@ export function ChannelsSubPage({
       const res = await refreshDirectInstagramToken();
       if (!res.ok) {
         onToast(res.error || "Could not refresh Instagram token. Please reconnect Instagram.");
-        await onRefresh();
+        void refreshChannelsFast(qc);
         if (permissionsChannel === "instagram") {
-          await loadPermissionsSnapshot(true);
+          void loadPermissionsSnapshot(true);
         }
         return;
       }
       if (res.channels) {
         setPermissionsData(res.channels);
+        syncChannelCachesFromStatus(qc, res.channels);
+        invalidateChannelRelatedQueries(qc);
+      } else {
+        void onRefresh();
       }
-      await onRefresh();
       onToast("Instagram token refreshed.");
     } finally {
       setRefreshingIgToken(false);
@@ -720,6 +740,7 @@ export function ChannelsSubPage({
   }
 
   async function handleConnectTikTok(options?: { forcePrompt?: boolean }) {
+    oauthPopupSucceededRef.current = false;
     setBannerFeedback(null);
     onClearExternalFeedback?.();
     setTiktokBusy(true);
@@ -761,7 +782,13 @@ export function ChannelsSubPage({
         onToast(res.error);
         return;
       }
-      await onRefresh();
+      if (res.channels) {
+        setPermissionsData(res.channels);
+        syncChannelCachesFromStatus(qc, res.channels);
+        invalidateChannelRelatedQueries(qc);
+      } else {
+        void onRefresh();
+      }
       onToast("Channel health diagnostics updated.");
     } finally {
       setCheckingHealth(false);
@@ -841,24 +868,32 @@ export function ChannelsSubPage({
         return;
       }
 
-      if (modalChannel === "whatsapp") {
-        const syncedPhone = res.channels?.whatsapp.displayPhone || waPhone.trim();
-        if (syncedPhone) {
-          const { data: u } = await supabase.auth.getUser();
-          if (u.user) {
-            await supabase.from("profiles").update({ phone: syncedPhone }).eq("id", u.user.id);
-          }
-        }
+      const connectedChannel = modalChannel;
+      const waPhoneInput = waPhone.trim();
+      if (res.channels) {
+        setPermissionsData(res.channels);
+        syncChannelCachesFromStatus(qc, res.channels);
       }
-
-      await onRefresh();
       setModalChannel(null);
       setModalError(null);
       onToast(
-        modalChannel === "whatsapp" && res.channels?.whatsapp.displayPhone
+        connectedChannel === "whatsapp" && res.channels?.whatsapp.displayPhone
           ? `WhatsApp connected (${res.channels.whatsapp.displayPhone}).`
-          : `${channelLabel(modalChannel)} connected.`,
+          : `${channelLabel(connectedChannel)} connected.`,
       );
+
+      if (connectedChannel === "whatsapp") {
+        const syncedPhone = res.channels?.whatsapp.displayPhone || waPhoneInput;
+        if (syncedPhone) {
+          void supabase.auth.getUser().then(({ data: u }) => {
+            if (u.user) {
+              return supabase.from("profiles").update({ phone: syncedPhone }).eq("id", u.user.id);
+            }
+            return undefined;
+          });
+        }
+      }
+      invalidateChannelRelatedQueries(qc);
     } finally {
       setSaving(false);
     }
@@ -886,21 +921,39 @@ export function ChannelsSubPage({
 
   async function handleDisconnect() {
     if (!disconnectTarget) return;
-    setSaving(true);
+    const target = disconnectTarget;
+    const snapshot = snapshotChannelCaches(qc);
+    const prevPermissions = permissionsData;
+    const baseChannels = channelsStatus ?? permissionsData;
+
+    setDisconnectTarget(null);
+    if (baseChannels) {
+      const optimistic = buildOptimisticDisconnectedChannels(baseChannels, target);
+      setPermissionsData(optimistic);
+      syncChannelCachesFromStatus(qc, optimistic);
+    }
+    onToast(`${channelLabel(target)} disconnected.`);
+
     try {
       const res =
-        disconnectTarget === "tiktok_business"
+        target === "tiktok_business"
           ? await disconnectTenantChannel("tiktok", "business")
-          : await disconnectTenantChannel(disconnectTarget);
+          : await disconnectTenantChannel(target);
       if (res.error) {
+        restoreChannelCaches(qc, snapshot);
+        setPermissionsData(prevPermissions);
         onToast(res.error);
         return;
       }
-      await onRefresh();
-      onToast(`${channelLabel(disconnectTarget)} disconnected.`);
-      setDisconnectTarget(null);
-    } finally {
-      setSaving(false);
+      if (res.channels) {
+        setPermissionsData(res.channels);
+        syncChannelCachesFromStatus(qc, res.channels);
+      }
+      invalidateChannelRelatedQueries(qc);
+    } catch (err) {
+      restoreChannelCaches(qc, snapshot);
+      setPermissionsData(prevPermissions);
+      onToast(err instanceof Error ? err.message : `Could not disconnect ${channelLabel(target)}.`);
     }
   }
 
@@ -2908,7 +2961,7 @@ export function ChannelsSubPage({
         onConfirmed={async (summaryMessage) => {
           setPendingDiscoverySessionId(null);
           setBannerFeedback({ tone: "success", message: summaryMessage });
-          await onRefresh();
+          void onRefresh();
         }}
         onCancelled={(cancelMessage) => {
           setPendingDiscoverySessionId(null);
@@ -2919,7 +2972,9 @@ export function ChannelsSubPage({
       <WhatsAppEmbeddedSignupModal
         open={embeddedSignupOpen}
         onClose={() => setEmbeddedSignupOpen(false)}
-        onCompleted={onRefresh}
+        onCompleted={async () => {
+          void onRefresh();
+        }}
         onLaunchEmbeddedOAuth={() => {
           setEmbeddedSignupOpen(false);
           void handleOneClickMeta("whatsapp");
@@ -2929,7 +2984,9 @@ export function ChannelsSubPage({
       <MetaDiagnosticsDrawer
         open={diagnosticsOpen}
         onClose={() => setDiagnosticsOpen(false)}
-        onChanged={onRefresh}
+        onChanged={async () => {
+          void onRefresh();
+        }}
         onToast={onToast}
       />
     </div>

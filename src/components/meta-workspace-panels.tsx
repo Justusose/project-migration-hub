@@ -31,6 +31,13 @@ import {
   repairMetaSubscriptions,
   saveIgConversionsConfigClient,
 } from "@/lib/meta-sync";
+import {
+  buildOptimisticMetaOverviewDisconnect,
+  invalidateChannelRelatedQueries,
+  restoreChannelCaches,
+  snapshotChannelCaches,
+  syncChannelCachesFromMetaOverview,
+} from "@/lib/channel-cache-sync";
 import type { MetaAssetRecord, MetaDiscoverySessionAsset } from "@/lib/meta-capabilities";
 
 /* -------------------------------------------------------------------------- */
@@ -141,8 +148,10 @@ export function MetaAssetPickerModal({
         onToast(msg);
         return;
       }
-      await qc.invalidateQueries({ queryKey: ["metaOverview"] });
-      await qc.invalidateQueries({ queryKey: ["metaDiscoverySession"] });
+      if (res.data?.overview) {
+        syncChannelCachesFromMetaOverview(qc, res.data.overview);
+      }
+      qc.setQueryData(["metaDiscoverySession", sessionId || "latest"], { session: null });
       const chosenNames = displayAssets
         .filter((a) => activeSelectedIds.includes(a.assetId))
         .map((a) => a.name || a.handle || a.assetId);
@@ -157,9 +166,11 @@ export function MetaAssetPickerModal({
         warnings.length > 0
           ? `Connected ${summaryNames} to Selliboo (some permissions need review).`
           : `Connected ${summaryNames} to Selliboo.`;
-      await onConfirmed(successMsg);
       onToast(successMsg);
       onClose();
+      invalidateChannelRelatedQueries(qc);
+      void qc.invalidateQueries({ queryKey: ["metaDiscoverySession"] });
+      void onConfirmed(successMsg);
     } finally {
       setSaving(false);
     }
@@ -515,8 +526,9 @@ export function WhatsAppEmbeddedSignupModal({
           onToast(msg);
           return;
         }
-        await qc.invalidateQueries({ queryKey: ["metaOverview"] });
-        await onCompleted();
+        if (res.data?.overview) {
+          syncChannelCachesFromMetaOverview(qc, res.data.overview);
+        }
         const proof = res.data?.healthProof;
         if (proof?.status === "healthy") {
           onToast(
@@ -533,6 +545,8 @@ export function WhatsAppEmbeddedSignupModal({
         setRegisterPin("");
         setStatusNotice(null);
         onClose();
+        invalidateChannelRelatedQueries(qc);
+        void onCompleted();
       } finally {
         setSaving(false);
         setSdkBusy(false);
@@ -679,8 +693,9 @@ export function WhatsAppEmbeddedSignupModal({
                 onToast(msg);
                 return;
               }
-              await qc.invalidateQueries({ queryKey: ["metaOverview"] });
-              await onCompleted();
+              if (res.data?.overview) {
+                syncChannelCachesFromMetaOverview(qc, res.data.overview);
+              }
               const proof = res.data?.healthProof;
               onToast(
                 proof?.displayPhone
@@ -691,6 +706,8 @@ export function WhatsAppEmbeddedSignupModal({
               setRegisterPin("");
               setStatusNotice(null);
               onClose();
+              invalidateChannelRelatedQueries(qc);
+              void onCompleted();
             } finally {
               setSaving(false);
               setSdkBusy(false);
@@ -764,8 +781,9 @@ export function WhatsAppEmbeddedSignupModal({
         onToast(msg);
         return;
       }
-      await qc.invalidateQueries({ queryKey: ["metaOverview"] });
-      await onCompleted();
+      if (res.data?.overview) {
+        syncChannelCachesFromMetaOverview(qc, res.data.overview);
+      }
       const proof = res.data?.healthProof;
       if (proof?.status === "healthy") {
         onToast(
@@ -783,6 +801,8 @@ export function WhatsAppEmbeddedSignupModal({
       setAuthCode("");
       setRegisterPin("");
       onClose();
+      invalidateChannelRelatedQueries(qc);
+      void onCompleted();
     } finally {
       setSaving(false);
     }
@@ -1096,7 +1116,14 @@ export function MetaDiagnosticsDrawer({
         onToast(res.error || "Could not repair webhook subscriptions.");
         return;
       }
-      await refreshAll();
+      if (res.data?.overview) {
+        syncChannelCachesFromMetaOverview(qc, res.data.overview);
+      }
+      if (res.data?.webhookHealth) {
+        qc.setQueryData(["metaWebhookHealth"], res.data.webhookHealth);
+      }
+      invalidateChannelRelatedQueries(qc);
+      if (onChanged) void onChanged();
       const entries = Object.values(res.data?.results ?? {});
       const failedCount = entries.filter((r) => !r.ok).length;
       if (failedCount > 0) {
@@ -1124,7 +1151,14 @@ export function MetaDiagnosticsDrawer({
         onToast(res.error || "Could not read back Meta webhook subscriptions.");
         return;
       }
-      await refreshAll();
+      if (res.data?.overview) {
+        syncChannelCachesFromMetaOverview(qc, res.data.overview);
+      }
+      if (res.data?.webhookHealth) {
+        qc.setQueryData(["metaWebhookHealth"], res.data.webhookHealth);
+      }
+      invalidateChannelRelatedQueries(qc);
+      if (onChanged) void onChanged();
       const entries = Object.values(res.data?.results ?? {});
       const driftedCount = entries.filter((r) => r.drifted || !r.ok).length;
       onToast(
@@ -1142,15 +1176,30 @@ export function MetaDiagnosticsDrawer({
     assetType: "facebook_page" | "instagram_account" | "whatsapp_waba",
     assetId: string,
   ) {
+    const snapshot = snapshotChannelCaches(qc);
+    setConfirmDisconnectId(null);
+    if (overview) {
+      const optimisticOverview = buildOptimisticMetaOverviewDisconnect(
+        overview,
+        assetType,
+        assetId,
+      );
+      syncChannelCachesFromMetaOverview(qc, optimisticOverview);
+    }
+
     setBusyAssetId(assetId);
     try {
       const res = await disconnectMetaAssetClient({ assetType, assetId });
       if (!res.ok) {
+        restoreChannelCaches(qc, snapshot);
         onToast(res.error || "Could not disconnect asset.");
         return;
       }
-      setConfirmDisconnectId(null);
-      await refreshAll();
+      if (res.data?.overview) {
+        syncChannelCachesFromMetaOverview(qc, res.data.overview);
+      }
+      invalidateChannelRelatedQueries(qc);
+      if (onChanged) void onChanged();
       if (res.data?.unsubscribe.preservedForOtherTenant) {
         onToast(
           "Asset disconnected from this store. Shared app webhook was preserved for another active workspace.",
@@ -1160,6 +1209,9 @@ export function MetaDiagnosticsDrawer({
       } else {
         onToast("Asset disconnected locally. Remote app subscriptions for other apps stay intact.");
       }
+    } catch (err) {
+      restoreChannelCaches(qc, snapshot);
+      onToast(err instanceof Error ? err.message : "Could not disconnect asset.");
     } finally {
       setBusyAssetId(null);
     }

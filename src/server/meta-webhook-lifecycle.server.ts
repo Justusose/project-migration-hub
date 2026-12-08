@@ -1178,9 +1178,14 @@ export async function safeUnsubscribeMetaAssetOnDisconnect(params: {
 
   if (cleanToken && spec.supportsUnsubscribe) {
     try {
+      const timeoutSignal =
+        typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+          ? AbortSignal.timeout(4500)
+          : undefined;
       const res = await fetch(spec.endpointUrl, {
         method: "DELETE",
         headers: { Authorization: `Bearer ${cleanToken}` },
+        ...(timeoutSignal ? { signal: timeoutSignal } : {}),
       });
       await recordMetaResponseRateHeaders(res.headers).catch(() => undefined);
       const json = (await res.json().catch(() => ({}))) as {

@@ -197,8 +197,8 @@ function AdsManagerPage() {
     return () => window.removeEventListener("keydown", onKey);
   }, [accountsDrawerOpen, showWizard, spendConfirm, disconnectTarget, partnershipModalOpen]);
 
-  const refresh = useCallback(async () => {
-    setLoading(true);
+  const refresh = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) setLoading(true);
     try {
       const [adsRes, partRes] = await Promise.all([
         fetchMetaAdsWorkspace(),
@@ -237,7 +237,7 @@ function AdsManagerPage() {
         setPartnerships(partRes.data.grants);
       }
     } finally {
-      setLoading(false);
+      if (!opts?.silent) setLoading(false);
     }
   }, []);
 
@@ -277,7 +277,7 @@ function AdsManagerPage() {
         setOauthFallbackUrl(null);
         clearError();
         showToast(event.data?.message || "Meta Ad Account connected to Selliboo.");
-        void refresh();
+        void refresh({ silent: true });
       } else if (event.data?.type === "OJA_META_OAUTH_ERROR") {
         setConnectingAds(false);
         setErrorMsg(event.data?.message || "Meta Ads sign-in did not complete.");
@@ -340,6 +340,7 @@ function AdsManagerPage() {
           if (!popup || popup.closed) {
             window.clearInterval(timer);
             setConnectingAds(false);
+            void refresh({ silent: true });
           }
         }, 700);
       } else {
@@ -368,7 +369,7 @@ function AdsManagerPage() {
         setErrorMsg(res.error || "Could not sync ad accounts.");
         return;
       }
-      await refresh();
+      await refresh({ silent: true });
       showToast(adAccountId ? `Synced ${adAccountId} from Meta.` : "Meta Ad Accounts synced.");
     } finally {
       setSyncingAccountId(null);
@@ -377,48 +378,70 @@ function AdsManagerPage() {
   }
 
   async function handleSetDefaultAdAccount(adAccountId: string) {
-    setBusy(true);
+    const prevAccounts = adAccounts;
+    const prevSelected = wAdAccountId;
+    const chosen = prevAccounts.find((a) => a.adAccountId === adAccountId);
     clearError();
+    setWAdAccountId(adAccountId);
+    setAdAccounts((cur) => cur.map((a) => ({ ...a, selected: a.adAccountId === adAccountId })));
     try {
       const res = await setDefaultMetaAdAccountClient(adAccountId);
       if (!res.ok) {
+        setAdAccounts(prevAccounts);
+        setWAdAccountId(prevSelected);
         setErrorMsg(res.error || "Could not set default Ad Account.");
         return;
       }
-      setWAdAccountId(adAccountId);
       if (res.data?.adAccounts) {
         setAdAccounts(res.data.adAccounts);
-      } else {
-        await refresh();
       }
-      const chosen = res.data?.adAccounts.find((a) => a.adAccountId === adAccountId);
       showToast(`Default Ad Account set to ${chosen?.name || adAccountId}.`);
-    } finally {
-      setBusy(false);
+    } catch {
+      setAdAccounts(prevAccounts);
+      setWAdAccountId(prevSelected);
+      setErrorMsg("Could not set default Ad Account.");
     }
   }
 
   async function handleConfirmDisconnectAccount() {
     if (!disconnectTarget) return;
     const target = disconnectTarget;
-    setBusy(true);
+    const prevAccounts = adAccounts;
+    const prevSelected = wAdAccountId;
+    const prevFilter = campaignAccountFilter;
+
     clearError();
+    setDisconnectTarget(null);
+    const optimisticRemaining = prevAccounts.filter((a) => a.adAccountId !== target.adAccountId);
+    setAdAccounts(optimisticRemaining);
+    if (campaignAccountFilter === target.adAccountId) {
+      setCampaignAccountFilter("");
+    }
+    if (wAdAccountId === target.adAccountId) {
+      const nextDefault = optimisticRemaining.find((a) => a.selected) ?? optimisticRemaining[0];
+      setWAdAccountId(nextDefault?.adAccountId ?? "");
+    }
+    showToast(
+      `Removed Ad Account "${target.name}". Your Facebook, Instagram, and WhatsApp inbox channels remain connected.`,
+    );
+
     try {
       const res = await disconnectMetaAdAccountClient(target.adAccountId);
       if (!res.ok) {
+        setAdAccounts(prevAccounts);
+        setWAdAccountId(prevSelected);
+        setCampaignAccountFilter(prevFilter);
         setErrorMsg(res.error || "Could not remove Ad Account.");
         return;
       }
-      if (campaignAccountFilter === target.adAccountId) {
-        setCampaignAccountFilter("");
+      if (res.data?.adAccounts) {
+        setAdAccounts(res.data.adAccounts);
       }
-      setDisconnectTarget(null);
-      await refresh();
-      showToast(
-        `Removed Ad Account "${target.name}". Your Facebook, Instagram, and WhatsApp inbox channels remain connected.`,
-      );
-    } finally {
-      setBusy(false);
+    } catch {
+      setAdAccounts(prevAccounts);
+      setWAdAccountId(prevSelected);
+      setCampaignAccountFilter(prevFilter);
+      setErrorMsg("Could not remove Ad Account.");
     }
   }
 
