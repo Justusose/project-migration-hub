@@ -252,9 +252,11 @@ describe("payments ledger & shared subaccount split math", () => {
     const refDirect = "OJA-1009-AABBCC";
     const refRecovered = "OJA-1010-DDEEFF";
     const prevKey = process.env["PAYSTACK_SECRET_KEY"];
+    const prevServiceRoleKey = process.env["SUPABASE_SERVICE_ROLE_KEY"];
     const originalFetch = globalThis.fetch;
 
     try {
+      delete process.env["SUPABASE_SERVICE_ROLE_KEY"];
       process.env["PAYSTACK_SECRET_KEY"] = "sk_test_vitest_dummy";
       await upsertStorefront({
         slug,
@@ -341,8 +343,9 @@ describe("payments ledger & shared subaccount split math", () => {
       const foundCaseInsensitive = await getPendingOrderByReference(refDirect.toLowerCase());
       expect(foundCaseInsensitive?.orderNumber).toBe(1009);
 
-      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const u = typeof input === "string" ? input : input.toString();
+        if (u.includes("/storage/v1/")) return originalFetch(input, init);
         if (u.includes(encodeURIComponent(refRecovered))) {
           return new Response(
             JSON.stringify({
@@ -406,6 +409,11 @@ describe("payments ledger & shared subaccount split math", () => {
         delete process.env["PAYSTACK_SECRET_KEY"];
       } else {
         process.env["PAYSTACK_SECRET_KEY"] = prevKey;
+      }
+      if (prevServiceRoleKey === undefined) {
+        delete process.env["SUPABASE_SERVICE_ROLE_KEY"];
+      } else {
+        process.env["SUPABASE_SERVICE_ROLE_KEY"] = prevServiceRoleKey;
       }
       await rm(path.resolve(process.cwd(), ".oja-data"), { recursive: true, force: true });
     }

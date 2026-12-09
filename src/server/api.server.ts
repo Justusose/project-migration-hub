@@ -80,6 +80,10 @@ import {
   verifyImpersonationToken,
 } from "./enterprise-store.server";
 import {
+  validatePaystackTransactionForIntent,
+  type PaystackVerificationData,
+} from "../lib/paystack-verification";
+import {
   computeOrderTotals,
   createTimelineEvent,
   formatLineItemsSummary,
@@ -12580,11 +12584,72 @@ async function handleVerifyOrderPayment(request: Request): Promise<Response> {
     return jsonResponse({ error: "Invalid verification request." }, 400);
   }
 
-  const pws = await getTenantPaymentsWorkspace(user.id);
+  // A caller may only verify a persisted intent in their own workspace. Never create
+  // a financial record from a caller-supplied reference before this proof exists.
+  const [pws, settingsWs] = await Promise.all([
+    getTenantPaymentsWorkspace(user.id),
+    getTenantSettingsWorkspace(user.id),
+  ]);
   const storedRec = pws.transactions[parsed.data.key];
-  const ref = parsed.data.reference || storedRec?.reference || "";
-  if (!ref) {
-    return jsonResponse({ error: "Generate a Paystack payment link first before verifying." }, 400);
+  if (!storedRec || !storedRec.reference) {
+    return jsonResponse(
+      { error: "Generate a Paystack payment link first before verifying." },
+      409,
+    );
+  }
+
+  const ref = storedRec.reference;
+  if (parsed.data.reference && parsed.data.reference !== ref) {
+    return jsonResponse(
+      { error: "Payment reference does not match this payment intent." },
+      409,
+    );
+  }
+
+  const keyOrderId = parsed.data.key.startsWith("ord:") ? parsed.data.key.slice(4) : "";
+  const orderId = storedRec.orderId || keyOrderId;
+  if (keyOrderId && storedRec.orderId && keyOrderId !== storedRec.orderId) {
+    return jsonResponse({ error: "Payment intent belongs to a different order." }, 409);
+  }
+
+  if (orderId) {
+    const { data: ord, error: orderError } = await db
+      .from("orders")
+      .select("id,order_number,total")
+      .eq("id", orderId)
+      .maybeSingle();
+    if (orderError || !ord) {
+      return jsonResponse({ error: "Order not found in your workspace." }, 404);
+    }
+    if (
+      storedRec.orderNumber !== undefined &&
+      ord.order_number !== storedRec.orderNumber
+    ) {
+      return jsonResponse({ error: "Payment intent belongs to a different order." }, 409);
+    }
+    if (ord.total !== storedRec.orderAmount) {
+      return jsonResponse({ error: "Order total does not match this payment intent." }, 409);
+    }
+  }
+
+  const globallyBoundOrder = await getPendingOrderByReference(ref);
+  if (globallyBoundOrder && globallyBoundOrder.userId !== user.id) {
+    return jsonResponse({ error: "Transaction does not belong to your workspace." }, 403);
+  }
+  if (
+    globallyBoundOrder &&
+    storedRec.orderNumber !== undefined &&
+    globallyBoundOrder.orderNumber !== storedRec.orderNumber
+  ) {
+    return jsonResponse({ error: "Payment reference belongs to a different order." }, 409);
+  }
+
+  const expectedAmount =
+    storedRec.status === "part-paid"
+      ? Math.max(0, storedRec.checkoutAmount - storedRec.amountPaid)
+      : storedRec.checkoutAmount;
+  if (!Number.isInteger(expectedAmount) || expectedAmount <= 0) {
+    return jsonResponse({ error: "Payment intent has an invalid expected amount." }, 409);
   }
 
   try {
@@ -12595,77 +12660,42 @@ async function handleVerifyOrderPayment(request: Request): Promise<Response> {
     const psJson = (await psRes.json()) as {
       status?: boolean;
       message?: string;
-      data?: { status?: string; amount?: number; channel?: string; paid_at?: string };
+      data?: PaystackVerificationData;
     };
 
     if (!psRes.ok || !psJson.status || !psJson.data) {
       return jsonResponse({ error: psJson.message || "Paystack verification failed." }, 502);
     }
 
-    const paystackStatus = psJson.data.status || "pending";
-    const amountPaidNaira = Math.round((psJson.data.amount ?? 0) / 100);
-
-    // Ensure transaction key exists in paymentWorkspaces before recording verification outcome
-    if (!storedRec && parsed.data.key.startsWith("ord:")) {
-      const id = parsed.data.key.slice(4);
-      const { data: ord } = await db.from("orders").select("*").eq("id", id).maybeSingle();
-      if (ord) {
-        const feeSplit = computeSharedFeeSplit(ord.total);
-        const now = new Date().toISOString();
-        await updateTenantPaymentsWorkspace(user.id, (cur) => ({
-          ...cur,
-          transactions: {
-            ...cur.transactions,
-            [parsed.data.key]: {
-              key: parsed.data.key,
-              orderId: ord.id,
-              orderNumber: ord.order_number,
-              customerName: ord.customer_name,
-              customerPhone: "",
-              customerEmail: "",
-              channel: ord.channel || "WhatsApp",
-              itemsSummary: ord.items,
-              orderAmount: ord.total,
-              platformFee: feeSplit.platformFee,
-              providerFee: feeSplit.providerFee,
-              customerFeeShare: feeSplit.customerFeeShare,
-              sellerFeeShare: feeSplit.sellerFeeShare,
-              checkoutAmount: feeSplit.checkoutAmount,
-              netSettlement: feeSplit.netSettlement,
-              subaccountCode: "",
-              reference: ref,
-              paymentUrl: "",
-              amountPaid: 0,
-              status: "awaiting",
-              paystackStatus: "pending",
-              paystackChannel: "",
-              receiptSent: false,
-              receiptMessage: "",
-              receiptChannel: "",
-              nudgeDraft: "",
-              settlementStatus: "pending",
-              settlementBatchId: "",
-              refundStatus: "none",
-              refundAmount: 0,
-              refundReference: "",
-              refundReason: "",
-              createdAt: ord.created_at,
-              updatedAt: now,
-            },
-          },
-        }));
-      }
+    const validation = validatePaystackTransactionForIntent(psJson.data, {
+      merchantId: user.id,
+      key: storedRec.key,
+      orderId: storedRec.orderId || orderId || undefined,
+      orderNumber: storedRec.orderNumber,
+      orderAmount: storedRec.orderAmount,
+      expectedAmount,
+      currency: settingsWs.payments.checkoutCurrency || "NGN",
+      subaccountCode: storedRec.subaccountCode,
+      reference: ref,
+    });
+    if (!validation.ok) {
+      return jsonResponse({ error: validation.error }, validation.status);
     }
 
+    const paystackStatus = psJson.data.status || "pending";
+    const amountPaidNaira = Math.round((psJson.data.amount ?? 0) / 100);
     const outcome = await recordPaystackVerificationOutcome({
       reference: ref,
+      expectedUserId: user.id,
+      expectedPaymentKey: storedRec.key,
       amountPaidNaira: paystackStatus === "success" ? amountPaidNaira : 0,
       paystackStatus,
       paystackChannel: psJson.data.channel,
       paidAt: psJson.data.paid_at,
     });
 
-    if (!outcome || outcome.userId !== user.id) {
+    // Defense in depth: the storage layer repeats the owner/key check before writing.
+    if (!outcome || outcome.userId !== user.id || outcome.paymentRecord.key !== storedRec.key) {
       return jsonResponse({ error: "Transaction does not belong to your workspace." }, 403);
     }
 
@@ -12700,7 +12730,7 @@ async function handleVerifyOrderPayment(request: Request): Promise<Response> {
         orderNumber: finalRec.orderNumber,
         psidOrIgSid: igSid,
         valueNgn: finalRec.amountPaid || finalRec.orderAmount,
-        currency: "NGN",
+        currency: settingsWs.payments.checkoutCurrency || "NGN",
       }).catch(() => undefined);
     }
 

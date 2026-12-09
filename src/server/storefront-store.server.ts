@@ -2288,6 +2288,8 @@ export function markOrderPaidByReference(
 
 export function recordPaystackVerificationOutcome(params: {
   reference: string;
+  expectedUserId?: string | undefined;
+  expectedPaymentKey?: string | undefined;
   amountPaidNaira: number;
   paystackStatus: string;
   paystackChannel?: string | undefined;
@@ -2345,6 +2347,14 @@ export function recordPaystackVerificationOutcome(params: {
     }
 
     if (!targetUserId) return null;
+    if (params.expectedUserId && targetUserId !== params.expectedUserId) return null;
+    if (pendingOrder && pendingOrder.userId !== targetUserId) return null;
+    if (
+      params.expectedPaymentKey &&
+      (!existingRec || existingRec.key !== params.expectedPaymentKey)
+    ) {
+      return null;
+    }
 
     if (!pendingOrder && params.fallbackOrder) {
       const fb = params.fallbackOrder;
