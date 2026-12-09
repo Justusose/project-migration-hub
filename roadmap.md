@@ -1,5 +1,13 @@
 # PostgreSQL-only persistence
 
+## Shared automatic scheduler
+
+- [ ] Add durable jobs, atomic claiming, fenced transitions, and execution history.
+- [ ] Connect automatic execution to Inngest and revalidate merchant/provider eligibility.
+- [ ] Add merchant scheduling controls and Super Admin diagnostics.
+- [ ] Test editing, cancellation, duplicate invocations, and uncertain provider results.
+- [ ] Verify production scheduling and real provider results (requires a published deployment and authorized test assets).
+
 - [x] Confirm all 86 required tables exist in production.
 - [x] Migrate historical merchant records from the legacy JSON files and verify every record (94/94).
 - [x] Remove runtime JSON reads/writes; PostgreSQL is mandatory outside tests.
