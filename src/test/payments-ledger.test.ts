@@ -264,7 +264,7 @@ describe("payments ledger & shared subaccount split math", () => {
     expect(csv).toContain("ACCT_demo123");
   });
 
-  it("verifies Paystack callback references across case-insensitive lookup, trxref, and API metadata recovery", async () => {
+  it("verifies Paystack callback references case-insensitively and refuses metadata-only recovery", async () => {
     const userId = "test_user_pay_verify";
     const slug = `pay-shop-${Date.now().toString(36)}`;
     const refDirect = "OJA-1009-AABBCC";
@@ -397,22 +397,14 @@ describe("payments ledger & shared subaccount split math", () => {
         });
       }) as typeof fetch;
 
-      // Verify missing local record recovers seamlessly via Paystack metadata + trxref param
+      // A reference with no stored payment intent is never recovered from provider metadata
       const verifyRes = await handleApiRequest(
         new Request(
           `https://${slug}.selliboo.com.ng/api/payments/verify?trxref=${encodeURIComponent(refRecovered)}&slug=${encodeURIComponent(slug)}`,
         ),
       );
-      expect(verifyRes?.status).toBe(200);
-      const verifyJson = (await verifyRes!.json()) as {
-        status?: string;
-        receiptPath?: string;
-        order?: { orderNumber?: number; customerName?: string; total?: number };
-      };
-      expect(verifyJson.status).toBe("paid");
-      expect(verifyJson.receiptPath).toContain("/doc/");
-      expect(verifyJson.order?.orderNumber).toBe(1010);
-      expect(verifyJson.order?.customerName).toBe("Sade Balogun");
+      expect(verifyRes?.status).toBe(404);
+      expect(await getPendingOrderByReference(refRecovered)).toBeNull();
 
       // Truly unknown reference still returns 404
       const missingRes = await handleApiRequest(

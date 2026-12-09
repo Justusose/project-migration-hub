@@ -182,7 +182,6 @@ import {
   getTenantStorefrontAnalytics,
   isPersistentStorageConfigured,
   isWorkspaceSuspended,
-  markOrderPaidByReference,
   readPublicCatalogMedia,
   readTenantInboxMedia,
   recordPaystackVerificationOutcome,
@@ -2930,6 +2929,102 @@ function parseOrderNumberFromReference(reference: string): number | undefined {
   return Number.isFinite(num) && num > 0 ? num : undefined;
 }
 
+type PaystackIntentCheck =
+  | { ok: true; userId: string; record: PaymentRecord; data: PaystackVerificationData }
+  | { ok: false; status: 403 | 404 | 409 | 502; error: string };
+
+/** Stored intent lookup shared by every Paystack entry point; never creates records. */
+async function loadPaystackIntentForReference(params: {
+  reference: string;
+  expectedUserId?: string | undefined;
+  expectedKey?: string | undefined;
+}): Promise<
+  | { ok: true; userId: string; record: PaymentRecord; expectedAmount: number; currency: string }
+  | { ok: false; status: 403 | 404 | 409; error: string }
+> {
+  const ref = params.reference.trim();
+  const bound = await getPendingOrderByReference(ref);
+  if (!bound) return { ok: false, status: 404, error: "Order reference not found." };
+  if (params.expectedUserId && bound.userId !== params.expectedUserId) {
+    return { ok: false, status: 403, error: "Transaction does not belong to your workspace." };
+  }
+  const [pws, settingsWs] = await Promise.all([
+    getTenantPaymentsWorkspace(bound.userId),
+    getTenantSettingsWorkspace(bound.userId),
+  ]);
+  const record = Object.values(pws.transactions).find(
+    (t) => t.reference?.trim().toLowerCase() === ref.toLowerCase(),
+  );
+  if (!record) {
+    return { ok: false, status: 409, error: "No payment intent exists for this reference." };
+  }
+  if (params.expectedKey && record.key !== params.expectedKey) {
+    return { ok: false, status: 409, error: "Payment reference belongs to a different payment intent." };
+  }
+  if (
+    record.orderNumber !== undefined &&
+    bound.orderNumber > 0 &&
+    bound.orderNumber !== record.orderNumber
+  ) {
+    return { ok: false, status: 409, error: "Payment reference belongs to a different order." };
+  }
+  const expectedAmount =
+    record.status === "part-paid"
+      ? Math.max(0, record.checkoutAmount - record.amountPaid)
+      : record.checkoutAmount;
+  if (!Number.isInteger(expectedAmount) || expectedAmount <= 0) {
+    return { ok: false, status: 409, error: "Payment intent has an invalid expected amount." };
+  }
+  return {
+    ok: true,
+    userId: bound.userId,
+    record,
+    expectedAmount,
+    currency: settingsWs.payments.checkoutCurrency || "NGN",
+  };
+}
+
+/**
+ * The single financial-integrity gate for authenticated verification, public checkout
+ * callbacks and webhooks: stored intent + live Paystack evidence + full intent validation.
+ */
+async function verifyPaystackReferenceAgainstIntent(params: {
+  reference: string;
+  paystackKey: string;
+  expectedUserId?: string | undefined;
+  expectedKey?: string | undefined;
+}): Promise<PaystackIntentCheck> {
+  const intent = await loadPaystackIntentForReference(params);
+  if (!intent.ok) return intent;
+  const res = await fetch(
+    `https://api.paystack.co/transaction/verify/${encodeURIComponent(intent.record.reference)}`,
+    { headers: { Authorization: `Bearer ${params.paystackKey}` } },
+  );
+  const json = (await res.json().catch(() => null)) as {
+    status?: boolean;
+    message?: string;
+    data?: PaystackVerificationData;
+  } | null;
+  if (!res.ok || !json?.status || !json.data) {
+    return { ok: false, status: 502, error: json?.message || "Paystack verification failed." };
+  }
+  const rec = intent.record;
+  const keyOrderId = rec.key.startsWith("ord:") ? rec.key.slice(4) : "";
+  const validation = validatePaystackTransactionForIntent(json.data, {
+    merchantId: intent.userId,
+    key: rec.key,
+    orderId: rec.orderId || keyOrderId || undefined,
+    orderNumber: rec.orderNumber,
+    orderAmount: rec.orderAmount,
+    expectedAmount: intent.expectedAmount,
+    currency: intent.currency,
+    subaccountCode: rec.subaccountCode,
+    reference: rec.reference,
+  });
+  if (!validation.ok) return validation;
+  return { ok: true, userId: intent.userId, record: rec, data: json.data };
+}
+
 async function handleVerifyPayment(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const reference = (url.searchParams.get("reference") || url.searchParams.get("trxref"))?.trim();
@@ -2968,110 +3063,43 @@ async function handleVerifyPayment(request: Request): Promise<Response> {
     });
   }
 
+  if (!existing) {
+    // Never recover or create an order from a caller-supplied reference.
+    return jsonResponse({ error: "Order reference not found." }, 404);
+  }
+  if (slugHint && existing.slug && existing.slug !== slugHint) {
+    return jsonResponse({ error: "Order reference not found." }, 404);
+  }
+
   const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
   if (!paystackKey) {
-    if (!existing) {
-      return jsonResponse({ error: "Order reference not found." }, 404);
-    }
     return jsonResponse({ error: "PAYSTACK_SECRET_KEY is not configured." }, 503);
   }
 
   try {
-    const res = await fetch(
-      `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
-      {
-        headers: {
-          Authorization: `Bearer ${paystackKey}`,
-        },
-      },
-    );
-    const json = (await res.json()) as {
-      status?: boolean;
-      data?: {
-        status?: string;
-        amount?: number;
-        reference?: string;
-        channel?: string;
-        paid_at?: string;
-        customer?: { email?: string };
-        metadata?: Record<string, unknown>;
-      };
-    };
-
-    if (!existing && (!res.ok || !json.status || !json.data)) {
-      return jsonResponse({ error: "Order reference not found." }, 404);
-    }
-
-    const paystackStatus = json.data?.status ?? "pending";
-    const amountPaidNaira = Math.round((json.data?.amount ?? 0) / 100);
-    const meta = json.data?.metadata ?? {};
-    const metaSlug = typeof meta["slug"] === "string" ? meta["slug"].trim().toLowerCase() : "";
-    const targetSlug = metaSlug || existing?.slug || slugHint;
-    const metaUserId = typeof meta["userId"] === "string" ? meta["userId"].trim() : "";
-    const metaOrderId = typeof meta["orderId"] === "string" ? meta["orderId"].trim() : undefined;
-    const rawMetaOrderNum = meta["orderNumber"];
-    const metaOrderNum =
-      typeof rawMetaOrderNum === "number" && Number.isFinite(rawMetaOrderNum)
-        ? Math.round(rawMetaOrderNum)
-        : typeof rawMetaOrderNum === "string"
-          ? Number.parseInt(rawMetaOrderNum, 10) || parseOrderNumberFromReference(reference)
-          : parseOrderNumberFromReference(reference);
-    const rawMetaOrderAmount = meta["orderAmount"];
-    const metaOrderAmount =
-      typeof rawMetaOrderAmount === "number" && Number.isFinite(rawMetaOrderAmount)
-        ? Math.round(rawMetaOrderAmount)
-        : typeof rawMetaOrderAmount === "string"
-          ? Number.parseInt(rawMetaOrderAmount, 10) || amountPaidNaira
-          : amountPaidNaira;
-
-    let resolvedUserId = existing?.userId || metaUserId;
-    let resolvedSlug = targetSlug;
-    if (!resolvedUserId && targetSlug) {
-      const resolvedStorefront = await resolvePublishedStorefront(targetSlug);
-      if (resolvedStorefront) {
-        resolvedUserId = resolvedStorefront.userId;
-        resolvedSlug = resolvedStorefront.slug;
+    const check = await verifyPaystackReferenceAgainstIntent({
+      reference,
+      paystackKey,
+      expectedUserId: existing.userId,
+    });
+    if (!check.ok) {
+      if (check.status === 502) {
+        return jsonResponse({ error: "Could not verify payment with Paystack." }, 502);
       }
+      return jsonResponse({ error: check.error }, check.status);
     }
-
-    if (!existing && !resolvedUserId) {
-      return jsonResponse({ error: "Order reference not found." }, 404);
-    }
-
-    const fallbackOrder = !existing
-      ? {
-          userId: resolvedUserId,
-          slug: resolvedSlug,
-          ...(metaOrderId ? { orderId: metaOrderId } : {}),
-          ...(metaOrderNum ? { orderNumber: metaOrderNum } : {}),
-          customerName:
-            typeof meta["customerName"] === "string" && meta["customerName"].trim()
-              ? meta["customerName"].trim()
-              : "Customer",
-          customerPhone:
-            typeof meta["customerPhone"] === "string" ? meta["customerPhone"].trim() : "",
-          customerEmail: json.data?.customer?.email || "",
-          deliveryAddress:
-            typeof meta["deliveryAddress"] === "string" ? meta["deliveryAddress"].trim() : "",
-          itemsSummary:
-            typeof meta["itemsSummary"] === "string" && meta["itemsSummary"].trim()
-              ? meta["itemsSummary"].trim()
-              : metaOrderNum
-                ? `Order #${metaOrderNum}`
-                : "Storefront order",
-          orderAmount: metaOrderAmount,
-          channel: "Website · Paystack",
-        }
-      : undefined;
-
-    if (res.ok && json.status) {
+    const paystackStatus = check.data.status || "pending";
+    const amountPaidNaira = Math.round((check.data.amount ?? 0) / 100);
+    const metaOrderNum = parseOrderNumberFromReference(reference);
+    {
       const outcome = await recordPaystackVerificationOutcome({
         reference,
+        expectedUserId: check.userId,
+        expectedPaymentKey: check.record.key,
         amountPaidNaira: paystackStatus === "success" ? amountPaidNaira : 0,
         paystackStatus,
-        paystackChannel: json.data?.channel,
-        paidAt: json.data?.paid_at,
-        ...(fallbackOrder ? { fallbackOrder } : {}),
+        paystackChannel: check.data.channel,
+        paidAt: check.data.paid_at,
       });
 
       if (outcome) {
@@ -3088,7 +3116,7 @@ async function handleVerifyPayment(request: Request): Promise<Response> {
           origin: url.origin,
         });
         const orderNumber =
-          existing?.orderNumber ??
+          existing.orderNumber ??
           outcome.pendingOrder?.orderNumber ??
           finalRec.orderNumber ??
           metaOrderNum ??
@@ -3110,18 +3138,14 @@ async function handleVerifyPayment(request: Request): Promise<Response> {
           order: {
             orderNumber,
             customerName:
-              existing?.customerName || outcome.pendingOrder?.customerName || finalRec.customerName,
+              existing.customerName || outcome.pendingOrder?.customerName || finalRec.customerName,
             itemsSummary:
-              existing?.itemsSummary || outcome.pendingOrder?.itemsSummary || finalRec.itemsSummary,
-            total: existing?.total ?? outcome.pendingOrder?.total ?? finalRec.orderAmount,
+              existing.itemsSummary || outcome.pendingOrder?.itemsSummary || finalRec.itemsSummary,
+            total: existing.total ?? outcome.pendingOrder?.total ?? finalRec.orderAmount,
             reference,
           },
         });
       }
-    }
-
-    if (!existing) {
-      return jsonResponse({ error: "Order reference not found." }, 404);
     }
 
     const docToken = createDocumentToken({
@@ -3193,13 +3217,28 @@ async function processPaystackWebhookPayload(rawBody: string): Promise<{
 
   let tenantUserId: string | undefined;
   if (payload.event === "charge.success") {
-    const amountPaidNaira = Math.round((payload.data?.amount ?? 0) / 100);
+    const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim() || "";
+    if (!paystackKey) {
+      return { status: "failed", eventType, summary: `${eventType} ${ref}`, errorMessage: "PAYSTACK_SECRET_KEY is not configured." };
+    }
+    // The webhook body is only a hint: re-read the transaction and apply the same gate
+    // as authenticated and public verification before any financial write.
+    const check = await verifyPaystackReferenceAgainstIntent({ reference: ref, paystackKey });
+    if (!check.ok) {
+      if (check.status === 502) {
+        return { status: "failed", eventType, summary: `${eventType} ${ref}`, errorMessage: check.error };
+      }
+      return { status: "ok", eventType, summary: `${eventType} ${ref} rejected: ${check.error}` };
+    }
+    const verifiedStatus = check.data.status || "pending";
     const outcome = await recordPaystackVerificationOutcome({
       reference: ref,
-      amountPaidNaira,
-      paystackStatus: "success",
-      paystackChannel: payload.data?.channel,
-      paidAt: payload.data?.paid_at,
+      expectedUserId: check.userId,
+      expectedPaymentKey: check.record.key,
+      amountPaidNaira: verifiedStatus === "success" ? Math.round((check.data.amount ?? 0) / 100) : 0,
+      paystackStatus: verifiedStatus,
+      paystackChannel: check.data.channel,
+      paidAt: check.data.paid_at,
     });
     if (outcome) {
       tenantUserId = outcome.userId;
@@ -3242,12 +3281,17 @@ async function processPaystackWebhookPayload(rawBody: string): Promise<{
           currency: "NGN",
         }).catch(() => undefined);
       }
-    } else {
-      await markOrderPaidByReference(ref);
     }
   } else if (payload.event === "charge.failed" || payload.event === "charge.abandoned") {
+    const intent = await loadPaystackIntentForReference({ reference: ref });
+    if (!intent.ok) {
+      return { status: "ok", eventType, summary: `${eventType} ${ref} ignored: ${intent.error}` };
+    }
+    tenantUserId = intent.userId;
     await recordPaystackVerificationOutcome({
       reference: ref,
+      expectedUserId: intent.userId,
+      expectedPaymentKey: intent.record.key,
       amountPaidNaira: 0,
       paystackStatus: payload.event === "charge.abandoned" ? "abandoned" : "failed",
     });
@@ -12919,10 +12963,7 @@ async function handleVerifyOrderPayment(request: Request): Promise<Response> {
 
   // A caller may only verify a persisted intent in their own workspace. Never create
   // a financial record from a caller-supplied reference before this proof exists.
-  const [pws, settingsWs] = await Promise.all([
-    getTenantPaymentsWorkspace(user.id),
-    getTenantSettingsWorkspace(user.id),
-  ]);
+  const pws = await getTenantPaymentsWorkspace(user.id);
   const storedRec = pws.transactions[parsed.data.key];
   if (!storedRec || !storedRec.reference) {
     return jsonResponse({ error: "Generate a Paystack payment link first before verifying." }, 409);
@@ -12956,55 +12997,20 @@ async function handleVerifyOrderPayment(request: Request): Promise<Response> {
     }
   }
 
-  const globallyBoundOrder = await getPendingOrderByReference(ref);
-  if (globallyBoundOrder && globallyBoundOrder.userId !== user.id) {
-    return jsonResponse({ error: "Transaction does not belong to your workspace." }, 403);
-  }
-  if (
-    globallyBoundOrder &&
-    storedRec.orderNumber !== undefined &&
-    globallyBoundOrder.orderNumber !== storedRec.orderNumber
-  ) {
-    return jsonResponse({ error: "Payment reference belongs to a different order." }, 409);
-  }
-
-  const expectedAmount =
-    storedRec.status === "part-paid"
-      ? Math.max(0, storedRec.checkoutAmount - storedRec.amountPaid)
-      : storedRec.checkoutAmount;
-  if (!Number.isInteger(expectedAmount) || expectedAmount <= 0) {
-    return jsonResponse({ error: "Payment intent has an invalid expected amount." }, 409);
-  }
-
   try {
-    const psRes = await fetch(
-      `https://api.paystack.co/transaction/verify/${encodeURIComponent(ref)}`,
-      { headers: { Authorization: `Bearer ${paystackKey}` } },
-    );
-    const psJson = (await psRes.json()) as {
-      status?: boolean;
-      message?: string;
-      data?: PaystackVerificationData;
-    };
-
-    if (!psRes.ok || !psJson.status || !psJson.data) {
-      return jsonResponse({ error: psJson.message || "Paystack verification failed." }, 502);
-    }
-
-    const validation = validatePaystackTransactionForIntent(psJson.data, {
-      merchantId: user.id,
-      key: storedRec.key,
-      orderId: storedRec.orderId || orderId || undefined,
-      orderNumber: storedRec.orderNumber,
-      orderAmount: storedRec.orderAmount,
-      expectedAmount,
-      currency: settingsWs.payments.checkoutCurrency || "NGN",
-      subaccountCode: storedRec.subaccountCode,
+    const check = await verifyPaystackReferenceAgainstIntent({
       reference: ref,
+      paystackKey,
+      expectedUserId: user.id,
+      expectedKey: storedRec.key,
     });
-    if (!validation.ok) {
-      return jsonResponse({ error: validation.error }, validation.status);
+    if (!check.ok) {
+      if (check.status === 404) {
+        return jsonResponse({ error: "Transaction does not belong to your workspace." }, 403);
+      }
+      return jsonResponse({ error: check.error }, check.status);
     }
+    const psJson = { data: check.data };
 
     const paystackStatus = psJson.data.status || "pending";
     const amountPaidNaira = Math.round((psJson.data.amount ?? 0) / 100);
@@ -13054,7 +13060,7 @@ async function handleVerifyOrderPayment(request: Request): Promise<Response> {
         orderNumber: finalRec.orderNumber,
         psidOrIgSid: igSid,
         valueNgn: finalRec.amountPaid || finalRec.orderAmount,
-        currency: settingsWs.payments.checkoutCurrency || "NGN",
+        currency: (psJson.data.currency || "NGN").toUpperCase(),
       }).catch(() => undefined);
     }
 
