@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { AppShell, useProfile } from "@/components/app-shell";
 import { SchedulerPanel } from "@/components/scheduler-panel";
+import { localInputToUtc } from "@/lib/scheduler";
 import { ResilientImage } from "@/components/resilient-image";
 import {
   compressProductVideo,
@@ -60,7 +61,6 @@ import {
   fetchPageMentionsSearch,
   fetchScheduledPostsAndMentions,
   replyIncomingMentionClient,
-  runDueScheduledPostsClient,
 } from "@/lib/meta-sync";
 import { formatNaira, isSafeHttpOrLocalUrl } from "@/lib/storefront-types";
 
@@ -79,6 +79,8 @@ export const Route = createFileRoute("/_authenticated/manage-accounts")({
   head: () => ({
     meta: [
       { title: "Social Studio · selliboo" },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
       {
         name: "description",
         content:
@@ -744,13 +746,13 @@ function SocialStudioPage() {
       });
       return;
     }
-    const isoTarget = new Date(scheduledFor).toISOString();
     if (!scheduledFor || Number.isNaN(new Date(scheduledFor).getTime())) {
       setToast({ kind: "error", text: "Choose a valid future date and time to schedule." });
       return;
     }
     setComposerBusy("schedule");
     try {
+      const isoTarget = localInputToUtc(scheduledFor, scheduleTimezone);
       const res = await createScheduledPostClient({
         caption: caption.trim(),
         mediaType,
@@ -784,15 +786,10 @@ function SocialStudioPage() {
   async function handleRunDueScheduledPosts() {
     setRunningDuePosts(true);
     try {
-      const res = await runDueScheduledPostsClient();
-      if (!res.ok) {
-        setToast({ kind: "error", text: res.error || "Could not execute due scheduled posts." });
-        return;
-      }
       await Promise.all([refetchScheduledAndMentions(), refetch()]);
       setToast({
         kind: "info",
-        text: `Processed ${res.data?.processedCount ?? 0} due scheduled post(s).`,
+        text: "Scheduled execution status refreshed.",
       });
     } finally {
       setRunningDuePosts(false);
@@ -2312,7 +2309,7 @@ function SocialStudioPage() {
               onClick={() => void handleRunDueScheduledPosts()}
               className="btn btn-ghost btn-sm text-xs"
             >
-              {runningDuePosts ? "Running…" : "Run Due Posts Now"}
+              {runningDuePosts ? "Refreshing…" : "Refresh scheduled status"}
             </button>
           </div>
 

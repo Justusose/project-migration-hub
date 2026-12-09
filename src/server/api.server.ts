@@ -15099,6 +15099,19 @@ async function handleApiRequestInner(request: Request): Promise<Response | null>
     if (!user) return jsonResponse({ error: "Authentication required." }, 401);
     return jsonResponse({ error: "Use the persistent Scheduler; browser-driven publishing has been retired." }, 410);
   }
+  if (method !== "GET" && (/^\/api\/social-content\/[^/]+$/.test(pathname) || pathname.startsWith("/api/follow-ups/drafts/"))) {
+    const user = await verifySupabaseUser(request);
+    if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+    const { guardScheduledSource } = await import("./scheduler-source-sync.server");
+    const conflict = await guardScheduledSource(request, user.id);
+    if (conflict) return conflict;
+  }
+  if (pathname.startsWith("/api/meta/scheduled-posts")) {
+    const user = await verifySupabaseUser(request);
+    if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+    const { handlePersistentSocialSchedule } = await import("./scheduler-legacy-social.server");
+    return handlePersistentSocialSchedule(request, user.id);
+  }
 
   // Super Admin & Moderator server APIs (always use raw non-impersonated actor identity)
   const adminResponse = await handleAdminRoute(request, {
@@ -15723,7 +15736,16 @@ async function handleApiRequestInner(request: Request): Promise<Response | null>
     sendWhatsAppCloudTextForUser,
     createPaystackLinkForFollowUp,
   });
-  if (cfResponse) return cfResponse;
+  if (cfResponse) {
+    if (pathname.startsWith("/api/follow-ups/drafts") && ["POST", "PUT", "DELETE"].includes(method) && cfResponse.ok) {
+      const user = await verifySupabaseUser(request);
+      if (user) {
+        const { syncFollowupSchedule } = await import("./scheduler-source-sync.server");
+        return syncFollowupSchedule(request, cfResponse, user.id);
+      }
+    }
+    return cfResponse;
+  }
 
   const insightsResponse = await handleInsightsRoute(request, {
     verifySupabaseUser,

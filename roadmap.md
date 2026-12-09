@@ -2,11 +2,11 @@
 
 ## Shared automatic scheduler
 
-- [ ] Add durable jobs, atomic claiming, fenced transitions, and execution history.
-- [ ] Connect automatic execution to Inngest and revalidate merchant/provider eligibility.
-- [ ] Add merchant scheduling controls and Super Admin diagnostics.
-- [ ] Test editing, cancellation, duplicate invocations, and uncertain provider results.
-- [ ] Verify production scheduling and real provider results (requires a published deployment and authorized test assets).
+- [x] Add durable jobs, atomic claiming, fenced transitions, and execution history.
+- [x] Connect automatic execution to Inngest and revalidate merchant/provider eligibility.
+- [x] Add merchant scheduling controls and Super Admin diagnostics.
+- [x] Test editing, cancellation, duplicate invocations, and uncertain provider results (31 tests passed).
+- [ ] Verify production scheduling and real provider results: blocked until publication, Inngest production sync, and an authorized merchant test asset; signed-in preview tests unavailable for this user-managed authentication project.
 
 - [x] Confirm all 86 required tables exist in production.
 - [x] Migrate historical merchant records from the legacy JSON files and verify every record (94/94).
