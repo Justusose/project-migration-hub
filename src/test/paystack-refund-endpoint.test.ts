@@ -162,7 +162,9 @@ describe("Paystack refund endpoint lifecycle", () => {
     expect(pending?.refundedAt).toBe(before.refundedAt);
 
     const duplicateAttempt = await handleApiRequest(refundRequest());
-    expect(duplicateAttempt?.status).toBe(409);
+    // An identical retry is the same refund: answered from the ledger, never resubmitted.
+    expect(duplicateAttempt?.status).toBe(202);
+    expect(((await duplicateAttempt?.json()) as { duplicate?: boolean }).duplicate).toBe(true);
     expect(providerCall).toHaveBeenCalledTimes(1);
 
     const payload = JSON.stringify({

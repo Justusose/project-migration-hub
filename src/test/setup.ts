@@ -1,4 +1,5 @@
 import "@testing-library/jest-dom/vitest";
+import { beforeEach } from "vitest";
 
 Object.defineProperty(window, "scrollTo", {
   writable: true,
@@ -32,4 +33,7 @@ import {
   createMemoryRefundLedgerStore,
   setRefundLedgerStoreForTests,
 } from "../server/refund-ledger.server";
-setRefundLedgerStoreForTests(createMemoryRefundLedgerStore());
+
+const refundLedgerForTests = createMemoryRefundLedgerStore();
+setRefundLedgerStoreForTests(refundLedgerForTests);
+beforeEach(() => refundLedgerForTests.clear());

@@ -2405,6 +2405,7 @@ export type Database = {
           transaction_reference: string
           updated_at: string
           user_id: string
+          version: number
         }
         ComputedFields: never
         Insert: {
@@ -2420,6 +2421,7 @@ export type Database = {
           transaction_reference: string
           updated_at?: string
           user_id: string
+          version?: number
         }
         Update: {
           amount?: number
@@ -2434,6 +2436,7 @@ export type Database = {
           transaction_reference?: string
           updated_at?: string
           user_id?: string
+          version?: number
         }
         Relationships: [
           {

@@ -324,7 +324,7 @@ describe("Enterprise PostgreSQL schema & DDL invariants", () => {
 
   it("declares all 87 tables cleanly without duplicate definitions", () => {
     expect(CORE_SHARED_POSTGRES_TABLE_NAMES.length).toBe(5);
-    expect(newNormalizedTables.length).toBe(81);
+    expect(newNormalizedTables.length).toBe(82);
     expect(ALL_ENTERPRISE_POSTGRES_TABLE_NAMES.length).toBe(87);
     expect(new Set(ALL_ENTERPRISE_POSTGRES_TABLE_NAMES).size).toBe(87);
 
