@@ -8,9 +8,9 @@ export const Route = createFileRoute("/_authenticated")({
   beforeLoad: async ({ location }) => {
     const { data, error } = await supabase.auth.getUser();
     if (error || !data.user) {
-      const target = location.pathname;
+      const target = `${location.pathname}${location.searchStr ?? ""}`;
       const safeRedirect =
-        target.startsWith("/") && !target.startsWith("//") && target !== "/signin"
+        target.startsWith("/") && !target.startsWith("//") && !target.startsWith("/signin")
           ? target
           : undefined;
       throw redirect({

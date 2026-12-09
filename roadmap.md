@@ -1,5 +1,13 @@
 # PostgreSQL-only persistence
 
+## Staff authorization
+
+- [x] Remove hardcoded/env admin identities; database staff records are the only source of access.
+- [x] Super Admin, Support, Moderator and Finance permissions; MFA required; fail closed.
+- [x] Invite, suspend, reactivate, change role and revoke staff; limit impersonation by time, scope and purpose.
+- [x] Owner-only, time-limited, audited emergency access.
+- [ ] Signed-in check of the staff screens and MFA setup: needs a real staff sign-in (sandbox sign-in unavailable).
+
 ## Shared automatic scheduler
 
 - [x] Add durable jobs, atomic claiming, fenced transitions, and execution history.
