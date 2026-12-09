@@ -323,6 +323,7 @@ export type Database = {
           step_up_verified_at: string
           user_id: string
           verified_details: NonNullable<Json>
+          version: number
         }
         ComputedFields: never
         Insert: {
@@ -338,6 +339,7 @@ export type Database = {
           step_up_verified_at: string
           user_id: string
           verified_details?: NonNullable<Json>
+          version?: number
         }
         Update: {
           action?: string
@@ -352,6 +354,7 @@ export type Database = {
           step_up_verified_at?: string
           user_id?: string
           verified_details?: NonNullable<Json>
+          version?: number
         }
         Relationships: [
           {
@@ -396,6 +399,7 @@ export type Database = {
           updated_at: string
           user_id: string
           verified_at: string
+          version: number
         }
         ComputedFields: never
         Insert: {
@@ -416,6 +420,7 @@ export type Database = {
           updated_at?: string
           user_id: string
           verified_at: string
+          version?: number
         }
         Update: {
           account_name?: string
@@ -435,6 +440,7 @@ export type Database = {
           updated_at?: string
           user_id?: string
           verified_at?: string
+          version?: number
         }
         Relationships: [
           {
@@ -456,6 +462,7 @@ export type Database = {
           read_at: string | null
           title: string
           user_id: string
+          version: number
         }
         ComputedFields: never
         Insert: {
@@ -467,6 +474,7 @@ export type Database = {
           read_at?: string | null
           title: string
           user_id: string
+          version?: number
         }
         Update: {
           body?: string
@@ -477,6 +485,7 @@ export type Database = {
           read_at?: string | null
           title?: string
           user_id?: string
+          version?: number
         }
         Relationships: [
           {

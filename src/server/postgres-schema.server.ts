@@ -485,9 +485,12 @@ CREATE TABLE IF NOT EXISTS public.merchant_payout_accounts (
   verified_at timestamptz NOT NULL,
   last_remote_check_at timestamptz NOT NULL,
   step_up_verified_at timestamptz NOT NULL,
+  version bigint NOT NULL DEFAULT 1,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE public.merchant_payout_accounts
+  ADD COLUMN IF NOT EXISTS version bigint NOT NULL DEFAULT 1;
 GRANT SELECT ON public.merchant_payout_accounts TO authenticated;
 GRANT ALL ON public.merchant_payout_accounts TO service_role;
 ALTER TABLE public.merchant_payout_accounts ENABLE ROW LEVEL SECURITY;
@@ -503,7 +506,7 @@ CREATE INDEX IF NOT EXISTS merchant_payout_accounts_status_idx
 DROP TRIGGER IF EXISTS trg_merchant_payout_accounts_updated ON public.merchant_payout_accounts;
 CREATE TRIGGER trg_merchant_payout_accounts_updated
   BEFORE UPDATE ON public.merchant_payout_accounts
-  FOR EACH ROW EXECUTE FUNCTION public.update_updated_at_column();
+  FOR EACH ROW EXECUTE FUNCTION public.selliboo_bump_version();
 
 CREATE TABLE IF NOT EXISTS public.merchant_payout_account_history (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -517,8 +520,11 @@ CREATE TABLE IF NOT EXISTS public.merchant_payout_account_history (
   verified_details jsonb NOT NULL DEFAULT '{}'::jsonb,
   step_up_method text NOT NULL DEFAULT 'password',
   step_up_verified_at timestamptz NOT NULL,
+  version bigint NOT NULL DEFAULT 1,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE public.merchant_payout_account_history
+  ADD COLUMN IF NOT EXISTS version bigint NOT NULL DEFAULT 1;
 GRANT SELECT ON public.merchant_payout_account_history TO authenticated;
 GRANT ALL ON public.merchant_payout_account_history TO service_role;
 ALTER TABLE public.merchant_payout_account_history ENABLE ROW LEVEL SECURITY;
@@ -552,8 +558,11 @@ CREATE TABLE IF NOT EXISTS public.merchant_security_notifications (
   body text NOT NULL,
   metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
   read_at timestamptz,
+  version bigint NOT NULL DEFAULT 1,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE public.merchant_security_notifications
+  ADD COLUMN IF NOT EXISTS version bigint NOT NULL DEFAULT 1;
 GRANT SELECT ON public.merchant_security_notifications TO authenticated;
 GRANT ALL ON public.merchant_security_notifications TO service_role;
 ALTER TABLE public.merchant_security_notifications ENABLE ROW LEVEL SECURITY;
@@ -3924,7 +3933,7 @@ export const POSTGRES_TRANSACTIONAL_RPCS_SQL = `${POSTGRES_CORE_TRANSACTIONAL_RP
 ${DELETE_TENANT_AND_WEBHOOK_RPCS_SQL}`;
 
 export const SELLIBOO_FULL_POSTGRES_SCHEMA_SQL = `-- Selliboo Complete Enterprise Normalized PostgreSQL Schema
--- Covers 76 normalized tables across Storefronts/CRM (28), Meta Platform (28),
+-- Covers 79 normalized tables across Storefronts/CRM (31), Meta Platform (28),
 -- Enterprise Control Plane (13), and Webhook Reliability (7), plus atomic RPCs,
 -- optimistic concurrency triggers, foreign keys, unique constraints, and RLS.
 -- Fully idempotent: safe to run on a fresh database or re-run over an earlier version.
