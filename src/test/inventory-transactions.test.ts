@@ -27,12 +27,12 @@ beforeAll(async () => {
     CREATE TABLE tenant_payment_transactions(id text PRIMARY KEY,user_id uuid,tx_key text,status text,payload jsonb,updated_at timestamptz DEFAULT now());
     CREATE TABLE tenant_order_records(id text PRIMARY KEY,user_id uuid,order_key text,status text,payload jsonb);
     CREATE TABLE orders(id text PRIMARY KEY,user_id uuid,order_number integer,status text);
-    INSERT INTO profiles VALUES('${merchant}');`);
+    CREATE FUNCTION bump_version() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.version=OLD.version+1; RETURN NEW; END $$; CREATE TRIGGER zz_version BEFORE UPDATE ON tenant_catalog_products FOR EACH ROW EXECUTE FUNCTION bump_version(); INSERT INTO profiles VALUES('${merchant}');`);
   // The upgrade amends the existing bundle; transaction-trigger tests do not need its unrelated analytics tables.
   const sql = INVENTORY_CHECKOUT_UPGRADE_SQL
     .replace(/CREATE EXTENSION IF NOT EXISTS pg_cron[^;]*;/g, "")
     .replace(/SELECT cron.schedule\([^;]*;/g, "")
-    .replace(/DO \$\$ DECLARE definition text;[\s\S]*?END \$\$;/g, "");
+    .replace(/DO \$\$ DECLARE definition text;[\s\S]*?END \$\$;/g, (block) => block.includes("selliboo_finish_inventory") ? block : "");
   await db.exec(sql);
 }, 30000);
 beforeEach(async () => {
@@ -93,7 +93,19 @@ describe("PostgreSQL inventory lifecycle", () => {
   });
   it("confirms stock in the same transaction as payment status", async () => {
     await reserve("a", [{ productId: "last", qty: 1 }]);
-    await db.query("INSERT INTO tenant_payment_transactions VALUES('pay',$1,'ref:a','paid',$2,now())", [merchant, JSON.stringify({ status: "paid", orderId: "a" })]);
+    await db.query("INSERT INTO tenant_payment_transactions VALUES('pay',$1,'ref:a','confirmed',$2,now())", [merchant, JSON.stringify({ status: "confirmed", orderId: "a" })]);
+    expect(await stock()).toBe(0);
+  });
+  it("does not consume stock on a partial payment", async () => {
+    await reserve("a", [{ productId: "last", qty: 1 }]);
+    await db.query("INSERT INTO tenant_payment_transactions VALUES('pay',$1,'ref:a','part-paid',$2,now())", [merchant, JSON.stringify({ status: "part-paid", orderId: "a" })]);
+    expect(await stock()).toBe(1);
+    expect((await db.query<{ status: string }>("SELECT status FROM inventory_reservations")).rows[0]?.status).toBe("held");
+  });
+  it("rejects stale catalog writes after stock has been sold", async () => {
+    await reserve("a", [{ productId: "last", qty: 1 }]);
+    await finish("a", "confirmed");
+    await expect(db.query("UPDATE tenant_catalog_products SET payload=jsonb_set(payload,'{stockCount}','1') WHERE product_id='last'")).rejects.toThrow("STALE_INVENTORY_VERSION");
     expect(await stock()).toBe(0);
   });
   it("releases stock when a seller cancels an order", async () => {

@@ -16,6 +16,8 @@
  * Apply in Supabase SQL Editor or ask Lovable to run this migration.
  */
 
+import { INVENTORY_CHECKOUT_UPGRADE_SQL } from "./inventory-schema.server";
+
 export const CORE_SHARED_POSTGRES_TABLE_NAMES = [
   "profiles",
   "workspace_controls",
@@ -37,6 +39,8 @@ export const STOREFRONT_POSTGRES_TABLE_NAMES = [
   "merchant_security_notifications",
   "tenant_order_records",
   "tenant_payment_transactions",
+  "inventory_reservations",
+  "inventory_movements",
   "tenant_customer_profiles",
   "tenant_followup_rules",
   "tenant_followup_drafts",
@@ -3933,7 +3937,7 @@ export const POSTGRES_TRANSACTIONAL_RPCS_SQL = `${POSTGRES_CORE_TRANSACTIONAL_RP
 ${DELETE_TENANT_AND_WEBHOOK_RPCS_SQL}`;
 
 export const SELLIBOO_FULL_POSTGRES_SCHEMA_SQL = `-- Selliboo Complete Enterprise Normalized PostgreSQL Schema
--- Covers 79 normalized tables across Storefronts/CRM (31), Meta Platform (28),
+-- Covers 81 normalized tables across Storefronts/CRM (33), Meta Platform (28),
 -- Enterprise Control Plane (13), and Webhook Reliability (7), plus atomic RPCs,
 -- optimistic concurrency triggers, foreign keys, unique constraints, and RLS.
 -- Fully idempotent: safe to run on a fresh database or re-run over an earlier version.
@@ -3945,7 +3949,9 @@ ${META_PLATFORM_POSTGRES_SCHEMA_SQL}
 ${ENTERPRISE_CONTROL_PLANE_TABLES_SQL}
 ${WEBHOOK_RELIABILITY_POSTGRES_SCHEMA_SQL}
 ${POSTGRES_TRANSACTIONAL_RPCS_SQL}
-${POSTGRES_GRANTS_FOOTER_SQL}`;
+${POSTGRES_GRANTS_FOOTER_SQL}
+${INVENTORY_CHECKOUT_UPGRADE_SQL}
+REVOKE UPDATE, DELETE ON public.inventory_movements FROM service_role;`;
 
 export const WEBHOOK_DURABILITY_UPGRADE_POSTGRES_SCHEMA_SQL = `-- Selliboo Incremental PostgreSQL Upgrade: Durable Webhook Inbox & Queue (v1 -> v2)
 -- Use this script if you ALREADY applied the initial enterprise schema (v1).
