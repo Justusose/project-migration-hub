@@ -23,6 +23,7 @@ import { Route as SigninRouteImport } from './routes/signin'
 import { Route as SignupRouteImport } from './routes/signup'
 import { Route as TermsRouteImport } from './routes/terms'
 import { Route as AuthenticatedAdminRouteImport } from './routes/_authenticated/admin'
+import { Route as AuthenticatedAdsManagerRouteImport } from './routes/_authenticated/ads-manager'
 import { Route as AuthenticatedCatalogRouteImport } from './routes/_authenticated/catalog'
 import { Route as AuthenticatedCustomersRouteImport } from './routes/_authenticated/customers'
 import { Route as AuthenticatedDashboardRouteImport } from './routes/_authenticated/dashboard'
@@ -39,14 +40,23 @@ import { Route as DocTokenRouteImport } from './routes/doc/$token'
 import { Route as ShopSlugRouteImport } from './routes/shop.$slug'
 import { Route as AuthenticatedAdminIndexRouteImport } from './routes/_authenticated/admin.index'
 import { Route as AuthenticatedAdminAuditRouteImport } from './routes/_authenticated/admin.audit'
+import { Route as AuthenticatedAdminBroadcastsRouteImport } from './routes/_authenticated/admin.broadcasts'
 import { Route as AuthenticatedAdminChannelsRouteImport } from './routes/_authenticated/admin.channels'
 import { Route as AuthenticatedAdminMerchantsRouteImport } from './routes/_authenticated/admin.merchants'
 import { Route as AuthenticatedAdminOrdersRouteImport } from './routes/_authenticated/admin.orders'
 import { Route as AuthenticatedAdminPlansRouteImport } from './routes/_authenticated/admin.plans'
 import { Route as AuthenticatedAdminProductsRouteImport } from './routes/_authenticated/admin.products'
+import { Route as AuthenticatedAdminStorefrontsRouteImport } from './routes/_authenticated/admin.storefronts'
+import { Route as AuthenticatedAdminSystemRouteImport } from './routes/_authenticated/admin.system'
 import { Route as AuthenticatedAdminTeamRouteImport } from './routes/_authenticated/admin.team'
+import { Route as AuthenticatedAdsManagerAuditRouteImport } from './routes/_authenticated/ads-manager_.audit'
+import { Route as AuthenticatedInboxCustomerRouteImport } from './routes/_authenticated/inbox_.customer'
+import { Route as AuthenticatedInboxNewRouteImport } from './routes/_authenticated/inbox_.new'
+import { Route as AuthenticatedInboxQuickRepliesRouteImport } from './routes/_authenticated/inbox_.quick-replies'
+import { Route as AuthenticatedInboxTeamRouteImport } from './routes/_authenticated/inbox_.team'
 import { Route as ShopSlugProductsRouteImport } from './routes/shop.$slug_.products'
 import { Route as ShopSlugTrackRouteImport } from './routes/shop.$slug_.track'
+import { Route as AuthenticatedAdminMerchantsUserIdRouteImport } from './routes/_authenticated/admin.merchants_.$userId'
 import { Route as ShopSlugProductsProductIdRouteImport } from './routes/shop.$slug_.products_.$productId'
 
 const IndexRoute = IndexRouteImport.update({
@@ -116,6 +126,11 @@ const TermsRoute = TermsRouteImport.update({
 const AuthenticatedAdminRoute = AuthenticatedAdminRouteImport.update({
   id: '/admin',
   path: '/admin',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedAdsManagerRoute = AuthenticatedAdsManagerRouteImport.update({
+  id: '/ads-manager',
+  path: '/ads-manager',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedCatalogRoute = AuthenticatedCatalogRouteImport.update({
@@ -200,6 +215,12 @@ const AuthenticatedAdminAuditRoute = AuthenticatedAdminAuditRouteImport.update({
   path: '/audit',
   getParentRoute: () => AuthenticatedAdminRoute,
 } as any)
+const AuthenticatedAdminBroadcastsRoute =
+  AuthenticatedAdminBroadcastsRouteImport.update({
+    id: '/broadcasts',
+    path: '/broadcasts',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
 const AuthenticatedAdminChannelsRoute =
   AuthenticatedAdminChannelsRouteImport.update({
     id: '/channels',
@@ -229,10 +250,50 @@ const AuthenticatedAdminProductsRoute =
     path: '/products',
     getParentRoute: () => AuthenticatedAdminRoute,
   } as any)
+const AuthenticatedAdminStorefrontsRoute =
+  AuthenticatedAdminStorefrontsRouteImport.update({
+    id: '/storefronts',
+    path: '/storefronts',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
+const AuthenticatedAdminSystemRoute =
+  AuthenticatedAdminSystemRouteImport.update({
+    id: '/system',
+    path: '/system',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
 const AuthenticatedAdminTeamRoute = AuthenticatedAdminTeamRouteImport.update({
   id: '/team',
   path: '/team',
   getParentRoute: () => AuthenticatedAdminRoute,
+} as any)
+const AuthenticatedAdsManagerAuditRoute =
+  AuthenticatedAdsManagerAuditRouteImport.update({
+    id: '/ads-manager_/audit',
+    path: '/ads-manager/audit',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedInboxCustomerRoute =
+  AuthenticatedInboxCustomerRouteImport.update({
+    id: '/inbox_/customer',
+    path: '/inbox/customer',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedInboxNewRoute = AuthenticatedInboxNewRouteImport.update({
+  id: '/inbox_/new',
+  path: '/inbox/new',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedInboxQuickRepliesRoute =
+  AuthenticatedInboxQuickRepliesRouteImport.update({
+    id: '/inbox_/quick-replies',
+    path: '/inbox/quick-replies',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedInboxTeamRoute = AuthenticatedInboxTeamRouteImport.update({
+  id: '/inbox_/team',
+  path: '/inbox/team',
+  getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const ShopSlugProductsRoute = ShopSlugProductsRouteImport.update({
   id: '/shop/$slug_/products',
@@ -244,6 +305,12 @@ const ShopSlugTrackRoute = ShopSlugTrackRouteImport.update({
   path: '/shop/$slug/track',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AuthenticatedAdminMerchantsUserIdRoute =
+  AuthenticatedAdminMerchantsUserIdRouteImport.update({
+    id: '/merchants_/$userId',
+    path: '/merchants/$userId',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
 const ShopSlugProductsProductIdRoute =
   ShopSlugProductsProductIdRouteImport.update({
     id: '/shop/$slug_/products_/$productId',
@@ -265,6 +332,7 @@ export interface FileRoutesByFullPath {
   '/signup': typeof SignupRoute
   '/terms': typeof TermsRoute
   '/admin': typeof AuthenticatedAdminRouteWithChildren
+  '/ads-manager': typeof AuthenticatedAdsManagerRoute
   '/catalog': typeof AuthenticatedCatalogRoute
   '/customers': typeof AuthenticatedCustomersRoute
   '/dashboard': typeof AuthenticatedDashboardRoute
@@ -280,15 +348,24 @@ export interface FileRoutesByFullPath {
   '/doc/$token': typeof DocTokenRoute
   '/shop/$slug': typeof ShopSlugRoute
   '/admin/audit': typeof AuthenticatedAdminAuditRoute
+  '/admin/broadcasts': typeof AuthenticatedAdminBroadcastsRoute
   '/admin/channels': typeof AuthenticatedAdminChannelsRoute
   '/admin/merchants': typeof AuthenticatedAdminMerchantsRoute
   '/admin/orders': typeof AuthenticatedAdminOrdersRoute
   '/admin/plans': typeof AuthenticatedAdminPlansRoute
   '/admin/products': typeof AuthenticatedAdminProductsRoute
+  '/admin/storefronts': typeof AuthenticatedAdminStorefrontsRoute
+  '/admin/system': typeof AuthenticatedAdminSystemRoute
   '/admin/team': typeof AuthenticatedAdminTeamRoute
+  '/ads-manager/audit': typeof AuthenticatedAdsManagerAuditRoute
+  '/inbox/customer': typeof AuthenticatedInboxCustomerRoute
+  '/inbox/new': typeof AuthenticatedInboxNewRoute
+  '/inbox/quick-replies': typeof AuthenticatedInboxQuickRepliesRoute
+  '/inbox/team': typeof AuthenticatedInboxTeamRoute
   '/shop/$slug/products': typeof ShopSlugProductsRoute
   '/shop/$slug/track': typeof ShopSlugTrackRoute
   '/admin/': typeof AuthenticatedAdminIndexRoute
+  '/admin/merchants/$userId': typeof AuthenticatedAdminMerchantsUserIdRoute
   '/shop/$slug/products/$productId': typeof ShopSlugProductsProductIdRoute
 }
 export interface FileRoutesByTo {
@@ -304,6 +381,7 @@ export interface FileRoutesByTo {
   '/signin': typeof SigninRoute
   '/signup': typeof SignupRoute
   '/terms': typeof TermsRoute
+  '/ads-manager': typeof AuthenticatedAdsManagerRoute
   '/catalog': typeof AuthenticatedCatalogRoute
   '/customers': typeof AuthenticatedCustomersRoute
   '/dashboard': typeof AuthenticatedDashboardRoute
@@ -319,15 +397,24 @@ export interface FileRoutesByTo {
   '/doc/$token': typeof DocTokenRoute
   '/shop/$slug': typeof ShopSlugRoute
   '/admin/audit': typeof AuthenticatedAdminAuditRoute
+  '/admin/broadcasts': typeof AuthenticatedAdminBroadcastsRoute
   '/admin/channels': typeof AuthenticatedAdminChannelsRoute
   '/admin/merchants': typeof AuthenticatedAdminMerchantsRoute
   '/admin/orders': typeof AuthenticatedAdminOrdersRoute
   '/admin/plans': typeof AuthenticatedAdminPlansRoute
   '/admin/products': typeof AuthenticatedAdminProductsRoute
+  '/admin/storefronts': typeof AuthenticatedAdminStorefrontsRoute
+  '/admin/system': typeof AuthenticatedAdminSystemRoute
   '/admin/team': typeof AuthenticatedAdminTeamRoute
+  '/ads-manager/audit': typeof AuthenticatedAdsManagerAuditRoute
+  '/inbox/customer': typeof AuthenticatedInboxCustomerRoute
+  '/inbox/new': typeof AuthenticatedInboxNewRoute
+  '/inbox/quick-replies': typeof AuthenticatedInboxQuickRepliesRoute
+  '/inbox/team': typeof AuthenticatedInboxTeamRoute
   '/shop/$slug/products': typeof ShopSlugProductsRoute
   '/shop/$slug/track': typeof ShopSlugTrackRoute
   '/admin': typeof AuthenticatedAdminIndexRoute
+  '/admin/merchants/$userId': typeof AuthenticatedAdminMerchantsUserIdRoute
   '/shop/$slug/products/$productId': typeof ShopSlugProductsProductIdRoute
 }
 export interface FileRoutesById {
@@ -346,6 +433,7 @@ export interface FileRoutesById {
   '/signup': typeof SignupRoute
   '/terms': typeof TermsRoute
   '/_authenticated/admin': typeof AuthenticatedAdminRouteWithChildren
+  '/_authenticated/ads-manager': typeof AuthenticatedAdsManagerRoute
   '/_authenticated/catalog': typeof AuthenticatedCatalogRoute
   '/_authenticated/customers': typeof AuthenticatedCustomersRoute
   '/_authenticated/dashboard': typeof AuthenticatedDashboardRoute
@@ -361,15 +449,24 @@ export interface FileRoutesById {
   '/doc/$token': typeof DocTokenRoute
   '/shop/$slug': typeof ShopSlugRoute
   '/_authenticated/admin/audit': typeof AuthenticatedAdminAuditRoute
+  '/_authenticated/admin/broadcasts': typeof AuthenticatedAdminBroadcastsRoute
   '/_authenticated/admin/channels': typeof AuthenticatedAdminChannelsRoute
   '/_authenticated/admin/merchants': typeof AuthenticatedAdminMerchantsRoute
   '/_authenticated/admin/orders': typeof AuthenticatedAdminOrdersRoute
   '/_authenticated/admin/plans': typeof AuthenticatedAdminPlansRoute
   '/_authenticated/admin/products': typeof AuthenticatedAdminProductsRoute
+  '/_authenticated/admin/storefronts': typeof AuthenticatedAdminStorefrontsRoute
+  '/_authenticated/admin/system': typeof AuthenticatedAdminSystemRoute
   '/_authenticated/admin/team': typeof AuthenticatedAdminTeamRoute
+  '/_authenticated/ads-manager_/audit': typeof AuthenticatedAdsManagerAuditRoute
+  '/_authenticated/inbox_/customer': typeof AuthenticatedInboxCustomerRoute
+  '/_authenticated/inbox_/new': typeof AuthenticatedInboxNewRoute
+  '/_authenticated/inbox_/quick-replies': typeof AuthenticatedInboxQuickRepliesRoute
+  '/_authenticated/inbox_/team': typeof AuthenticatedInboxTeamRoute
   '/shop/$slug_/products': typeof ShopSlugProductsRoute
   '/shop/$slug_/track': typeof ShopSlugTrackRoute
   '/_authenticated/admin/': typeof AuthenticatedAdminIndexRoute
+  '/_authenticated/admin/merchants_/$userId': typeof AuthenticatedAdminMerchantsUserIdRoute
   '/shop/$slug_/products_/$productId': typeof ShopSlugProductsProductIdRoute
 }
 export interface FileRouteTypes {
@@ -388,6 +485,7 @@ export interface FileRouteTypes {
     | '/signup'
     | '/terms'
     | '/admin'
+    | '/ads-manager'
     | '/catalog'
     | '/customers'
     | '/dashboard'
@@ -403,15 +501,24 @@ export interface FileRouteTypes {
     | '/doc/$token'
     | '/shop/$slug'
     | '/admin/audit'
+    | '/admin/broadcasts'
     | '/admin/channels'
     | '/admin/merchants'
     | '/admin/orders'
     | '/admin/plans'
     | '/admin/products'
+    | '/admin/storefronts'
+    | '/admin/system'
     | '/admin/team'
+    | '/ads-manager/audit'
+    | '/inbox/customer'
+    | '/inbox/new'
+    | '/inbox/quick-replies'
+    | '/inbox/team'
     | '/shop/$slug/products'
     | '/shop/$slug/track'
     | '/admin/'
+    | '/admin/merchants/$userId'
     | '/shop/$slug/products/$productId'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -427,6 +534,7 @@ export interface FileRouteTypes {
     | '/signin'
     | '/signup'
     | '/terms'
+    | '/ads-manager'
     | '/catalog'
     | '/customers'
     | '/dashboard'
@@ -442,15 +550,24 @@ export interface FileRouteTypes {
     | '/doc/$token'
     | '/shop/$slug'
     | '/admin/audit'
+    | '/admin/broadcasts'
     | '/admin/channels'
     | '/admin/merchants'
     | '/admin/orders'
     | '/admin/plans'
     | '/admin/products'
+    | '/admin/storefronts'
+    | '/admin/system'
     | '/admin/team'
+    | '/ads-manager/audit'
+    | '/inbox/customer'
+    | '/inbox/new'
+    | '/inbox/quick-replies'
+    | '/inbox/team'
     | '/shop/$slug/products'
     | '/shop/$slug/track'
     | '/admin'
+    | '/admin/merchants/$userId'
     | '/shop/$slug/products/$productId'
   id:
     | '__root__'
@@ -468,6 +585,7 @@ export interface FileRouteTypes {
     | '/signup'
     | '/terms'
     | '/_authenticated/admin'
+    | '/_authenticated/ads-manager'
     | '/_authenticated/catalog'
     | '/_authenticated/customers'
     | '/_authenticated/dashboard'
@@ -483,15 +601,24 @@ export interface FileRouteTypes {
     | '/doc/$token'
     | '/shop/$slug'
     | '/_authenticated/admin/audit'
+    | '/_authenticated/admin/broadcasts'
     | '/_authenticated/admin/channels'
     | '/_authenticated/admin/merchants'
     | '/_authenticated/admin/orders'
     | '/_authenticated/admin/plans'
     | '/_authenticated/admin/products'
+    | '/_authenticated/admin/storefronts'
+    | '/_authenticated/admin/system'
     | '/_authenticated/admin/team'
+    | '/_authenticated/ads-manager_/audit'
+    | '/_authenticated/inbox_/customer'
+    | '/_authenticated/inbox_/new'
+    | '/_authenticated/inbox_/quick-replies'
+    | '/_authenticated/inbox_/team'
     | '/shop/$slug_/products'
     | '/shop/$slug_/track'
     | '/_authenticated/admin/'
+    | '/_authenticated/admin/merchants_/$userId'
     | '/shop/$slug_/products_/$productId'
   fileRoutesById: FileRoutesById
 }
@@ -616,6 +743,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdminRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/ads-manager': {
+      id: '/_authenticated/ads-manager'
+      path: '/ads-manager'
+      fullPath: '/ads-manager'
+      preLoaderRoute: typeof AuthenticatedAdsManagerRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/catalog': {
       id: '/_authenticated/catalog'
       path: '/catalog'
@@ -728,6 +862,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdminAuditRouteImport
       parentRoute: typeof AuthenticatedAdminRoute
     }
+    '/_authenticated/admin/broadcasts': {
+      id: '/_authenticated/admin/broadcasts'
+      path: '/broadcasts'
+      fullPath: '/admin/broadcasts'
+      preLoaderRoute: typeof AuthenticatedAdminBroadcastsRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
     '/_authenticated/admin/channels': {
       id: '/_authenticated/admin/channels'
       path: '/channels'
@@ -763,12 +904,61 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdminProductsRouteImport
       parentRoute: typeof AuthenticatedAdminRoute
     }
+    '/_authenticated/admin/storefronts': {
+      id: '/_authenticated/admin/storefronts'
+      path: '/storefronts'
+      fullPath: '/admin/storefronts'
+      preLoaderRoute: typeof AuthenticatedAdminStorefrontsRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
+    '/_authenticated/admin/system': {
+      id: '/_authenticated/admin/system'
+      path: '/system'
+      fullPath: '/admin/system'
+      preLoaderRoute: typeof AuthenticatedAdminSystemRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
     '/_authenticated/admin/team': {
       id: '/_authenticated/admin/team'
       path: '/team'
       fullPath: '/admin/team'
       preLoaderRoute: typeof AuthenticatedAdminTeamRouteImport
       parentRoute: typeof AuthenticatedAdminRoute
+    }
+    '/_authenticated/ads-manager_/audit': {
+      id: '/_authenticated/ads-manager_/audit'
+      path: '/ads-manager/audit'
+      fullPath: '/ads-manager/audit'
+      preLoaderRoute: typeof AuthenticatedAdsManagerAuditRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/inbox_/customer': {
+      id: '/_authenticated/inbox_/customer'
+      path: '/inbox/customer'
+      fullPath: '/inbox/customer'
+      preLoaderRoute: typeof AuthenticatedInboxCustomerRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/inbox_/new': {
+      id: '/_authenticated/inbox_/new'
+      path: '/inbox/new'
+      fullPath: '/inbox/new'
+      preLoaderRoute: typeof AuthenticatedInboxNewRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/inbox_/quick-replies': {
+      id: '/_authenticated/inbox_/quick-replies'
+      path: '/inbox/quick-replies'
+      fullPath: '/inbox/quick-replies'
+      preLoaderRoute: typeof AuthenticatedInboxQuickRepliesRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/inbox_/team': {
+      id: '/_authenticated/inbox_/team'
+      path: '/inbox/team'
+      fullPath: '/inbox/team'
+      preLoaderRoute: typeof AuthenticatedInboxTeamRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
     }
     '/shop/$slug_/products': {
       id: '/shop/$slug_/products'
@@ -784,6 +974,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ShopSlugTrackRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/_authenticated/admin/merchants_/$userId': {
+      id: '/_authenticated/admin/merchants_/$userId'
+      path: '/merchants/$userId'
+      fullPath: '/admin/merchants/$userId'
+      preLoaderRoute: typeof AuthenticatedAdminMerchantsUserIdRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
     '/shop/$slug_/products_/$productId': {
       id: '/shop/$slug_/products_/$productId'
       path: '/shop/$slug/products/$productId'
@@ -796,24 +993,33 @@ declare module '@tanstack/react-router' {
 
 interface AuthenticatedAdminRouteChildren {
   AuthenticatedAdminAuditRoute: typeof AuthenticatedAdminAuditRoute
+  AuthenticatedAdminBroadcastsRoute: typeof AuthenticatedAdminBroadcastsRoute
   AuthenticatedAdminChannelsRoute: typeof AuthenticatedAdminChannelsRoute
   AuthenticatedAdminMerchantsRoute: typeof AuthenticatedAdminMerchantsRoute
   AuthenticatedAdminOrdersRoute: typeof AuthenticatedAdminOrdersRoute
   AuthenticatedAdminPlansRoute: typeof AuthenticatedAdminPlansRoute
   AuthenticatedAdminProductsRoute: typeof AuthenticatedAdminProductsRoute
+  AuthenticatedAdminStorefrontsRoute: typeof AuthenticatedAdminStorefrontsRoute
+  AuthenticatedAdminSystemRoute: typeof AuthenticatedAdminSystemRoute
   AuthenticatedAdminTeamRoute: typeof AuthenticatedAdminTeamRoute
   AuthenticatedAdminIndexRoute: typeof AuthenticatedAdminIndexRoute
+  AuthenticatedAdminMerchantsUserIdRoute: typeof AuthenticatedAdminMerchantsUserIdRoute
 }
 
 const AuthenticatedAdminRouteChildren: AuthenticatedAdminRouteChildren = {
   AuthenticatedAdminAuditRoute: AuthenticatedAdminAuditRoute,
+  AuthenticatedAdminBroadcastsRoute: AuthenticatedAdminBroadcastsRoute,
   AuthenticatedAdminChannelsRoute: AuthenticatedAdminChannelsRoute,
   AuthenticatedAdminMerchantsRoute: AuthenticatedAdminMerchantsRoute,
   AuthenticatedAdminOrdersRoute: AuthenticatedAdminOrdersRoute,
   AuthenticatedAdminPlansRoute: AuthenticatedAdminPlansRoute,
   AuthenticatedAdminProductsRoute: AuthenticatedAdminProductsRoute,
+  AuthenticatedAdminStorefrontsRoute: AuthenticatedAdminStorefrontsRoute,
+  AuthenticatedAdminSystemRoute: AuthenticatedAdminSystemRoute,
   AuthenticatedAdminTeamRoute: AuthenticatedAdminTeamRoute,
   AuthenticatedAdminIndexRoute: AuthenticatedAdminIndexRoute,
+  AuthenticatedAdminMerchantsUserIdRoute:
+    AuthenticatedAdminMerchantsUserIdRoute,
 }
 
 const AuthenticatedAdminRouteWithChildren =
@@ -821,6 +1027,7 @@ const AuthenticatedAdminRouteWithChildren =
 
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedAdminRoute: typeof AuthenticatedAdminRouteWithChildren
+  AuthenticatedAdsManagerRoute: typeof AuthenticatedAdsManagerRoute
   AuthenticatedCatalogRoute: typeof AuthenticatedCatalogRoute
   AuthenticatedCustomersRoute: typeof AuthenticatedCustomersRoute
   AuthenticatedDashboardRoute: typeof AuthenticatedDashboardRoute
@@ -833,10 +1040,16 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedSettingsRoute: typeof AuthenticatedSettingsRoute
   AuthenticatedSocialLeadsRoute: typeof AuthenticatedSocialLeadsRoute
   AuthenticatedWebsiteRoute: typeof AuthenticatedWebsiteRoute
+  AuthenticatedAdsManagerAuditRoute: typeof AuthenticatedAdsManagerAuditRoute
+  AuthenticatedInboxCustomerRoute: typeof AuthenticatedInboxCustomerRoute
+  AuthenticatedInboxNewRoute: typeof AuthenticatedInboxNewRoute
+  AuthenticatedInboxQuickRepliesRoute: typeof AuthenticatedInboxQuickRepliesRoute
+  AuthenticatedInboxTeamRoute: typeof AuthenticatedInboxTeamRoute
 }
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedAdminRoute: AuthenticatedAdminRouteWithChildren,
+  AuthenticatedAdsManagerRoute: AuthenticatedAdsManagerRoute,
   AuthenticatedCatalogRoute: AuthenticatedCatalogRoute,
   AuthenticatedCustomersRoute: AuthenticatedCustomersRoute,
   AuthenticatedDashboardRoute: AuthenticatedDashboardRoute,
@@ -849,6 +1062,11 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedSettingsRoute: AuthenticatedSettingsRoute,
   AuthenticatedSocialLeadsRoute: AuthenticatedSocialLeadsRoute,
   AuthenticatedWebsiteRoute: AuthenticatedWebsiteRoute,
+  AuthenticatedAdsManagerAuditRoute: AuthenticatedAdsManagerAuditRoute,
+  AuthenticatedInboxCustomerRoute: AuthenticatedInboxCustomerRoute,
+  AuthenticatedInboxNewRoute: AuthenticatedInboxNewRoute,
+  AuthenticatedInboxQuickRepliesRoute: AuthenticatedInboxQuickRepliesRoute,
+  AuthenticatedInboxTeamRoute: AuthenticatedInboxTeamRoute,
 }
 
 const AuthenticatedRouteRouteWithChildren =
