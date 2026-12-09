@@ -1,0 +1,2 @@
+CREATE POLICY "No direct client access to OAuth sessions" ON public.oauth_sessions FOR ALL TO anon, authenticated USING (false) WITH CHECK (false);
+CREATE INDEX oauth_sessions_user_id_idx ON public.oauth_sessions(user_id);

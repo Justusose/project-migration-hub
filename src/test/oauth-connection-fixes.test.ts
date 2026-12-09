@@ -4,7 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MetaScopeValidationError, parseValidatedMetaScopes } from "../lib/meta-permissions";
-import { clearOAuthStateNonceStoreForTests, handleApiRequest } from "../server/api.server";
+import { handleApiRequest } from "../server/api.server";
+import {
+  createMemoryOAuthSessionStore,
+  setOAuthSessionStoreForTests,
+} from "../server/oauth-sessions.server";
+
 import {
   clearMetaStoreForTests,
   getAdsWorkspaceForUser,
@@ -20,6 +25,12 @@ import {
   clearWebhookReliabilityStoreForTests,
   resetWebhookReliabilityStoreCache,
 } from "../server/webhook-reliability.server";
+
+const sharedOAuthSessions = createMemoryOAuthSessionStore();
+setOAuthSessionStoreForTests(sharedOAuthSessions);
+function clearOAuthStateNonceStoreForTests(): void {
+  sharedOAuthSessions.clear();
+}
 
 const ENV_KEYS = [
   "META_APP_ID",
@@ -221,8 +232,7 @@ describe("OAuth & channel connection regressions", () => {
     expect(decodedState).not.toContain("code_verifier");
     expect(decodedState).not.toContain("codeVerifier");
 
-    // Simulate a different serverless instance handling /callback with an empty RAM nonce store
-    clearOAuthStateNonceStoreForTests();
+    // A different serverless instance shares only the database-backed session store.
 
     const cbRes = await handleApiRequest(
       new Request(
@@ -1149,3 +1159,86 @@ describe("OAuth & channel connection regressions", () => {
     expect(sessJson.session.assets.every((a) => a.assetType === "whatsapp_waba")).toBe(true);
   });
 });
+
+describe("distributed OAuth replay protection", () => {
+  it("lets exactly one of two concurrent callbacks consume a state", async () => {
+    process.env["META_CONFIG_ID"] = "888777666555444";
+    globalThis.fetch = mockMetaTokenAndSinglePage("u_race", () => {});
+    const startRes = await handleApiRequest(
+      makeAuthRequest("https://selliboo.com.ng/api/oauth/meta/start?channel=facebook"),
+    );
+    const { url } = (await startRes!.json()) as { url: string };
+    const state = new URL(url).searchParams.get("state")!;
+    const cb = () =>
+      handleApiRequest(
+        new Request(
+          `https://selliboo.com.ng/api/oauth/meta/callback?code=c&state=${encodeURIComponent(state)}`,
+        ),
+      );
+    const results = await Promise.all([cb(), cb()]);
+    expect(results.map((r) => r!.status).sort()).toEqual([200, 400]);
+  });
+
+  it("rejects a validly signed state that has no stored session", async () => {
+    process.env["META_CONFIG_ID"] = "888777666555444";
+    globalThis.fetch = mockMetaTokenAndSinglePage("u_missing", () => {});
+    const startRes = await handleApiRequest(
+      makeAuthRequest("https://selliboo.com.ng/api/oauth/meta/start?channel=facebook"),
+    );
+    const { url } = (await startRes!.json()) as { url: string };
+    const state = new URL(url).searchParams.get("state")!;
+    sharedOAuthSessions.clear();
+    const res = await handleApiRequest(
+      new Request(
+        `https://selliboo.com.ng/api/oauth/meta/callback?code=c&state=${encodeURIComponent(state)}`,
+      ),
+    );
+    expect(res?.status).toBe(400);
+  });
+
+  it("fails closed when the shared session store is unavailable", async () => {
+    process.env["META_CONFIG_ID"] = "888777666555444";
+    globalThis.fetch = mockMetaTokenAndSinglePage("u_down", () => {});
+    const failing = {
+      create: async () => {
+        const { OAuthSessionStoreUnavailableError } = await import(
+          "../server/oauth-sessions.server"
+        );
+        throw new OAuthSessionStoreUnavailableError();
+      },
+      consume: async () => {
+        throw new Error("down");
+      },
+    };
+    setOAuthSessionStoreForTests(failing);
+    try {
+      const res = await handleApiRequest(
+        makeAuthRequest("https://selliboo.com.ng/api/oauth/meta/start?channel=facebook"),
+      );
+      expect(res?.status).toBe(503);
+    } finally {
+      setOAuthSessionStoreForTests(sharedOAuthSessions);
+    }
+  });
+
+  it("rejects a replayed TikTok callback state", async () => {
+    process.env["TIKTOK_BUSINESS_APP_ID"] = "7000000000000000000";
+    process.env["TIKTOK_BUSINESS_APP_SECRET"] = "tiktok-business-secret-value";
+    globalThis.fetch = mockMetaTokenAndSinglePage("u_tiktok", () => {});
+    const startRes = await handleApiRequest(
+      makeAuthRequest("https://selliboo.com.ng/api/oauth/tiktok/start?accountType=business"),
+    );
+    expect(startRes?.status).toBe(200);
+    const { url } = (await startRes!.json()) as { url: string };
+    const state = new URL(url).searchParams.get("state")!;
+    const cb = () =>
+      handleApiRequest(
+        new Request(
+          `https://selliboo.com.ng/api/oauth/tiktok/callback?error=access_denied&state=${encodeURIComponent(state)}`,
+        ),
+      );
+    expect(await (await cb())!.text()).not.toContain("already been used");
+    expect(await (await cb())!.text()).toContain("already been used");
+  });
+});
+

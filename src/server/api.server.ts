@@ -1,6 +1,11 @@
 import crypto from "node:crypto";
 import { aggregateInventoryLines, resolveCheckoutDeliveryFee } from "../lib/checkout-inventory";
 import { pgAbortCheckout } from "./storefront-pg-repo.server";
+import {
+  OAuthSessionStoreUnavailableError,
+  digestOAuthState,
+  getOAuthSessionStore,
+} from "./oauth-sessions.server";
 import { GoogleGenAI, Type } from "@google/genai";
 import { z } from "zod";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
@@ -7252,32 +7257,6 @@ function escapeHtml(text: string): string {
     .replace(/'/g, "&#39;");
 }
 
-interface OAuthStateNonceEntry {
-  userId: string;
-  channel: string;
-  codeVerifier?: string | undefined;
-  configId?: string | undefined;
-  tokenType?: MetaLoginTokenType | undefined;
-  exp: number;
-  used: boolean;
-}
-
-const oauthStateNonceStore = new Map<string, OAuthStateNonceEntry>();
-const consumedOAuthStateNonces = new Map<string, number>();
-
-function sweepExpiredOAuthNonces(nowMs = Date.now()): void {
-  if (oauthStateNonceStore.size > 200) {
-    for (const [k, v] of oauthStateNonceStore.entries()) {
-      if (v.exp <= nowMs) oauthStateNonceStore.delete(k);
-    }
-  }
-  if (consumedOAuthStateNonces.size > 500) {
-    for (const [k, exp] of consumedOAuthStateNonces.entries()) {
-      if (exp <= nowMs) consumedOAuthStateNonces.delete(k);
-    }
-  }
-}
-
 export function generatePkcePair(): {
   codeVerifier: string;
   codeChallenge: string;
@@ -7288,60 +7267,55 @@ export function generatePkcePair(): {
   return { codeVerifier, codeChallenge, codeChallengeMethod: "S256" };
 }
 
-export function clearOAuthStateNonceStoreForTests(): void {
-  oauthStateNonceStore.clear();
-  consumedOAuthStateNonces.clear();
-}
-
-function consumeOAuthStateNonce(state: {
-  nonce?: string | undefined;
-  userId: string;
-  exp: number;
-  pv?: string | undefined;
-}): {
+/**
+ * Atomically consumes the PostgreSQL-backed OAuth session bound to this state.
+ * Missing, expired, mismatched or already-consumed sessions are rejected on
+ * every server instance. A store outage fails closed.
+ */
+async function consumeOAuthStateNonce(
+  state: { nonce?: string | undefined; userId: string; channel: string; exp: number },
+  rawStateToken: string,
+): Promise<{
   ok: boolean;
-  reason?: "replay" | "user_mismatch" | "expired" | undefined;
+  reason?: "replay" | "expired" | "unavailable" | undefined;
   codeVerifier?: string | undefined;
-} {
-  const nowMs = Date.now();
-  sweepExpiredOAuthNonces(nowMs);
-  if (nowMs > state.exp) {
-    return { ok: false, reason: "expired" };
-  }
-  const sealedVerifier = state.pv ? decryptOAuthPkceVerifier(state.pv) : undefined;
+}> {
+  if (Date.now() > state.exp) return { ok: false, reason: "expired" };
   const nonce = (state.nonce || "").trim();
-  if (!nonce) {
-    return { ok: true, ...(sealedVerifier ? { codeVerifier: sealedVerifier } : {}) };
+  if (!/^[0-9a-f]{32}$/.test(nonce)) return { ok: false, reason: "replay" };
+  const encoded = rawStateToken.slice(0, Math.max(0, rawStateToken.indexOf(".")));
+  let result: { encryptedPkceVerifier: string | null } | null;
+  try {
+    result = await getOAuthSessionStore().consume({
+      nonce,
+      userId: state.userId,
+      channel: state.channel,
+      stateDigest: digestOAuthState(encoded),
+    });
+  } catch (err) {
+    console.error("[oauth] session consume failed", err instanceof Error ? err.message : err);
+    return { ok: false, reason: "unavailable" };
   }
-  if (consumedOAuthStateNonces.has(nonce)) {
-    return { ok: false, reason: "replay" };
-  }
-  const entry = oauthStateNonceStore.get(nonce);
-  if (entry) {
-    if (entry.used) {
-      consumedOAuthStateNonces.set(nonce, Math.max(entry.exp, state.exp));
-      return { ok: false, reason: "replay" };
-    }
-    if (entry.userId !== state.userId) {
-      return { ok: false, reason: "user_mismatch" };
-    }
-    if (nowMs > entry.exp) {
-      oauthStateNonceStore.delete(nonce);
-      return { ok: false, reason: "expired" };
-    }
-    entry.used = true;
-    const verifier = entry.codeVerifier || sealedVerifier;
-    delete entry.codeVerifier;
-    oauthStateNonceStore.delete(nonce);
-    consumedOAuthStateNonces.set(nonce, Math.max(entry.exp, state.exp));
-    return { ok: true, ...(verifier ? { codeVerifier: verifier } : {}) };
-  }
-  // Cross-instance serverless callback: recover AES-GCM sealed verifier when RAM map is cold
-  consumedOAuthStateNonces.set(nonce, state.exp);
-  return { ok: true, ...(sealedVerifier ? { codeVerifier: sealedVerifier } : {}) };
+  if (!result) return { ok: false, reason: "replay" };
+  const verifier = result.encryptedPkceVerifier
+    ? decryptOAuthPkceVerifier(result.encryptedPkceVerifier)
+    : undefined;
+  if (result.encryptedPkceVerifier && !verifier) return { ok: false, reason: "replay" };
+  return { ok: true, ...(verifier ? { codeVerifier: verifier } : {}) };
 }
 
-function signOAuthState(
+function oauthSessionUnavailableResponse(): Response {
+  return jsonResponse(
+    {
+      configured: false,
+      code: "oauth_session_store_unavailable",
+      error: "Could not start a secure connection right now. Please try again shortly.",
+    },
+    503,
+  );
+}
+
+async function signOAuthState(
   payload: {
     userId: string;
     channel: string;
@@ -7356,33 +7330,29 @@ function signOAuthState(
     exp: number;
   },
   serverOptions?: { codeVerifier?: string | undefined },
-): string {
-  sweepExpiredOAuthNonces();
+): Promise<string> {
   const nonce = crypto.randomBytes(16).toString("hex");
-  oauthStateNonceStore.set(nonce, {
-    userId: payload.userId,
-    channel: payload.channel,
-    ...(serverOptions?.codeVerifier ? { codeVerifier: serverOptions.codeVerifier } : {}),
-    ...(payload.configId ? { configId: payload.configId } : {}),
-    ...(payload.tokenType ? { tokenType: payload.tokenType } : {}),
-    exp: payload.exp,
-    used: false,
-  });
-  const sealedPv = serverOptions?.codeVerifier
-    ? encryptOAuthPkceVerifier(serverOptions.codeVerifier)
-    : undefined;
-  const wirePayload = { ...payload, nonce, ...(sealedPv ? { pv: sealedPv } : {}) };
+  const wirePayload = { ...payload, nonce };
   const encoded = Buffer.from(JSON.stringify(wirePayload), "utf8").toString("base64url");
   const sig = crypto
     .createHmac("sha256", getMetaOAuthSigningKey())
     .update(encoded)
     .digest("base64url");
+  await getOAuthSessionStore().create({
+    nonce,
+    userId: payload.userId,
+    channel: payload.channel,
+    stateDigest: digestOAuthState(encoded),
+    encryptedPkceVerifier: serverOptions?.codeVerifier
+      ? encryptOAuthPkceVerifier(serverOptions.codeVerifier)
+      : null,
+    expiresAt: payload.exp,
+  });
   return `${encoded}.${sig}`;
 }
 
 function verifyOAuthState(token: string): {
   nonce?: string;
-  pv?: string;
   userId: string;
   channel: string;
   accountType?: TikTokAccountType;
@@ -7407,7 +7377,6 @@ function verifyOAuthState(token: string): {
   try {
     const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as {
       nonce?: unknown;
-      pv?: unknown;
       userId?: string;
       channel?: string;
       accountType?: TikTokAccountType;
@@ -7430,8 +7399,6 @@ function verifyOAuthState(token: string): {
       typeof parsed.nonce === "string" && parsed.nonce.trim().length >= 8
         ? parsed.nonce.trim()
         : undefined;
-    const cleanPv =
-      typeof parsed.pv === "string" && parsed.pv.trim().length >= 20 ? parsed.pv.trim() : undefined;
     const cleanConfigId =
       typeof parsed.configId === "string" && /^\d{5,32}$/.test(parsed.configId.trim())
         ? parsed.configId.trim()
@@ -7442,7 +7409,6 @@ function verifyOAuthState(token: string): {
         : undefined;
     return {
       ...(cleanNonce ? { nonce: cleanNonce } : {}),
-      ...(cleanPv ? { pv: cleanPv } : {}),
       userId: parsed.userId,
       channel: parsed.channel || "all",
       ...(parsed.accountType ? { accountType: parsed.accountType } : {}),
@@ -7610,7 +7576,7 @@ export async function fetchAllMetaGraphPages<T>(
   return { ok: firstPageOk, items, pagesFetched, blockedNextUrl };
 }
 
-function buildMetaUnifiedOAuthResponse(opts: {
+async function buildMetaUnifiedOAuthResponse(opts: {
   userId: string;
   channel: string;
   returnOrigin: string;
@@ -7624,10 +7590,12 @@ function buildMetaUnifiedOAuthResponse(opts: {
   confirmSwitch?: boolean | undefined;
   switchAccount?: boolean | undefined;
   capabilities?: string[] | undefined;
-}): Response {
+}): Promise<Response> {
   const usePkce = isMetaPkceEnabled();
   const pkce = usePkce ? generatePkcePair() : null;
-  const state = signOAuthState(
+  let state: string;
+  try {
+  state = await signOAuthState(
     {
       userId: opts.userId,
       channel: opts.channel,
@@ -7642,6 +7610,10 @@ function buildMetaUnifiedOAuthResponse(opts: {
     },
     pkce ? { codeVerifier: pkce.codeVerifier } : undefined,
   );
+  } catch (err) {
+    if (err instanceof OAuthSessionStoreUnavailableError) return oauthSessionUnavailableResponse();
+    throw err;
+  }
   const params = new URLSearchParams({
     client_id: opts.metaAppId,
     config_id: opts.configId,
@@ -7780,7 +7752,7 @@ async function handleMetaOAuthStart(request: Request): Promise<Response> {
   // Login for Business (config_id) pulls permissions from the Meta Dashboard configuration
   // and does not emit scope=, so keep config_id active unless explicitly re-requesting declined scopes.
   if (configDesc.configId && !rerequest) {
-    return buildMetaUnifiedOAuthResponse({
+    return await buildMetaUnifiedOAuthResponse({
       userId: user.id,
       channel,
       returnOrigin,
@@ -7827,7 +7799,9 @@ async function handleMetaOAuthStart(request: Request): Promise<Response> {
 
   const usePkce = isMetaPkceEnabled();
   const pkce = usePkce ? generatePkcePair() : null;
-  const state = signOAuthState(
+  let state: string;
+  try {
+  state = await signOAuthState(
     {
       userId: user.id,
       channel,
@@ -7841,6 +7815,10 @@ async function handleMetaOAuthStart(request: Request): Promise<Response> {
     },
     pkce ? { codeVerifier: pkce.codeVerifier } : undefined,
   );
+  } catch (err) {
+    if (err instanceof OAuthSessionStoreUnavailableError) return oauthSessionUnavailableResponse();
+    throw err;
+  }
 
   const params = new URLSearchParams({
     client_id: metaAppId,
@@ -7990,7 +7968,7 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
     });
   }
 
-  const nonceCheck = consumeOAuthStateNonce(verifiedState);
+  const nonceCheck = await consumeOAuthStateNonce(verifiedState, stateParam);
   if (!nonceCheck.ok) {
     return oauthPopupHtml({
       ok: false,
@@ -9390,7 +9368,9 @@ async function handleInstagramOAuthStart(request: Request): Promise<Response> {
     );
   }
 
-  const state = signOAuthState({
+  let state: string;
+  try {
+  state = await signOAuthState({
     userId: user.id,
     channel: "instagram",
     ...(requestedCapabilities ? { capabilities: requestedCapabilities } : {}),
@@ -9399,6 +9379,10 @@ async function handleInstagramOAuthStart(request: Request): Promise<Response> {
     redirectUri,
     exp: Date.now() + 15 * 60_000,
   });
+  } catch (err) {
+    if (err instanceof OAuthSessionStoreUnavailableError) return oauthSessionUnavailableResponse();
+    throw err;
+  }
 
   const params = new URLSearchParams({
     client_id: igAppId,
@@ -9448,7 +9432,7 @@ async function handleInstagramOAuthCallback(request: Request): Promise<Response>
     });
   }
 
-  const igNonceCheck = consumeOAuthStateNonce(verifiedState);
+  const igNonceCheck = await consumeOAuthStateNonce(verifiedState, stateParam);
   if (!igNonceCheck.ok) {
     return oauthPopupHtml({
       ok: false,
@@ -14272,7 +14256,9 @@ async function handleTikTokOAuthStart(request: Request): Promise<Response> {
   const returnOrigin = resolveOAuthBaseOrigin(request, clientOrigin);
   const redirectUri = TIKTOK_REDIRECT_URI;
 
-  const state = signOAuthState({
+  let state: string;
+  try {
+  state = await signOAuthState({
     userId: user.id,
     channel: "tiktok",
     accountType,
@@ -14280,6 +14266,10 @@ async function handleTikTokOAuthStart(request: Request): Promise<Response> {
     redirectUri,
     exp: Date.now() + 15 * 60_000,
   });
+  } catch (err) {
+    if (err instanceof OAuthSessionStoreUnavailableError) return oauthSessionUnavailableResponse();
+    throw err;
+  }
 
   const resolved = resolveTikTokAuthorizeUrl({ accountType, redirectUri, state, forcePrompt });
   if (!resolved.configured || !resolved.url) {
@@ -14316,7 +14306,8 @@ async function handleTikTokOAuthCallback(request: Request): Promise<Response> {
   const errDesc =
     reqUrl.searchParams.get("error_description") || reqUrl.searchParams.get("error_msg") || "";
 
-  const verifiedState = verifyOAuthState(reqUrl.searchParams.get("state") || "");
+  const tiktokStateParam = reqUrl.searchParams.get("state") || "";
+  const verifiedState = verifyOAuthState(tiktokStateParam);
   if (!verifiedState || verifiedState.channel !== "tiktok") {
     return oauthPopupHtml({
       ok: false,
@@ -14335,6 +14326,15 @@ async function handleTikTokOAuthCallback(request: Request): Promise<Response> {
 
   if (verifiedState.redirectUri !== TIKTOK_REDIRECT_URI) {
     return fail(`TikTok redirect_uri validation failed. Expected ${TIKTOK_REDIRECT_URI}.`);
+  }
+
+  const tiktokNonceCheck = await consumeOAuthStateNonce(verifiedState, tiktokStateParam);
+  if (!tiktokNonceCheck.ok) {
+    return fail(
+      tiktokNonceCheck.reason === "replay"
+        ? "This TikTok sign-in session has already been used. Start a fresh connection from Settings."
+        : "Sign-in session expired. Return to Settings and try again.",
+    );
   }
 
   if (errCode || errDesc || !code) {

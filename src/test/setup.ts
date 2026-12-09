@@ -18,3 +18,11 @@ Object.defineProperty(window, "matchMedia", {
     dispatchEvent: () => {},
   }),
 });
+
+// OAuth sessions live in PostgreSQL in production; tests share one in-memory
+// store that models the single database every server instance sees.
+import {
+  createMemoryOAuthSessionStore,
+  setOAuthSessionStoreForTests,
+} from "../server/oauth-sessions.server";
+setOAuthSessionStoreForTests(createMemoryOAuthSessionStore());

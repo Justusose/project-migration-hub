@@ -1,4 +1,10 @@
-# Inventory and checkout transactions
+# Distributed OAuth replay protection
+
+- [x] Persist OAuth sessions and encrypted PKCE verifiers in PostgreSQL.
+- [x] Consume Meta, Instagram and TikTok callback states atomically, once, across instances.
+- [x] Add regression tests for concurrency, missing sessions, store outage and TikTok replay.
+
+## Completed inventory and checkout transactions
 
 - [x] Add atomic, aggregate stock reservations with expiry and inventory history.
 - [x] Reconcile reservations on payment confirmation and cancellation; prevent inventory overwrite conflicts.
