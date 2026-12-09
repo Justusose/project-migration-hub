@@ -1254,7 +1254,15 @@ export const PaymentConfirmationStatusSchema = z.enum([
 ]);
 export type PaymentConfirmationStatus = z.infer<typeof PaymentConfirmationStatusSchema>;
 
-export const PaymentSettlementStatusSchema = z.enum(["pending", "processing", "settled"]);
+export const PaymentSettlementStatusSchema = z.enum([
+  "pending",
+  "payment_confirmed",
+  "scheduled",
+  "processing",
+  "completed",
+  "settled",
+  "failed",
+]);
 export type PaymentSettlementStatus = z.infer<typeof PaymentSettlementStatusSchema>;
 
 export const PaymentRecordSchema = z.object({
@@ -1294,7 +1302,9 @@ export const PaymentRecordSchema = z.object({
   lastNudgeAt: z.string().optional(),
   settlementStatus: PaymentSettlementStatusSchema.default("pending"),
   settlementBatchId: z.string().max(80).default(""),
+  settlementScheduledAt: z.string().optional(),
   settledAt: z.string().optional(),
+  settlementFailureReason: z.string().max(300).optional(),
   refundStatus: OrderRefundFlagSchema.default("none"),
   // Only provider-confirmed refunds contribute to refundAmount.
   refundAmount: z.number().int().min(0).default(0),

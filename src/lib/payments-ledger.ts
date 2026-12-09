@@ -135,24 +135,69 @@ export function matchPaymentStatus(params: {
   };
 }
 
+export type CanonicalSettlementStatus =
+  "pending" | "payment_confirmed" | "scheduled" | "processing" | "completed" | "failed";
+
+export function mapPaystackSettlementStatus(
+  rawStatus?: string | null,
+): Exclude<CanonicalSettlementStatus, "pending" | "payment_confirmed"> {
+  const s = (rawStatus || "").trim().toLowerCase();
+  if (s === "success" || s === "completed" || s === "settled") return "completed";
+  if (s === "processing") return "processing";
+  if (s === "failed") return "failed";
+  return "scheduled";
+}
+
+export function isConfirmedSettlementStatus(status?: string | null): boolean {
+  const s = (status || "").trim().toLowerCase();
+  return s === "completed" || s === "settled" || s === "success";
+}
+
+/**
+ * Settlement lifecycle strictly follows Paystack settlement evidence:
+ * - "pending": buyer payment has not completed yet.
+ * - "payment_confirmed": buyer payment succeeded; awaiting Paystack settlement batch.
+ * - "scheduled": assigned to a Paystack settlement batch (Paystack status "pending").
+ * - "processing": Paystack is actively transferring the batch to the merchant's bank.
+ * - "completed": Paystack confirmed settlement "success".
+ * - "failed": Paystack reported settlement "failed".
+ *
+ * Elapsed time since payment NEVER advances a settlement to completed.
+ */
 export function computeSettlementStatus(params: {
   paymentStatus: PaymentConfirmationStatus;
-  paidAt?: string | undefined;
-  payoutSchedule?: "daily" | "weekly" | "manual" | undefined;
   explicitStatus?: PaymentSettlementStatus | undefined;
-  nowMs?: number | undefined;
-}): PaymentSettlementStatus {
-  if (params.explicitStatus === "settled") return "settled";
+  settlementBatchId?: string | undefined;
+  settledAt?: string | undefined;
+  providerSettlementStatus?: string | undefined;
+}): CanonicalSettlementStatus {
   if (params.paymentStatus !== "confirmed" && params.paymentStatus !== "overpaid") {
     return "pending";
   }
-  if (!params.paidAt) return "processing";
-  const now = params.nowMs ?? Date.now();
-  const paidMs = new Date(params.paidAt).getTime();
-  if (Number.isNaN(paidMs)) return "processing";
-  const hoursElapsed = (now - paidMs) / 36e5;
-  const thresholdHours = params.payoutSchedule === "weekly" ? 24 * 7 : 24;
-  return hoursElapsed >= thresholdHours ? "settled" : "processing";
+
+  if (params.providerSettlementStatus) {
+    return mapPaystackSettlementStatus(params.providerSettlementStatus);
+  }
+
+  const hasBatchId = Boolean(params.settlementBatchId?.trim());
+  const hasSettledAt = Boolean(params.settledAt?.trim());
+
+  switch (params.explicitStatus) {
+    case "failed":
+      return "failed";
+    case "completed":
+    case "settled":
+      // Never honor a legacy or time-estimated "settled"/"completed" without batch/provider proof.
+      return hasBatchId || hasSettledAt ? "completed" : "payment_confirmed";
+    case "processing":
+      return hasBatchId ? "processing" : "payment_confirmed";
+    case "scheduled":
+      return hasBatchId ? "scheduled" : "payment_confirmed";
+    case "payment_confirmed":
+    case "pending":
+    default:
+      return "payment_confirmed";
+  }
 }
 
 export function isPaymentCompletedStatus(
@@ -267,6 +312,8 @@ export function buildReconciliationCsv(rows: PaymentRecord[]): string {
     "Net Seller Settlement (NGN)",
     "Subaccount Code",
     "Settlement Status",
+    "Settlement Batch ID",
+    "Settled At",
     "Refund Status",
     "Refund Amount (NGN)",
     "Receipt Sent",
@@ -294,6 +341,8 @@ export function buildReconciliationCsv(rows: PaymentRecord[]): string {
         r.netSettlement,
         r.subaccountCode,
         r.settlementStatus,
+        r.settlementBatchId || "",
+        r.settledAt || "",
         r.refundStatus,
         r.refundAmount,
         r.receiptSent ? "Yes" : "No",
@@ -403,12 +452,14 @@ export interface PublicOrderDocument {
 export interface PaystackSettlementItem {
   id: string;
   status: string;
+  normalizedStatus?: CanonicalSettlementStatus | undefined;
   totalAmount: number;
   settledAmount: number;
   deductions: number;
   settlementDate: string;
   subaccountCode: string;
   bankAccount: string;
+  failureReason?: string | undefined;
 }
 
 export interface PaymentsWorkspaceSummary {
@@ -423,7 +474,11 @@ export interface PaymentsWorkspaceSummary {
   expiredCount: number;
   refundsTotal: number;
   refundsCount: number;
+  settlementConfirmedPendingTotal: number;
+  settlementScheduledTotal: number;
   settlementProcessingTotal: number;
   settlementSettledTotal: number;
+  settlementFailedTotal: number;
+  settlementFailedCount: number;
   receiptsPendingCount: number;
 }

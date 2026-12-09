@@ -31,12 +31,14 @@ import { PaymentRefundModal, SubaccountConnectModal } from "@/components/payment
 import {
   buildReconciliationCsv,
   isPaymentCompletedStatus,
+  mapPaystackSettlementStatus,
   type HydratedPaymentRow,
 } from "@/lib/payments-ledger";
 import type { PaymentConfirmationStatus, PaymentSettlementStatus } from "@/lib/storefront-types";
 import {
   fetchPaymentsWorkspace,
   generateOrderPaymentLink,
+  reconcilePaystackSettlements,
   sendPaymentNudgeOrReceipt,
   verifyOrderPayment,
 } from "@/lib/storefront-sync";
@@ -79,9 +81,13 @@ const STATUS_DISPLAY: Record<
 };
 
 const SETTLEMENT_DISPLAY: Record<PaymentSettlementStatus, { label: string; textClass: string }> = {
-  pending: { label: "Unsettled", textClass: "text-[#524E6E]" },
-  processing: { label: "On the way", textClass: "text-[#D97706]" },
-  settled: { label: "Settled to bank", textClass: "text-[#16A34A]" },
+  pending: { label: "Awaiting payment", textClass: "text-[#524E6E]" },
+  payment_confirmed: { label: "Payment confirmed", textClass: "text-[#16A34A]" },
+  scheduled: { label: "Settlement scheduled", textClass: "text-[#6039F5]" },
+  processing: { label: "Settlement processing", textClass: "text-[#D97706]" },
+  completed: { label: "Settlement completed", textClass: "text-[#16A34A]" },
+  settled: { label: "Settlement completed", textClass: "text-[#16A34A]" },
+  failed: { label: "Settlement failed", textClass: "text-[#DC2626]" },
 };
 
 function formatDateTimeShort(iso?: string): string {
@@ -295,6 +301,26 @@ function PaymentsPage() {
             : st === "overpaid"
               ? `Overpayment matched (${naira(res.record?.amountPaid ?? 0)}). Review refund tab.`
               : `Paystack status: ${res.paystackStatus || st}.`,
+      );
+      refreshAll();
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleSyncSettlements() {
+    setBusyKey("sync_settlements");
+    try {
+      const res = await reconcilePaystackSettlements();
+      if (res.error) {
+        showToast(res.error);
+        return;
+      }
+      const count = res.reconciledCount ?? 0;
+      showToast(
+        count > 0
+          ? `Reconciled ${count} order settlement${count === 1 ? "" : "s"} from Paystack.`
+          : "Paystack settlements synced — no new changes.",
       );
       refreshAll();
     } finally {
@@ -548,12 +574,19 @@ function PaymentsPage() {
         </div>
 
         <div className="rounded-xl border border-[#E5E2F5] bg-white p-4">
-          <p className="text-xs font-medium text-[#524E6E]">Settlements in transit</p>
-          <p className="mt-1.5 font-mono text-xl font-bold tabular-nums text-[#16132B] sm:text-2xl">
-            {naira(summary?.settlementProcessingTotal ?? 0)}
+          <p className="text-xs font-medium text-[#524E6E]">Confirmed settlements</p>
+          <p className="mt-1.5 font-mono text-xl font-bold tabular-nums text-[#16A34A] sm:text-2xl">
+            {naira(summary?.settlementSettledTotal ?? 0)}
           </p>
           <p className="mt-1 text-xs text-[#524E6E] font-mono tabular-nums">
-            {naira(summary?.settlementSettledTotal ?? 0)} settled to bank
+            {naira(
+              (summary?.settlementScheduledTotal ?? 0) + (summary?.settlementProcessingTotal ?? 0),
+            )}{" "}
+            scheduled/processing · {naira(summary?.settlementConfirmedPendingTotal ?? 0)} awaiting
+            batch
+            {(summary?.settlementFailedCount ?? 0) > 0
+              ? ` · ${summary?.settlementFailedCount} failed`
+              : ""}
           </p>
         </div>
       </section>
@@ -858,14 +891,34 @@ function PaymentsPage() {
                                         <ReceiptText size={12} aria-hidden="true" />
                                         <span>Receipt</span>
                                       </Link>
-                                      <button
-                                        type="button"
-                                        onClick={() => setRefundTarget(row)}
-                                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#E5E2F5] bg-white px-2.5 text-xs font-semibold text-[#524E6E] hover:bg-[#FDF2F2] hover:text-[#B42318] whitespace-nowrap"
-                                      >
-                                        <RotateCcw size={12} />
-                                        <span>Refund</span>
-                                      </button>
+                                      {(() => {
+                                        const refundPending =
+                                          row.refundStatus === "pending" ||
+                                          row.refundStatus === "requested";
+                                        const fullyRefunded =
+                                          row.refundStatus === "refunded" ||
+                                          row.amountPaid - row.refundAmount <= 0;
+                                        const disabled = refundPending || fullyRefunded;
+                                        return (
+                                          <button
+                                            type="button"
+                                            disabled={disabled}
+                                            onClick={() => setRefundTarget(row)}
+                                            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#E5E2F5] bg-white px-2.5 text-xs font-semibold text-[#524E6E] hover:bg-[#FDF2F2] hover:text-[#B42318] whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50"
+                                          >
+                                            <RotateCcw size={12} />
+                                            <span>
+                                              {refundPending
+                                                ? "Refund pending"
+                                                : row.refundStatus === "refunded"
+                                                  ? "Refunded"
+                                                  : row.refundStatus === "failed"
+                                                    ? "Retry refund"
+                                                    : "Refund"}
+                                            </span>
+                                          </button>
+                                        );
+                                      })()}
                                     </>
                                   )}
                                 </div>
@@ -906,7 +959,14 @@ function PaymentsPage() {
                           </div>
 
                           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                            <StatusLabel status={row.status} />
+                            <div className="flex flex-wrap items-center gap-2">
+                              <StatusLabel status={row.status} />
+                              <span
+                                className={`text-[11px] font-medium ${SETTLEMENT_DISPLAY[row.settlementStatus].textClass}`}
+                              >
+                                · {SETTLEMENT_DISPLAY[row.settlementStatus].label}
+                              </span>
+                            </div>
                             <span className="font-mono text-[11px] text-[#524E6E]">
                               {row.reference || (completed ? "Paid" : "No link generated yet")}
                             </span>
@@ -982,14 +1042,34 @@ function PaymentsPage() {
                                   <ReceiptText size={13} aria-hidden="true" />
                                   <span>Receipt</span>
                                 </Link>
-                                <button
-                                  type="button"
-                                  onClick={() => setRefundTarget(row)}
-                                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#E5E2F5] bg-white px-3 text-xs font-semibold text-[#524E6E]"
-                                >
-                                  <RotateCcw size={13} />
-                                  <span>Refund</span>
-                                </button>
+                                {(() => {
+                                  const refundPending =
+                                    row.refundStatus === "pending" ||
+                                    row.refundStatus === "requested";
+                                  const fullyRefunded =
+                                    row.refundStatus === "refunded" ||
+                                    row.amountPaid - row.refundAmount <= 0;
+                                  const disabled = refundPending || fullyRefunded;
+                                  return (
+                                    <button
+                                      type="button"
+                                      disabled={disabled}
+                                      onClick={() => setRefundTarget(row)}
+                                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#E5E2F5] bg-white px-3 text-xs font-semibold text-[#524E6E] disabled:cursor-not-allowed disabled:opacity-50"
+                                    >
+                                      <RotateCcw size={13} />
+                                      <span>
+                                        {refundPending
+                                          ? "Refund pending"
+                                          : row.refundStatus === "refunded"
+                                            ? "Refunded"
+                                            : row.refundStatus === "failed"
+                                              ? "Retry refund"
+                                              : "Refund"}
+                                      </span>
+                                    </button>
+                                  );
+                                })()}
                               </>
                             )}
                           </div>
@@ -1278,14 +1358,35 @@ function PaymentsPage() {
                       </p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setSubaccountModalOpen(true)}
-                    className="min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-4 text-xs font-semibold text-[#16132B] hover:bg-[#F2EEFE] whitespace-nowrap shrink-0"
-                  >
-                    Update subaccount
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={busyKey === "sync_settlements"}
+                      onClick={() => void handleSyncSettlements()}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-4 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60 whitespace-nowrap"
+                    >
+                      <RefreshCw
+                        size={13}
+                        className={busyKey === "sync_settlements" ? "animate-spin" : ""}
+                      />
+                      <span>
+                        {busyKey === "sync_settlements" ? "Syncing…" : "Sync settlements"}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSubaccountModalOpen(true)}
+                      className="min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-4 text-xs font-semibold text-[#16132B] hover:bg-[#F2EEFE] whitespace-nowrap"
+                    >
+                      Update subaccount
+                    </button>
+                  </div>
                 </div>
+                {workspace?.settlementSyncError && (
+                  <p className="mt-3 rounded-lg border border-[#F4C7C3] bg-[#FDF2F2] px-3 py-2 text-xs font-medium text-[#B42318]">
+                    {workspace.settlementSyncError}
+                  </p>
+                )}
               </div>
 
               {settlements.length > 0 && (
@@ -1308,24 +1409,36 @@ function PaymentsPage() {
                         </tr>
                       </thead>
                       <tbody>
-                        {settlements.map((s) => (
-                          <tr key={s.id}>
-                            <td className="font-mono text-xs">{s.id}</td>
-                            <td className="text-xs text-[#524E6E]">{s.bankAccount}</td>
-                            <td className="text-xs text-[#524E6E]">
-                              {formatDateTimeShort(s.settlementDate)}
-                            </td>
-                            <td className="text-xs font-semibold text-[#6039F5] capitalize">
-                              {s.status}
-                            </td>
-                            <td className="text-right font-mono text-xs tabular-nums text-[#524E6E]">
-                              {naira(s.deductions)}
-                            </td>
-                            <td className="text-right font-mono text-sm font-bold tabular-nums text-[#16132B]">
-                              {naira(s.settledAmount)}
-                            </td>
-                          </tr>
-                        ))}
+                        {settlements.map((s) => {
+                          const normalized =
+                            s.normalizedStatus ?? mapPaystackSettlementStatus(s.status);
+                          const batchDisplay = SETTLEMENT_DISPLAY[normalized];
+                          return (
+                            <tr key={s.id}>
+                              <td className="font-mono text-xs">{s.id}</td>
+                              <td className="text-xs text-[#524E6E]">{s.bankAccount}</td>
+                              <td className="text-xs text-[#524E6E]">
+                                {formatDateTimeShort(s.settlementDate)}
+                              </td>
+                              <td>
+                                <span className={`text-xs font-semibold ${batchDisplay.textClass}`}>
+                                  {batchDisplay.label}
+                                </span>
+                                {s.failureReason && (
+                                  <div className="mt-0.5 text-[11px] text-[#DC2626]">
+                                    {s.failureReason}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="text-right font-mono text-xs tabular-nums text-[#524E6E]">
+                                {naira(s.deductions)}
+                              </td>
+                              <td className="text-right font-mono text-sm font-bold tabular-nums text-[#16132B]">
+                                {naira(s.settledAmount)}
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -1347,7 +1460,7 @@ function PaymentsPage() {
                         <tr>
                           <th>Order & customer</th>
                           <th>Paid at</th>
-                          <th>Payout stage</th>
+                          <th>Settlement status & batch</th>
                           <th className="text-right">Paid by buyer</th>
                           <th className="text-right">Shared deductions</th>
                           <th className="text-right">Net to seller</th>
@@ -1374,6 +1487,21 @@ function PaymentsPage() {
                                 <span className={`text-xs font-semibold ${sett.textClass}`}>
                                   {sett.label}
                                 </span>
+                                {row.settlementBatchId && (
+                                  <div className="mt-0.5 text-[11px] font-mono text-[#524E6E]">
+                                    Batch #{row.settlementBatchId}
+                                    {row.settledAt
+                                      ? ` · Settled ${formatDateTimeShort(row.settledAt)}`
+                                      : row.settlementScheduledAt
+                                        ? ` · Date ${formatDateTimeShort(row.settlementScheduledAt)}`
+                                        : ""}
+                                  </div>
+                                )}
+                                {row.settlementFailureReason && (
+                                  <div className="mt-0.5 text-[11px] text-[#DC2626]">
+                                    {row.settlementFailureReason}
+                                  </div>
+                                )}
                               </td>
                               <td className="text-right font-mono tabular-nums text-[#16132B]">
                                 {naira(row.amountPaid || row.checkoutAmount)}
@@ -1392,6 +1520,91 @@ function PaymentsPage() {
                   </div>
                 )}
               </div>
+
+              {(workspace?.payoutNotifications?.length ?? 0) > 0 && (
+                <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 space-y-3">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck size={16} className="text-[#6039F5]" aria-hidden="true" />
+                    <h3 className="text-sm font-bold text-[#16132B]">
+                      Payout Account Security Notifications
+                    </h3>
+                  </div>
+                  <div className="divide-y divide-[#F2EEFE]">
+                    {(workspace?.payoutNotifications ?? []).map((note) => (
+                      <div key={note.id} className="py-2.5 first:pt-0 last:pb-0">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-xs font-semibold text-[#16132B]">{note.title}</p>
+                          <span className="text-[11px] font-mono text-[#524E6E]">
+                            {formatDateTimeShort(note.createdAt)}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-xs text-[#524E6E]">{note.body}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {(workspace?.payoutHistory?.length ?? 0) > 0 && (
+                <div className="rounded-xl border border-[#E5E2F5] bg-white overflow-hidden">
+                  <div className="border-b border-[#F2EEFE] px-5 py-3.5">
+                    <h3 className="text-sm font-bold text-[#16132B]">
+                      Payout Subaccount Change Audit Log
+                    </h3>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Action</th>
+                          <th>Previous subaccount</th>
+                          <th>Verified subaccount</th>
+                          <th>Verification</th>
+                          <th>Timestamp</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(workspace?.payoutHistory ?? []).map((item) => {
+                          const bankName =
+                            typeof item.verifiedDetails["bankName"] === "string"
+                              ? item.verifiedDetails["bankName"]
+                              : "";
+                          const masked =
+                            typeof item.verifiedDetails["accountNumberMasked"] === "string"
+                              ? item.verifiedDetails["accountNumberMasked"]
+                              : "";
+                          return (
+                            <tr key={item.id}>
+                              <td className="text-xs font-semibold capitalize text-[#16132B]">
+                                {item.action}
+                              </td>
+                              <td className="font-mono text-xs text-[#524E6E]">
+                                {item.previousSubaccountCode || "—"}
+                              </td>
+                              <td>
+                                <div className="font-mono text-xs font-semibold text-[#16132B]">
+                                  {item.newSubaccountCode}
+                                </div>
+                                {(bankName || masked) && (
+                                  <div className="text-[11px] text-[#524E6E]">
+                                    {[bankName, masked].filter(Boolean).join(" · ")}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="text-xs text-[#16A34A] font-medium">
+                                Password step-up
+                              </td>
+                              <td className="text-xs text-[#524E6E] whitespace-nowrap">
+                                {formatDateTimeShort(item.createdAt)}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1453,12 +1666,30 @@ function PaymentsPage() {
                               <StatusLabel status={row.status} />
                             </td>
                             <td>
-                              <span className="text-xs font-semibold capitalize text-[#16132B]">
+                              <span
+                                className={`text-xs font-semibold capitalize ${
+                                  row.refundStatus === "failed"
+                                    ? "text-[#B42318]"
+                                    : row.refundStatus === "pending" ||
+                                        row.refundStatus === "requested"
+                                      ? "text-[#D97706]"
+                                      : row.refundStatus === "partial"
+                                        ? "text-[#6039F5]"
+                                        : row.refundStatus === "refunded"
+                                          ? "text-[#16A34A]"
+                                          : "text-[#16132B]"
+                                }`}
+                              >
                                 {row.refundStatus}
                               </span>
                               {row.refundReference && (
                                 <div className="font-mono text-[11px] text-[#524E6E]">
                                   {row.refundReference}
+                                </div>
+                              )}
+                              {row.refundFailureReason && (
+                                <div className="mt-0.5 text-[11px] text-[#B42318]">
+                                  {row.refundFailureReason}
                                 </div>
                               )}
                             </td>

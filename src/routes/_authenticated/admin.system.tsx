@@ -12,11 +12,16 @@ import {
 } from "@/components/admin-shell";
 import {
   adminBackfillPostgres,
+  adminDrainWebhookQueue,
   adminReplayWebhook,
+  adminReplayWebhookQueueJob,
   adminUpdateSystemSettings,
   formatDateTime,
   useAdminSession,
   useAdminSystemInfo,
+  useAdminWebhookDlq,
+  useAdminWebhookMetrics,
+  useAdminWebhookQueue,
   useAdminWebhooks,
   type AdminGlobalSystemSettings,
   type AdminWebhookEvent,
@@ -47,11 +52,20 @@ function SystemConsole() {
   const [draft, setDraft] = useState<AdminGlobalSystemSettings | null>(null);
 
   // Webhooks filter & drawer
+  const [whSubTab, setWhSubTab] = useState<"log" | "queue" | "dlq">("log");
   const [whPage, setWhPage] = useState(1);
   const [whProvider, setWhProvider] = useState("all");
   const [whStatus, setWhStatus] = useState("all");
   const [whQ, setWhQ] = useState("");
   const [selectedWebhook, setSelectedWebhook] = useState<AdminWebhookEvent | null>(null);
+
+  const [queuePage, setQueuePage] = useState(1);
+  const [queueStatus, setQueueStatus] = useState("all");
+  const [queueEndpoint, setQueueEndpoint] = useState("all");
+
+  const [dlqPage, setDlqPage] = useState(1);
+  const [dlqEndpoint, setDlqEndpoint] = useState("all");
+  const [dlqIncludeResolved, setDlqIncludeResolved] = useState(false);
 
   const webhooksQuery = useAdminWebhooks({
     page: whPage,
@@ -59,6 +73,19 @@ function SystemConsole() {
     provider: whProvider,
     status: whStatus,
     q: whQ,
+  });
+  const webhookMetricsQuery = useAdminWebhookMetrics();
+  const webhookQueueQuery = useAdminWebhookQueue({
+    page: queuePage,
+    pageSize: 25,
+    status: queueStatus,
+    endpoint: queueEndpoint,
+  });
+  const webhookDlqQuery = useAdminWebhookDlq({
+    page: dlqPage,
+    pageSize: 25,
+    endpoint: dlqEndpoint,
+    includeResolved: dlqIncludeResolved,
   });
 
   useEffect(() => {
@@ -104,6 +131,28 @@ function SystemConsole() {
       void qc.invalidateQueries({ queryKey: ["admin", "webhooks"] });
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Webhook replay failed"),
+  });
+
+  const drainQueue = useMutation({
+    mutationFn: () => adminDrainWebhookQueue(),
+    onSuccess: (res) => {
+      toast.success(
+        `Recovered ${res.recovered.recoveredIds.length} stuck · processed ${res.drained.processed} (completed ${res.drained.completed}, DLQ ${res.drained.deadLettered})`,
+      );
+      void qc.invalidateQueries({ queryKey: ["admin", "webhooks"] });
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Queue drain failed"),
+  });
+
+  const replayQueueJob = useMutation({
+    mutationFn: ({ jobId, force }: { jobId: string; force?: boolean }) =>
+      adminReplayWebhookQueueJob(jobId, Boolean(force)),
+    onSuccess: (res) => {
+      if (res.ok) toast.success(`Job replayed: ${res.detail}`);
+      else toast.error(`Job replay returned ${res.httpStatus}: ${res.detail}`);
+      void qc.invalidateQueries({ queryKey: ["admin", "webhooks"] });
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Queue job replay failed"),
   });
 
   const sys = systemQuery.data;
@@ -312,120 +361,497 @@ function SystemConsole() {
       )}
 
       {tab === "webhooks" && (
-        <>
-          <div className="mb-4 flex flex-wrap gap-3">
-            <input
-              className="field max-w-sm"
-              placeholder="Search event type, slug, summary or error"
-              aria-label="Search webhook events"
-              value={whQ}
-              onChange={(e) => {
-                setWhQ(e.target.value);
-                setWhPage(1);
-              }}
-            />
-            <select
-              className="field w-40"
-              aria-label="Filter provider"
-              value={whProvider}
-              onChange={(e) => {
-                setWhProvider(e.target.value);
-                setWhPage(1);
-              }}
+        <div className="space-y-4">
+          {webhookMetricsQuery.data?.metrics && (
+            <section className="rounded-xl border border-[#E5E2F5] bg-white p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-bold text-[#16132B]">
+                    Durable Webhook Queue & Reliability
+                  </h2>
+                  <AdminStatusBadge
+                    status={
+                      webhookMetricsQuery.data.metrics.storage?.backend === "postgres"
+                        ? "ok"
+                        : webhookMetricsQuery.data.metrics.storage?.durable
+                          ? "warn"
+                          : "bad"
+                    }
+                    label={
+                      webhookMetricsQuery.data.metrics.storage?.backend === "postgres"
+                        ? "PostgreSQL Durable"
+                        : webhookMetricsQuery.data.metrics.storage?.backend === "local_test_file"
+                          ? "Local Test Store"
+                          : "Storage Unavailable"
+                    }
+                  />
+                  {!webhookMetricsQuery.data.metrics.slo.overallHealthy && (
+                    <AdminStatusBadge status="warn" label="SLO Attention" />
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={webhookMetricsQuery.isFetching}
+                    onClick={() => void webhookMetricsQuery.refetch()}
+                    className="btn btn-ghost btn-sm gap-1"
+                  >
+                    <RotateCw
+                      size={12}
+                      className={webhookMetricsQuery.isFetching ? "animate-spin" : ""}
+                      aria-hidden="true"
+                    />
+                    <span>Refresh</span>
+                  </button>
+                  {isSuperAdmin && (
+                    <button
+                      type="button"
+                      disabled={drainQueue.isPending}
+                      onClick={() => drainQueue.mutate()}
+                      className="btn btn-primary btn-sm"
+                    >
+                      {drainQueue.isPending ? "Draining…" : "Recover & drain queue"}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                <div className="rounded-lg border border-[#F1EFF9] bg-[#FAF9FE] p-2.5">
+                  <p className="text-[11px] text-[#524E6E]">Queue depth</p>
+                  <p className="font-mono text-base font-bold text-[#16132B] tabular-nums">
+                    {webhookMetricsQuery.data.metrics.queueDepth}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-[#F1EFF9] bg-[#FAF9FE] p-2.5">
+                  <p className="text-[11px] text-[#524E6E]">Retry scheduled</p>
+                  <p className="font-mono text-base font-bold text-[#D97706] tabular-nums">
+                    {webhookMetricsQuery.data.metrics.retryScheduledCount}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-[#F1EFF9] bg-[#FAF9FE] p-2.5">
+                  <p className="text-[11px] text-[#524E6E]">Dead-letter vault</p>
+                  <p className="font-mono text-base font-bold text-[#B42318] tabular-nums">
+                    {webhookMetricsQuery.data.metrics.dlqDepth}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-[#F1EFF9] bg-[#FAF9FE] p-2.5">
+                  <p className="text-[11px] text-[#524E6E]">Completed</p>
+                  <p className="font-mono text-base font-bold text-[#16A34A] tabular-nums">
+                    {webhookMetricsQuery.data.metrics.completedTotal}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-[#F1EFF9] bg-[#FAF9FE] p-2.5">
+                  <p className="text-[11px] text-[#524E6E]">Deduped</p>
+                  <p className="font-mono text-base font-bold text-[#6039F5] tabular-nums">
+                    {webhookMetricsQuery.data.metrics.duplicateTotal}
+                  </p>
+                </div>
+              </div>
+
+              {webhookMetricsQuery.data.metrics.activeAlerts.length > 0 && (
+                <div className="space-y-1.5">
+                  {webhookMetricsQuery.data.metrics.activeAlerts.map((alert) => (
+                    <div
+                      key={alert.id}
+                      className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B]"
+                    >
+                      <span className="font-semibold uppercase">{alert.severity}</span> ·{" "}
+                      {alert.message} ({alert.count})
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="tabbtn"
+              aria-pressed={whSubTab === "log"}
+              onClick={() => setWhSubTab("log")}
             >
-              <option value="all">All providers</option>
-              <option value="paystack">Paystack</option>
-              <option value="whatsapp">WhatsApp</option>
-              <option value="meta">Meta</option>
-              <option value="tiktok">TikTok</option>
-            </select>
-            <select
-              className="field w-36"
-              aria-label="Filter delivery status"
-              value={whStatus}
-              onChange={(e) => {
-                setWhStatus(e.target.value);
-                setWhPage(1);
-              }}
+              Delivery Log
+            </button>
+            <button
+              type="button"
+              className="tabbtn"
+              aria-pressed={whSubTab === "queue"}
+              onClick={() => setWhSubTab("queue")}
             >
-              <option value="all">All statuses</option>
-              <option value="ok">OK</option>
-              <option value="failed">Failed</option>
-              <option value="skipped">Skipped</option>
-            </select>
+              PostgreSQL Queue ({webhookMetricsQuery.data?.metrics.queueDepth ?? 0})
+            </button>
+            <button
+              type="button"
+              className="tabbtn"
+              aria-pressed={whSubTab === "dlq"}
+              onClick={() => setWhSubTab("dlq")}
+            >
+              Dead-Letter Vault ({webhookMetricsQuery.data?.metrics.dlqDepth ?? 0})
+            </button>
           </div>
 
-          <LoadState loading={webhooksQuery.isLoading} error={webhooksQuery.error} />
+          {whSubTab === "log" && (
+            <>
+              <div className="flex flex-wrap gap-3">
+                <input
+                  className="field max-w-sm"
+                  placeholder="Search event type, slug, summary or error"
+                  aria-label="Search webhook events"
+                  value={whQ}
+                  onChange={(e) => {
+                    setWhQ(e.target.value);
+                    setWhPage(1);
+                  }}
+                />
+                <select
+                  className="field w-40"
+                  aria-label="Filter provider"
+                  value={whProvider}
+                  onChange={(e) => {
+                    setWhProvider(e.target.value);
+                    setWhPage(1);
+                  }}
+                >
+                  <option value="all">All providers</option>
+                  <option value="paystack">Paystack</option>
+                  <option value="whatsapp">WhatsApp</option>
+                  <option value="meta">Meta</option>
+                  <option value="tiktok">TikTok</option>
+                </select>
+                <select
+                  className="field w-36"
+                  aria-label="Filter delivery status"
+                  value={whStatus}
+                  onChange={(e) => {
+                    setWhStatus(e.target.value);
+                    setWhPage(1);
+                  }}
+                >
+                  <option value="all">All statuses</option>
+                  <option value="ok">OK</option>
+                  <option value="failed">Failed</option>
+                  <option value="skipped">Skipped</option>
+                </select>
+              </div>
 
-          <div className="overflow-x-auto rounded-xl border border-[#E5E2F5] bg-white">
-            <table>
-              <thead>
-                <tr>
-                  <th>Received</th>
-                  <th>Provider</th>
-                  <th>Event</th>
-                  <th>Summary</th>
-                  <th>Status</th>
-                  <th>Replays</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {(webhooksQuery.data?.events ?? []).map((w) => (
-                  <tr key={w.id}>
-                    <td className="text-xs text-[#524E6E] tabular-nums whitespace-nowrap">
-                      {formatDateTime(w.createdAt)}
-                    </td>
-                    <td className="capitalize font-semibold">{w.provider}</td>
-                    <td className="font-mono text-xs">{w.eventType}</td>
-                    <td className="max-w-[260px] truncate text-xs text-[#524E6E]">
-                      {w.payloadSummary}
-                    </td>
-                    <td>
-                      <AdminStatusBadge
-                        status={w.status === "ok" ? "ok" : w.status === "failed" ? "bad" : "warn"}
-                        label={`${w.status} (${w.httpStatus})`}
-                      />
-                    </td>
-                    <td className="font-mono text-xs tabular-nums">{w.replayCount}</td>
-                    <td className="whitespace-nowrap text-right">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedWebhook(w)}
-                        className="btn btn-ghost btn-sm mr-2 gap-1"
-                      >
-                        <Eye size={13} aria-hidden="true" />
-                        <span>Payload</span>
-                      </button>
-                      {isSuperAdmin && (
-                        <button
-                          type="button"
-                          disabled={replayWh.isPending}
-                          onClick={() => replayWh.mutate(w.id)}
-                          className="btn btn-ghost btn-sm gap-1"
-                        >
-                          <RotateCw size={13} aria-hidden="true" />
-                          <span>Replay</span>
-                        </button>
+              <LoadState loading={webhooksQuery.isLoading} error={webhooksQuery.error} />
+
+              <div className="overflow-x-auto rounded-xl border border-[#E5E2F5] bg-white">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Received</th>
+                      <th>Provider</th>
+                      <th>Event</th>
+                      <th>Summary</th>
+                      <th>Status</th>
+                      <th>Replays</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(webhooksQuery.data?.events ?? []).map((w) => (
+                      <tr key={w.id}>
+                        <td className="text-xs text-[#524E6E] tabular-nums whitespace-nowrap">
+                          {formatDateTime(w.createdAt)}
+                        </td>
+                        <td className="capitalize font-semibold">{w.provider}</td>
+                        <td className="font-mono text-xs">{w.eventType}</td>
+                        <td className="max-w-[260px] truncate text-xs text-[#524E6E]">
+                          {w.payloadSummary}
+                        </td>
+                        <td>
+                          <AdminStatusBadge
+                            status={
+                              w.status === "ok" ? "ok" : w.status === "failed" ? "bad" : "warn"
+                            }
+                            label={`${w.status} (${w.httpStatus})`}
+                          />
+                        </td>
+                        <td className="font-mono text-xs tabular-nums">{w.replayCount}</td>
+                        <td className="whitespace-nowrap text-right">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedWebhook(w)}
+                            className="btn btn-ghost btn-sm mr-2 gap-1"
+                          >
+                            <Eye size={13} aria-hidden="true" />
+                            <span>Payload</span>
+                          </button>
+                          {isSuperAdmin && (
+                            <button
+                              type="button"
+                              disabled={replayWh.isPending}
+                              onClick={() => replayWh.mutate(w.id)}
+                              className="btn btn-ghost btn-sm gap-1"
+                            >
+                              <RotateCw size={13} aria-hidden="true" />
+                              <span>Replay</span>
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                    {!webhooksQuery.isLoading &&
+                      (webhooksQuery.data?.events ?? []).length === 0 && (
+                        <tr>
+                          <td colSpan={7}>
+                            <AdminEmptyState message="No webhook deliveries logged yet." />
+                          </td>
+                        </tr>
                       )}
-                    </td>
-                  </tr>
-                ))}
-                {!webhooksQuery.isLoading && (webhooksQuery.data?.events ?? []).length === 0 && (
-                  <tr>
-                    <td colSpan={7}>
-                      <AdminEmptyState message="No webhook deliveries logged yet." />
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-          <AdminPaginationBar
-            pagination={webhooksQuery.data?.pagination}
-            onPageChange={setWhPage}
-          />
-        </>
+                  </tbody>
+                </table>
+              </div>
+              <AdminPaginationBar
+                pagination={webhooksQuery.data?.pagination}
+                onPageChange={setWhPage}
+              />
+            </>
+          )}
+
+          {whSubTab === "queue" && (
+            <>
+              <div className="flex flex-wrap gap-3">
+                <select
+                  className="field w-44"
+                  aria-label="Filter queue status"
+                  value={queueStatus}
+                  onChange={(e) => {
+                    setQueueStatus(e.target.value);
+                    setQueuePage(1);
+                  }}
+                >
+                  <option value="all">All job statuses</option>
+                  <option value="pending">Pending</option>
+                  <option value="processing">Processing</option>
+                  <option value="retry_scheduled">Retry scheduled</option>
+                  <option value="completed">Completed</option>
+                  <option value="dead_letter">Dead letter</option>
+                </select>
+                <select
+                  className="field w-40"
+                  aria-label="Filter queue endpoint"
+                  value={queueEndpoint}
+                  onChange={(e) => {
+                    setQueueEndpoint(e.target.value);
+                    setQueuePage(1);
+                  }}
+                >
+                  <option value="all">All endpoints</option>
+                  <option value="whatsapp">WhatsApp</option>
+                  <option value="meta">Meta</option>
+                  <option value="instagram">Instagram</option>
+                </select>
+              </div>
+
+              <LoadState loading={webhookQueueQuery.isLoading} error={webhookQueueQuery.error} />
+
+              <div className="overflow-x-auto rounded-xl border border-[#E5E2F5] bg-white">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Received</th>
+                      <th>Endpoint</th>
+                      <th>Event & store</th>
+                      <th>Attempts</th>
+                      <th>Status</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(webhookQueueQuery.data?.items ?? []).map((job) => (
+                      <tr key={job.id}>
+                        <td className="text-xs text-[#524E6E] tabular-nums whitespace-nowrap">
+                          {formatDateTime(job.receivedAt)}
+                        </td>
+                        <td className="text-xs">
+                          <span className="font-semibold capitalize text-[#16132B]">
+                            {job.endpoint}
+                          </span>
+                          <div className="font-mono text-[11px] text-[#524E6E]">{job.provider}</div>
+                        </td>
+                        <td className="max-w-[280px] text-xs">
+                          <div className="font-mono text-[#16132B]">
+                            {job.eventKind}
+                            {job.tenantSlug ? ` · ${job.tenantSlug}` : ""}
+                          </div>
+                          <div className="truncate text-[#524E6E]">{job.payloadSummary}</div>
+                          {job.lastError && (
+                            <div className="truncate text-[11px] text-[#B42318]">
+                              {job.lastError}
+                            </div>
+                          )}
+                        </td>
+                        <td className="font-mono text-xs tabular-nums">
+                          {job.attempts}/{job.maxAttempts}
+                        </td>
+                        <td>
+                          <AdminStatusBadge
+                            status={
+                              job.status === "completed"
+                                ? "ok"
+                                : job.status === "dead_letter"
+                                  ? "bad"
+                                  : "warn"
+                            }
+                            label={job.status}
+                          />
+                        </td>
+                        <td className="whitespace-nowrap text-right">
+                          {isSuperAdmin && (
+                            <button
+                              type="button"
+                              disabled={replayQueueJob.isPending || !job.rawPayloadAvailable}
+                              onClick={() =>
+                                replayQueueJob.mutate({
+                                  jobId: job.id,
+                                  force: job.status === "completed",
+                                })
+                              }
+                              className="btn btn-ghost btn-sm gap-1"
+                            >
+                              <RotateCw size={13} aria-hidden="true" />
+                              <span>Replay</span>
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                    {!webhookQueueQuery.isLoading &&
+                      (webhookQueueQuery.data?.items ?? []).length === 0 && (
+                        <tr>
+                          <td colSpan={6}>
+                            <AdminEmptyState message="No webhook queue jobs match these filters." />
+                          </td>
+                        </tr>
+                      )}
+                  </tbody>
+                </table>
+              </div>
+              <AdminPaginationBar
+                pagination={webhookQueueQuery.data?.pagination}
+                onPageChange={setQueuePage}
+              />
+            </>
+          )}
+
+          {whSubTab === "dlq" && (
+            <>
+              <div className="flex flex-wrap items-center gap-3">
+                <select
+                  className="field w-40"
+                  aria-label="Filter DLQ endpoint"
+                  value={dlqEndpoint}
+                  onChange={(e) => {
+                    setDlqEndpoint(e.target.value);
+                    setDlqPage(1);
+                  }}
+                >
+                  <option value="all">All endpoints</option>
+                  <option value="whatsapp">WhatsApp</option>
+                  <option value="meta">Meta</option>
+                  <option value="instagram">Instagram</option>
+                </select>
+                <label className="flex items-center gap-2 text-xs font-medium text-[#16132B]">
+                  <input
+                    type="checkbox"
+                    checked={dlqIncludeResolved}
+                    onChange={(e) => {
+                      setDlqIncludeResolved(e.target.checked);
+                      setDlqPage(1);
+                    }}
+                    className="h-4 w-4 accent-[#6039F5]"
+                  />
+                  <span>Include resolved</span>
+                </label>
+              </div>
+
+              <LoadState loading={webhookDlqQuery.isLoading} error={webhookDlqQuery.error} />
+
+              <div className="overflow-x-auto rounded-xl border border-[#E5E2F5] bg-white">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Dead-lettered</th>
+                      <th>Endpoint</th>
+                      <th>Event & store</th>
+                      <th>Error</th>
+                      <th>Status</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(webhookDlqQuery.data?.items ?? []).map((item) => (
+                      <tr key={item.id}>
+                        <td className="text-xs text-[#524E6E] tabular-nums whitespace-nowrap">
+                          {formatDateTime(item.deadLetteredAt)}
+                        </td>
+                        <td className="text-xs">
+                          <span className="font-semibold capitalize text-[#16132B]">
+                            {item.endpoint}
+                          </span>
+                          <div className="font-mono text-[11px] text-[#524E6E]">
+                            {item.attempts}/{item.maxAttempts} attempts
+                          </div>
+                        </td>
+                        <td className="max-w-[240px] text-xs">
+                          <div className="font-mono text-[#16132B]">
+                            {item.eventKind}
+                            {item.tenantSlug ? ` · ${item.tenantSlug}` : ""}
+                          </div>
+                          <div className="truncate text-[#524E6E]">{item.payloadSummary}</div>
+                        </td>
+                        <td className="max-w-[260px] truncate text-xs text-[#B42318]">
+                          {item.lastError}
+                        </td>
+                        <td>
+                          <AdminStatusBadge
+                            status={item.resolvedAt ? "ok" : "bad"}
+                            label={item.resolvedAt ? "Resolved" : "Open"}
+                          />
+                        </td>
+                        <td className="whitespace-nowrap text-right">
+                          {isSuperAdmin && (
+                            <button
+                              type="button"
+                              disabled={replayQueueJob.isPending || !item.rawPayloadAvailable}
+                              onClick={() =>
+                                replayQueueJob.mutate({
+                                  jobId: item.jobId,
+                                  force: true,
+                                })
+                              }
+                              className="btn btn-ghost btn-sm gap-1"
+                            >
+                              <RotateCw size={13} aria-hidden="true" />
+                              <span>Replay job</span>
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                    {!webhookDlqQuery.isLoading &&
+                      (webhookDlqQuery.data?.items ?? []).length === 0 && (
+                        <tr>
+                          <td colSpan={6}>
+                            <AdminEmptyState message="Dead-letter vault is empty." />
+                          </td>
+                        </tr>
+                      )}
+                  </tbody>
+                </table>
+              </div>
+              <AdminPaginationBar
+                pagination={webhookDlqQuery.data?.pagination}
+                onPageChange={setDlqPage}
+              />
+            </>
+          )}
+        </div>
       )}
 
       {tab === "database" && (

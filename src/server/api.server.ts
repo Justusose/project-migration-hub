@@ -117,16 +117,21 @@ import {
   computeSettlementStatus,
   computeSharedFeeSplit,
   DEFAULT_PLATFORM_FEE_PERCENT,
+  isConfirmedSettlementStatus,
   isPaymentCompletedStatus,
   matchPaymentStatus,
   NIGERIAN_BANK_DIRECTORY,
   type HydratedPaymentRow,
   type PaymentsWorkspaceSummary,
   type PaystackBankOption,
-  type PaystackSettlementItem,
   type PublicDocumentLineItem,
   type PublicOrderDocument,
 } from "../lib/payments-ledger";
+import type { PaystackSettlementApiRecord } from "../lib/paystack-settlements";
+import {
+  reconcilePaystackSettlementsForMerchant,
+  reconcilePaystackSettlementWebhook,
+} from "./paystack-settlements.server";
 import {
   ackPendingItemsForUser,
   addPendingInquiry,
@@ -3134,6 +3139,15 @@ async function processPaystackWebhookPayload(rawBody: string): Promise<{
   };
 
   const eventType = payload.event || "unknown";
+  if (eventType.trim().toLowerCase().startsWith("settlement.")) {
+    const settlementResult = await reconcilePaystackSettlementWebhook({
+      eventType,
+      settlement: (payload.data ?? {}) as PaystackSettlementApiRecord,
+      paystackKey: process.env["PAYSTACK_SECRET_KEY"]?.trim() || "",
+    });
+    return settlementResult;
+  }
+
   const ref =
     payload.data?.reference ||
     payload.data?.transaction_reference ||
@@ -12082,7 +12096,7 @@ async function handleGetPaymentsWorkspace(request: Request): Promise<Response> {
   if (!user || !db) return jsonResponse({ error: "Authentication required." }, 401);
 
   const [
-    paymentWs,
+    initialPaymentWs,
     ordersWs,
     settingsWs,
     payoutState,
@@ -12111,8 +12125,24 @@ async function handleGetPaymentsWorkspace(request: Request): Promise<Response> {
   const verifiedPayoutAccount =
     payoutState.account?.status === "verified" ? payoutState.account : null;
   const subaccountCode = verifiedPayoutAccount?.subaccountCode.trim() || "";
-  const payoutSchedule = settingsWs.payments.payoutSchedule || "daily";
   const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim() || "";
+
+  // Reconcile actual Paystack settlement batches & transactions before hydrating rows.
+  let paymentWs = initialPaymentWs;
+  const settlementSync = await reconcilePaystackSettlementsForMerchant({
+    userId: user.id,
+    subaccountCode,
+    paystackKey,
+    bankName: settingsWs.payments.bankName,
+    accountNumber: settingsWs.payments.accountNumber,
+  }).catch(() => ({
+    paymentWorkspace: initialPaymentWs,
+    settlements: [],
+    reconciledCount: 0,
+    syncError: "Could not reconcile Paystack settlements right now.",
+  }));
+  paymentWs = settlementSync.paymentWorkspace;
+  const settlements = settlementSync.settlements;
 
   const customers = customersRes.data ?? [];
   const customerByLowerName = new Map(customers.map((c) => [c.name.trim().toLowerCase(), c]));
@@ -12195,9 +12225,9 @@ async function handleGetPaymentsWorkspace(request: Request): Promise<Response> {
 
     const settlementStatus = computeSettlementStatus({
       paymentStatus: match.status,
-      paidAt,
-      payoutSchedule,
       explicitStatus: storedTx?.settlementStatus,
+      settlementBatchId: storedTx?.settlementBatchId,
+      settledAt: storedTx?.settledAt,
     });
 
     const reference = storedTx?.reference || pendingMatch?.paymentReference || "";
@@ -12294,7 +12324,15 @@ async function handleGetPaymentsWorkspace(request: Request): Promise<Response> {
       ...(storedTx?.lastNudgeAt ? { lastNudgeAt: storedTx.lastNudgeAt } : {}),
       settlementStatus,
       settlementBatchId: storedTx?.settlementBatchId || "",
-      ...(storedTx?.settledAt ? { settledAt: storedTx.settledAt } : {}),
+      ...(storedTx?.settlementScheduledAt
+        ? { settlementScheduledAt: storedTx.settlementScheduledAt }
+        : {}),
+      ...(settlementStatus === "completed" && storedTx?.settledAt
+        ? { settledAt: storedTx.settledAt }
+        : {}),
+      ...(settlementStatus === "failed" && storedTx?.settlementFailureReason
+        ? { settlementFailureReason: storedTx.settlementFailureReason }
+        : {}),
       refundStatus,
       refundAmount,
       refundPendingAmount: storedTx?.refundPendingAmount ?? 0,
@@ -12369,10 +12407,17 @@ async function handleGetPaymentsWorkspace(request: Request): Promise<Response> {
             receiptUrl,
           })
         : "");
+    const settlementStatus = computeSettlementStatus({
+      paymentStatus: match.status,
+      explicitStatus: tx.settlementStatus,
+      settlementBatchId: tx.settlementBatchId,
+      settledAt: tx.settledAt,
+    });
     const waDigits = normalizeNigerianWhatsApp(tx.customerPhone);
-    hydratedRows.push({
+    const hydratedRow: HydratedPaymentRow = {
       ...tx,
       status: match.status,
+      settlementStatus,
       nudgeDraft,
       receiptMessage,
       balanceDue: match.balanceDue,
@@ -12390,53 +12435,17 @@ async function handleGetPaymentsWorkspace(request: Request): Promise<Response> {
       documentToken,
       invoicePath,
       receiptPath,
-    });
+    };
+    if (settlementStatus !== "completed") {
+      delete hydratedRow.settledAt;
+    }
+    if (settlementStatus !== "failed") {
+      delete hydratedRow.settlementFailureReason;
+    }
+    hydratedRows.push(hydratedRow);
   }
 
   hydratedRows.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-
-  // Fetch live settlements from Paystack if key & subaccount are configured
-  const settlements: PaystackSettlementItem[] = [];
-  if (paystackKey && /^ACCT_/i.test(subaccountCode)) {
-    try {
-      const sRes = await fetch(
-        `https://api.paystack.co/settlement?subaccount=${encodeURIComponent(subaccountCode)}&perPage=20`,
-        { headers: { Authorization: `Bearer ${paystackKey}` } },
-      );
-      if (sRes.ok) {
-        const sJson = (await sRes.json()) as {
-          status?: boolean;
-          data?: Array<{
-            id?: number | string;
-            status?: string;
-            total_amount?: number;
-            settled_by?: string;
-            settlement_date?: string;
-            total_fees?: number;
-            deductions?: number;
-          }>;
-        };
-        for (const item of sJson.data ?? []) {
-          const totalNaira = Math.round((item.total_amount ?? 0) / 100);
-          const dedNaira = Math.round(((item.total_fees ?? 0) + (item.deductions ?? 0)) / 100);
-          settlements.push({
-            id: String(item.id ?? crypto.randomUUID().slice(0, 8)),
-            status: item.status || "processing",
-            totalAmount: totalNaira,
-            settledAmount: Math.max(0, totalNaira - dedNaira),
-            deductions: dedNaira,
-            settlementDate: item.settlement_date || "",
-            subaccountCode,
-            bankAccount: settingsWs.payments.bankName
-              ? `${settingsWs.payments.bankName} · ••••${settingsWs.payments.accountNumber.slice(-4)}`
-              : subaccountCode,
-          });
-        }
-      }
-    } catch {
-      // Non-fatal: still render internal settlement projections below
-    }
-  }
 
   const summary: PaymentsWorkspaceSummary = {
     confirmedNetTotal: hydratedRows
@@ -12465,12 +12474,26 @@ async function handleGetPaymentsWorkspace(request: Request): Promise<Response> {
       .filter((r) => r.refundStatus === "partial" || r.refundStatus === "refunded")
       .reduce((s, r) => s + r.refundAmount, 0),
     refundsCount: hydratedRows.filter((r) => r.refundStatus !== "none").length,
+    settlementConfirmedPendingTotal: hydratedRows
+      .filter((r) => r.settlementStatus === "payment_confirmed" && r.refundStatus !== "refunded")
+      .reduce((s, r) => s + r.netSettlement, 0),
+    settlementScheduledTotal: hydratedRows
+      .filter((r) => r.settlementStatus === "scheduled" && r.refundStatus !== "refunded")
+      .reduce((s, r) => s + r.netSettlement, 0),
     settlementProcessingTotal: hydratedRows
       .filter((r) => r.settlementStatus === "processing" && r.refundStatus !== "refunded")
       .reduce((s, r) => s + r.netSettlement, 0),
     settlementSettledTotal: hydratedRows
-      .filter((r) => r.settlementStatus === "settled" && r.refundStatus !== "refunded")
+      .filter(
+        (r) => isConfirmedSettlementStatus(r.settlementStatus) && r.refundStatus !== "refunded",
+      )
       .reduce((s, r) => s + r.netSettlement, 0),
+    settlementFailedTotal: hydratedRows
+      .filter((r) => r.settlementStatus === "failed" && r.refundStatus !== "refunded")
+      .reduce((s, r) => s + r.netSettlement, 0),
+    settlementFailedCount: hydratedRows.filter(
+      (r) => r.settlementStatus === "failed" && r.refundStatus !== "refunded",
+    ).length,
     receiptsPendingCount: hydratedRows.filter(
       (r) => (r.status === "confirmed" || r.status === "overpaid") && !r.receiptSent,
     ).length,
@@ -12479,6 +12502,7 @@ async function handleGetPaymentsWorkspace(request: Request): Promise<Response> {
   return jsonResponse({
     rows: hydratedRows,
     settlements,
+    ...(settlementSync.syncError ? { settlementSyncError: settlementSync.syncError } : {}),
     summary,
     settingsPayments: {
       ...settingsWs.payments,
@@ -12500,6 +12524,56 @@ async function handleGetPaymentsWorkspace(request: Request): Promise<Response> {
     payoutNotifications: payoutState.notifications,
     paystackConfigured: Boolean(paystackKey),
     businessName,
+  });
+}
+
+async function handleReconcileMerchantSettlements(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  const db = getUserScopedSupabaseClient(request);
+  if (!user || !db) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
+  if (!paystackKey) {
+    return jsonResponse(
+      { error: "PAYSTACK_SECRET_KEY is not configured in Settings > Secrets." },
+      503,
+    );
+  }
+
+  const [verifiedAccount, settingsWs] = await Promise.all([
+    getVerifiedMerchantPayoutAccount(user.id),
+    getTenantSettingsWorkspace(user.id),
+  ]);
+  if (!verifiedAccount) {
+    return jsonResponse(
+      { error: "Connect and verify a Paystack payout subaccount before syncing settlements." },
+      409,
+    );
+  }
+
+  const sync = await reconcilePaystackSettlementsForMerchant({
+    userId: user.id,
+    subaccountCode: verifiedAccount.subaccountCode,
+    paystackKey,
+    bankName: verifiedAccount.bankName || settingsWs.payments.bankName,
+    accountNumber: settingsWs.payments.accountNumber,
+  });
+
+  if (sync.syncError) {
+    return jsonResponse(
+      {
+        error: sync.syncError,
+        settlements: sync.settlements,
+        reconciledCount: sync.reconciledCount,
+      },
+      502,
+    );
+  }
+
+  return jsonResponse({
+    ok: true,
+    settlements: sync.settlements,
+    reconciledCount: sync.reconciledCount,
   });
 }
 
@@ -15097,6 +15171,10 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
 
   if (pathname === "/api/payments/refund" && method === "POST") {
     return handleIssuePaymentRefund(request);
+  }
+
+  if (pathname === "/api/payments/settlements/reconcile" && method === "POST") {
+    return handleReconcileMerchantSettlements(request);
   }
 
   if (pathname === "/api/payments/verify" && method === "GET") {

@@ -10,6 +10,7 @@ import type {
 import type { PaymentsSetupConfig, TenantSettingsWorkspace } from "../lib/storefront-types";
 import { isStrictPostgresRequired, isUuid } from "./postgres-db.server";
 import {
+  findLocalVerifiedSubaccountOwner,
   getSupabaseAdminClient,
   getTenantSettingsWorkspace,
   updateTenantSettingsWorkspace,
@@ -171,6 +172,30 @@ export async function getVerifiedMerchantPayoutAccount(
     return null;
   }
   return account;
+}
+
+export async function findMerchantUserIdBySubaccountCode(
+  subaccountCode: string,
+): Promise<string | null> {
+  const cleanCode = subaccountCode.trim();
+  if (!/^ACCT_[A-Za-z0-9]+$/i.test(cleanCode)) return null;
+
+  const admin = getSupabaseAdminClient();
+  if (admin) {
+    const { data, error } = await admin
+      .from("merchant_payout_accounts")
+      .select("user_id")
+      .ilike("subaccount_code", cleanCode)
+      .eq("status", "verified")
+      .limit(1)
+      .maybeSingle();
+    if (!error && data?.user_id) {
+      return String(data.user_id);
+    }
+  }
+
+  if (isStrictPostgresRequired()) return null;
+  return findLocalVerifiedSubaccountOwner(cleanCode);
 }
 
 export async function assertSubaccountNotOwnedByAnotherMerchant(params: {

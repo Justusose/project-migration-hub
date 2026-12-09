@@ -130,41 +130,59 @@ describe("payments ledger & shared subaccount split math", () => {
     expect(isPaymentCompletedStatus("expired", "awaiting")).toBe(false);
   });
 
-  it("computes bank settlement transition across payout schedules", () => {
+  it("never infers bank settlement completion from elapsed time and requires provider confirmation", () => {
     expect(
       computeSettlementStatus({
         paymentStatus: "part-paid",
-        paidAt: "2026-01-01T10:00:00.000Z",
-        payoutSchedule: "daily",
       }),
     ).toBe("pending");
 
     expect(
       computeSettlementStatus({
         paymentStatus: "confirmed",
-        paidAt: "2026-01-01T10:00:00.000Z",
-        payoutSchedule: "daily",
-        nowMs: Date.parse("2026-01-01T20:00:00.000Z"),
+      }),
+    ).toBe("payment_confirmed");
+
+    // Legacy "settled" without batch or settledAt proof must not be treated as completed.
+    expect(
+      computeSettlementStatus({
+        paymentStatus: "confirmed",
+        explicitStatus: "settled",
+      }),
+    ).toBe("payment_confirmed");
+
+    expect(
+      computeSettlementStatus({
+        paymentStatus: "confirmed",
+        explicitStatus: "scheduled",
+        settlementBatchId: "STL-100",
+      }),
+    ).toBe("scheduled");
+
+    expect(
+      computeSettlementStatus({
+        paymentStatus: "confirmed",
+        explicitStatus: "processing",
+        settlementBatchId: "STL-100",
       }),
     ).toBe("processing");
 
     expect(
       computeSettlementStatus({
         paymentStatus: "confirmed",
-        paidAt: "2026-01-01T10:00:00.000Z",
-        payoutSchedule: "daily",
-        nowMs: Date.parse("2026-01-02T12:00:00.000Z"),
+        explicitStatus: "completed",
+        settlementBatchId: "STL-100",
+        settledAt: "2026-01-02T12:00:00.000Z",
       }),
-    ).toBe("settled");
+    ).toBe("completed");
 
     expect(
       computeSettlementStatus({
         paymentStatus: "confirmed",
-        paidAt: "2026-01-01T10:00:00.000Z",
-        payoutSchedule: "weekly",
-        nowMs: Date.parse("2026-01-03T12:00:00.000Z"),
+        explicitStatus: "failed",
+        settlementBatchId: "STL-100",
       }),
-    ).toBe("processing");
+    ).toBe("failed");
   });
 
   it("builds automatic receipts, drafted unpaid nudges, and formula-safe reconciliation CSV", () => {

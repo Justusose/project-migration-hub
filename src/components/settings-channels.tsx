@@ -808,6 +808,37 @@ export function ChannelsSubPage({
       onToast(msg);
       return;
     }
+    if (modalChannel === "whatsapp") {
+      const isManualCloud = Boolean(
+        waPhoneNumberId.trim() || waAccessToken.trim() || waWabaId.trim(),
+      );
+      if (isManualCloud) {
+        if (!waPhoneNumberId.trim()) {
+          const msg = "Enter your Meta Phone Number ID to connect WhatsApp Cloud API.";
+          setModalError(msg);
+          onToast(msg);
+          return;
+        }
+        if (!waWabaId.trim()) {
+          const msg =
+            "Enter your WhatsApp Business Account ID (WABA). Each merchant workspace requires its own isolated Phone Number ID, WABA ID, and Access Token.";
+          setModalError(msg);
+          onToast(msg);
+          return;
+        }
+        const keepingExistingToken =
+          Boolean(channelsStatus?.whatsapp.hasAccessToken) &&
+          waPhoneNumberId.trim() === (channelsStatus?.whatsapp.phoneNumberId || "").trim() &&
+          waWabaId.trim() === (channelsStatus?.whatsapp.wabaId || "").trim();
+        if (!waAccessToken.trim() && !keepingExistingToken) {
+          const msg =
+            "Enter the Cloud API Access Token belonging to this Phone Number ID and WABA ID.";
+          setModalError(msg);
+          onToast(msg);
+          return;
+        }
+      }
+    }
     setSaving(true);
     try {
       let payload: Record<string, string | boolean>;
@@ -2054,9 +2085,10 @@ export function ChannelsSubPage({
                     {modalChannel === "whatsapp" && (
                       <>
                         <p className="text-[11px] leading-relaxed text-[#524E6E]">
-                          Connect a real WhatsApp Business SIM number via Meta Cloud API. Selliboo
-                          verifies the number with Meta and subscribes your WABA webhook
-                          automatically.
+                          Connect a real WhatsApp Business number via Meta Cloud API using your
+                          store&apos;s own isolated Phone Number ID, WABA ID, and Access Token.
+                          Selliboo verifies that all three credentials belong to your merchant
+                          workspace before enabling Cloud API messaging.
                         </p>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                           <div>
@@ -2065,7 +2097,7 @@ export function ChannelsSubPage({
                             </label>
                             <input
                               type="text"
-                              placeholder="From WhatsApp Manager"
+                              placeholder="Required — from WhatsApp Manager"
                               value={waPhoneNumberId}
                               onChange={(e) => setWaPhoneNumberId(e.target.value)}
                               className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 font-mono text-xs"
@@ -2077,7 +2109,7 @@ export function ChannelsSubPage({
                             </label>
                             <input
                               type="text"
-                              placeholder="Optional — auto-detected"
+                              placeholder="Required — merchant WABA ID"
                               value={waWabaId}
                               onChange={(e) => setWaWabaId(e.target.value)}
                               className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 font-mono text-xs"

@@ -1366,6 +1366,7 @@ export async function updatePipelineOrder(payload: {
 export interface PaymentsWorkspaceResponse {
   rows: HydratedPaymentRow[];
   settlements: PaystackSettlementItem[];
+  settlementSyncError?: string | undefined;
   summary: PaymentsWorkspaceSummary;
   settingsPayments: PaymentsSetupConfig;
   subaccountConfigured: boolean;
@@ -1491,6 +1492,28 @@ export async function sendPaymentNudgeOrReceipt(payload: {
     error?: string;
   };
   if (!res.ok) return { error: json.error || "Could not send message." };
+  return json;
+}
+
+export async function reconcilePaystackSettlements(): Promise<{
+  ok?: boolean | undefined;
+  settlements?: PaystackSettlementItem[] | undefined;
+  reconciledCount?: number | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Please sign in again." };
+  const res = await withImpersonationFetch("/api/payments/settlements/reconcile", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const json = (await res.json()) as {
+    ok?: boolean;
+    settlements?: PaystackSettlementItem[];
+    reconciledCount?: number;
+    error?: string;
+  };
+  if (!res.ok) return { error: json.error || "Could not sync Paystack settlements." };
   return json;
 }
 

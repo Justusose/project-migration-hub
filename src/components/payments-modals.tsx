@@ -509,6 +509,13 @@ export function PaymentRefundModal({
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 space-y-4">
+          {row.refundStatus === "failed" && row.refundFailureReason && (
+            <div className="rounded-lg border border-[#F4C7C3] bg-[#FDF2F2] px-3 py-2 text-xs text-[#B42318]">
+              <span className="font-semibold">Previous refund failed:</span>{" "}
+              {row.refundFailureReason}
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-2 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-1">
             <button
               type="button"

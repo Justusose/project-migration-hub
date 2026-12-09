@@ -11,6 +11,7 @@ import {
   type OrderPipelineStage,
   type PaymentRecord,
 } from "../lib/storefront-types";
+import { computeSettlementStatus, isConfirmedSettlementStatus } from "../lib/payments-ledger";
 import { redactWebhookAuditPayload, type WebhookJobStatus } from "../lib/webhook-security";
 import { remainingRefundableAmount, validateRefundRequest } from "../lib/refunds";
 import {
@@ -902,7 +903,12 @@ async function loadUnifiedAdminDataset() {
         platformFee: tx.platformFee,
         merchantNet: tx.netSettlement,
         status: txStatus,
-        settlementStatus: tx.settlementStatus || "pending",
+        settlementStatus: computeSettlementStatus({
+          paymentStatus: tx.status,
+          explicitStatus: tx.settlementStatus,
+          settlementBatchId: tx.settlementBatchId,
+          settledAt: tx.settledAt,
+        }),
         subaccountCode: tx.subaccountCode || subCode,
         date: tx.paidAt || tx.updatedAt || tx.createdAt,
       });
@@ -943,7 +949,12 @@ async function loadUnifiedAdminDataset() {
         platformFee: tx.platformFee,
         merchantNet: tx.netSettlement,
         status: txStatus,
-        settlementStatus: tx.settlementStatus || "pending",
+        settlementStatus: computeSettlementStatus({
+          paymentStatus: tx.status,
+          explicitStatus: tx.settlementStatus,
+          settlementBatchId: tx.settlementBatchId,
+          settledAt: tx.settledAt,
+        }),
         subaccountCode: tx.subaccountCode || null,
         date: tx.paidAt || tx.updatedAt || tx.createdAt,
       });
@@ -2274,7 +2285,11 @@ export async function handleAdminRoute(
         request,
       },
     );
-    return jsonResponse({ ok: true, verifiedStatus: "success", settled: true });
+    return jsonResponse({
+      ok: true,
+      verifiedStatus: "success",
+      settled: isConfirmedSettlementStatus(orderOutcome.after?.settlementStatus),
+    });
   }
 
   const ledgerRefundMatch = /^\/api\/admin\/ledger\/([^/]+)\/refund$/.exec(pathname);

@@ -8,6 +8,11 @@ import {
   type UnifiedPlanId,
   type UnifiedPlanSpec,
 } from "@/lib/plans";
+import type {
+  RedactedWebhookDeadLetterItem,
+  RedactedWebhookQueueItem,
+  WebhookReliabilityMetricsSnapshot,
+} from "@/lib/webhook-security";
 
 export type AdminRole = "admin" | "moderator";
 
@@ -947,6 +952,62 @@ export function useAdminWebhooks(filters?: {
   });
 }
 
+export function useAdminWebhookMetrics() {
+  return useQuery({
+    queryKey: ["admin", "webhooks", "metrics"],
+    queryFn: () =>
+      adminFetch<{ ok: true; metrics: WebhookReliabilityMetricsSnapshot }>(
+        "/api/admin/webhooks/metrics",
+      ),
+  });
+}
+
+export function useAdminWebhookQueue(filters?: {
+  page?: number;
+  pageSize?: number;
+  status?: string;
+  endpoint?: string;
+}) {
+  const qs = buildQs({
+    page: filters?.page ?? 1,
+    pageSize: filters?.pageSize ?? 25,
+    status: filters?.status,
+    endpoint: filters?.endpoint,
+  });
+  return useQuery({
+    queryKey: ["admin", "webhooks", "queue", qs],
+    queryFn: () =>
+      adminFetch<{
+        ok: true;
+        items: RedactedWebhookQueueItem[];
+        pagination: AdminPagination;
+      }>(`/api/admin/webhooks/queue${qs}`),
+  });
+}
+
+export function useAdminWebhookDlq(filters?: {
+  page?: number;
+  pageSize?: number;
+  endpoint?: string;
+  includeResolved?: boolean;
+}) {
+  const qs = buildQs({
+    page: filters?.page ?? 1,
+    pageSize: filters?.pageSize ?? 25,
+    endpoint: filters?.endpoint,
+    includeResolved: filters?.includeResolved ? "true" : undefined,
+  });
+  return useQuery({
+    queryKey: ["admin", "webhooks", "dlq", qs],
+    queryFn: () =>
+      adminFetch<{
+        ok: true;
+        items: RedactedWebhookDeadLetterItem[];
+        pagination: AdminPagination;
+      }>(`/api/admin/webhooks/dlq${qs}`),
+  });
+}
+
 export function useAdminBroadcasts() {
   return useQuery({
     queryKey: ["admin", "broadcasts"],
@@ -1201,7 +1262,7 @@ export async function adminRefundLedgerPaystack(
   ledgerIdOrRef: string,
   payload: { amountNgn?: number; reason?: string },
 ) {
-  return adminFetch<{ ok: true; refundAmount: number }>(
+  return adminFetch<{ ok: true; refundAmount: number; confirmationStatus?: "pending" }>(
     `/api/admin/ledger/${encodeURIComponent(ledgerIdOrRef)}/refund`,
     { method: "POST", body: JSON.stringify(payload) },
   );
@@ -1278,6 +1339,24 @@ export async function adminReplayWebhook(webhookId: string) {
   return adminFetch<{ ok: boolean; httpStatus: number; detail: string }>(
     `/api/admin/webhooks/${encodeURIComponent(webhookId)}/replay`,
     { method: "POST" },
+  );
+}
+
+export async function adminDrainWebhookQueue() {
+  return adminFetch<{
+    ok: true;
+    recovered: { recoveredIds: string[] };
+    drained: { processed: number; completed: number; deadLettered: number };
+  }>("/api/admin/webhooks/queue/drain", { method: "POST" });
+}
+
+export async function adminReplayWebhookQueueJob(jobId: string, force = false) {
+  return adminFetch<{ ok: boolean; httpStatus: number; detail: string }>(
+    `/api/admin/webhooks/queue/${encodeURIComponent(jobId)}/replay`,
+    {
+      method: "POST",
+      body: JSON.stringify({ force }),
+    },
   );
 }
 

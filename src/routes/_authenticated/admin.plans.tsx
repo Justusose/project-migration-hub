@@ -113,7 +113,9 @@ function Plans() {
       toast.success(
         res.settled
           ? "Paystack verified PAID & workspace updated"
-          : `Paystack status: ${res.verifiedStatus}`,
+          : res.verifiedStatus === "success"
+            ? "Paystack payment verified PAID (awaiting bank settlement)"
+            : `Paystack status: ${res.verifiedStatus}`,
       );
       setReceipt(null);
       void qc.invalidateQueries({ queryKey: ["admin"] });
@@ -128,7 +130,11 @@ function Plans() {
         ...(reason ? { reason } : {}),
       }),
     onSuccess: (res) => {
-      toast.success(`Refunded ${naira(res.refundAmount)} via Paystack`);
+      toast.success(
+        res.confirmationStatus === "pending"
+          ? `Paystack accepted ${naira(res.refundAmount)} refund; provider confirmation pending.`
+          : `Refunded ${naira(res.refundAmount)} via Paystack`,
+      );
       setRefundOpen(false);
       setReceipt(null);
       void qc.invalidateQueries({ queryKey: ["admin"] });
@@ -214,7 +220,7 @@ function Plans() {
           hint="Active paid workspaces"
         />
         <StatCard
-          label="Paystack settled volume"
+          label="Paystack confirmed volume"
           value={naira(ledgerQuery.data?.totals.totalPaidVolume ?? 0)}
           hint={`${naira(ledgerQuery.data?.totals.subscriptionPaidVolume ?? 0)} plans · ${ledgerQuery.data?.totals.pendingCount ?? 0} pending`}
         />
@@ -363,6 +369,21 @@ function Plans() {
                         }
                         label={tx.status}
                       />
+                      {tx.kind === "order_payment" && tx.settlementStatus && (
+                        <p className="mt-0.5 text-[11px] text-[#524E6E]">
+                          {tx.settlementStatus === "settled" || tx.settlementStatus === "completed"
+                            ? "Settlement completed"
+                            : tx.settlementStatus === "processing"
+                              ? "Settlement processing"
+                              : tx.settlementStatus === "scheduled"
+                                ? "Settlement scheduled"
+                                : tx.settlementStatus === "payment_confirmed"
+                                  ? "Payment confirmed"
+                                  : tx.settlementStatus === "failed"
+                                    ? "Settlement failed"
+                                    : "Awaiting payment"}
+                        </p>
+                      )}
                     </td>
                     <td className="whitespace-nowrap text-right">
                       <button
@@ -874,6 +895,31 @@ function Plans() {
               </div>
               {receipt.kind === "order_payment" && (
                 <>
+                  <div className="flex justify-between gap-4">
+                    <span className="text-[#524E6E]">Settlement</span>
+                    <span className="font-medium text-[#16132B]">
+                      {receipt.settlementStatus === "settled" ||
+                      receipt.settlementStatus === "completed"
+                        ? "Settlement completed"
+                        : receipt.settlementStatus === "processing"
+                          ? "Settlement processing"
+                          : receipt.settlementStatus === "scheduled"
+                            ? "Settlement scheduled"
+                            : receipt.settlementStatus === "payment_confirmed"
+                              ? "Payment confirmed"
+                              : receipt.settlementStatus === "failed"
+                                ? "Settlement failed"
+                                : "Awaiting payment"}
+                    </span>
+                  </div>
+                  {receipt.subaccountCode && (
+                    <div className="flex justify-between gap-4">
+                      <span className="text-[#524E6E]">Subaccount</span>
+                      <span className="font-mono text-xs text-[#16132B]">
+                        {receipt.subaccountCode}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex justify-between gap-4">
                     <span className="text-[#524E6E]">Platform fee</span>
                     <span className="font-mono">{naira(receipt.platformFee)}</span>

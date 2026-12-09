@@ -2432,9 +2432,9 @@ export function recordPaystackVerificationOutcome(params: {
 
     const settlementStatus = computeSettlementStatus({
       paymentStatus: match.status,
-      paidAt,
-      payoutSchedule: settings.payments.payoutSchedule,
       explicitStatus: existingRec?.settlementStatus,
+      settlementBatchId: existingRec?.settlementBatchId,
+      settledAt: existingRec?.settledAt,
     });
 
     const receiptMessage = isSettlingStatus
@@ -4882,8 +4882,9 @@ export function adminUpdateOrderPaymentStatus(params: {
         paidAt: cur.paidAt || nowIso,
         settlementStatus: computeSettlementStatus({
           paymentStatus: matched.status,
-          paidAt: cur.paidAt || nowIso,
-          explicitStatus: cur.subaccountCode ? "settled" : "processing",
+          explicitStatus: cur.settlementStatus,
+          settlementBatchId: cur.settlementBatchId,
+          settledAt: cur.settledAt,
         }),
         updatedAt: nowIso,
       };
@@ -5063,4 +5064,22 @@ export async function adminGetDailyAnalyticsSummary(days = 90): Promise<
   }
 
   return [...byDay.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+
+export async function findLocalVerifiedSubaccountOwner(
+  subaccountCode: string,
+): Promise<string | null> {
+  const clean = subaccountCode.trim().toLowerCase();
+  if (!clean) return null;
+  const data = await readStoreFile(true);
+  for (const [uid, ws] of Object.entries(data.settingsWorkspaces ?? {})) {
+    const pay = ws?.payments;
+    if (
+      pay?.verificationStatus === "verified" &&
+      pay.subaccountCode.trim().toLowerCase() === clean
+    ) {
+      return uid;
+    }
+  }
+  return null;
 }
