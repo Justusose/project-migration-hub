@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import type { Permission, StaffRole, StaffStatus, ImpersonationPurpose, ImpersonationScope } from "@/lib/admin-permissions";
 import { getActiveAccessToken, resolveAuthenticatedSession } from "@/lib/auth-session";
 import {
   UNIFIED_PLAN_SPECS,
@@ -19,10 +20,29 @@ export type AdminRole = "admin" | "moderator";
 export interface AdminSession {
   isAdmin: boolean;
   role: AdminRole | null;
+  staffRole: StaffRole | null;
+  permissions: Permission[];
+  emergency: boolean;
+  /** Staff member whose session is not yet verified with a second factor. */
+  mfaRequired: boolean;
+  authorizationUnavailable: boolean;
   email: string;
   userId: string;
   suspended: boolean;
 }
+
+const NO_ADMIN_SESSION: AdminSession = {
+  isAdmin: false,
+  role: null,
+  staffRole: null,
+  permissions: [],
+  emergency: false,
+  mfaRequired: false,
+  authorizationUnavailable: false,
+  email: "",
+  userId: "",
+  suspended: false,
+};
 
 export interface AdminPagination {
   total: number;
@@ -325,12 +345,28 @@ export interface AdminSystemResponse {
   schemaSql: string;
 }
 
-export interface AdminTeamRoleRow {
-  id: string;
-  user_id: string;
-  role: AdminRole;
-  created_at: string;
+export interface AdminStaffMember {
+  userId: string;
   email: string;
+  role: StaffRole;
+  status: StaffStatus;
+  grantedBy: string | null;
+  reason: string;
+  emergencyExpiresAt: string | null;
+  suspendedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminStaffInvite {
+  id: string;
+  email: string;
+  role: StaffRole;
+  invitedBy: string;
+  reason: string;
+  expiresAt: string;
+  createdAt: string;
 }
 
 export interface AdminAuditEntry {
@@ -588,40 +624,21 @@ async function adminFetch<T>(path: string, init?: RequestInit): Promise<T> {
   return json as T;
 }
 
+/** Server-decided staff session. Any failure means "not staff" (fail closed). */
 export async function fetchAdminSession(): Promise<AdminSession> {
   const resolved = await resolveAuthenticatedSession();
   const u = resolved.user;
-  if (!u) {
-    return { isAdmin: false, role: null, email: "", userId: "", suspended: false };
-  }
-
+  if (!u) return NO_ADMIN_SESSION;
+  const base = { ...NO_ADMIN_SESSION, email: u.email ?? "", userId: u.id };
   try {
     const token = await getAccessToken();
-    if (token) {
-      const res = await fetch("/api/admin/me", {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.ok) {
-        return (await res.json()) as AdminSession;
-      }
-    }
+    if (!token) return base;
+    const res = await fetch("/api/admin/me", { headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) return base;
+    return { ...base, ...((await res.json()) as Partial<AdminSession>) };
   } catch {
-    // Fall back to direct Supabase RPC check if server route unavailable
+    return { ...base, authorizationUnavailable: true };
   }
-
-  const [{ data: isAdm }, { data: isMod }, { data: ctrl }] = await Promise.all([
-    supabase.rpc("has_role", { _user_id: u.id, _role: "admin" }),
-    supabase.rpc("has_role", { _user_id: u.id, _role: "moderator" }),
-    supabase.from("workspace_controls").select("status").eq("user_id", u.id).maybeSingle(),
-  ]);
-  const role: AdminRole | null = isAdm === true ? "admin" : isMod === true ? "moderator" : null;
-  return {
-    isAdmin: role !== null,
-    role,
-    email: u.email ?? "",
-    userId: u.id,
-    suspended: role ? false : ctrl?.status === "suspended",
-  };
 }
 
 export async function fetchIsAdmin(): Promise<boolean> {
@@ -1033,8 +1050,7 @@ export function useAdminTeam() {
   return useQuery({
     queryKey: ["admin", "team"],
     queryFn: async () => {
-      const res = await adminFetch<{ roles: AdminTeamRoleRow[] }>("/api/admin/team");
-      return res.roles;
+      return adminFetch<{ staff: AdminStaffMember[]; invites: AdminStaffInvite[] }>("/api/admin/team");
     },
   });
 }
@@ -1104,7 +1120,13 @@ export async function adminAdjustMerchantCredits(
 
 export async function adminStartImpersonation(
   userId: string,
-  payload: { reason: string; durationMinutes?: number },
+  payload: {
+    reason: string;
+    purpose: ImpersonationPurpose;
+    ticketRef: string;
+    scope: ImpersonationScope;
+    durationMinutes?: number;
+  },
 ): Promise<ActiveImpersonationState> {
   const res = await adminFetch<{
     token: string;
@@ -1407,16 +1429,33 @@ export async function adminResolveAppeal(
   });
 }
 
-export async function adminGrantTeamRole(email: string, role: AdminRole) {
-  return adminFetch<{ ok: true }>("/api/admin/team", {
+export async function adminInviteStaff(payload: { email: string; role: StaffRole; reason: string }) {
+  return adminFetch<{ ok: true; inviteUrl: string; invite: AdminStaffInvite }>("/api/admin/team/invites", {
     method: "POST",
-    body: JSON.stringify({ email, role }),
+    body: JSON.stringify(payload),
   });
 }
 
-export async function adminRevokeTeamRole(roleId: string) {
-  return adminFetch<{ ok: true }>(`/api/admin/team/${encodeURIComponent(roleId)}`, {
+export async function adminRevokeStaffInvite(inviteId: string) {
+  return adminFetch<{ ok: true }>(`/api/admin/team/invites/${encodeURIComponent(inviteId)}`, {
     method: "DELETE",
+  });
+}
+
+export async function adminChangeStaff(
+  userId: string,
+  payload: { action: "suspend" | "reactivate" | "revoke" | "change_role"; role?: StaffRole; reason: string },
+) {
+  return adminFetch<{ ok: true; sessionsRevoked: number }>(`/api/admin/team/${encodeURIComponent(userId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function acceptStaffInvite(token: string) {
+  return adminFetch<{ ok: true; staffRole: StaffRole }>("/api/admin/team/invites/accept", {
+    method: "POST",
+    body: JSON.stringify({ token }),
   });
 }
 

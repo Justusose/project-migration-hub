@@ -36,6 +36,8 @@ import { Route as AuthenticatedPaymentsRouteImport } from './routes/_authenticat
 import { Route as AuthenticatedSchedulerRouteImport } from './routes/_authenticated/scheduler'
 import { Route as AuthenticatedSettingsRouteImport } from './routes/_authenticated/settings'
 import { Route as AuthenticatedSocialLeadsRouteImport } from './routes/_authenticated/social-leads'
+import { Route as AuthenticatedStaffInviteRouteImport } from './routes/_authenticated/staff-invite'
+import { Route as AuthenticatedStaffVerifyRouteImport } from './routes/_authenticated/staff-verify'
 import { Route as AuthenticatedWebsiteRouteImport } from './routes/_authenticated/website'
 import { Route as DocTokenRouteImport } from './routes/doc/$token'
 import { Route as ShopSlugRouteImport } from './routes/shop.$slug'
@@ -196,6 +198,18 @@ const AuthenticatedSocialLeadsRoute =
   AuthenticatedSocialLeadsRouteImport.update({
     id: '/social-leads',
     path: '/social-leads',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedStaffInviteRoute =
+  AuthenticatedStaffInviteRouteImport.update({
+    id: '/staff-invite',
+    path: '/staff-invite',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedStaffVerifyRoute =
+  AuthenticatedStaffVerifyRouteImport.update({
+    id: '/staff-verify',
+    path: '/staff-verify',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedWebsiteRoute = AuthenticatedWebsiteRouteImport.update({
@@ -364,6 +378,8 @@ export interface FileRoutesByFullPath {
   '/scheduler': typeof AuthenticatedSchedulerRoute
   '/settings': typeof AuthenticatedSettingsRoute
   '/social-leads': typeof AuthenticatedSocialLeadsRoute
+  '/staff-invite': typeof AuthenticatedStaffInviteRoute
+  '/staff-verify': typeof AuthenticatedStaffVerifyRoute
   '/website': typeof AuthenticatedWebsiteRoute
   '/doc/$token': typeof DocTokenRoute
   '/shop/$slug': typeof ShopSlugRoute
@@ -416,6 +432,8 @@ export interface FileRoutesByTo {
   '/scheduler': typeof AuthenticatedSchedulerRoute
   '/settings': typeof AuthenticatedSettingsRoute
   '/social-leads': typeof AuthenticatedSocialLeadsRoute
+  '/staff-invite': typeof AuthenticatedStaffInviteRoute
+  '/staff-verify': typeof AuthenticatedStaffVerifyRoute
   '/website': typeof AuthenticatedWebsiteRoute
   '/doc/$token': typeof DocTokenRoute
   '/shop/$slug': typeof ShopSlugRoute
@@ -471,6 +489,8 @@ export interface FileRoutesById {
   '/_authenticated/scheduler': typeof AuthenticatedSchedulerRoute
   '/_authenticated/settings': typeof AuthenticatedSettingsRoute
   '/_authenticated/social-leads': typeof AuthenticatedSocialLeadsRoute
+  '/_authenticated/staff-invite': typeof AuthenticatedStaffInviteRoute
+  '/_authenticated/staff-verify': typeof AuthenticatedStaffVerifyRoute
   '/_authenticated/website': typeof AuthenticatedWebsiteRoute
   '/doc/$token': typeof DocTokenRoute
   '/shop/$slug': typeof ShopSlugRoute
@@ -526,6 +546,8 @@ export interface FileRouteTypes {
     | '/scheduler'
     | '/settings'
     | '/social-leads'
+    | '/staff-invite'
+    | '/staff-verify'
     | '/website'
     | '/doc/$token'
     | '/shop/$slug'
@@ -578,6 +600,8 @@ export interface FileRouteTypes {
     | '/scheduler'
     | '/settings'
     | '/social-leads'
+    | '/staff-invite'
+    | '/staff-verify'
     | '/website'
     | '/doc/$token'
     | '/shop/$slug'
@@ -632,6 +656,8 @@ export interface FileRouteTypes {
     | '/_authenticated/scheduler'
     | '/_authenticated/settings'
     | '/_authenticated/social-leads'
+    | '/_authenticated/staff-invite'
+    | '/_authenticated/staff-verify'
     | '/_authenticated/website'
     | '/doc/$token'
     | '/shop/$slug'
@@ -872,6 +898,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedSocialLeadsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/staff-invite': {
+      id: '/_authenticated/staff-invite'
+      path: '/staff-invite'
+      fullPath: '/staff-invite'
+      preLoaderRoute: typeof AuthenticatedStaffInviteRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/staff-verify': {
+      id: '/_authenticated/staff-verify'
+      path: '/staff-verify'
+      fullPath: '/staff-verify'
+      preLoaderRoute: typeof AuthenticatedStaffVerifyRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/website': {
       id: '/_authenticated/website'
       path: '/website'
@@ -1101,6 +1141,8 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedSchedulerRoute: typeof AuthenticatedSchedulerRoute
   AuthenticatedSettingsRoute: typeof AuthenticatedSettingsRoute
   AuthenticatedSocialLeadsRoute: typeof AuthenticatedSocialLeadsRoute
+  AuthenticatedStaffInviteRoute: typeof AuthenticatedStaffInviteRoute
+  AuthenticatedStaffVerifyRoute: typeof AuthenticatedStaffVerifyRoute
   AuthenticatedWebsiteRoute: typeof AuthenticatedWebsiteRoute
   AuthenticatedAdsManagerAuditRoute: typeof AuthenticatedAdsManagerAuditRoute
   AuthenticatedInboxCustomerRoute: typeof AuthenticatedInboxCustomerRoute
@@ -1124,6 +1166,8 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedSchedulerRoute: AuthenticatedSchedulerRoute,
   AuthenticatedSettingsRoute: AuthenticatedSettingsRoute,
   AuthenticatedSocialLeadsRoute: AuthenticatedSocialLeadsRoute,
+  AuthenticatedStaffInviteRoute: AuthenticatedStaffInviteRoute,
+  AuthenticatedStaffVerifyRoute: AuthenticatedStaffVerifyRoute,
   AuthenticatedWebsiteRoute: AuthenticatedWebsiteRoute,
   AuthenticatedAdsManagerAuditRoute: AuthenticatedAdsManagerAuditRoute,
   AuthenticatedInboxCustomerRoute: AuthenticatedInboxCustomerRoute,

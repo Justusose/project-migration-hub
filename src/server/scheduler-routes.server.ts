@@ -3,6 +3,8 @@ import { ScheduleJobSchema, type SchedulerJob } from '../lib/scheduler';
 import { checked, schedulerDb, wakeSchedulerJob } from './scheduler-store.server';
 import { getTenantChannels, getTenantFollowUpsWorkspace, getTenantSocialContentWorkspace } from './storefront-store.server';
 import { buildConnectedSocialAccounts } from './social-content.server';
+import { getActiveStaffRecord, readTokenAssurance } from './platform-staff.server';
+import { hasPermission, requiredPermissionFor } from '../lib/admin-permissions';
 
 type Deps = { verifyUser:(request:Request)=>Promise<{id:string}|null>; verifyRawUser:(request:Request)=>Promise<{id:string}|null> };
 const editSchema=z.object({revision:z.number().int().positive(),action:z.enum(['edit','cancel','pause','resume','retry']),runAt:z.string().datetime({offset:true}).optional()});
@@ -13,8 +15,12 @@ export async function handleSchedulerRoute(request:Request,deps:Deps):Promise<Re
  if(!user) return Response.json({error:'Authentication required'},{status:401});
  const db=schedulerDb();
  if(admin) {
-   const role=checked(await db.from('user_roles').select('role').eq('user_id',user.id).eq('role','admin').maybeSingle());
-   if(!role) return Response.json({error:'Super Admin access required'},{status:403});
+   // Staff directory is authoritative; MFA required; any lookup failure denies access.
+   let staff;
+   try { staff=await getActiveStaffRecord(user.id); } catch { return Response.json({error:'Administrative authorization could not be verified.',code:'ADMIN_AUTHZ_UNAVAILABLE'},{status:503}); }
+   if(!staff) return Response.json({error:'Platform staff access required'},{status:403});
+   if(readTokenAssurance(request).aal!=='aal2') return Response.json({error:'Two-step verification is required for staff access.',code:'MFA_REQUIRED'},{status:403});
+   if(!hasPermission(staff.role, requiredPermissionFor(request.method,url.pathname))) return Response.json({error:'Your staff role does not allow this action.',code:'PERMISSION_DENIED'},{status:403});
  }
  try {
   if(url.pathname==='/api/scheduler/options' && request.method==='GET') {

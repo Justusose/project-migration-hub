@@ -1,3 +1,4 @@
+import type { ImpersonationPurpose, ImpersonationScope } from "@/lib/admin-permissions";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -88,7 +89,10 @@ function MerchantCommandCenter() {
   // Modals
   const [impOpen, setImpOpen] = useState(false);
   const [impReason, setImpReason] = useState("");
-  const [impDuration, setImpDuration] = useState(30);
+  const [impDuration, setImpDuration] = useState(15);
+  const [impPurpose, setImpPurpose] = useState<ImpersonationPurpose>("customer_support");
+  const [impTicket, setImpTicket] = useState("");
+  const [impScope, setImpScope] = useState<ImpersonationScope>("read_only");
   const [revokeOpen, setRevokeOpen] = useState(false);
   const [purgeOpen, setPurgeOpen] = useState(false);
   const [purgeConfirm, setPurgeConfirm] = useState("");
@@ -161,11 +165,14 @@ function MerchantCommandCenter() {
 
   const impersonate = useMutation({
     mutationFn: async () => {
-      if (impReason.trim().length < 3) {
-        throw new Error("Enter a support reason (at least 3 characters).");
+      if (impReason.trim().length < 10) {
+        throw new Error("Describe the purpose (at least 10 characters).");
       }
       return adminStartImpersonation(userId, {
         reason: impReason.trim(),
+        purpose: impPurpose,
+        ticketRef: impTicket.trim(),
+        scope: impScope,
         durationMinutes: impDuration,
       });
     },
@@ -949,13 +956,37 @@ function MerchantCommandCenter() {
                   <strong className="text-[#16132B]">
                     {merchant?.businessName || merchant?.email}
                   </strong>
-                  . Every mutation you perform is logged with high-severity audit diffs.
+                  . Payments, refunds, payouts, billing, channel connections and account security
+                  are always blocked, and every action is logged.
                 </p>
               </div>
             </div>
 
             <label className="block text-sm font-semibold text-[#16132B]">
-              Mandatory support reason
+              Purpose
+              <select value={impPurpose} onChange={(e) => setImpPurpose(e.target.value as ImpersonationPurpose)} className="field mt-1.5">
+                <option value="customer_support">Customer support</option>
+                <option value="bug_investigation">Bug investigation</option>
+                <option value="onboarding_assistance">Onboarding assistance</option>
+                <option value="compliance_review">Compliance review</option>
+              </select>
+            </label>
+
+            <label className="block text-sm font-semibold text-[#16132B]">
+              Ticket or case reference
+              <input value={impTicket} onChange={(e) => setImpTicket(e.target.value)} placeholder="e.g. SUP-419" className="field mt-1.5" />
+            </label>
+
+            <label className="block text-sm font-semibold text-[#16132B]">
+              Allowed actions
+              <select value={impScope} onChange={(e) => setImpScope(e.target.value as ImpersonationScope)} className="field mt-1.5">
+                <option value="read_only">View only</option>
+                <option value="support_edit">View and make non-financial edits</option>
+              </select>
+            </label>
+
+            <label className="block text-sm font-semibold text-[#16132B]">
+              Documented reason
               <textarea
                 rows={3}
                 placeholder="e.g. Ticket #419 — diagnose WhatsApp quick reply & Paystack order link"
@@ -972,9 +1003,9 @@ function MerchantCommandCenter() {
                 onChange={(e) => setImpDuration(Number(e.target.value))}
                 className="field mt-1.5"
               >
+                <option value={5}>5 minutes</option>
                 <option value={15}>15 minutes</option>
-                <option value={30}>30 minutes</option>
-                <option value={60}>60 minutes</option>
+                <option value={30}>30 minutes (maximum)</option>
               </select>
             </label>
 
@@ -988,7 +1019,7 @@ function MerchantCommandCenter() {
               </button>
               <button
                 type="button"
-                disabled={impersonate.isPending || impReason.trim().length < 3}
+                disabled={impersonate.isPending || impReason.trim().length < 10 || impTicket.trim().length < 2}
                 onClick={() => impersonate.mutate()}
                 className="btn btn-primary btn-sm"
               >

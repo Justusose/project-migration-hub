@@ -17,9 +17,13 @@ import {
   upsertStorefront,
   upsertTenantChannels,
 } from "../server/storefront-store.server";
+import { grantStaff, resetStaffMock, staffDirectory, staffLookupState } from "./staff-mock";
+
+vi.mock("../server/platform-staff.server", async (orig) =>
+  (await import("./staff-mock")).mockedStaffModule(await orig()),
+);
 
 const originalFetch = globalThis.fetch;
-const originalSuperAdmins = process.env["SUPER_ADMIN_EMAILS"];
 const originalServiceRoleKey = process.env["SUPABASE_SERVICE_ROLE_KEY"];
 
 beforeEach(() => {
@@ -28,7 +32,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   globalThis.fetch = originalFetch;
-  process.env["SUPER_ADMIN_EMAILS"] = originalSuperAdmins;
+  resetStaffMock();
   if (originalServiceRoleKey === undefined) delete process.env["SUPABASE_SERVICE_ROLE_KEY"];
   else process.env["SUPABASE_SERVICE_ROLE_KEY"] = originalServiceRoleKey;
   vi.restoreAllMocks();
@@ -84,7 +88,8 @@ describe("Super Admin API, RBAC, Paystack ledger & suspension enforcement", () =
     const modId = "adm_test_mod_2";
     const superId = "adm_test_super_3";
 
-    process.env["SUPER_ADMIN_EMAILS"] = "boss@selliboo.com.ng";
+    grantStaff(superId, "super_admin", "tok_super");
+    grantStaff(modId, "moderator", "tok_mod");
 
     mockAuthFetch({
       tok_merchant: { id: merchantId, email: "seller@shop.ng" },
@@ -378,7 +383,8 @@ describe("Super Admin API, RBAC, Paystack ledger & suspension enforcement", () =
     const otherSuperId = "adm_ent_super_2";
     const origPaystackKey = process.env["PAYSTACK_SECRET_KEY"];
 
-    process.env["SUPER_ADMIN_EMAILS"] = "boss@selliboo.com.ng,cofounder@selliboo.com.ng";
+    grantStaff(superId, "super_admin", "tok_super");
+    grantStaff(otherSuperId, "super_admin", "tok_other_super");
     process.env["PAYSTACK_SECRET_KEY"] = "sk_test_mock_admin";
 
     const users: Record<string, { id: string; email: string }> = {
@@ -550,7 +556,7 @@ describe("Super Admin API, RBAC, Paystack ledger & suspension enforcement", () =
         new Request(`https://selliboo.com.ng/api/admin/merchants/${otherSuperId}/impersonate`, {
           method: "POST",
           headers: { Authorization: "Bearer tok_super", "content-type": "application/json" },
-          body: JSON.stringify({ reason: "Should be blocked", durationMinutes: 15 }),
+          body: JSON.stringify({ reason: "Should be blocked here", ticketRef: "SUP-1", durationMinutes: 15 }),
         }),
       );
       expect(blockImpSuper?.status).toBe(403);
@@ -559,7 +565,12 @@ describe("Super Admin API, RBAC, Paystack ledger & suspension enforcement", () =
         new Request(`https://selliboo.com.ng/api/admin/merchants/${merchantId}/impersonate`, {
           method: "POST",
           headers: { Authorization: "Bearer tok_super", "content-type": "application/json" },
-          body: JSON.stringify({ reason: "Ticket #901 support", durationMinutes: 15 }),
+          body: JSON.stringify({
+            reason: "Ticket #901 support follow-up",
+            ticketRef: "SUP-901",
+            scope: "support_edit",
+            durationMinutes: 15,
+          }),
         }),
       );
       expect(startImp?.status).toBe(200);
@@ -863,6 +874,73 @@ describe("Super Admin API, RBAC, Paystack ledger & suspension enforcement", () =
     } finally {
       process.env["PAYSTACK_SECRET_KEY"] = origPaystackKey;
       await deleteAllTenantData(merchantId);
+    }
+  });
+});
+
+describe("Staff authorization is database-only, MFA-gated and fails closed", () => {
+  const adminId = "staff_rev_admin";
+  const users = { tok_staff: { id: adminId, email: "contact.impulsestudio@gmail.com" } };
+
+  it("revoking a role cuts off an existing session on its next request", async () => {
+    mockAuthFetch(users);
+    grantStaff(adminId, "super_admin", "tok_staff");
+    const call = () =>
+      handleApiRequest(
+        new Request("https://selliboo.com.ng/api/admin/overview", {
+          headers: { Authorization: "Bearer tok_staff" },
+        }),
+      );
+    expect((await call())?.status).toBe(200);
+    staffDirectory.set(adminId, { role: "super_admin", status: "revoked" });
+    expect((await call())?.status).toBe(403);
+    staffDirectory.set(adminId, { role: "super_admin", status: "suspended" });
+    expect((await call())?.status).toBe(403);
+  });
+
+  it("a formerly hardcoded email has no access without a staff record", async () => {
+    mockAuthFetch(users);
+    const res = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/admin/me", { headers: { Authorization: "Bearer tok_staff" } }),
+    );
+    expect(await res?.json()).toMatchObject({ isAdmin: false });
+  });
+
+  it("requires a two-step verified session", async () => {
+    mockAuthFetch(users);
+    staffDirectory.set(adminId, { role: "super_admin", status: "active" });
+    const res = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/admin/overview", { headers: { Authorization: "Bearer tok_staff" } }),
+    );
+    expect(res?.status).toBe(403);
+    expect(await res?.json()).toMatchObject({ code: "MFA_REQUIRED" });
+  });
+
+  it("denies access when the staff directory cannot be read", async () => {
+    mockAuthFetch(users);
+    grantStaff(adminId, "super_admin", "tok_staff");
+    staffLookupState.fail = true;
+    const res = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/admin/overview", { headers: { Authorization: "Bearer tok_staff" } }),
+    );
+    expect(res?.status).toBe(503);
+  });
+
+  it("a moderator cannot issue refunds or manage staff", async () => {
+    mockAuthFetch(users);
+    grantStaff(adminId, "moderator", "tok_staff");
+    for (const [method, path] of [
+      ["POST", "/api/admin/ledger/led_1/refund"],
+      ["POST", "/api/admin/team/invites"],
+    ] as const) {
+      const res = await handleApiRequest(
+        new Request(`https://selliboo.com.ng${path}`, {
+          method,
+          headers: { Authorization: "Bearer tok_staff", "content-type": "application/json" },
+          body: "{}",
+        }),
+      );
+      expect(res?.status).toBe(403);
     }
   });
 });

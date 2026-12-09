@@ -143,6 +143,9 @@ export interface ImpersonationSessionRecord {
   targetEmail: string;
   targetBusinessName: string;
   reason: string;
+  scope: "read_only" | "support_edit";
+  purpose: string;
+  ticketRef: string;
   expiresAt: string;
   revokedAt?: string | undefined;
   createdAt: string;
@@ -1451,9 +1454,12 @@ export async function createImpersonationSession(params: {
   targetEmail: string;
   targetBusinessName: string;
   reason: string;
+  purpose: string;
+  ticketRef: string;
+  scope: "read_only" | "support_edit";
   durationMinutes?: number | undefined;
 }): Promise<{ token: string; session: ImpersonationSessionRecord }> {
-  const minutes = Math.min(60, Math.max(5, Math.round(params.durationMinutes ?? 30)));
+  const minutes = Math.min(30, Math.max(5, Math.round(params.durationMinutes ?? 15)));
   const nowMs = Date.now();
   const expiresAt = new Date(nowMs + minutes * 60_000).toISOString();
   const sessionId = `imp_${crypto.randomUUID().slice(0, 12)}`;
@@ -1484,6 +1490,9 @@ export async function createImpersonationSession(params: {
     targetEmail: params.targetEmail,
     targetBusinessName: params.targetBusinessName,
     reason: params.reason.trim().slice(0, 300),
+    scope: params.scope,
+    purpose: params.purpose.slice(0, 60),
+    ticketRef: params.ticketRef.trim().slice(0, 80),
     expiresAt,
     createdAt: new Date(nowMs).toISOString(),
   };
@@ -1499,6 +1508,9 @@ export async function createImpersonationSession(params: {
       target_email: session.targetEmail,
       target_business_name: session.targetBusinessName,
       reason: session.reason,
+      scope: session.scope,
+      purpose: session.purpose,
+      ticket_ref: session.ticketRef,
       expires_at: session.expiresAt,
       created_at: session.createdAt,
       updated_at: session.createdAt,
@@ -1566,6 +1578,9 @@ export async function verifyImpersonationToken(
         targetEmail: String(data.target_email || ""),
         targetBusinessName: String(data.target_business_name || ""),
         reason: String(data.reason || ""),
+        scope: data.scope === "support_edit" ? "support_edit" : "read_only",
+        purpose: String(data.purpose || ""),
+        ticketRef: String(data.ticket_ref || ""),
         expiresAt: String(data.expires_at),
         revokedAt: data.revoked_at ? String(data.revoked_at) : undefined,
         createdAt: String(data.created_at),
@@ -1612,6 +1627,32 @@ export async function revokeImpersonationSession(
     if (idx === -1) return false;
     state.impersonations[idx] = { ...state.impersonations[idx]!, revokedAt: now };
     return true;
+  });
+}
+
+/** Revoke every open impersonation session started by an admin (suspension/revocation). */
+export async function revokeAllImpersonationSessionsForAdmin(adminId: string): Promise<number> {
+  const now = new Date().toISOString();
+  if (await isPgTableAvailable("impersonation_sessions")) {
+    const admin = getRawSupabaseServiceClient()!;
+    const { data, error } = await admin
+      .from("impersonation_sessions")
+      .update({ revoked_at: now, updated_at: now })
+      .eq("admin_id", adminId)
+      .is("revoked_at", null)
+      .select("id");
+    if (error) throw new Error(error.message);
+    return Array.isArray(data) ? data.length : 0;
+  }
+  assertStorageFallbackAllowed("impersonation_sessions");
+  return mutateEnterprise((state) => {
+    let n = 0;
+    state.impersonations = state.impersonations.map((s) => {
+      if (s.adminId !== adminId || s.revokedAt) return s;
+      n += 1;
+      return { ...s, revokedAt: now };
+    });
+    return n;
   });
 }
 

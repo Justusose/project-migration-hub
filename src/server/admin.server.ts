@@ -41,6 +41,7 @@ import {
   listWebhookEvents,
   resolveMerchantAppeal,
   revokeImpersonationSession,
+  revokeAllImpersonationSessionsForAdmin,
   savePlatformPlansConfig,
   setStorefrontGovernance,
   updatePlatformBroadcast,
@@ -80,14 +81,45 @@ import {
   type StoredWorkspaceControlSnapshot,
 } from "./storefront-store.server";
 import { isTikTokOAuthConfigured } from "./tiktok.server";
+import {
+  hasPermission,
+  IMPERSONATION_MAX_MINUTES,
+  IMPERSONATION_PURPOSES,
+  IMPERSONATION_SCOPES,
+  legacyRole,
+  permissionsForRole,
+  requiredPermissionFor,
+  STAFF_ROLES,
+  type Permission,
+  type StaffRole,
+} from "../lib/admin-permissions";
+import {
+  AdminAuthorizationUnavailableError,
+  acceptStaffInvite,
+  createStaffInvite,
+  getActiveStaffRecord,
+  getStaffRecord,
+  listOpenInvites,
+  listStaff,
+  readTokenAssurance,
+  revokeStaffInvite,
+  setStaffStatus,
+  type PlatformStaffRecord,
+} from "./platform-staff.server";
 
 export type AdminRole = "admin" | "moderator";
 
 export interface AdminActor {
   userId: string;
   email: string;
+  /** Legacy two-level role: only Super Admins are "admin". */
   role: AdminRole;
+  staffRole: StaffRole;
+  permissions: Permission[];
+  emergency: boolean;
 }
+
+export type AdminDenial = "MFA_REQUIRED" | "ADMIN_AUTHZ_UNAVAILABLE" | null;
 
 export interface AdminRouteDeps {
   verifySupabaseUser: (
@@ -108,23 +140,6 @@ export interface AdminRouteDeps {
   ) => Promise<{ ok: boolean; httpStatus: number; detail: string }>;
 }
 
-const DEFAULT_BOOTSTRAP_SUPER_ADMINS = new Set(["contact.impulsestudio@gmail.com"]);
-
-function getConfiguredSuperAdminEmails(): Set<string> {
-  const out = new Set<string>(DEFAULT_BOOTSTRAP_SUPER_ADMINS);
-  const raw = process.env["SUPER_ADMIN_EMAILS"] || "";
-  for (const part of raw.split(",")) {
-    const clean = part.trim().toLowerCase();
-    if (clean) out.add(clean);
-  }
-  return out;
-}
-
-export function isBootstrapSuperAdminEmail(email: string | undefined): boolean {
-  if (!email) return false;
-  return getConfiguredSuperAdminEmails().has(email.trim().toLowerCase());
-}
-
 function getRequestIp(request?: Request): string {
   if (!request) return "";
   const fwd = request.headers.get("x-forwarded-for");
@@ -132,102 +147,56 @@ function getRequestIp(request?: Request): string {
   return request.headers.get("x-real-ip")?.trim() || "";
 }
 
-const knownVerifiedUserEmails = new Map<string, string>();
-
+/**
+ * Resolve the caller's privileged identity. The only source of truth is an
+ * active `platform_staff` row read fresh on every request, and the session must
+ * be MFA-verified (aal2). Any failure to verify denies access (fail closed).
+ */
 export async function resolveAdminActor(
   request: Request,
-  deps: Pick<AdminRouteDeps, "verifySupabaseUser" | "getUserScopedSupabaseClient">,
+  deps: Pick<AdminRouteDeps, "verifySupabaseUser">,
 ): Promise<{
   user: { id: string; email: string } | null;
   actor: AdminActor | null;
+  denial: AdminDenial;
+  staffRole: StaffRole | null;
 }> {
   const user = await deps.verifySupabaseUser(request);
-  if (!user) return { user: null, actor: null };
-
+  if (!user) return { user: null, actor: null, denial: null, staffRole: null };
   const email = (user.email || "").trim();
-  if (email) knownVerifiedUserEmails.set(user.id, email);
-  const isEnvAdmin = isBootstrapSuperAdminEmail(email);
-
-  const adminClient = getSupabaseAdminClient();
-  if (adminClient) {
-    try {
-      const { data: roleRows } = await adminClient
-        .from("user_roles")
-        .select("role")
-        .eq("user_id", user.id)
-        .in("role", ["admin", "moderator"]);
-      const roles = (roleRows ?? []).map((r) => r.role);
-      if (roles.includes("admin") || isEnvAdmin) {
-        return { user: { id: user.id, email }, actor: { userId: user.id, email, role: "admin" } };
-      }
-      if (roles.includes("moderator")) {
-        return {
-          user: { id: user.id, email },
-          actor: { userId: user.id, email, role: "moderator" },
-        };
-      }
-    } catch {
-      if (isEnvAdmin) {
-        return { user: { id: user.id, email }, actor: { userId: user.id, email, role: "admin" } };
-      }
-    }
-    return { user: { id: user.id, email }, actor: null };
+  const base = { id: user.id, email };
+  let staff: PlatformStaffRecord | null;
+  try {
+    staff = await getActiveStaffRecord(user.id);
+  } catch {
+    return { user: base, actor: null, denial: "ADMIN_AUTHZ_UNAVAILABLE", staffRole: null };
   }
-
-  if (isEnvAdmin) {
-    return { user: { id: user.id, email }, actor: { userId: user.id, email, role: "admin" } };
+  if (!staff) return { user: base, actor: null, denial: null, staffRole: null };
+  if (readTokenAssurance(request).aal !== "aal2") {
+    return { user: base, actor: null, denial: "MFA_REQUIRED", staffRole: staff.role };
   }
-
-  const scoped = deps.getUserScopedSupabaseClient(request);
-  if (scoped) {
-    try {
-      const { data: isAdm } = await scoped.rpc("has_role", {
-        _user_id: user.id,
-        _role: "admin",
-      });
-      if (isAdm === true) {
-        return { user: { id: user.id, email }, actor: { userId: user.id, email, role: "admin" } };
-      }
-      const { data: isMod } = await scoped.rpc("has_role", {
-        _user_id: user.id,
-        _role: "moderator",
-      });
-      if (isMod === true) {
-        return {
-          user: { id: user.id, email },
-          actor: { userId: user.id, email, role: "moderator" },
-        };
-      }
-    } catch {
-      // Ignore RPC error when not admin
-    }
-  }
-
-  return { user: { id: user.id, email }, actor: null };
+  return {
+    user: base,
+    actor: {
+      userId: user.id,
+      email: email || staff.email,
+      role: legacyRole(staff.role),
+      staffRole: staff.role,
+      permissions: permissionsForRole(staff.role),
+      emergency: Boolean(staff.emergencyExpiresAt),
+    },
+    denial: null,
+    staffRole: staff.role,
+  };
 }
 
-async function isTargetUserSuperAdmin(userId: string, email: string): Promise<boolean> {
-  const resolvedEmail = (email || knownVerifiedUserEmails.get(userId) || "").trim();
-  if (isBootstrapSuperAdminEmail(resolvedEmail)) return true;
-  const adminClient = getSupabaseAdminClient();
-  if (!adminClient) return false;
+/** Super Admins (active or not) are never impersonation or deletion targets. Fails closed. */
+async function isTargetUserSuperAdmin(userId: string, _email: string): Promise<boolean> {
   try {
-    if (!resolvedEmail) {
-      const { data: userRes } = await adminClient.auth.admin.getUserById(userId);
-      const authEmail = (userRes?.user?.email || "").trim();
-      if (authEmail) {
-        knownVerifiedUserEmails.set(userId, authEmail);
-        if (isBootstrapSuperAdminEmail(authEmail)) return true;
-      }
-    }
-    const { data } = await adminClient
-      .from("user_roles")
-      .select("role")
-      .eq("user_id", userId)
-      .eq("role", "admin");
-    return (data ?? []).length > 0;
+    const rec = await getStaffRecord(userId);
+    return rec?.role === "super_admin" && rec.status !== "revoked";
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -1019,8 +988,11 @@ const CreditAdjustSchema = z.object({
 });
 
 const ImpersonateSchema = z.object({
-  reason: z.string().min(3).max(300),
-  durationMinutes: z.number().int().min(5).max(60).optional(),
+  reason: z.string().trim().min(10, "Describe the documented purpose (10+ characters).").max(300),
+  purpose: z.enum(IMPERSONATION_PURPOSES).default("customer_support"),
+  ticketRef: z.string().trim().min(2, "A support ticket or case reference is required.").max(80),
+  scope: z.enum(IMPERSONATION_SCOPES).default("read_only"),
+  durationMinutes: z.number().int().min(5).max(IMPERSONATION_MAX_MINUTES).optional(),
 });
 
 const BulkMerchantSchema = z.object({
@@ -1041,9 +1013,16 @@ const ProductPatchSchema = z.object({
   userId: z.string().optional(),
 });
 
-const TeamGrantSchema = z.object({
-  email: z.string().email().max(200),
-  role: z.enum(["admin", "moderator"]),
+const TeamInviteSchema = z.object({
+  email: z.string().trim().email().max(200),
+  role: z.enum(STAFF_ROLES),
+  reason: z.string().trim().min(5, "Explain why this person needs staff access.").max(300),
+});
+
+const StaffChangeSchema = z.object({
+  action: z.enum(["suspend", "reactivate", "revoke", "change_role"]),
+  role: z.enum(STAFF_ROLES).optional(),
+  reason: z.string().trim().min(5, "Give a reason for this change.").max(300),
 });
 
 const StorefrontPatchSchema = z.object({
@@ -1142,24 +1121,94 @@ export async function handleAdminRoute(
   const method = request.method.toUpperCase();
   const { jsonResponse } = deps;
 
+  const resolved = await resolveAdminActor(request, deps);
+  const { user } = resolved;
+
   if (pathname === "/api/admin/me" && method === "GET") {
-    const { user, actor } = await resolveAdminActor(request, deps);
     if (!user) return jsonResponse({ error: "Authentication required." }, 401);
-    const suspended = actor ? false : await isWorkspaceSuspended(user.id);
+    const actor = resolved.actor;
+    const suspended = actor ? false : await isWorkspaceSuspended(user.id).catch(() => false);
     return jsonResponse({
       isAdmin: Boolean(actor),
       role: actor?.role ?? null,
+      staffRole: resolved.staffRole,
+      permissions: actor?.permissions ?? [],
+      emergency: actor?.emergency ?? false,
+      mfaRequired: resolved.denial === "MFA_REQUIRED",
+      authorizationUnavailable: resolved.denial === "ADMIN_AUTHZ_UNAVAILABLE",
       email: user.email,
       userId: user.id,
       suspended,
     });
   }
 
-  // POST /api/admin/impersonation/end (must allow authenticated caller holding active admin role)
-  if (pathname === "/api/admin/impersonation/end" && method === "POST") {
-    const { user, actor } = await resolveAdminActor(request, deps);
+  // POST /api/admin/team/invites/accept — the invitee is not staff yet, but must be MFA-verified.
+  if (pathname === "/api/admin/team/invites/accept" && method === "POST") {
     if (!user) return jsonResponse({ error: "Authentication required." }, 401);
-    if (!actor) return jsonResponse({ error: "Admin permission required." }, 403);
+    if (readTokenAssurance(request).aal !== "aal2") {
+      return jsonResponse(
+        { error: "Set up two-step verification before accepting staff access.", code: "MFA_REQUIRED" },
+        403,
+      );
+    }
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ error: "Invalid JSON payload." }, 400);
+    }
+    const token = z.object({ token: z.string().min(20).max(200) }).safeParse(body);
+    if (!token.success) return jsonResponse({ error: "Invalid invitation link." }, 400);
+    try {
+      const res = await acceptStaffInvite({ token: token.data.token, userId: user.id, email: user.email });
+      if (!res.ok) {
+        const msg =
+          res.error === "email_mismatch"
+            ? "This invitation was sent to a different email address."
+            : "This invitation is invalid, expired or already used.";
+        return jsonResponse({ error: msg }, res.error === "email_mismatch" ? 403 : 410);
+      }
+      await appendEnterpriseAuditDiff({
+        admin_id: user.id,
+        admin_email: user.email,
+        action: "staff_invite_accepted",
+        target_type: "platform_staff",
+        target_id: user.id,
+        details: `Accepted ${res.role} invitation`,
+        severity: "critical",
+        ip_address: getRequestIp(request),
+      });
+      return jsonResponse({ ok: true, staffRole: res.role });
+    } catch {
+      return jsonResponse({ error: "Staff access could not be verified right now." }, 503);
+    }
+  }
+
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+  if (resolved.denial === "ADMIN_AUTHZ_UNAVAILABLE") {
+    return jsonResponse(
+      { error: "Administrative authorization could not be verified.", code: "ADMIN_AUTHZ_UNAVAILABLE" },
+      503,
+    );
+  }
+  if (resolved.denial === "MFA_REQUIRED") {
+    return jsonResponse(
+      { error: "Two-step verification is required for staff access.", code: "MFA_REQUIRED" },
+      403,
+    );
+  }
+  const actor = resolved.actor;
+  if (!actor) return jsonResponse({ error: "Platform staff access required." }, 403);
+  const needed = requiredPermissionFor(method, pathname);
+  if (!hasPermission(actor.staffRole, needed)) {
+    return jsonResponse(
+      { error: "Your staff role does not allow this action.", code: "PERMISSION_DENIED", permission: needed },
+      403,
+    );
+  }
+
+  // POST /api/admin/impersonation/end
+  if (pathname === "/api/admin/impersonation/end" && method === "POST") {
     let body: { sessionId?: string } = {};
     try {
       body = (await request.json()) as { sessionId?: string };
@@ -1176,10 +1225,6 @@ export async function handleAdminRoute(
     }
     return jsonResponse({ ok: true });
   }
-
-  const { user, actor } = await resolveAdminActor(request, deps);
-  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
-  if (!actor) return jsonResponse({ error: "Platform admin or moderator access required." }, 403);
 
   // GET /api/admin/overview (admin + moderator)
   if (pathname === "/api/admin/overview" && method === "GET") {
@@ -1414,7 +1459,7 @@ export async function handleAdminRoute(
   // Sub-actions under /api/admin/merchants/:userId/*
   const merchantCreditsMatch = /^\/api\/admin\/merchants\/([^/]+)\/credits$/.exec(pathname);
   if (merchantCreditsMatch?.[1] && method === "POST") {
-    if (actor.role !== "admin") {
+    if (!hasPermission(actor.staffRole, "finance.manage")) {
       return jsonResponse({ error: "Super Admin permission required to adjust credits." }, 403);
     }
     const targetUserId = decodeURIComponent(merchantCreditsMatch[1]);
@@ -1461,9 +1506,9 @@ export async function handleAdminRoute(
 
   const merchantImpersonateMatch = /^\/api\/admin\/merchants\/([^/]+)\/impersonate$/.exec(pathname);
   if (merchantImpersonateMatch?.[1] && method === "POST") {
-    if (actor.role !== "admin") {
+    if (!hasPermission(actor.staffRole, "merchants.impersonate")) {
       return jsonResponse(
-        { error: "Super Admin permission required to impersonate merchants." },
+        { error: "Your staff role does not allow impersonation." },
         403,
       );
     }
@@ -1504,7 +1549,10 @@ export async function handleAdminRoute(
       targetEmail: merchant.email,
       targetBusinessName: merchant.businessName || merchant.email || targetUserId,
       reason: parsed.data.reason,
-      durationMinutes: parsed.data.durationMinutes ?? 30,
+      purpose: parsed.data.purpose,
+      ticketRef: parsed.data.ticketRef,
+      scope: parsed.data.scope,
+      durationMinutes: parsed.data.durationMinutes ?? 15,
     });
 
     await writeAdminAudit(
@@ -1512,7 +1560,7 @@ export async function handleAdminRoute(
       "start_impersonation",
       "workspace",
       targetUserId,
-      `Support session (${session.id}): ${parsed.data.reason}`,
+      `Support session (${session.id}, ${parsed.data.scope}, ${parsed.data.purpose}, ticket ${parsed.data.ticketRef}): ${parsed.data.reason}`,
       {
         impersonatedUserId: targetUserId,
         severity: "critical",
@@ -1520,6 +1568,9 @@ export async function handleAdminRoute(
           sessionId: session.id,
           expiresAt: session.expiresAt,
           targetEmail: merchant.email,
+          scope: parsed.data.scope,
+          purpose: parsed.data.purpose,
+          ticketRef: parsed.data.ticketRef,
         },
         request,
       },
@@ -2210,7 +2261,7 @@ export async function handleAdminRoute(
   // POST /api/admin/ledger/:id/verify & /refund (Super Admin only)
   const ledgerVerifyMatch = /^\/api\/admin\/ledger\/([^/]+)\/verify$/.exec(pathname);
   if (ledgerVerifyMatch?.[1] && method === "POST") {
-    if (actor.role !== "admin") {
+    if (!hasPermission(actor.staffRole, "finance.manage")) {
       return jsonResponse(
         { error: "Super Admin permission required to verify Paystack entries." },
         403,
@@ -2295,7 +2346,7 @@ export async function handleAdminRoute(
 
   const ledgerRefundMatch = /^\/api\/admin\/ledger\/([^/]+)\/refund$/.exec(pathname);
   if (ledgerRefundMatch?.[1] && method === "POST") {
-    if (actor.role !== "admin") {
+    if (!hasPermission(actor.staffRole, "finance.manage")) {
       return jsonResponse(
         { error: "Super Admin permission required to issue Paystack refunds." },
         403,
@@ -2484,7 +2535,7 @@ export async function handleAdminRoute(
   }
 
   if (pathname === "/api/admin/plans" && method === "PUT") {
-    if (actor.role !== "admin") {
+    if (!hasPermission(actor.staffRole, "finance.manage")) {
       return jsonResponse({ error: "Super Admin permission required to edit pricing plans." }, 403);
     }
     let body: unknown;
@@ -2575,7 +2626,7 @@ export async function handleAdminRoute(
   }
 
   if (pathname === "/api/admin/plans/promos" && method === "POST") {
-    if (actor.role !== "admin") {
+    if (!hasPermission(actor.staffRole, "finance.manage")) {
       return jsonResponse({ error: "Super Admin permission required." }, 403);
     }
     let body: unknown;
@@ -2620,7 +2671,7 @@ export async function handleAdminRoute(
 
   const promoMatch = /^\/api\/admin\/plans\/promos\/([^/]+)$/.exec(pathname);
   if (promoMatch?.[1] && (method === "DELETE" || method === "PATCH")) {
-    if (actor.role !== "admin") {
+    if (!hasPermission(actor.staffRole, "finance.manage")) {
       return jsonResponse({ error: "Super Admin permission required." }, 403);
     }
     const promoId = decodeURIComponent(promoMatch[1]);
@@ -3103,38 +3154,67 @@ export async function handleAdminRoute(
     return jsonResponse({ ok: true, appeal: updated });
   }
 
-  // GET/POST/DELETE /api/admin/team
+  // Staff directory: invitations, suspension, reactivation, role change, revocation.
   if (pathname === "/api/admin/team" && method === "GET") {
-    const adminClient = getSupabaseAdminClient();
-    const authUsersMap = await fetchAdminAuthUsersMap();
-    let roles: Array<{ id: string; user_id: string; role: string; created_at: string }> = [];
-    if (adminClient) {
-      const { data, error } = await adminClient
-        .from("user_roles")
-        .select("*")
-        .in("role", ["admin", "moderator"])
-        .order("created_at");
-      if (error) return jsonResponse({ error: error.message }, 500);
-      roles = data ?? [];
+    try {
+      const [staff, invites] = await Promise.all([listStaff(), listOpenInvites()]);
+      return jsonResponse({ staff, invites });
+    } catch {
+      return jsonResponse({ error: "Staff directory is unavailable." }, 503);
     }
-    return jsonResponse({
-      roles: roles.map((r) => ({
-        ...r,
-        email: authUsersMap.get(r.user_id)?.email || "",
-      })),
-    });
   }
 
-  if (pathname === "/api/admin/team" && method === "POST") {
-    if (actor.role !== "admin") {
-      return jsonResponse({ error: "Super Admin permission required to manage admin roles." }, 403);
+  if (pathname === "/api/admin/team/invites" && method === "POST") {
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ error: "Invalid JSON payload." }, 400);
     }
-    const adminClient = getSupabaseAdminClient();
-    if (!adminClient) {
-      return jsonResponse(
-        { error: "SUPABASE_SERVICE_ROLE_KEY is required to manage team roles." },
-        503,
-      );
+    const parsed = TeamInviteSchema.safeParse(body);
+    if (!parsed.success) {
+      return jsonResponse({ error: parsed.error.issues[0]?.message || "Invalid invitation." }, 400);
+    }
+    try {
+      const { token, invite } = await createStaffInvite({
+        email: parsed.data.email,
+        role: parsed.data.role,
+        invitedBy: actor.userId,
+        reason: parsed.data.reason,
+      });
+      await writeAdminAudit(actor, "staff_invited", "platform_staff_invite", invite.id, `${invite.role} → ${invite.email}`, {
+        afterState: { email: invite.email, role: invite.role, expiresAt: invite.expiresAt, reason: invite.reason },
+        severity: "critical",
+        request,
+      });
+      const origin = new URL(request.url).origin;
+      return jsonResponse({ ok: true, invite, inviteUrl: `${origin}/staff-invite?token=${encodeURIComponent(token)}` });
+    } catch {
+      return jsonResponse({ error: "Could not create the invitation." }, 503);
+    }
+  }
+
+  const inviteDeleteMatch = /^\/api\/admin\/team\/invites\/([^/]+)$/.exec(pathname);
+  if (inviteDeleteMatch?.[1] && method === "DELETE") {
+    const inviteId = decodeURIComponent(inviteDeleteMatch[1]);
+    try {
+      const ok = await revokeStaffInvite(inviteId);
+      if (!ok) return jsonResponse({ error: "Invitation not found or already used." }, 404);
+      await writeAdminAudit(actor, "staff_invite_revoked", "platform_staff_invite", inviteId, "", {
+        severity: "high",
+        request,
+      });
+      return jsonResponse({ ok: true });
+    } catch {
+      return jsonResponse({ error: "Could not revoke the invitation." }, 503);
+    }
+  }
+
+  const staffMatch = /^\/api\/admin\/team\/([^/]+)$/.exec(pathname);
+  if (staffMatch?.[1] && method === "PATCH") {
+    const targetId = decodeURIComponent(staffMatch[1]);
+    if (targetId === actor.userId) {
+      return jsonResponse({ error: "Another Super Admin must change your own access." }, 400);
     }
     let body: unknown;
     try {
@@ -3142,83 +3222,41 @@ export async function handleAdminRoute(
     } catch {
       return jsonResponse({ error: "Invalid JSON payload." }, 400);
     }
-    const parsed = TeamGrantSchema.safeParse(body);
+    const parsed = StaffChangeSchema.safeParse(body);
     if (!parsed.success) {
-      return jsonResponse(
-        { error: parsed.error.issues[0]?.message || "Invalid team request." },
-        400,
-      );
+      return jsonResponse({ error: parsed.error.issues[0]?.message || "Invalid request." }, 400);
     }
-    const authUsersMap = await fetchAdminAuthUsersMap();
-    const cleanEmail = parsed.data.email.trim().toLowerCase();
-    const target = [...authUsersMap.values()].find((u) => u.email.toLowerCase() === cleanEmail);
-    if (!target) {
-      return jsonResponse(
-        { error: "No selliboo account uses that email. They need to sign up first." },
-        404,
-      );
-    }
-    const { data: inserted, error } = await adminClient
-      .from("user_roles")
-      .insert({ user_id: target.id, role: parsed.data.role })
-      .select("*")
-      .single();
-    if (error) {
-      return jsonResponse(
-        { error: error.code === "23505" ? "They already have this role." : error.message },
-        409,
-      );
-    }
-    await writeAdminAudit(
-      actor,
-      "grant_role",
-      "user",
-      target.id,
-      `${parsed.data.role} (${cleanEmail})`,
-      { afterState: { role: parsed.data.role, email: cleanEmail }, severity: "critical", request },
-    );
-    return jsonResponse({ ok: true, role: inserted });
-  }
-
-  const teamDeleteMatch = /^\/api\/admin\/team\/([^/]+)$/.exec(pathname);
-  if (teamDeleteMatch?.[1] && method === "DELETE") {
-    if (actor.role !== "admin") {
-      return jsonResponse({ error: "Super Admin permission required to revoke roles." }, 403);
-    }
-    const adminClient = getSupabaseAdminClient();
-    if (!adminClient) {
-      return jsonResponse(
-        { error: "SUPABASE_SERVICE_ROLE_KEY is required to manage team roles." },
-        503,
-      );
-    }
-    const roleId = decodeURIComponent(teamDeleteMatch[1]);
-    const { data: allRoles } = await adminClient
-      .from("user_roles")
-      .select("*")
-      .in("role", ["admin", "moderator"]);
-    const targetRole = (allRoles ?? []).find((r) => r.id === roleId);
-    if (!targetRole) {
-      return jsonResponse({ error: "Role entry not found." }, 404);
-    }
-    if (targetRole.user_id === actor.userId && targetRole.role === "admin") {
-      return jsonResponse({ error: "You cannot revoke your own Super Admin access." }, 400);
-    }
-    if (targetRole.role === "admin") {
-      const adminCount = (allRoles ?? []).filter((r) => r.role === "admin").length;
-      if (adminCount <= 1) {
-        return jsonResponse({ error: "At least one Super Admin must remain active." }, 400);
+    const { action, reason } = parsed.data;
+    const status = action === "suspend" ? "suspended" : action === "revoke" ? "revoked" : "active";
+    const role = action === "change_role" ? (parsed.data.role ?? null) : null;
+    if (action === "change_role" && !role) return jsonResponse({ error: "Choose a role." }, 400);
+    try {
+      const before = await getStaffRecord(targetId);
+      if (!before) return jsonResponse({ error: "Staff member not found." }, 404);
+      if (action === "change_role" && before.status !== "active") {
+        return jsonResponse({ error: "Reactivate this person before changing their role." }, 400);
       }
+      const res = await setStaffStatus({ actorId: actor.userId, targetId, status, role, reason });
+      if (!res.ok) {
+        const messages: Record<string, string> = {
+          last_super_admin: "At least one permanent Super Admin must remain active.",
+          revoked_requires_invite: "Revoked access cannot be restored; send a new invitation.",
+          not_found: "Staff member not found.",
+        };
+        return jsonResponse({ error: messages[res.error] || "Change refused." }, 409);
+      }
+      let sessionsRevoked = 0;
+      if (status !== "active") sessionsRevoked = await revokeAllImpersonationSessionsForAdmin(targetId);
+      await writeAdminAudit(actor, `staff_${action}`, "platform_staff", targetId, reason, {
+        beforeState: { role: before.role, status: before.status },
+        afterState: { role: role ?? before.role, status, impersonationSessionsRevoked: sessionsRevoked },
+        severity: "critical",
+        request,
+      });
+      return jsonResponse({ ok: true, sessionsRevoked });
+    } catch {
+      return jsonResponse({ error: "Staff access could not be changed right now." }, 503);
     }
-    const { error } = await adminClient.from("user_roles").delete().eq("id", roleId);
-    if (error) return jsonResponse({ error: error.message }, 500);
-    await writeAdminAudit(actor, "revoke_role", "user", targetRole.user_id, targetRole.role, {
-      beforeState: { role: targetRole.role },
-      afterState: { revoked: true },
-      severity: "critical",
-      request,
-    });
-    return jsonResponse({ ok: true });
   }
 
   // GET /api/admin/audit (with severity, impersonation, date range, before/after diffs & pagination)
@@ -3337,7 +3375,7 @@ export async function handleAdminRoute(
     const resource = exportMatch[1] as
       "merchants" | "storefronts" | "orders" | "products" | "channels" | "ledger" | "audit";
 
-    if (resource === "ledger" && actor.role !== "admin") {
+    if (resource === "ledger" && !hasPermission(actor.staffRole, "finance.read")) {
       return jsonResponse(
         { error: "Super Admin permission required to export financial ledgers." },
         403,

@@ -215,11 +215,14 @@ export type Database = {
           created_at: string
           expires_at: string
           id: string
+          purpose: string
           reason: string
           revoked_at: string | null
+          scope: string
           target_business_name: string
           target_email: string
           target_user_id: string
+          ticket_ref: string
           token_hash: string
           updated_at: string
           version: number
@@ -231,11 +234,14 @@ export type Database = {
           created_at?: string
           expires_at: string
           id: string
+          purpose?: string
           reason?: string
           revoked_at?: string | null
+          scope?: string
           target_business_name?: string
           target_email?: string
           target_user_id: string
+          ticket_ref?: string
           token_hash: string
           updated_at?: string
           version?: number
@@ -246,11 +252,14 @@ export type Database = {
           created_at?: string
           expires_at?: string
           id?: string
+          purpose?: string
           reason?: string
           revoked_at?: string | null
+          scope?: string
           target_business_name?: string
           target_email?: string
           target_user_id?: string
+          ticket_ref?: string
           token_hash?: string
           updated_at?: string
           version?: number
@@ -2685,6 +2694,95 @@ export type Database = {
           updated_by?: string | null
           version?: number
           whatsapp_webhooks_enabled?: boolean
+        }
+        Relationships: []
+      }
+      platform_staff: {
+        Row: {
+          created_at: string
+          email: string
+          emergency_expires_at: string | null
+          granted_by: string | null
+          reason: string
+          revoked_at: string | null
+          role: string
+          status: string
+          suspended_at: string | null
+          updated_at: string
+          user_id: string
+          version: number
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          email?: string
+          emergency_expires_at?: string | null
+          granted_by?: string | null
+          reason?: string
+          revoked_at?: string | null
+          role: string
+          status?: string
+          suspended_at?: string | null
+          updated_at?: string
+          user_id: string
+          version?: number
+        }
+        Update: {
+          created_at?: string
+          email?: string
+          emergency_expires_at?: string | null
+          granted_by?: string | null
+          reason?: string
+          revoked_at?: string | null
+          role?: string
+          status?: string
+          suspended_at?: string | null
+          updated_at?: string
+          user_id?: string
+          version?: number
+        }
+        Relationships: []
+      }
+      platform_staff_invites: {
+        Row: {
+          accepted_at: string | null
+          accepted_by: string | null
+          created_at: string
+          email: string
+          expires_at: string
+          id: string
+          invited_by: string
+          reason: string
+          revoked_at: string | null
+          role: string
+          token_hash: string
+        }
+        ComputedFields: never
+        Insert: {
+          accepted_at?: string | null
+          accepted_by?: string | null
+          created_at?: string
+          email: string
+          expires_at: string
+          id?: string
+          invited_by: string
+          reason?: string
+          revoked_at?: string | null
+          role: string
+          token_hash: string
+        }
+        Update: {
+          accepted_at?: string | null
+          accepted_by?: string | null
+          created_at?: string
+          email?: string
+          expires_at?: string
+          id?: string
+          invited_by?: string
+          reason?: string
+          revoked_at?: string | null
+          role?: string
+          token_hash?: string
         }
         Relationships: []
       }
@@ -5435,6 +5533,16 @@ export type Database = {
           p_payment_key: string
           p_reason: string
           p_user_id: string
+        }
+        Returns: Json
+      }
+      selliboo_set_staff_status: {
+        Args: {
+          p_actor: string
+          p_reason: string
+          p_role: string
+          p_status: string
+          p_target: string
         }
         Returns: Json
       }

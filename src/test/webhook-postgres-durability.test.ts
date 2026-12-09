@@ -26,6 +26,11 @@ import {
   resetWebhookReliabilityStoreCache,
   setWebhookTestFaultHooks,
 } from "../server/webhook-reliability.server";
+import { grantStaff } from "./staff-mock";
+
+vi.mock("../server/platform-staff.server", async (orig) =>
+  (await import("./staff-mock")).mockedStaffModule(await orig()),
+);
 
 type Row = Record<string, unknown>;
 
@@ -299,7 +304,6 @@ const SAVED_ENV_KEYS = [
   "WHATSAPP_APP_SECRET",
   "PAYSTACK_SECRET_KEY",
   "CRON_SECRET",
-  "SUPER_ADMIN_EMAILS",
 ] as const;
 
 const savedEnv: Record<string, string | undefined> = {};
@@ -314,7 +318,7 @@ describe("Durable PostgreSQL Webhook Inbox, Deduplication, Leases & Dead-Letter 
     process.env["SUPABASE_URL"] = "https://pg-webhook-test.supabase.co";
     process.env["SUPABASE_SERVICE_ROLE_KEY"] = "service-role-test-key";
     process.env["META_TOKEN_ENCRYPTION_KEY"] = "webhook-pg-durability-test-key-32!";
-    process.env["SUPER_ADMIN_EMAILS"] = "admin@selliboo.com.ng";
+    grantStaff("u_admin_1", "super_admin", "admin-tok");
     delete process.env["REQUIRE_POSTGRES_PERSISTENCE"];
     delete process.env["VERCEL"];
     delete process.env["CRON_SECRET"];

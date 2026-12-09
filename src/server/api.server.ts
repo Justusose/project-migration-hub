@@ -16,6 +16,12 @@ import { GoogleGenAI, Type } from "@google/genai";
 import { z } from "zod";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "../integrations/supabase/types";
+import {
+  hasPermission,
+  impersonationDenialReason,
+  type ImpersonationScope,
+} from "../lib/admin-permissions";
+import { getActiveStaffRecord, readTokenAssurance } from "./platform-staff.server";
 import { normalizeCustomerProvider } from "../lib/customer-identity";
 import {
   buildStorefrontHostname,
@@ -438,7 +444,15 @@ async function verifySupabaseUser(request: Request): Promise<{
   id: string;
   email?: string | undefined;
   impersonatedBy?:
-    | { adminId: string; adminEmail: string; sessionId: string; expiresAt: string; reason: string }
+    | {
+        adminId: string;
+        adminEmail: string;
+        sessionId: string;
+        expiresAt: string;
+        reason: string;
+        scope: ImpersonationScope;
+        ticketRef: string;
+      }
     | undefined;
 } | null> {
   const raw = await verifyRawSupabaseUser(request);
@@ -451,8 +465,17 @@ async function verifySupabaseUser(request: Request): Promise<{
   } catch {
     // Ignore URL parse error
   }
-  const session = await verifyImpersonationToken(impToken, raw.id);
-  if (!session) return raw;
+  // Fail closed: a presented impersonation token that cannot be fully verified
+  // never falls back to the admin's own identity.
+  const session = await verifyImpersonationToken(impToken, raw.id).catch(() => null);
+  if (!session) return null;
+  try {
+    const staff = await getActiveStaffRecord(raw.id);
+    if (!staff || !hasPermission(staff.role, "merchants.impersonate")) return null;
+    if (readTokenAssurance(request).aal !== "aal2") return null;
+  } catch {
+    return null;
+  }
   return {
     id: session.targetUserId,
     email: session.targetEmail || raw.email,
@@ -462,6 +485,8 @@ async function verifySupabaseUser(request: Request): Promise<{
       sessionId: session.id,
       expiresAt: session.expiresAt,
       reason: session.reason,
+      scope: session.scope === "support_edit" ? "support_edit" : "read_only",
+      ticketRef: session.ticketRef,
     },
   };
 }
@@ -15088,6 +15113,32 @@ async function handleApiRequestInner(request: Request): Promise<Response | null>
   }
 
   // External durable execution is served by its signed TanStack endpoint.
+  // Impersonation sessions are limited by scope and can never perform financial or security actions.
+  if (request.headers.get("x-impersonation-token") && !pathname.startsWith("/api/admin/")) {
+    const impUser = await verifySupabaseUser(request);
+    if (!impUser?.impersonatedBy) {
+      return jsonResponse(
+        { error: "This support session is no longer valid.", code: "IMPERSONATION_INVALID" },
+        401,
+      );
+    }
+    const denial = impersonationDenialReason(method, pathname, impUser.impersonatedBy.scope);
+    if (denial) {
+      await appendEnterpriseAuditDiff({
+        admin_id: impUser.impersonatedBy.adminId,
+        admin_email: impUser.impersonatedBy.adminEmail,
+        action: "impersonation_action_blocked",
+        target_type: "workspace",
+        target_id: impUser.id,
+        details: `${method} ${pathname}`,
+        impersonated_user_id: impUser.id,
+        severity: "high",
+        ip_address: getClientIp(request),
+      }).catch(() => undefined);
+      return jsonResponse({ error: denial, code: "IMPERSONATION_FORBIDDEN" }, 403);
+    }
+  }
+
   if (pathname === "/api/public/scheduler") return null;
   if (pathname.startsWith("/api/scheduler") || pathname.startsWith("/api/admin/scheduler")) {
     const { handleSchedulerRoute } = await import("./scheduler-routes.server");

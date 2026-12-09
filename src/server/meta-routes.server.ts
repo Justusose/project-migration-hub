@@ -32,6 +32,7 @@ import { introspectMetaAccessToken } from "./meta-permissions.server";
 import { verifyRemoteWhatsAppCredentialSet } from "./merchant-whatsapp.server";
 import { matchesPlatformWhatsAppCredential } from "./platform-whatsapp.server";
 import { resolveAdminActor } from "./admin.server";
+import { hasPermission } from "../lib/admin-permissions";
 import {
   buildTenantMetaWebhookHealthReport,
   ensureMetaAssetWebhookSubscription,
@@ -418,6 +419,9 @@ export async function handleMetaPlatformRoute(
     const { user, actor } = await resolveAdminActor(request, deps);
     if (!user) return deps.jsonResponse({ error: "Authentication required." }, 401);
     if (!actor) return deps.jsonResponse({ error: "Admin role required." }, 403);
+    if (method !== "GET" && !hasPermission(actor.staffRole, "platform.manage")) {
+      return deps.jsonResponse({ error: "Your staff role does not allow this action." }, 403);
+    }
 
     if (pathname === "/api/admin/meta-29/registry" && method === "GET") {
       const [rows, dbStatus, rateLimit] = await Promise.all([

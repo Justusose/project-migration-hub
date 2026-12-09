@@ -4,6 +4,7 @@ import { fetchAdminSession } from "@/lib/admin";
 export const Route = createFileRoute("/_authenticated/admin")({
   beforeLoad: async () => {
     const session = await fetchAdminSession();
+    if (session.mfaRequired) throw redirect({ to: "/staff-verify" });
     if (!session.isAdmin) throw redirect({ to: "/dashboard" });
   },
   head: () => ({

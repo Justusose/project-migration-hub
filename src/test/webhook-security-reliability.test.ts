@@ -29,6 +29,11 @@ import {
   replayVerifiedWebhookJob,
   setWebhookTestFaultHooks,
 } from "../server/webhook-reliability.server";
+import { grantStaff } from "./staff-mock";
+
+vi.mock("../server/platform-staff.server", async (orig) =>
+  (await import("./staff-mock")).mockedStaffModule(await orig()),
+);
 
 const ENV_KEYS = [
   "META_APP_ID",
@@ -46,7 +51,6 @@ const ENV_KEYS = [
   "TIKTOK_BUSINESS_APP_SECRET",
   "META_TOKEN_ENCRYPTION_KEY",
   "SESSION_SECRET",
-  "SUPER_ADMIN_EMAILS",
   "WEBHOOK_MAX_BODY_BYTES",
   "WEBHOOK_ASYNC_INGEST",
   "WEBHOOK_RAW_RETENTION_DAYS",
@@ -191,7 +195,7 @@ beforeEach(async () => {
   process.env["TIKTOK_BUSINESS_APP_SECRET"] = "tiktok-secret-p05-never-leak";
   process.env["META_TOKEN_ENCRYPTION_KEY"] = "p05-test-encryption-key-32bytes!";
   process.env["SESSION_SECRET"] = "p05-test-session-secret-key";
-  process.env["SUPER_ADMIN_EMAILS"] = "admin@selliboo.com.ng";
+    grantStaff("u_admin", "super_admin", "admin-jwt");
 });
 
 afterEach(async () => {
