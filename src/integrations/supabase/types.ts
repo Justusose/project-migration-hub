@@ -257,6 +257,106 @@ export type Database = {
         }
         Relationships: []
       }
+      inventory_movements: {
+        Row: {
+          created_at: string
+          id: string
+          kind: string
+          order_id: string
+          product_id: string
+          quantity: number
+          reservation_id: string | null
+          user_id: string
+          variant_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          id?: string
+          kind: string
+          order_id: string
+          product_id: string
+          quantity: number
+          reservation_id?: string | null
+          user_id: string
+          variant_id?: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          kind?: string
+          order_id?: string
+          product_id?: string
+          quantity?: number
+          reservation_id?: string | null
+          user_id?: string
+          variant_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "inventory_movements_reservation_id_fkey"
+            columns: ["reservation_id"]
+            isOneToOne: false
+            referencedRelation: "inventory_reservations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "inventory_movements_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      inventory_reservations: {
+        Row: {
+          created_at: string
+          expires_at: string
+          id: string
+          order_id: string
+          product_id: string
+          quantity: number
+          status: string
+          updated_at: string
+          user_id: string
+          variant_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          expires_at: string
+          id?: string
+          order_id: string
+          product_id: string
+          quantity: number
+          status?: string
+          updated_at?: string
+          user_id: string
+          variant_id?: string
+        }
+        Update: {
+          created_at?: string
+          expires_at?: string
+          id?: string
+          order_id?: string
+          product_id?: string
+          quantity?: number
+          status?: string
+          updated_at?: string
+          user_id?: string
+          variant_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "inventory_reservations_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       merchant_appeals: {
         Row: {
           appeal_message: string
@@ -4908,6 +5008,14 @@ export type Database = {
           p_user_id: string
         }
         Returns: Json
+      }
+      selliboo_expire_inventory_reservations: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
+      selliboo_finish_inventory: {
+        Args: { p_order_id: string; p_outcome: string; p_user_id: string }
+        Returns: undefined
       }
       selliboo_is_admin: { Args: Record<PropertyKey, never>; Returns: boolean }
       selliboo_tx_adjust_credit_ledger: {

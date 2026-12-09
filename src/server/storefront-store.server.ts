@@ -2101,42 +2101,15 @@ export function recordStorefrontCheckoutBundle(params: {
       paymentRecord,
       inquiry,
       appliedCouponCode: params.appliedCouponCode,
+      stockDecrements: params.stockDecrements,
     });
     if (txHandled) {
-      if (params.stockDecrements && params.stockDecrements.length > 0) {
-        const catRes = await pgGetCatalogWorkspace(pendingOrder.userId);
-        if (catRes.handled) {
-          const prevKeys = Object.keys(catRes.value.products);
-          const nextProducts = { ...catRes.value.products };
-          for (const dec of params.stockDecrements) {
-            const prod = nextProducts[dec.productId];
-            if (!prod) continue;
-            if (dec.variantId) {
-              nextProducts[dec.productId] = {
-                ...prod,
-                variants: prod.variants.map((v) =>
-                  v.id === dec.variantId && typeof v.stockCount === "number"
-                    ? { ...v, stockCount: Math.max(0, v.stockCount - dec.qty) }
-                    : v,
-                ),
-                updatedAt: nowIso,
-              };
-            } else if (typeof prod.stockCount === "number") {
-              nextProducts[dec.productId] = {
-                ...prod,
-                stockCount: Math.max(0, prod.stockCount - dec.qty),
-                updatedAt: nowIso,
-              };
-            }
-          }
-          await pgSyncCatalogWorkspace(
-            pendingOrder.userId,
-            { ...catRes.value, products: nextProducts, updatedAt: nowIso },
-            prevKeys,
-          );
-        }
-      }
       return;
+    }
+
+    // Never substitute a per-process file lock for a database stock transaction.
+    if (params.stockDecrements?.length) {
+      throw new Error("Atomic inventory checkout requires database storage.");
     }
 
     const data = await readStoreFile(true);
@@ -2194,39 +2167,6 @@ export function recordStorefrontCheckoutBundle(params: {
           ? { ...b, status: "recovered", updatedAt: nowIso }
           : b,
       );
-    }
-
-    // Apply stock decrements
-    if (params.stockDecrements && params.stockDecrements.length > 0) {
-      const rawCat = data.catalogWorkspaces[pendingOrder.userId];
-      const catWs: TenantCatalogWorkspace = {
-        products:
-          rawCat?.products && typeof rawCat.products === "object" ? { ...rawCat.products } : {},
-        importLogs: Array.isArray(rawCat?.importLogs) ? rawCat.importLogs : [],
-        updatedAt: nowIso,
-      };
-      for (const dec of params.stockDecrements) {
-        const prod = catWs.products[dec.productId];
-        if (!prod) continue;
-        if (dec.variantId) {
-          catWs.products[dec.productId] = {
-            ...prod,
-            variants: prod.variants.map((v) =>
-              v.id === dec.variantId && typeof v.stockCount === "number"
-                ? { ...v, stockCount: Math.max(0, v.stockCount - dec.qty) }
-                : v,
-            ),
-            updatedAt: nowIso,
-          };
-        } else if (typeof prod.stockCount === "number") {
-          catWs.products[dec.productId] = {
-            ...prod,
-            stockCount: Math.max(0, prod.stockCount - dec.qty),
-            updatedAt: nowIso,
-          };
-        }
-      }
-      data.catalogWorkspaces[pendingOrder.userId] = catWs;
     }
 
     // Save initial payment ledger entry

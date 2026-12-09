@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import { aggregateInventoryLines, resolveCheckoutDeliveryFee } from "../lib/checkout-inventory";
+import { pgAbortCheckout } from "./storefront-pg-repo.server";
 import { GoogleGenAI, Type } from "@google/genai";
 import { z } from "zod";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
@@ -1651,11 +1653,8 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
     if (!legProd) {
       return jsonResponse({ error: "One of the items in your bag is no longer available." }, 400);
     }
-    if (typeof legProd.stockCount === "number" && legProd.stockCount < item.quantity) {
-      return jsonResponse(
-        { error: `Only ${legProd.stockCount} left in stock for ${legProd.name}.` },
-        400,
-      );
+    if (typeof legProd.stockCount === "number") {
+      return jsonResponse({ error: "This item needs a catalog update before checkout. Please contact the seller." }, 409);
     }
     itemsSubtotal += legProd.price * item.quantity;
     lineSummaries.push(`${item.quantity} × ${legProd.name}`);
@@ -1666,12 +1665,13 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
     input.deliveryMethod === "delivery" && input.deliveryAreaId
       ? settingsWs.businessProfile.deliveryAreas.find((a) => a.id === input.deliveryAreaId)
       : undefined;
-  const deliveryFee =
-    input.deliveryMethod === "pickup"
-      ? 0
-      : selectedArea
-        ? Math.max(0, Math.round(selectedArea.fee))
-        : 0;
+  let deliveryFee: number;
+  try {
+    deliveryFee = resolveCheckoutDeliveryFee(input.deliveryMethod, input.deliveryAreaId, settingsWs.businessProfile.deliveryAreas);
+  } catch {
+    return jsonResponse({ error: "Please select a supported delivery area." }, 400);
+  }
+
 
   let discountAmount = 0;
   let appliedCouponCode = "";
@@ -1776,11 +1776,12 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
   const onSubdomain = extractStoreSlugFromHost(hostHeader) === cleanSlug;
   const feePolicy = await getEffectiveMerchantFeePolicy(snapshot.userId);
   const feeSplit = computeSharedFeeSplit(authoritativeTotal, feePolicy.feePercent);
-  const expiresAt = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
+  const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
   const docKey = `ref:${orderId}`;
   const documentToken = createDocumentToken({
     userId: snapshot.userId,
     key: docKey,
+    orderId,
     orderNumber,
   });
   const invoicePath = `/doc/${encodeURIComponent(documentToken)}?type=invoice`;
@@ -1815,65 +1816,6 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
       );
     }
 
-    const callbackUrl = onSubdomain
-      ? `${publicOrigin}/?reference=${encodeURIComponent(reference)}`
-      : `${publicOrigin}/shop/${encodeURIComponent(cleanSlug)}?reference=${encodeURIComponent(reference)}`;
-    const payerEmail = resolvePublicPayerEmail(input.customerEmail, cleanSlug, orderNumber);
-    const subaccountCode = payoutCheck.account.subaccountCode;
-
-    try {
-      const psBody: Record<string, unknown> = {
-        email: payerEmail,
-        amount: feeSplit.checkoutAmount * 100,
-        currency: payoutCheck.account.currency,
-        reference,
-        callback_url: callbackUrl,
-        metadata: {
-          slug: cleanSlug,
-          userId: snapshot.userId,
-          orderId,
-          orderNumber,
-          customerName: input.customerName,
-          customerPhone: input.customerPhone,
-          deliveryAddress: formattedDeliveryAddress,
-          itemsSummary: itemsSummary.slice(0, 400),
-          orderAmount: authoritativeTotal,
-          customerFeeShare: feeSplit.customerFeeShare,
-          sellerFeeShare: feeSplit.sellerFeeShare,
-          platformFee: feeSplit.platformFee,
-        },
-        ...buildPaystackSubaccountFields({
-          subaccountCode,
-          chargeAmountNaira: feeSplit.checkoutAmount,
-          platformFeeNaira: feeSplit.platformFee,
-        }),
-      };
-
-      const psRes = await fetch("https://api.paystack.co/transaction/initialize", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${paystackKey}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify(psBody),
-      });
-
-      const psJson = (await psRes.json()) as {
-        status?: boolean;
-        message?: string;
-        data?: { authorization_url?: string; reference?: string };
-      };
-
-      if (!psRes.ok || !psJson.status || !psJson.data?.authorization_url) {
-        return jsonResponse({ error: psJson.message || "Could not start Paystack checkout." }, 502);
-      }
-
-      paymentUrl = psJson.data.authorization_url;
-      effectiveReference = psJson.data.reference?.trim() || reference;
-    } catch (err) {
-      console.error("[paystack/initialize]", err);
-      return jsonResponse({ error: "Could not reach Paystack. Try again or use WhatsApp." }, 502);
-    }
   }
 
   const nowIso = new Date().toISOString();
@@ -1914,7 +1856,7 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
     checkoutAmount: feeSplit.checkoutAmount,
     netSettlement: feeSplit.netSettlement,
     subaccountCode: verifiedPayoutAccount?.subaccountCode || "",
-    reference: paymentUrl ? effectiveReference : "",
+    reference: input.paymentMethod === "paystack" ? reference : "",
     paymentUrl: paymentUrl ?? "",
     expiresAt,
     amountPaid: 0,
@@ -1974,20 +1916,106 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
     syncedToSupabase: false,
   };
 
-  const [orderMirrored, inquiryMirrored] = await Promise.all([
+  try {
+    await recordStorefrontCheckoutBundle({
+      pendingOrder,
+      paymentRecord: initPaymentRecord,
+      inquiry: orderInquiry,
+      ...(appliedCouponCode ? { appliedCouponCode } : {}),
+      stockDecrements: aggregateInventoryLines(stockDecrements),
+    });
+  } catch (error) {
+    console.error("[checkout/reserve]", error);
+    return jsonResponse({ error: "Stock changed or checkout is unavailable. Please review your bag and try again." }, 409);
+  }
+
+  if (input.paymentMethod === "paystack" && verifiedPayoutAccount) {
+    const payoutCheck = { account: verifiedPayoutAccount };
+    const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
+    if (!paystackKey) {
+      await pgAbortCheckout(snapshot.userId, orderId);
+      return jsonResponse({ error: "Online checkout is unavailable." }, 503);
+    }
+    const callbackUrl = onSubdomain
+      ? `${publicOrigin}/?reference=${encodeURIComponent(reference)}`
+      : `${publicOrigin}/shop/${encodeURIComponent(cleanSlug)}?reference=${encodeURIComponent(reference)}`;
+    const payerEmail = resolvePublicPayerEmail(input.customerEmail, cleanSlug, orderNumber);
+    const subaccountCode = payoutCheck.account.subaccountCode;
+
+    try {
+      const psBody: Record<string, unknown> = {
+        email: payerEmail,
+        amount: feeSplit.checkoutAmount * 100,
+        currency: payoutCheck.account.currency,
+        reference,
+        callback_url: callbackUrl,
+        metadata: {
+          slug: cleanSlug,
+          userId: snapshot.userId,
+          orderId,
+          orderNumber,
+          customerName: input.customerName,
+          customerPhone: input.customerPhone,
+          deliveryAddress: formattedDeliveryAddress,
+          itemsSummary: itemsSummary.slice(0, 400),
+          orderAmount: authoritativeTotal,
+          customerFeeShare: feeSplit.customerFeeShare,
+          sellerFeeShare: feeSplit.sellerFeeShare,
+          platformFee: feeSplit.platformFee,
+        },
+        ...buildPaystackSubaccountFields({
+          subaccountCode,
+          chargeAmountNaira: feeSplit.checkoutAmount,
+          platformFeeNaira: feeSplit.platformFee,
+        }),
+      };
+
+      const psRes = await fetch("https://api.paystack.co/transaction/initialize", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${paystackKey}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(psBody),
+      });
+
+      const psJson = (await psRes.json()) as {
+        status?: boolean;
+        message?: string;
+        data?: { authorization_url?: string; reference?: string };
+      };
+
+      if (!psRes.ok || !psJson.status || !psJson.data?.authorization_url) {
+        await pgAbortCheckout(snapshot.userId, orderId);
+        return jsonResponse({ error: psJson.message || "Could not start Paystack checkout." }, 502);
+      }
+
+      paymentUrl = psJson.data.authorization_url;
+      if (psJson.data.reference && psJson.data.reference !== reference) {
+        await pgAbortCheckout(snapshot.userId, orderId);
+        return jsonResponse({ error: "Payment reference mismatch. Please try again." }, 502);
+      }
+      effectiveReference = reference;
+    } catch (err) {
+      await pgAbortCheckout(snapshot.userId, orderId);
+      console.error("[paystack/initialize]", err);
+      return jsonResponse({ error: "Could not reach Paystack. Try again or use WhatsApp." }, 502);
+    }
+    pendingOrder.paymentUrl = paymentUrl;
+    await updateTenantPaymentsWorkspace(snapshot.userId, (current) => ({
+      ...current,
+      transactions: {
+        ...current.transactions,
+        [docKey]: { ...initPaymentRecord, paymentUrl: paymentUrl || "", reference: effectiveReference },
+      },
+    }));
+  }
+
+  // Optional mirrors may only run after the order and its stock hold commit.
+  await Promise.all([
     tryMirrorOrderToSupabaseAdmin(pendingOrder),
     tryMirrorInquiryToSupabaseAdmin(orderInquiry),
   ]);
-  pendingOrder.syncedToSupabase = orderMirrored;
-  orderInquiry.syncedToSupabase = inquiryMirrored;
-
-  await recordStorefrontCheckoutBundle({
-    pendingOrder,
-    paymentRecord: initPaymentRecord,
-    inquiry: orderInquiry,
-    ...(appliedCouponCode ? { appliedCouponCode } : {}),
-    ...(stockDecrements.length > 0 ? { stockDecrements } : {}),
-  });
 
   return jsonResponse(
     {
@@ -11256,10 +11284,17 @@ async function handleCreateOrderPipeline(request: Request): Promise<Response> {
 
   const input = parsed.data;
   const now = new Date().toISOString();
+  const deliverySettings = await getTenantSettingsWorkspace(user.id);
+  let validatedDeliveryFee: number;
+  try {
+    validatedDeliveryFee = resolveCheckoutDeliveryFee(input.deliveryMethod, input.deliveryArea, deliverySettings.businessProfile.deliveryAreas);
+  } catch {
+    return jsonResponse({ error: "Please select a supported delivery area." }, 400);
+  }
   const totals = computeOrderTotals({
     items: input.items,
     deliveryMethod: input.deliveryMethod,
-    deliveryFee: input.deliveryFee,
+    deliveryFee: validatedDeliveryFee,
     discount: input.discount,
   });
 
@@ -11706,7 +11741,16 @@ async function handleUpdateOrderPipeline(request: Request): Promise<Response> {
   const nextArea = input.deliveryArea !== undefined ? input.deliveryArea : record.deliveryArea;
   const nextAddress =
     input.deliveryAddress !== undefined ? input.deliveryAddress : record.deliveryAddress;
-  const nextFeeInput = input.deliveryFee !== undefined ? input.deliveryFee : record.deliveryFee;
+  let nextFeeInput = record.deliveryFee;
+  // Do not recalculate historical/settled orders when unrelated actions are taken.
+  if (input.deliveryMethod !== undefined || input.deliveryArea !== undefined || input.deliveryFee !== undefined) {
+    const deliverySettings = await getTenantSettingsWorkspace(user.id);
+    try {
+      nextFeeInput = resolveCheckoutDeliveryFee(nextMethod, nextArea, deliverySettings.businessProfile.deliveryAreas);
+    } catch {
+      return jsonResponse({ error: "Please select a supported delivery area." }, 400);
+    }
+  }
   const nextDiscount = input.discount !== undefined ? input.discount : record.discount;
 
   const totals = computeOrderTotals({

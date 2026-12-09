@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { aggregateInventoryLines, type InventoryLine } from "../lib/checkout-inventory";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   buildCustomerIdentityKey,
@@ -1176,13 +1177,17 @@ export async function pgRecordCheckoutBundleTx(params: {
   paymentRecord: PaymentRecord;
   inquiry: PendingStorefrontInquiry;
   appliedCouponCode?: string | undefined;
+  stockDecrements?: InventoryLine[] | undefined;
 }): Promise<boolean> {
   const client = await pgForTenantTable("storefront_pending_orders", params.pendingOrder.userId);
   if (!client) return false;
   const dayKey = new Date().toISOString().slice(0, 10);
   const rpcRes = await callPgRpc(client, "selliboo_tx_record_checkout_bundle", {
     p_user_id: params.pendingOrder.userId,
-    p_pending_order: params.pendingOrder,
+    p_pending_order: {
+      ...params.pendingOrder,
+      inventoryLines: aggregateInventoryLines(params.stockDecrements || []),
+    },
     p_payment_tx: params.paymentRecord,
     p_inquiry: params.inquiry,
     p_storefront_slug: params.pendingOrder.slug || null,
@@ -1195,7 +1200,17 @@ export async function pgRecordCheckoutBundleTx(params: {
   if (!rpcRes.missing) {
     throw new Error(`Checkout transaction failed: ${rpcRes.error}`);
   }
-  return false;
+  throw new Error("Atomic checkout is unavailable. Please try again later.");
+}
+
+export async function pgAbortCheckout(userId: string, orderId: string): Promise<void> {
+  const client = await pgForTenantTable("inventory_reservations", userId);
+  if (!client) throw new Error("Atomic inventory checkout requires database storage.");
+  const result = await callPgRpc(client, "selliboo_abort_checkout", {
+    p_user_id: userId,
+    p_order_id: orderId,
+  });
+  if (!result.ok) throw new Error(`Could not cancel checkout: ${result.error}`);
 }
 
 export async function pgGetPendingOrderByReference(
