@@ -1,5 +1,9 @@
 import { z } from "zod";
 import type { MetaChannelCapabilitySnapshot } from "./meta-permissions";
+import {
+  MerchantPayoutChangeSchema,
+  MerchantSecurityNotificationSchema,
+} from "./payout-security";
 
 export const SectionTypeSchema = z.enum([
   "promo_banner",
@@ -696,6 +700,12 @@ export const PaymentsSetupSchema = z.object({
   subaccountCode: z.string().max(80).default(""),
   checkoutCurrency: z.enum(["NGN", "GHS", "KES", "ZAR", "USD"]).default("NGN"),
   autoSendReceipt: z.boolean().default(true),
+  verificationStatus: z.enum(["unverified", "verified"]).default("unverified"),
+  verifiedAt: z.string().max(60).optional(),
+  lastRemoteCheckAt: z.string().max(60).optional(),
+  stepUpVerifiedAt: z.string().max(60).optional(),
+  payoutHistory: z.array(MerchantPayoutChangeSchema).max(30).default([]),
+  payoutNotifications: z.array(MerchantSecurityNotificationSchema).max(10).default([]),
 });
 
 export const WhatsAppTemplateItemSchema = z.object({

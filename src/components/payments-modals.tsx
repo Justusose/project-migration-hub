@@ -48,6 +48,7 @@ export function SubaccountConnectModal({
   );
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
 
   useEffect(() => {
     if (!open) return;
@@ -58,6 +59,7 @@ export function SubaccountConnectModal({
     setExistingCode(currentPayments.subaccountCode || "");
     setPayoutSchedule(currentPayments.payoutSchedule || "daily");
     setAutoSendReceipt(currentPayments.autoSendReceipt ?? true);
+    setCurrentPassword("");
 
     setLoadingBanks(true);
     fetchPaystackBanks()
@@ -92,6 +94,7 @@ export function SubaccountConnectModal({
         existingSubaccountCode: existingCode.trim(),
         payoutSchedule,
         autoSendReceipt,
+        currentPassword,
       });
 
       if (res.error) {
@@ -100,8 +103,8 @@ export function SubaccountConnectModal({
       }
       onToast(
         res.subaccountCode
-          ? `Paystack subaccount ${res.subaccountCode} connected.`
-          : "Payout details saved.",
+          ? `Paystack subaccount ${res.subaccountCode} verified and activated. A security notification was recorded.`
+          : "Payout details verified.",
       );
       onConnected();
       onClose();
@@ -179,14 +182,13 @@ export function SubaccountConnectModal({
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 space-y-4">
+          {!paystackConfigured && (
+            <div className="rounded-xl border border-[#F2D59B] bg-[#FFF8EA] px-3.5 py-2.5 text-xs text-[#7A4A00]">
+              Paystack must be configured before any payout account can be verified or activated.
+            </div>
+          )}
           {mode === "create" ? (
             <>
-              {!paystackConfigured && (
-                <div className="rounded-xl border border-[#F2D59B] bg-[#FFF8EA] px-3.5 py-2.5 text-xs text-[#7A4A00]">
-                  Add PAYSTACK_SECRET_KEY in environment secrets to register a new subaccount
-                  directly, or switch to &quot;Link existing ACCT_ code&quot;.
-                </div>
-              )}
               <div>
                 <label htmlFor="sub-biz" className="block text-xs font-semibold text-[#16132B]">
                   Settlement business name
@@ -247,21 +249,52 @@ export function SubaccountConnectModal({
               </div>
             </>
           ) : (
-            <div>
-              <label htmlFor="sub-code" className="block text-xs font-semibold text-[#16132B]">
-                Paystack Subaccount Code
-              </label>
-              <input
-                id="sub-code"
-                type="text"
-                required
-                value={existingCode}
-                onChange={(e) => setExistingCode(e.target.value)}
-                placeholder="ACCT_xxxxxxxxxxxx"
-                className="mt-1 w-full min-h-[44px] rounded-lg border border-[#7A7499] px-3.5 font-mono text-sm text-[#16132B]"
-              />
-              <p className="mt-1 text-xs text-[#524E6E]">
-                Verified live against Paystack when PAYSTACK_SECRET_KEY is active.
+            <div className="space-y-4">
+              <div>
+                <label htmlFor="sub-code" className="block text-xs font-semibold text-[#16132B]">
+                  Paystack Subaccount Code
+                </label>
+                <input
+                  id="sub-code"
+                  type="text"
+                  required
+                  value={existingCode}
+                  onChange={(e) => setExistingCode(e.target.value)}
+                  placeholder="ACCT_xxxxxxxxxxxx"
+                  className="mt-1 w-full min-h-[44px] rounded-lg border border-[#7A7499] px-3.5 font-mono text-sm text-[#16132B]"
+                />
+              </div>
+              <div>
+                <label htmlFor="link-biz" className="block text-xs font-semibold text-[#16132B]">
+                  Settlement business name
+                </label>
+                <input
+                  id="link-biz"
+                  type="text"
+                  required
+                  value={bizName}
+                  onChange={(e) => setBizName(e.target.value)}
+                  className="mt-1 w-full min-h-[44px] rounded-lg border border-[#7A7499] px-3.5 text-sm text-[#16132B]"
+                />
+              </div>
+              <div>
+                <label htmlFor="link-acct" className="block text-xs font-semibold text-[#16132B]">
+                  Registered 10-digit account number
+                </label>
+                <input
+                  id="link-acct"
+                  type="text"
+                  inputMode="numeric"
+                  required
+                  maxLength={10}
+                  value={accountNumber}
+                  onChange={(e) => setAccountNumber(e.target.value.replace(/\D/g, "").slice(0, 10))}
+                  className="mt-1 w-full min-h-[44px] rounded-lg border border-[#7A7499] px-3.5 font-mono text-sm tabular-nums text-[#16132B]"
+                />
+              </div>
+              <p className="text-xs text-[#524E6E]">
+                Paystack must confirm that this code, business name, and account number belong to the
+                same active subaccount.
               </p>
             </div>
           )}
@@ -317,6 +350,25 @@ export function SubaccountConnectModal({
             </div>
           </div>
 
+          <div>
+            <label htmlFor="payout-password" className="block text-xs font-semibold text-[#16132B]">
+              Confirm your Selliboo password
+            </label>
+            <input
+              id="payout-password"
+              type="password"
+              autoComplete="current-password"
+              required
+              minLength={6}
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              className="mt-1 w-full min-h-[44px] rounded-lg border border-[#7A7499] px-3.5 text-sm text-[#16132B]"
+            />
+            <p className="mt-1 text-xs text-[#524E6E]">
+              Required for every payout destination change. Your password is checked but never saved.
+            </p>
+          </div>
+
           {errorMsg && (
             <p className="rounded-lg border border-[#F4C7C3] bg-[#FDF2F2] px-3 py-2 text-xs font-medium text-[#B42318]">
               {errorMsg}
@@ -333,7 +385,7 @@ export function SubaccountConnectModal({
             </button>
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || !paystackConfigured}
               className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#6039F5] px-5 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60 whitespace-nowrap"
             >
               {submitting ? (
@@ -344,7 +396,7 @@ export function SubaccountConnectModal({
               ) : (
                 <>
                   <CheckCircle2 size={15} />
-                  <span>Save & connect subaccount</span>
+                  <span>Verify & activate payout</span>
                 </>
               )}
             </button>

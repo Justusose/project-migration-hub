@@ -62,23 +62,6 @@ import {
   type WhatsAppTemplateItem,
 } from "@/lib/storefront-types";
 
-const NIGERIAN_BANKS = [
-  "Access Bank",
-  "First Bank of Nigeria",
-  "Guaranty Trust Bank (GTBank)",
-  "Kuda Microfinance Bank",
-  "Moniepoint Microfinance Bank",
-  "OPay Digital Services",
-  "PalmPay",
-  "Providus Bank",
-  "Stanbic IBTC Bank",
-  "Sterling Bank",
-  "United Bank for Africa (UBA)",
-  "Wema Bank",
-  "Zenith Bank",
-  "Other bank",
-];
-
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -642,10 +625,6 @@ export function PaymentsSetupSubPage({
   }, [initialPayments]);
 
   async function handleSave() {
-    if (draft.accountNumber && !/^\d{10}$/.test(draft.accountNumber.trim())) {
-      onToast("Enter a valid 10-digit bank account number.");
-      return;
-    }
     setSaving(true);
     try {
       const res = await saveSettingsSection({ section: "payments", data: draft });
@@ -702,6 +681,7 @@ export function PaymentsSetupSubPage({
             <select
               id="pay-curr"
               value={draft.checkoutCurrency}
+              disabled={draft.verificationStatus === "verified"}
               onChange={(e) =>
                 setDraft((prev) => ({
                   ...prev,
@@ -735,107 +715,65 @@ export function PaymentsSetupSubPage({
         </div>
       </div>
 
-      {/* Bank Payout Details */}
+      {/* Verified payout destination is managed only through the protected Payments flow. */}
       <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6">
-        <h2 className="text-lg font-bold text-[#16132B]">Settlement & payout bank account</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-lg font-bold text-[#16132B]">Settlement & payout bank account</h2>
+          <span
+            className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+              draft.verificationStatus === "verified"
+                ? "bg-[#EAF7EF] text-[#267A45]"
+                : "bg-[#FFF8EA] text-[#8A5300]"
+            }`}
+          >
+            {draft.verificationStatus === "verified" ? "Paystack verified" : "Verification required"}
+          </span>
+        </div>
         <p className="mt-1 text-sm text-[#524E6E]">
-          Where your storefront and payment-link settlements are deposited.
+          Online checkout stays disabled until Paystack verifies the active settlement destination.
         </p>
 
-        <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div>
-            <label htmlFor="pay-bank" className="block text-sm font-semibold text-[#16132B]">
-              Bank name
-            </label>
-            <select
-              id="pay-bank"
-              value={NIGERIAN_BANKS.includes(draft.bankName) ? draft.bankName : "Other bank"}
-              onChange={(e) =>
-                setDraft((prev) => ({
-                  ...prev,
-                  bankName: e.target.value === "Other bank" ? "" : e.target.value,
-                }))
-              }
-              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#7A7499] bg-white px-3 text-sm"
-            >
-              <option value="">Select settlement bank…</option>
-              {NIGERIAN_BANKS.map((b) => (
-                <option key={b} value={b}>
-                  {b}
-                </option>
-              ))}
-            </select>
-          </div>
+        <div className="mt-5 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-4 text-sm">
+          <p className="font-semibold text-[#16132B]">
+            {draft.bankName || "No verified payout bank"}
+            {draft.accountNumber ? ` · ••••••${draft.accountNumber.slice(-4)}` : ""}
+          </p>
+          <p className="mt-1 text-[#524E6E]">{draft.accountName || "No verified account name"}</p>
+          {draft.subaccountCode && (
+            <p className="mt-1 font-mono text-xs text-[#524E6E]">{draft.subaccountCode}</p>
+          )}
+          <p className="mt-3 text-xs leading-relaxed text-[#524E6E]">
+            Bank, business-name, and subaccount changes require your password and a successful live
+            Paystack ownership check. A security notification is recorded after every change.
+          </p>
+          <Link
+            to="/payments"
+            className="mt-3 inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-4 text-xs font-semibold text-white hover:bg-[#4C26DC]"
+          >
+            <Shield size={14} />
+            Manage verified payout account
+          </Link>
+        </div>
 
-          <div>
-            <label htmlFor="pay-acct-num" className="block text-sm font-semibold text-[#16132B]">
-              Account number (10 digits)
-            </label>
-            <input
-              id="pay-acct-num"
-              type="text"
-              inputMode="numeric"
-              maxLength={10}
-              placeholder="0123456789"
-              value={draft.accountNumber}
-              onChange={(e) =>
-                setDraft((prev) => ({
-                  ...prev,
-                  accountNumber: e.target.value.replace(/\D/g, "").slice(0, 10),
-                }))
-              }
-              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#7A7499] px-3.5 font-mono text-sm tabular-nums"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="pay-acct-name" className="block text-sm font-semibold text-[#16132B]">
-              Account name
-            </label>
-            <input
-              id="pay-acct-name"
-              type="text"
-              placeholder="e.g. Adanna Beauty Enterprises"
-              value={draft.accountName}
-              onChange={(e) => setDraft((prev) => ({ ...prev, accountName: e.target.value }))}
-              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#7A7499] px-3.5 text-sm"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="pay-sched" className="block text-sm font-semibold text-[#16132B]">
-              Payout schedule
-            </label>
-            <select
-              id="pay-sched"
-              value={draft.payoutSchedule}
-              onChange={(e) =>
-                setDraft((prev) => ({
-                  ...prev,
-                  payoutSchedule: e.target.value as PaymentsSetupConfig["payoutSchedule"],
-                }))
-              }
-              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#7A7499] bg-white px-3 text-sm"
-            >
-              <option value="daily">Daily automatic payout (T+1)</option>
-              <option value="weekly">Weekly payout (Fridays)</option>
-              <option value="manual">Manual settlement request</option>
-            </select>
-          </div>
-
-          <div className="sm:col-span-2">
-            <label htmlFor="pay-subacct" className="block text-sm font-semibold text-[#16132B]">
-              Paystack Subaccount Code (optional, for split settlements)
-            </label>
-            <input
-              id="pay-subacct"
-              type="text"
-              placeholder="e.g. ACCT_xxxxxxxxxxxx"
-              value={draft.subaccountCode}
-              onChange={(e) => setDraft((prev) => ({ ...prev, subaccountCode: e.target.value }))}
-              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#7A7499] px-3.5 font-mono text-xs"
-            />
-          </div>
+        <div className="mt-4">
+          <label htmlFor="pay-sched" className="block text-sm font-semibold text-[#16132B]">
+            Payout schedule
+          </label>
+          <select
+            id="pay-sched"
+            value={draft.payoutSchedule}
+            onChange={(e) =>
+              setDraft((prev) => ({
+                ...prev,
+                payoutSchedule: e.target.value as PaymentsSetupConfig["payoutSchedule"],
+              }))
+            }
+            className="mt-1.5 w-full min-h-[44px] rounded-lg border border-[#7A7499] bg-white px-3 text-sm sm:max-w-sm"
+          >
+            <option value="daily">Daily automatic payout (T+1)</option>
+            <option value="weekly">Weekly payout (Fridays)</option>
+            <option value="manual">Manual settlement request</option>
+          </select>
         </div>
 
         <div className="mt-5 flex justify-end">
@@ -845,7 +783,7 @@ export function PaymentsSetupSubPage({
             onClick={() => void handleSave()}
             className="min-h-[44px] rounded-lg bg-[#6039F5] px-6 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
           >
-            {saving ? "Saving…" : "Save payment details"}
+            {saving ? "Saving…" : "Save payment preferences"}
           </button>
         </div>
       </div>

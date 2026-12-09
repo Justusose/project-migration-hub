@@ -28,6 +28,7 @@ import {
   isWorkspaceSuspended,
 } from "./storefront-store.server";
 import { getStorefrontGovernanceBySlug } from "./enterprise-store.server";
+import { getVerifiedMerchantPayoutAccount } from "./payout-accounts.server";
 
 export async function lookupStorefrontFromSupabasePostgres(
   cleanSlug: string,
@@ -153,11 +154,12 @@ export async function loadPublicStorefrontPayload(
   const snapshot = await resolvePublishedStorefront(cleanSlug, viewerUserId);
   if (!snapshot) return null;
 
-  const [tenantCh, catalogWs, settingsWs, customersWs] = await Promise.all([
+  const [tenantCh, catalogWs, settingsWs, customersWs, payoutAccount] = await Promise.all([
     getTenantChannels(snapshot.userId),
     getTenantCatalogWorkspace(snapshot.userId),
     getTenantSettingsWorkspace(snapshot.userId),
     getTenantCustomersWorkspace(snapshot.userId),
+    getVerifiedMerchantPayoutAccount(snapshot.userId).catch(() => null),
   ]);
 
   const activeWaPhone =
@@ -341,6 +343,6 @@ export async function loadPublicStorefrontPayload(
     theme: normalizedTheme,
     ...(safePixels ? { pixels: safePixels } : {}),
     hasActiveCoupons,
-    paystackConfigured: Boolean(process.env["PAYSTACK_SECRET_KEY"]),
+    paystackConfigured: Boolean(process.env["PAYSTACK_SECRET_KEY"]?.trim() && payoutAccount),
   };
 }

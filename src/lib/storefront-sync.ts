@@ -42,6 +42,11 @@ import type {
 } from "@/lib/social-content";
 import type { HydratedPipelineOrder } from "@/lib/orders-pipeline";
 import type {
+  MerchantPayoutAccount,
+  MerchantPayoutChange,
+  MerchantSecurityNotification,
+} from "@/lib/payout-security";
+import type {
   HydratedPaymentRow,
   PaymentsWorkspaceSummary,
   PaystackBankOption,
@@ -1364,6 +1369,9 @@ export interface PaymentsWorkspaceResponse {
   summary: PaymentsWorkspaceSummary;
   settingsPayments: PaymentsSetupConfig;
   subaccountConfigured: boolean;
+  payoutAccount: MerchantPayoutAccount | null;
+  payoutHistory: MerchantPayoutChange[];
+  payoutNotifications: MerchantSecurityNotification[];
   paystackConfigured: boolean;
   businessName: string;
 }
@@ -1508,9 +1516,12 @@ export async function connectPaystackSubaccount(payload: {
   existingSubaccountCode?: string | undefined;
   payoutSchedule?: "daily" | "weekly" | "manual" | undefined;
   autoSendReceipt?: boolean | undefined;
+  currentPassword: string;
 }): Promise<{
   payments?: PaymentsSetupConfig | undefined;
   subaccountCode?: string | undefined;
+  verificationStatus?: "verified" | undefined;
+  notificationCreated?: boolean | undefined;
   error?: string | undefined;
 }> {
   const token = await getAccessToken();
@@ -1526,6 +1537,8 @@ export async function connectPaystackSubaccount(payload: {
   const json = (await res.json()) as {
     payments?: PaymentsSetupConfig;
     subaccountCode?: string;
+    verificationStatus?: "verified";
+    notificationCreated?: boolean;
     error?: string;
   };
   if (!res.ok) return { error: json.error || "Could not connect subaccount." };

@@ -3192,6 +3192,9 @@ export function createDefaultSettingsWorkspace(): TenantSettingsWorkspace {
       subaccountCode: "",
       checkoutCurrency: "NGN",
       autoSendReceipt: true,
+      verificationStatus: "unverified",
+      payoutHistory: [],
+      payoutNotifications: [],
     },
     templates: [
       {

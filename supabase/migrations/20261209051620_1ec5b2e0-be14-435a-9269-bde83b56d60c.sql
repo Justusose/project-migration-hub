@@ -1,0 +1,2 @@
+CREATE INDEX merchant_payout_account_history_actor_idx ON public.merchant_payout_account_history (actor_user_id);
+CREATE INDEX merchant_payout_account_history_account_idx ON public.merchant_payout_account_history (payout_account_id);

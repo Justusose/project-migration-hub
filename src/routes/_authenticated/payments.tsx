@@ -171,6 +171,8 @@ function PaymentsPage() {
   const rows = useMemo(() => workspace?.rows ?? [], [workspace?.rows]);
   const summary = workspace?.summary;
   const settingsPayments = workspace?.settingsPayments;
+  const verifiedPayoutAccount =
+    workspace?.payoutAccount?.status === "verified" ? workspace.payoutAccount : null;
   const settlements = workspace?.settlements ?? [];
 
   // Initialize editable nudges seamlessly from server defaults
@@ -450,6 +452,21 @@ function PaymentsPage() {
                 <p className="rounded-lg bg-[#F7F6FC] border border-[#F2EEFE] px-2.5 py-2 text-[11px] leading-relaxed text-[#524E6E]">
                   Fees: 1.5% platform + Paystack processing fee shared 50% customer / 50% seller.
                 </p>
+                {verifiedPayoutAccount?.verifiedAt && (
+                  <p className="text-[11px] font-medium text-[#267A45]">
+                    Remote verification: {new Date(verifiedPayoutAccount.verifiedAt).toLocaleString()}
+                  </p>
+                )}
+                {workspace?.payoutNotifications[0] && (
+                  <div className="rounded-lg border border-[#C6C0DE] bg-[#F2EEFE] px-2.5 py-2">
+                    <p className="font-semibold text-[#16132B]">
+                      {workspace.payoutNotifications[0].title}
+                    </p>
+                    <p className="mt-0.5 text-[11px] leading-relaxed">
+                      {workspace.payoutNotifications[0].body}
+                    </p>
+                  </div>
+                )}
               </div>
 
               <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#F2EEFE] pt-3">
@@ -1503,6 +1520,9 @@ function PaymentsPage() {
             subaccountCode: "",
             checkoutCurrency: "NGN",
             autoSendReceipt: true,
+            verificationStatus: "unverified",
+            payoutHistory: [],
+            payoutNotifications: [],
           }
         }
         paystackConfigured={Boolean(workspace?.paystackConfigured)}

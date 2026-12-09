@@ -99,6 +99,19 @@ import {
   stripStorefrontSummarySuffix,
 } from "../lib/orders-pipeline";
 import {
+  validatePaystackSubaccountEvidence,
+  type MerchantPayoutAccount,
+  type PaystackSubaccountEvidence,
+} from "../lib/payout-security";
+import {
+  activateVerifiedMerchantPayoutAccount,
+  assertSubaccountNotOwnedByAnotherMerchant,
+  getMerchantPayoutState,
+  getVerifiedMerchantPayoutAccount,
+  PayoutAccountError,
+  verifyMerchantPasswordStepUp,
+} from "./payout-accounts.server";
+import {
   buildAutomaticReceiptMessage,
   buildPaymentNudgeMessage,
   computeSettlementStatus,
@@ -858,6 +871,58 @@ function resolvePublicPayerEmail(
       .replace(/^-+|-+$/g, "")
       .slice(0, 24) || "shop";
   return `orders+${cleanSlugPart}-${orderNum}@selliboo.com.ng`;
+}
+
+type PayoutDestinationCheck =
+  | { ok: true; account: MerchantPayoutAccount }
+  | { ok: false; response: Response };
+
+async function requireVerifiedPayoutDestination(userId: string): Promise<PayoutDestinationCheck> {
+  try {
+    const account = await getVerifiedMerchantPayoutAccount(userId);
+    if (!account) {
+      return {
+        ok: false,
+        response: jsonResponse(
+          {
+            error:
+              "Verify your Paystack payout account before using online checkout. No payment link was created.",
+            code: "PAYOUT_ACCOUNT_UNVERIFIED",
+          },
+          409,
+        ),
+      };
+    }
+    return { ok: true, account };
+  } catch (error) {
+    if (error instanceof PayoutAccountError) {
+      return {
+        ok: false,
+        response: jsonResponse({ error: error.message, code: error.code }, error.status),
+      };
+    }
+    return {
+      ok: false,
+      response: jsonResponse(
+        {
+          error: "Payout verification is unavailable. Online checkout remains disabled.",
+          code: "PAYOUT_VERIFICATION_UNAVAILABLE",
+        },
+        503,
+      ),
+    };
+  }
+}
+
+function payoutAccountErrorResponse(error: unknown): Response {
+  if (error instanceof PayoutAccountError) {
+    return jsonResponse({ error: error.message, code: error.code }, error.status);
+  }
+  console.error("[payments/subaccount] activation failed", error);
+  return jsonResponse(
+    { error: "Could not activate the payout account. Online checkout remains disabled." },
+    503,
+  );
 }
 
 function buildPaystackSubaccountFields(params: {
@@ -1712,8 +1777,12 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
   const invoiceFullUrl = `${publicOrigin}${invoicePath}`;
   let effectiveReference = reference;
   let paymentUrl: string | undefined;
+  let verifiedPayoutAccount: MerchantPayoutAccount | null = null;
 
   if (input.paymentMethod === "paystack") {
+    const payoutCheck = await requireVerifiedPayoutDestination(snapshot.userId);
+    if (!payoutCheck.ok) return payoutCheck.response;
+    verifiedPayoutAccount = payoutCheck.account;
     const globalSettings = await getPlatformGlobalSettings();
     if (globalSettings.pausePaystackCheckouts) {
       return jsonResponse(
@@ -1739,13 +1808,13 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
       ? `${publicOrigin}/?reference=${encodeURIComponent(reference)}`
       : `${publicOrigin}/shop/${encodeURIComponent(cleanSlug)}?reference=${encodeURIComponent(reference)}`;
     const payerEmail = resolvePublicPayerEmail(input.customerEmail, cleanSlug, orderNumber);
-    const subaccountCode = settingsWs.payments.subaccountCode?.trim() || "";
+    const subaccountCode = payoutCheck.account.subaccountCode;
 
     try {
       const psBody: Record<string, unknown> = {
         email: payerEmail,
         amount: feeSplit.checkoutAmount * 100,
-        currency: settingsWs.payments.checkoutCurrency || "NGN",
+        currency: payoutCheck.account.currency,
         reference,
         callback_url: callbackUrl,
         metadata: {
@@ -1833,7 +1902,7 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
     sellerFeeShare: feeSplit.sellerFeeShare,
     checkoutAmount: feeSplit.checkoutAmount,
     netSettlement: feeSplit.netSettlement,
-    subaccountCode: settingsWs.payments.subaccountCode?.trim() || "",
+    subaccountCode: verifiedPayoutAccount?.subaccountCode || "",
     reference: paymentUrl ? effectiveReference : "",
     paymentUrl: paymentUrl ?? "",
     expiresAt,
@@ -6524,6 +6593,8 @@ async function handleSendWhatsApp(request: Request): Promise<Response> {
   if (input.attachPaystackLink && input.amount && input.amount > 0) {
     const orderAmount = input.amount;
     const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
+    const payoutCheck = await requireVerifiedPayoutDestination(user.id);
+    if (!payoutCheck.ok) return payoutCheck.response;
     const existingOrder = input.orderNumber
       ? await getPendingOrderByNumber(user.id, input.orderNumber)
       : null;
@@ -6544,14 +6615,14 @@ async function handleSendWhatsApp(request: Request): Promise<Response> {
         : `${reqUrl.origin}/payments`;
 
       const feeSplit = computeSharedFeeSplit(orderAmount);
-      const subaccountCode = settingsWs.payments.subaccountCode?.trim() || "";
+      const subaccountCode = payoutCheck.account.subaccountCode;
       const expiresAt = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
 
       try {
         const psBody: Record<string, unknown> = {
           email: resolvePublicPayerEmail(undefined, slug, orderNum),
           amount: feeSplit.checkoutAmount * 100,
-          currency: settingsWs.payments.checkoutCurrency || "NGN",
+          currency: payoutCheck.account.currency,
           reference,
           callback_url: callbackUrl,
           metadata: {
@@ -10266,7 +10337,18 @@ async function handleUpdateSettingsSection(request: Request): Promise<Response> 
       return { ...cur, businessProfile: payload.data };
     }
     if (payload.section === "payments") {
-      return { ...cur, payments: payload.data };
+      return {
+        ...cur,
+        payments: {
+          ...cur.payments,
+          checkoutCurrency:
+            cur.payments.verificationStatus === "verified"
+              ? cur.payments.checkoutCurrency
+              : payload.data.checkoutCurrency,
+          autoSendReceipt: payload.data.autoSendReceipt,
+          payoutSchedule: payload.data.payoutSchedule,
+        },
+      };
     }
     if (payload.section === "templates") {
       return { ...cur, templates: payload.data };
@@ -11959,6 +12041,7 @@ const ConnectPaystackSubaccountSchema = z.object({
   existingSubaccountCode: z.string().trim().max(80).optional(),
   payoutSchedule: z.enum(["daily", "weekly", "manual"]).optional(),
   autoSendReceipt: z.boolean().optional(),
+  currentPassword: z.string().min(6).max(200),
 });
 
 const IssuePaymentRefundSchema = z.object({
@@ -11977,6 +12060,7 @@ async function handleGetPaymentsWorkspace(request: Request): Promise<Response> {
     paymentWs,
     ordersWs,
     settingsWs,
+    payoutState,
     storefront,
     pending,
     ordersRes,
@@ -11986,6 +12070,7 @@ async function handleGetPaymentsWorkspace(request: Request): Promise<Response> {
     getTenantPaymentsWorkspace(user.id),
     getTenantOrdersWorkspace(user.id),
     getTenantSettingsWorkspace(user.id),
+    getMerchantPayoutState(user.id),
     getStorefrontByUserId(user.id),
     getPendingItemsForUser(user.id),
     db.from("orders").select("*").order("order_number", { ascending: false }),
@@ -11998,7 +12083,9 @@ async function handleGetPaymentsWorkspace(request: Request): Promise<Response> {
   }
 
   const businessName = profileRes.data?.business_name || storefront?.businessName || "Oja Store";
-  const subaccountCode = settingsWs.payments.subaccountCode?.trim() || "";
+  const verifiedPayoutAccount =
+    payoutState.account?.status === "verified" ? payoutState.account : null;
+  const subaccountCode = verifiedPayoutAccount?.subaccountCode.trim() || "";
   const payoutSchedule = settingsWs.payments.payoutSchedule || "daily";
   const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim() || "";
 
@@ -12368,8 +12455,24 @@ async function handleGetPaymentsWorkspace(request: Request): Promise<Response> {
     rows: hydratedRows,
     settlements,
     summary,
-    settingsPayments: settingsWs.payments,
-    subaccountConfigured: /^ACCT_/i.test(subaccountCode),
+    settingsPayments: {
+      ...settingsWs.payments,
+      verificationStatus: verifiedPayoutAccount ? "verified" : "unverified",
+      ...(verifiedPayoutAccount
+        ? {
+            subaccountCode: verifiedPayoutAccount.subaccountCode,
+            bankName: verifiedPayoutAccount.bankName,
+            accountName: verifiedPayoutAccount.accountName,
+            checkoutCurrency: verifiedPayoutAccount.currency,
+            verifiedAt: verifiedPayoutAccount.verifiedAt,
+            lastRemoteCheckAt: verifiedPayoutAccount.lastRemoteCheckAt,
+          }
+        : {}),
+    },
+    subaccountConfigured: Boolean(verifiedPayoutAccount),
+    payoutAccount: payoutState.account,
+    payoutHistory: payoutState.history,
+    payoutNotifications: payoutState.notifications,
     paystackConfigured: Boolean(paystackKey),
     businessName,
   });
@@ -12401,6 +12504,8 @@ async function handleGenerateOrderPaymentLink(request: Request): Promise<Respons
   }
 
   const { key, balanceOnly } = parsed.data;
+  const payoutCheck = await requireVerifiedPayoutDestination(user.id);
+  if (!payoutCheck.ok) return payoutCheck.response;
   const [paymentWs, ordersWs, settingsWs, storefront, profileRes] = await Promise.all([
     getTenantPaymentsWorkspace(user.id),
     getTenantOrdersWorkspace(user.id),
@@ -12499,7 +12604,7 @@ async function handleGenerateOrderPaymentLink(request: Request): Promise<Respons
     : `${reqUrl.origin}/payments?reference=${encodeURIComponent(reference)}`;
 
   const payerEmail = resolvePublicPayerEmail(customerEmail, slug, orderNum);
-  const subaccountCode = settingsWs.payments.subaccountCode?.trim() || "";
+  const subaccountCode = payoutCheck.account.subaccountCode;
   const isPartialCharge = balanceOnly && chargeAmount < feeSplit.checkoutAmount;
   const platformFeeNaira = isPartialCharge
     ? Math.min(
@@ -12511,7 +12616,7 @@ async function handleGenerateOrderPaymentLink(request: Request): Promise<Respons
   const psBody: Record<string, unknown> = {
     email: payerEmail,
     amount: chargeAmount * 100,
-    currency: settingsWs.payments.checkoutCurrency || "NGN",
+    currency: payoutCheck.account.currency,
     reference,
     callback_url: callbackUrl,
     ...buildPaystackSubaccountFields({
@@ -13075,86 +13180,141 @@ async function handleConnectPaystackSubaccount(request: Request): Promise<Respon
 
   const input = parsed.data;
   const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
+  if (!paystackKey) {
+    return jsonResponse(
+      { error: "Paystack must be configured before a payout account can be verified." },
+      503,
+    );
+  }
+  if (!checkRateLimit(`payout-step-up:${user.id}`, 5, 15 * 60_000)) {
+    return jsonResponse(
+      { error: "Too many payout change attempts. Wait 15 minutes and try again." },
+      429,
+    );
+  }
+
   const currentSettings = await getTenantSettingsWorkspace(user.id);
+  const { url: supabaseUrl, key: supabaseKey } = getSupabasePublicConfig();
+  let stepUpVerifiedAt: string;
+  try {
+    stepUpVerifiedAt = await verifyMerchantPasswordStepUp({
+      userId: user.id,
+      email: user.email,
+      impersonated: Boolean(user.impersonatedBy),
+      password: input.currentPassword,
+      supabaseUrl,
+      supabaseKey,
+    });
+  } catch (error) {
+    return payoutAccountErrorResponse(error);
+  }
 
   if (input.mode === "link") {
     const code = (input.existingSubaccountCode || "").trim();
+    const accountNumber = (input.accountNumber || "").replace(/\D/g, "");
+    const businessName = (input.businessName || "").trim();
     if (!/^ACCT_[A-Za-z0-9]+$/.test(code)) {
       return jsonResponse(
         { error: "Enter a valid Paystack Subaccount code (starts with ACCT_)." },
         400,
       );
     }
-
-    let bankName = input.bankName || currentSettings.payments.bankName;
-    let accountNumber = input.accountNumber || currentSettings.payments.accountNumber;
-    let accountName = input.businessName || currentSettings.payments.accountName;
-
-    if (paystackKey) {
-      try {
-        const res = await fetch(`https://api.paystack.co/subaccount/${encodeURIComponent(code)}`, {
-          headers: { Authorization: `Bearer ${paystackKey}` },
-        });
-        const json = (await res.json()) as {
-          status?: boolean;
-          message?: string;
-          data?: {
-            business_name?: string;
-            settlement_bank?: string;
-            account_number?: string;
-          };
-        };
-        if (!res.ok || !json.status) {
-          return jsonResponse(
-            { error: json.message || `Subaccount ${code} was not found on Paystack.` },
-            404,
-          );
-        }
-        bankName = json.data?.settlement_bank || bankName;
-        accountNumber = json.data?.account_number || accountNumber;
-        accountName = json.data?.business_name || accountName;
-      } catch {
-        // Proceed with local save if Paystack subaccount lookup temporarily unavailable
-      }
+    if (!/^\d{10}$/.test(accountNumber) || businessName.length < 2) {
+      return jsonResponse(
+        {
+          error:
+            "Enter the exact settlement business name and 10-digit account number registered on this Paystack subaccount.",
+        },
+        400,
+      );
     }
 
-    const updated = await updateTenantSettingsWorkspace(user.id, (cur) => ({
-      ...cur,
-      payments: {
-        ...cur.payments,
-        provider: "paystack",
-        subaccountCode: code,
-        bankName,
-        accountNumber,
-        accountName,
-        payoutSchedule: input.payoutSchedule ?? cur.payments.payoutSchedule,
-        autoSendReceipt: input.autoSendReceipt ?? cur.payments.autoSendReceipt,
-      },
-    }));
+    try {
+      await assertSubaccountNotOwnedByAnotherMerchant({ userId: user.id, subaccountCode: code });
+    } catch (error) {
+      return payoutAccountErrorResponse(error);
+    }
 
-    return jsonResponse({ payments: updated.payments, subaccountCode: code });
+    let remoteData: PaystackSubaccountEvidence | undefined;
+    try {
+      const res = await fetch(`https://api.paystack.co/subaccount/${encodeURIComponent(code)}`, {
+        headers: { Authorization: `Bearer ${paystackKey}` },
+      });
+      const json = (await res.json()) as {
+        status?: boolean;
+        message?: string;
+        data?: PaystackSubaccountEvidence;
+      };
+      if (!res.ok || !json.status || !json.data) {
+        return jsonResponse(
+          { error: json.message || "Paystack could not verify this subaccount." },
+          res.status === 404 ? 404 : 502,
+        );
+      }
+      remoteData = json.data;
+    } catch {
+      return jsonResponse(
+        {
+          error:
+            "Paystack verification is unavailable. No payout details were saved and online checkout remains disabled.",
+        },
+        502,
+      );
+    }
+
+    const verification = validatePaystackSubaccountEvidence(remoteData, {
+      subaccountCode: code,
+      accountNumber,
+      businessName,
+      bankName: input.bankName,
+    });
+    if (!verification.ok) {
+      return jsonResponse(
+        { error: verification.error, code: "PAYOUT_OWNERSHIP_MISMATCH" },
+        verification.ownershipMismatch ? 409 : 502,
+      );
+    }
+
+    try {
+      const verified = {
+        ...verification.value,
+        bankName:
+          NIGERIAN_BANK_DIRECTORY.find((bank) => bank.code === verification.value.bankCode)?.name ||
+          verification.value.bankName,
+      };
+      const updated = await activateVerifiedMerchantPayoutAccount({
+        userId: user.id,
+        verified,
+        stepUpVerifiedAt,
+        currentSettings,
+        payoutSchedule: input.payoutSchedule,
+        autoSendReceipt: input.autoSendReceipt,
+      });
+      return jsonResponse({
+        payments: updated.payments,
+        subaccountCode: verified.subaccountCode,
+        verificationStatus: "verified",
+        notificationCreated: true,
+      });
+    } catch (error) {
+      return payoutAccountErrorResponse(error);
+    }
   }
 
-  // Create new Paystack subaccount via API
   const cleanAcctNum = (input.accountNumber || "").replace(/\D/g, "");
+  const bizName = (input.businessName || "").trim();
   if (!/^\d{10}$/.test(cleanAcctNum)) {
     return jsonResponse({ error: "Enter a valid 10-digit Nigerian bank account number." }, 400);
   }
   if (!input.bankCode) {
     return jsonResponse({ error: "Select your settlement bank." }, 400);
   }
-  if (!paystackKey) {
-    return jsonResponse(
-      {
-        error:
-          "PAYSTACK_SECRET_KEY is required to create a live subaccount, or switch to 'Link existing ACCT_ code'.",
-      },
-      503,
-    );
+  if (bizName.length < 2) {
+    return jsonResponse({ error: "Enter the settlement business name." }, 400);
   }
 
+  let createdData: PaystackSubaccountEvidence;
   try {
-    const bizName = (input.businessName || "Oja Merchant").trim();
     const psRes = await fetch("https://api.paystack.co/subaccount", {
       method: "POST",
       headers: {
@@ -13166,48 +13326,70 @@ async function handleConnectPaystackSubaccount(request: Request): Promise<Respon
         settlement_bank: input.bankCode,
         account_number: cleanAcctNum,
         percentage_charge: DEFAULT_PLATFORM_FEE_PERCENT,
-        description: `Oja merchant subaccount for ${bizName}`,
+        description: `Selliboo merchant subaccount for ${bizName}`,
       }),
     });
     const psJson = (await psRes.json()) as {
       status?: boolean;
       message?: string;
-      data?: {
-        subaccount_code?: string;
-        settlement_bank?: string;
-        account_number?: string;
-        business_name?: string;
-      };
+      data?: PaystackSubaccountEvidence;
     };
-
     if (!psRes.ok || !psJson.status || !psJson.data?.subaccount_code) {
       return jsonResponse(
         { error: psJson.message || "Paystack could not verify and create this subaccount." },
         502,
       );
     }
+    createdData = psJson.data;
+  } catch {
+    return jsonResponse(
+      { error: "Could not connect to Paystack. No local payout destination was activated." },
+      502,
+    );
+  }
 
-    const code = psJson.data.subaccount_code;
-    const bankLabel =
-      psJson.data.settlement_bank || input.bankName || currentSettings.payments.bankName;
-    const updated = await updateTenantSettingsWorkspace(user.id, (cur) => ({
-      ...cur,
-      payments: {
-        ...cur.payments,
-        provider: "paystack",
-        subaccountCode: code,
-        bankName: bankLabel,
-        accountNumber: psJson.data?.account_number || cleanAcctNum,
-        accountName: psJson.data?.business_name || bizName,
-        payoutSchedule: input.payoutSchedule ?? cur.payments.payoutSchedule,
-        autoSendReceipt: input.autoSendReceipt ?? cur.payments.autoSendReceipt,
-      },
-    }));
+  const code = (createdData.subaccount_code || "").trim();
+  const verification = validatePaystackSubaccountEvidence(createdData, {
+    subaccountCode: code,
+    accountNumber: cleanAcctNum,
+    businessName: bizName,
+    bankCode: input.bankCode,
+    bankName: input.bankName,
+  });
+  if (!verification.ok) {
+    return jsonResponse(
+      { error: verification.error, code: "PAYOUT_OWNERSHIP_MISMATCH" },
+      verification.ownershipMismatch ? 409 : 502,
+    );
+  }
 
-    return jsonResponse({ payments: updated.payments, subaccountCode: code });
-  } catch (err) {
-    console.error("[payments/subaccount]", err);
-    return jsonResponse({ error: "Could not connect to Paystack to register subaccount." }, 502);
+  try {
+    await assertSubaccountNotOwnedByAnotherMerchant({
+      userId: user.id,
+      subaccountCode: verification.value.subaccountCode,
+    });
+    const verified = {
+      ...verification.value,
+      bankName:
+        NIGERIAN_BANK_DIRECTORY.find((bank) => bank.code === verification.value.bankCode)?.name ||
+        verification.value.bankName,
+    };
+    const updated = await activateVerifiedMerchantPayoutAccount({
+      userId: user.id,
+      verified,
+      stepUpVerifiedAt,
+      currentSettings,
+      payoutSchedule: input.payoutSchedule,
+      autoSendReceipt: input.autoSendReceipt,
+    });
+    return jsonResponse({
+      payments: updated.payments,
+      subaccountCode: verified.subaccountCode,
+      verificationStatus: "verified",
+      notificationCreated: true,
+    });
+  } catch (error) {
+    return payoutAccountErrorResponse(error);
   }
 }
 
@@ -13810,6 +13992,8 @@ async function createPaystackLinkForFollowUp(params: {
     getStorefrontByUserId(params.userId),
     getTenantSettingsWorkspace(params.userId),
   ]);
+  const payoutCheck = await requireVerifiedPayoutDestination(params.userId);
+  if (!payoutCheck.ok) return null;
   const slug = storefront?.slug || "shop";
   const orderNum = params.orderNumber ?? (await getNextOrderNumberForUser(params.userId));
   const reference = `OJA-${orderNum}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
@@ -13819,14 +14003,14 @@ async function createPaystackLinkForFollowUp(params: {
 
   const feePolicy = await getEffectiveMerchantFeePolicy(params.userId);
   const feeSplit = computeSharedFeeSplit(orderAmount, feePolicy.feePercent);
-  const subaccountCode = settingsWs.payments.subaccountCode?.trim() || "";
+  const subaccountCode = payoutCheck.account.subaccountCode;
   const expiresAt = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
 
   try {
     const psBody: Record<string, unknown> = {
       email: resolvePublicPayerEmail(undefined, slug, orderNum),
       amount: feeSplit.checkoutAmount * 100,
-      currency: settingsWs.payments.checkoutCurrency || "NGN",
+      currency: payoutCheck.account.currency,
       reference,
       callback_url: callbackUrl,
       metadata: {
