@@ -309,6 +309,185 @@ export type Database = {
         }
         Relationships: []
       }
+      merchant_payout_account_history: {
+        Row: {
+          action: string
+          actor_user_id: string
+          created_at: string
+          id: string
+          new_subaccount_code: string
+          payout_account_id: string
+          previous_details: NonNullable<Json>
+          previous_subaccount_code: string | null
+          step_up_method: string
+          step_up_verified_at: string
+          user_id: string
+          verified_details: NonNullable<Json>
+        }
+        ComputedFields: never
+        Insert: {
+          action: string
+          actor_user_id: string
+          created_at?: string
+          id?: string
+          new_subaccount_code: string
+          payout_account_id: string
+          previous_details?: NonNullable<Json>
+          previous_subaccount_code?: string | null
+          step_up_method?: string
+          step_up_verified_at: string
+          user_id: string
+          verified_details?: NonNullable<Json>
+        }
+        Update: {
+          action?: string
+          actor_user_id?: string
+          created_at?: string
+          id?: string
+          new_subaccount_code?: string
+          payout_account_id?: string
+          previous_details?: NonNullable<Json>
+          previous_subaccount_code?: string | null
+          step_up_method?: string
+          step_up_verified_at?: string
+          user_id?: string
+          verified_details?: NonNullable<Json>
+        }
+        Relationships: [
+          {
+            foreignKeyName: "merchant_payout_account_history_actor_user_id_fkey"
+            columns: ["actor_user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "merchant_payout_account_history_payout_account_id_fkey"
+            columns: ["payout_account_id"]
+            isOneToOne: false
+            referencedRelation: "merchant_payout_accounts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "merchant_payout_account_history_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      merchant_payout_accounts: {
+        Row: {
+          account_name: string
+          account_number_masked: string
+          bank_code: string
+          bank_name: string
+          business_name: string
+          created_at: string
+          currency: string
+          id: string
+          last_remote_check_at: string
+          provider: string
+          remote_evidence: NonNullable<Json>
+          status: string
+          step_up_verified_at: string
+          subaccount_code: string
+          updated_at: string
+          user_id: string
+          verified_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          account_name?: string
+          account_number_masked: string
+          bank_code?: string
+          bank_name?: string
+          business_name: string
+          created_at?: string
+          currency?: string
+          id?: string
+          last_remote_check_at: string
+          provider?: string
+          remote_evidence?: NonNullable<Json>
+          status?: string
+          step_up_verified_at: string
+          subaccount_code: string
+          updated_at?: string
+          user_id: string
+          verified_at: string
+        }
+        Update: {
+          account_name?: string
+          account_number_masked?: string
+          bank_code?: string
+          bank_name?: string
+          business_name?: string
+          created_at?: string
+          currency?: string
+          id?: string
+          last_remote_check_at?: string
+          provider?: string
+          remote_evidence?: NonNullable<Json>
+          status?: string
+          step_up_verified_at?: string
+          subaccount_code?: string
+          updated_at?: string
+          user_id?: string
+          verified_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "merchant_payout_accounts_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: true
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      merchant_security_notifications: {
+        Row: {
+          body: string
+          created_at: string
+          id: string
+          kind: string
+          metadata: NonNullable<Json>
+          read_at: string | null
+          title: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          body: string
+          created_at?: string
+          id?: string
+          kind: string
+          metadata?: NonNullable<Json>
+          read_at?: string | null
+          title: string
+          user_id: string
+        }
+        Update: {
+          body?: string
+          created_at?: string
+          id?: string
+          kind?: string
+          metadata?: NonNullable<Json>
+          read_at?: string | null
+          title?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "merchant_security_notifications_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       messages: {
         Row: {
           body: string
@@ -4704,6 +4883,22 @@ export type Database = {
           _user_id: string
         }
         Returns: boolean
+      }
+      selliboo_activate_merchant_payout_account: {
+        Args: {
+          p_account_name: string
+          p_account_number_masked: string
+          p_actor_user_id: string
+          p_bank_code: string
+          p_bank_name: string
+          p_business_name: string
+          p_currency: string
+          p_remote_evidence: Json
+          p_step_up_verified_at: string
+          p_subaccount_code: string
+          p_user_id: string
+        }
+        Returns: Json
       }
       selliboo_is_admin: { Args: Record<PropertyKey, never>; Returns: boolean }
       selliboo_tx_adjust_credit_ledger: {
