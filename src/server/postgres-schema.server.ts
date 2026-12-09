@@ -17,6 +17,7 @@
  */
 
 import { INVENTORY_CHECKOUT_UPGRADE_SQL } from "./inventory-schema.server";
+import { REFUND_LEDGER_SQL } from "./refund-ledger-schema.server";
 
 export const CORE_SHARED_POSTGRES_TABLE_NAMES = [
   "profiles",
@@ -41,6 +42,7 @@ export const STOREFRONT_POSTGRES_TABLE_NAMES = [
   "tenant_payment_transactions",
   "inventory_reservations",
   "inventory_movements",
+  "payment_refunds",
   "tenant_customer_profiles",
   "tenant_followup_rules",
   "tenant_followup_drafts",
@@ -3951,7 +3953,8 @@ ${WEBHOOK_RELIABILITY_POSTGRES_SCHEMA_SQL}
 ${POSTGRES_TRANSACTIONAL_RPCS_SQL}
 ${POSTGRES_GRANTS_FOOTER_SQL}
 ${INVENTORY_CHECKOUT_UPGRADE_SQL}
-REVOKE UPDATE, DELETE ON public.inventory_movements FROM service_role;`;
+REVOKE UPDATE, DELETE ON public.inventory_movements FROM service_role;
+${REFUND_LEDGER_SQL}`;
 
 export const WEBHOOK_DURABILITY_UPGRADE_POSTGRES_SCHEMA_SQL = `-- Selliboo Incremental PostgreSQL Upgrade: Durable Webhook Inbox & Queue (v1 -> v2)
 -- Use this script if you ALREADY applied the initial enterprise schema (v1).

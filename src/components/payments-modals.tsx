@@ -424,10 +424,13 @@ export function PaymentRefundModal({
   const [reason, setReason] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+  // One key per refund attempt: a retried or double-submitted request maps to the same refund.
+  const [requestKey, setRequestKey] = useState(() => crypto.randomUUID());
 
   useEffect(() => {
     if (!row) return;
     setErrorMsg("");
+    setRequestKey(crypto.randomUUID());
     if (row.overpaidBy > 0) {
       setRefundType("partial");
       setAmount(String(row.overpaidBy));
@@ -459,13 +462,19 @@ export function PaymentRefundModal({
         refundType,
         amount: Math.round(numeric),
         reason: reason.trim(),
+        idempotencyKey: requestKey,
       });
       if (res.error) {
         setErrorMsg(res.error);
+        if (!res.retrySameRequest) setRequestKey(crypto.randomUUID());
         return;
       }
       onToast(
-        `Paystack accepted the refund (${res.refundReference}); provider confirmation is pending.`,
+        res.confirmationStatus === "unknown"
+          ? "Paystack's reply was lost. The refund is on hold and will be matched with Paystack automatically."
+          : res.confirmationStatus === "processed"
+            ? "Paystack has confirmed this refund."
+            : `Paystack accepted the refund (${res.refundReference}); provider confirmation is pending.`,
       );
       onRefunded();
       onClose();

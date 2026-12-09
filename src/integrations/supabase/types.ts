@@ -2391,6 +2391,60 @@ export type Database = {
         }
         Relationships: []
       }
+      payment_refunds: {
+        Row: {
+          amount: number
+          created_at: string
+          failure_reason: string
+          id: string
+          idempotency_key: string
+          payment_key: string
+          provider_refund_id: string | null
+          reason: string
+          status: string
+          transaction_reference: string
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          amount: number
+          created_at?: string
+          failure_reason?: string
+          id?: string
+          idempotency_key: string
+          payment_key: string
+          provider_refund_id?: string | null
+          reason?: string
+          status?: string
+          transaction_reference: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          amount?: number
+          created_at?: string
+          failure_reason?: string
+          id?: string
+          idempotency_key?: string
+          payment_key?: string
+          provider_refund_id?: string | null
+          reason?: string
+          status?: string
+          transaction_reference?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "payment_refunds_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       platform_broadcast_dismissals: {
         Row: {
           broadcast_id: string
@@ -5050,6 +5104,16 @@ export type Database = {
         }
         Returns: Json
       }
+      selliboo_apply_refund_provider_event: {
+        Args: {
+          p_amount: number
+          p_failure: string
+          p_provider_refund_id: string
+          p_status: string
+          p_transaction_reference: string
+        }
+        Returns: Json
+      }
       selliboo_consume_oauth_session: {
         Args: {
           p_channel: string
@@ -5070,6 +5134,25 @@ export type Database = {
         Returns: undefined
       }
       selliboo_is_admin: { Args: Record<PropertyKey, never>; Returns: boolean }
+      selliboo_record_refund_submission: {
+        Args: {
+          p_failure: string
+          p_provider_refund_id: string
+          p_refund_id: string
+          p_result: string
+        }
+        Returns: Json
+      }
+      selliboo_reserve_refund: {
+        Args: {
+          p_amount: number
+          p_idempotency_key: string
+          p_payment_key: string
+          p_reason: string
+          p_user_id: string
+        }
+        Returns: Json
+      }
       selliboo_tx_adjust_credit_ledger: {
         Args: {
           p_actor_email?: string

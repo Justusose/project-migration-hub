@@ -3,6 +3,11 @@ import { aggregateInventoryLines, resolveCheckoutDeliveryFee } from "../lib/chec
 import { pgAbortCheckout } from "./storefront-pg-repo.server";
 import { PostgresRequiredError } from "./postgres-db.server";
 import {
+  getRefundLedgerStore,
+  type ProviderEventResult,
+  type ReserveRefundResult,
+} from "./refund-ledger.server";
+import {
   OAuthSessionStoreUnavailableError,
   digestOAuthState,
   getOAuthSessionStore,
@@ -3173,6 +3178,160 @@ async function handleVerifyPayment(request: Request): Promise<Response> {
   }
 }
 
+/**
+ * Writes a provider refund outcome onto the payment and order. Callers pass only outcomes the
+ * refund ledger has applied exactly once (or legacy refunds the ledger has never seen).
+ */
+async function applyRefundOutcomeToPayment(p: {
+  reference: string;
+  kind: "processed" | "failed";
+  amount: number;
+  providerRefundId: string;
+  failure?: string | undefined;
+}): Promise<string | undefined> {
+  let userId: string | undefined;
+    const pending = await getPendingOrderByReference(p.reference);
+    if (pending) {
+      userId = pending.userId;
+      let reconciled: PaymentRecord | undefined;
+      await updateTenantPaymentsWorkspace(pending.userId, (cur) => {
+        const entry = Object.values(cur.transactions).find(
+          (t) => t.reference.trim().toLowerCase() === p.reference.trim().toLowerCase(),
+        );
+        if (!entry) return cur;
+        const now = new Date().toISOString();
+
+        if (p.kind === "failed") {
+          reconciled = {
+            ...entry,
+            refundStatus: "failed",
+            refundPendingAmount: 0,
+            refundFailureReason:
+              p.failure ||
+              "Paystack marked the refund as failed.",
+            updatedAt: now,
+          };
+        } else {
+          const confirmationId = p.providerRefundId
+            ? `PS-RFND-${p.providerRefundId}`
+            : entry.refundReference;
+          const confirmedIds = entry.refundConfirmationIds ?? [];
+          if (confirmationId && confirmedIds.includes(confirmationId)) return cur;
+          const confirmationAmount = p.amount || (entry.refundPendingAmount ?? 0);
+          if (confirmationAmount <= 0) return cur;
+          if (
+            !p.providerRefundId &&
+            (entry.refundPendingAmount ?? 0) <= 0 &&
+            entry.refundAmount > 0
+          ) {
+            return cur;
+          }
+          const confirmed = reconcileConfirmedRefund({
+            amountPaid: entry.amountPaid,
+            confirmedRefundAmount: entry.refundAmount,
+            providerConfirmationAmount: confirmationAmount,
+          });
+          reconciled = {
+            ...entry,
+            refundStatus: confirmed.refundStatus,
+            refundAmount: confirmed.refundAmount,
+            refundPendingAmount: 0,
+            refundReference: confirmationId || entry.refundReference,
+            refundConfirmationIds: confirmationId
+              ? [...confirmedIds, confirmationId].slice(-50)
+              : confirmedIds,
+            refundFailureReason: "",
+            refundedAt: now,
+            updatedAt: now,
+          };
+        }
+
+        return {
+          ...cur,
+          transactions: { ...cur.transactions, [entry.key]: reconciled },
+        };
+      });
+
+      if (reconciled) {
+        const finalRefund = reconciled;
+        await updateTenantOrdersWorkspace(pending.userId, (cur) => {
+          const ordRec = cur.records[finalRefund.key];
+          if (!ordRec) return cur;
+          const now = new Date().toISOString();
+          const confirmed =
+            finalRefund.refundStatus === "partial" || finalRefund.refundStatus === "refunded";
+          return {
+            ...cur,
+            records: {
+              ...cur.records,
+              [finalRefund.key]: {
+                ...ordRec,
+                refundFlag: finalRefund.refundStatus,
+                refundAmount: confirmed ? finalRefund.refundAmount : ordRec.refundAmount,
+                refundNote: finalRefund.refundReason,
+                timeline: [
+                  createTimelineEvent(
+                    "refund",
+                    confirmed
+                      ? `Paystack confirmed ${finalRefund.refundStatus} refund; cumulative confirmed refund ${formatNaira(finalRefund.refundAmount)}.`
+                      : `Paystack refund failed: ${finalRefund.refundFailureReason}`,
+                    "auto",
+                    now,
+                  ),
+                  ...ordRec.timeline,
+                ].slice(0, 120),
+                updatedAt: now,
+              },
+            },
+          };
+        });
+
+        if (finalRefund.refundStatus === "refunded" && finalRefund.orderId) {
+          const admin = getSupabaseAdminClient();
+          if (admin) {
+            await admin
+              .from("orders")
+              .update({ status: "refunded" })
+              .eq("id", finalRefund.orderId)
+              .eq("user_id", pending.userId);
+          }
+        }
+      }
+    }
+  return userId;
+}
+
+/** Ledger gate for any refund event, from a webhook or a reconciliation read. */
+async function applyPaystackRefundEvent(p: {
+  reference: string;
+  providerRefundId: string;
+  amount: number;
+  status: "processed" | "failed" | "pending";
+  failure?: string | undefined;
+}): Promise<{ userId?: string | undefined; ledger: ProviderEventResult["outcome"] }> {
+  const result = p.providerRefundId
+    ? await getRefundLedgerStore().applyProviderEvent({
+        transactionReference: p.reference,
+        providerRefundId: p.providerRefundId,
+        amount: p.amount,
+        status: p.status,
+        failure: p.failure,
+      })
+    : ({ outcome: "unmatched" } as const);
+  if (result.outcome === "duplicate" || p.status === "pending") {
+    return { ledger: result.outcome };
+  }
+  const amount = result.outcome === "applied" ? result.refund.amount : p.amount;
+  const userId = await applyRefundOutcomeToPayment({
+    reference: p.reference,
+    kind: p.status,
+    amount,
+    providerRefundId: p.providerRefundId,
+    failure: p.failure,
+  });
+  return { userId, ledger: result.outcome };
+}
+
 async function processPaystackWebhookPayload(rawBody: string): Promise<{
   status: "ok" | "failed";
   eventType: string;
@@ -3295,118 +3454,24 @@ async function processPaystackWebhookPayload(rawBody: string): Promise<{
       amountPaidNaira: 0,
       paystackStatus: payload.event === "charge.abandoned" ? "abandoned" : "failed",
     });
-  } else if (payload.event === "refund.processed" || payload.event === "refund.failed") {
-    const refundNaira = Math.round((payload.data?.amount ?? 0) / 100);
-    const providerRefundId = payload.data?.id ? String(payload.data.id) : "";
-    const pending = await getPendingOrderByReference(ref);
-    if (pending) {
-      tenantUserId = pending.userId;
-      let reconciled: PaymentRecord | undefined;
-      await updateTenantPaymentsWorkspace(pending.userId, (cur) => {
-        const entry = Object.values(cur.transactions).find(
-          (t) => t.reference.trim().toLowerCase() === ref.trim().toLowerCase(),
-        );
-        if (!entry) return cur;
-        const now = new Date().toISOString();
-
-        if (payload.event === "refund.failed") {
-          reconciled = {
-            ...entry,
-            refundStatus: "failed",
-            refundPendingAmount: 0,
-            refundFailureReason:
-              payload.data?.reason ||
-              payload.data?.message ||
-              "Paystack marked the refund as failed.",
-            updatedAt: now,
-          };
-        } else {
-          const confirmationId = providerRefundId
-            ? `PS-RFND-${providerRefundId}`
-            : entry.refundReference;
-          const confirmedIds = entry.refundConfirmationIds ?? [];
-          if (confirmationId && confirmedIds.includes(confirmationId)) return cur;
-          const confirmationAmount = refundNaira || (entry.refundPendingAmount ?? 0);
-          if (confirmationAmount <= 0) return cur;
-          if (
-            !providerRefundId &&
-            (entry.refundPendingAmount ?? 0) <= 0 &&
-            entry.refundAmount > 0
-          ) {
-            return cur;
-          }
-          const confirmed = reconcileConfirmedRefund({
-            amountPaid: entry.amountPaid,
-            confirmedRefundAmount: entry.refundAmount,
-            providerConfirmationAmount: confirmationAmount,
-          });
-          reconciled = {
-            ...entry,
-            refundStatus: confirmed.refundStatus,
-            refundAmount: confirmed.refundAmount,
-            refundPendingAmount: 0,
-            refundReference: confirmationId || entry.refundReference,
-            refundConfirmationIds: confirmationId
-              ? [...confirmedIds, confirmationId].slice(-50)
-              : confirmedIds,
-            refundFailureReason: "",
-            refundedAt: now,
-            updatedAt: now,
-          };
-        }
-
-        return {
-          ...cur,
-          transactions: { ...cur.transactions, [entry.key]: reconciled },
-        };
-      });
-
-      if (reconciled) {
-        const finalRefund = reconciled;
-        await updateTenantOrdersWorkspace(pending.userId, (cur) => {
-          const ordRec = cur.records[finalRefund.key];
-          if (!ordRec) return cur;
-          const now = new Date().toISOString();
-          const confirmed =
-            finalRefund.refundStatus === "partial" || finalRefund.refundStatus === "refunded";
-          return {
-            ...cur,
-            records: {
-              ...cur.records,
-              [finalRefund.key]: {
-                ...ordRec,
-                refundFlag: finalRefund.refundStatus,
-                refundAmount: confirmed ? finalRefund.refundAmount : ordRec.refundAmount,
-                refundNote: finalRefund.refundReason,
-                timeline: [
-                  createTimelineEvent(
-                    "refund",
-                    confirmed
-                      ? `Paystack confirmed ${finalRefund.refundStatus} refund; cumulative confirmed refund ${formatNaira(finalRefund.refundAmount)}.`
-                      : `Paystack refund failed: ${finalRefund.refundFailureReason}`,
-                    "auto",
-                    now,
-                  ),
-                  ...ordRec.timeline,
-                ].slice(0, 120),
-                updatedAt: now,
-              },
-            },
-          };
-        });
-
-        if (finalRefund.refundStatus === "refunded" && finalRefund.orderId) {
-          const admin = getSupabaseAdminClient();
-          if (admin) {
-            await admin
-              .from("orders")
-              .update({ status: "refunded" })
-              .eq("id", finalRefund.orderId)
-              .eq("user_id", pending.userId);
-          }
-        }
-      }
-    }
+  } else if (
+    payload.event === "refund.processed" ||
+    payload.event === "refund.failed" ||
+    payload.event === "refund.pending"
+  ) {
+    const applied = await applyPaystackRefundEvent({
+      reference: ref,
+      providerRefundId: payload.data?.id ? String(payload.data.id) : "",
+      amount: Math.round((payload.data?.amount ?? 0) / 100),
+      status:
+        payload.event === "refund.processed"
+          ? "processed"
+          : payload.event === "refund.failed"
+            ? "failed"
+            : "pending",
+      failure: payload.data?.reason || payload.data?.message,
+    });
+    tenantUserId = applied.userId;
   }
 
   return {
@@ -12161,6 +12226,7 @@ const IssuePaymentRefundSchema = z.object({
   refundType: z.enum(["partial", "full"]),
   amount: z.number().int().min(1).max(100000000),
   reason: z.string().trim().min(2).max(300),
+  idempotencyKey: z.string().trim().min(8).max(120).optional(),
 });
 
 async function handleGetPaymentsWorkspace(request: Request): Promise<Response> {
@@ -13519,6 +13585,99 @@ async function handleConnectPaystackSubaccount(request: Request): Promise<Respon
   }
 }
 
+type PaystackRefundListItem = {
+  id?: number | string;
+  amount?: number;
+  status?: string;
+  transaction_reference?: string;
+  transaction?: { reference?: string } | number | string;
+};
+
+function mapPaystackRefundStatus(status: string | undefined): "processed" | "failed" | "pending" {
+  const s = (status || "").toLowerCase();
+  if (s === "processed") return "processed";
+  if (s === "failed") return "failed";
+  return "pending";
+}
+
+const REFUND_RECONCILE_AFTER_MS = 60_000;
+const REFUND_GIVE_UP_AFTER_MS = 24 * 3600_000;
+
+/**
+ * Resolves refunds whose Paystack reply was lost (or whose webhook never came) by reading
+ * Paystack's own refund list and feeding each match through the same ledger gate as webhooks.
+ */
+async function reconcileOpenRefunds(userId: string, paymentKey: string, paystackKey: string): Promise<void> {
+  const ledger = getRefundLedgerStore();
+  const open = await ledger.listOpen(userId, paymentKey);
+  const now = Date.now();
+  const due = open.filter((r) => now - Date.parse(r.createdAt) >= REFUND_RECONCILE_AFTER_MS);
+  if (due.length === 0) return;
+  const reference = due[0]?.transactionReference ?? "";
+  let items: PaystackRefundListItem[] = [];
+  try {
+    const res = await fetch(
+      `https://api.paystack.co/refund?reference=${encodeURIComponent(reference)}&perPage=100`,
+      { headers: { Authorization: `Bearer ${paystackKey}` } },
+    );
+    const json = (await res.json().catch(() => null)) as { status?: boolean; data?: PaystackRefundListItem[] } | null;
+    if (!res.ok || !json?.status || !Array.isArray(json.data)) return;
+    items = json.data.filter((it) => {
+      const txRef =
+        it.transaction_reference ??
+        (typeof it.transaction === "object" ? it.transaction?.reference : undefined);
+      return !txRef || txRef.toLowerCase() === reference.toLowerCase();
+    });
+  } catch (err) {
+    console.error("[payments/refund/reconcile]", err);
+    return;
+  }
+  for (const row of due) {
+    const match = row.providerRefundId
+      ? items.find((it) => String(it.id) === row.providerRefundId)
+      : items.find((it) => Math.round((it.amount ?? 0) / 100) === row.amount && it.id !== undefined);
+    if (match?.id !== undefined) {
+      await applyPaystackRefundEvent({
+        reference: row.transactionReference,
+        providerRefundId: String(match.id),
+        amount: row.amount,
+        status: mapPaystackRefundStatus(match.status),
+      });
+    } else if (!row.providerRefundId && now - Date.parse(row.createdAt) >= REFUND_GIVE_UP_AFTER_MS) {
+      const failure = "Paystack has no record of this refund request.";
+      await ledger.recordSubmission({ refundId: row.id, result: "rejected", failure });
+      await markRefundAttemptFailed(userId, paymentKey, row.id, failure);
+    }
+  }
+}
+
+/** Payment-record writes for one attempt only touch it while that attempt is still current. */
+async function updateRefundAttempt(
+  userId: string,
+  paymentKey: string,
+  attemptRef: string,
+  patch: (rec: PaymentRecord) => PaymentRecord,
+): Promise<PaymentRecord | undefined> {
+  let written: PaymentRecord | undefined;
+  await updateTenantPaymentsWorkspace(userId, (cur) => {
+    const rec = cur.transactions[paymentKey];
+    if (!rec || rec.refundReference !== attemptRef || rec.refundStatus !== "requested") return cur;
+    written = patch(rec);
+    return { ...cur, transactions: { ...cur.transactions, [paymentKey]: written } };
+  });
+  return written;
+}
+
+async function markRefundAttemptFailed(userId: string, paymentKey: string, ledgerId: string, failure: string) {
+  await updateRefundAttempt(userId, paymentKey, `RFND-${ledgerId}`, (rec) => ({
+    ...rec,
+    refundStatus: "failed",
+    refundPendingAmount: 0,
+    refundFailureReason: failure.slice(0, 300),
+    updatedAt: new Date().toISOString(),
+  }));
+}
+
 async function handleIssuePaymentRefund(request: Request): Promise<Response> {
   const user = await verifySupabaseUser(request);
   const db = getUserScopedSupabaseClient(request);
@@ -13540,17 +13699,21 @@ async function handleIssuePaymentRefund(request: Request): Promise<Response> {
   }
 
   const { key, refundType, amount, reason } = parsed.data;
-  const pws = await getTenantPaymentsWorkspace(user.id);
-  const existing = pws.transactions[key];
-  if (!existing) return jsonResponse({ error: "Payment record not found." }, 404);
-
-  const validation = validateRefundRequest(existing, { amount, refundType });
-  if (!validation.ok) return jsonResponse({ error: validation.error }, 409);
-
   const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
   if (!paystackKey) {
     return jsonResponse({ error: "Paystack is not configured; no refund was recorded." }, 503);
   }
+
+  const ledger = getRefundLedgerStore();
+  try {
+    await reconcileOpenRefunds(user.id, key, paystackKey);
+  } catch (err) {
+    console.error("[payments/refund] reconcile", err);
+  }
+
+  const pws = await getTenantPaymentsWorkspace(user.id);
+  const existing = pws.transactions[key];
+  if (!existing) return jsonResponse({ error: "Payment record not found." }, 404);
   if (!existing.reference) {
     return jsonResponse(
       { error: "This payment has no Paystack reference. Use manual order reconciliation instead." },
@@ -13558,13 +13721,86 @@ async function handleIssuePaymentRefund(request: Request): Promise<Response> {
     );
   }
 
-  const internalReference = `RFND-${crypto.randomBytes(8).toString("hex").toUpperCase()}`;
+  // In-flight states are left to the ledger, which answers duplicates and concurrent attempts.
+  const validation = validateRefundRequest(existing, { amount, refundType });
+  if (!validation.ok && existing.refundStatus !== "pending" && existing.refundStatus !== "requested") {
+    return jsonResponse({ error: validation.error }, 409);
+  }
+
+  // Without a client key, identical submissions within the same minute are one request.
+  const idempotencyKey =
+    parsed.data.idempotencyKey ||
+    `auto:${key}:${amount}:${existing.refundAmount}:${Math.floor(Date.now() / 60_000)}`;
+
+  let reservation: ReserveRefundResult;
+  try {
+    reservation = await ledger.reserve({
+      userId: user.id,
+      paymentKey: key,
+      amount,
+      idempotencyKey,
+      reason,
+      payment: {
+        amountPaid: existing.amountPaid,
+        refundAmount: existing.refundAmount,
+        reference: existing.reference,
+      },
+    });
+  } catch (err) {
+    console.error("[payments/refund] reserve", err);
+    return jsonResponse({ error: "Refunds are temporarily unavailable; nothing was submitted." }, 503);
+  }
+
+  if (reservation.outcome === "duplicate") {
+    const r = reservation.refund;
+    const current = (await getTenantPaymentsWorkspace(user.id)).transactions[key];
+    if (r.status === "failed") {
+      return jsonResponse({ error: r.failureReason || "This refund request failed.", record: current }, 409);
+    }
+    if (r.status === "reserved") {
+      return jsonResponse(
+        { error: "This refund is already being submitted.", retrySameRequest: true, record: current },
+        409,
+      );
+    }
+    return jsonResponse(
+      {
+        record: current,
+        paystackSynced: r.status !== "unknown",
+        refundReference: r.providerRefundId ? `PS-RFND-${r.providerRefundId}` : `RFND-${r.id}`,
+        confirmationStatus: r.status === "processed" ? "processed" : r.status === "unknown" ? "unknown" : "pending",
+        duplicate: true,
+      },
+      r.status === "processed" ? 200 : 202,
+    );
+  }
+
+  if (reservation.outcome === "rejected") {
+    const messages: Record<typeof reservation.code, string> = {
+      PAYMENT_NOT_FOUND: "Payment record not found.",
+      REFUND_IN_FLIGHT: "A refund is already awaiting Paystack confirmation.",
+      PAYMENT_NOT_REFUNDABLE: "Only provider-confirmed payments can be refunded online.",
+      REFUND_EXCEEDS_REMAINING: `Refund amount exceeds the remaining refundable balance of ₦${(reservation.remaining ?? 0).toLocaleString("en-US")}.`,
+    };
+    return jsonResponse({ error: messages[reservation.code] }, reservation.code === "PAYMENT_NOT_FOUND" ? 404 : 409);
+  }
+
+  const reserved = reservation.refund;
+  if (refundType === "full" && reservation.remaining !== 0) {
+    await ledger.recordSubmission({ refundId: reserved.id, result: "rejected", failure: "Full refund must equal the remaining balance." });
+    return jsonResponse(
+      { error: `A full refund must equal the remaining balance of ₦${(reservation.remaining + amount).toLocaleString("en-US")}.` },
+      409,
+    );
+  }
+
+  const attemptRef = `RFND-${reserved.id}`;
   const requestedAt = new Date().toISOString();
   const requestedRec: PaymentRecord = {
     ...existing,
     refundStatus: "requested",
     refundPendingAmount: amount,
-    refundReference: internalReference,
+    refundReference: attemptRef,
     refundReason: reason,
     refundFailureReason: "",
     updatedAt: requestedAt,
@@ -13602,88 +13838,118 @@ async function handleIssuePaymentRefund(request: Request): Promise<Response> {
     `Refund requested (${formatNaira(amount)}); awaiting Paystack submission: ${reason}`,
   );
 
+  let rRes: Response;
+  let rJson: { status?: boolean; message?: string; data?: { id?: number | string; status?: string } } | null;
   try {
-    const rRes = await fetch("https://api.paystack.co/refund", {
+    rRes = await fetch("https://api.paystack.co/refund", {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${paystackKey}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        transaction: existing.reference,
-        amount: amount * 100,
-        merchant_note: reason,
-      }),
+      headers: { Authorization: `Bearer ${paystackKey}`, "content-type": "application/json" },
+      body: JSON.stringify({ transaction: existing.reference, amount: amount * 100, merchant_note: reason }),
     });
-    const rJson = (await rRes.json()) as {
-      status?: boolean;
-      message?: string;
-      data?: { id?: number | string; status?: string };
-    };
-
-    if (!rRes.ok || !rJson.status || !rJson.data?.id) {
-      const failure = rJson.message || "Paystack did not accept the refund request.";
-      const failedRec: PaymentRecord = {
-        ...requestedRec,
-        refundStatus: "failed",
-        refundFailureReason: failure.slice(0, 300),
-        updatedAt: new Date().toISOString(),
-      };
-      await updateTenantPaymentsWorkspace(user.id, (cur) => ({
-        ...cur,
-        transactions: { ...cur.transactions, [key]: failedRec },
-      }));
-      await addOrderEvent("failed", `Paystack refund not accepted: ${failure}`);
-      return jsonResponse({ error: failure, record: failedRec, paystackSynced: false }, 502);
-    }
-
-    const refundReference = `PS-RFND-${rJson.data.id}`;
-    const pendingRec: PaymentRecord = {
-      ...requestedRec,
+    rJson = (await rRes.json().catch(() => null)) as typeof rJson;
+  } catch (err) {
+    // The request may or may not have reached Paystack: hold the balance and reconcile later.
+    const failure = err instanceof Error ? err.message : "Paystack could not be reached.";
+    await ledger.recordSubmission({ refundId: reserved.id, result: "unknown", failure });
+    const held = await updateRefundAttempt(user.id, key, attemptRef, (rec) => ({
+      ...rec,
       refundStatus: "pending",
-      refundReference,
-      refundPendingAmount: amount,
-      // refundAmount remains the provider-confirmed cumulative total.
-      refundAmount: existing.refundAmount,
       updatedAt: new Date().toISOString(),
-    };
-    await updateTenantPaymentsWorkspace(user.id, (cur) => ({
-      ...cur,
-      transactions: { ...cur.transactions, [key]: pendingRec },
     }));
-    await addOrderEvent(
-      "pending",
-      `Paystack accepted refund (${formatNaira(amount)}); confirmation pending: ${reason}`,
-    );
-
+    await addOrderEvent("pending", `Paystack reply lost (${formatNaira(amount)}); refund held for reconciliation.`);
     return jsonResponse(
       {
-        record: pendingRec,
-        paystackSynced: true,
-        refundReference,
-        confirmationStatus: "pending",
-        remainingRefundable: remainingRefundableAmount(existing),
+        record: held ?? (await getTenantPaymentsWorkspace(user.id)).transactions[key],
+        paystackSynced: false,
+        refundReference: attemptRef,
+        confirmationStatus: "unknown",
       },
       202,
     );
-  } catch (err) {
-    const failure = err instanceof Error ? err.message : "Paystack could not be reached.";
-    const failedRec: PaymentRecord = {
-      ...requestedRec,
-      refundStatus: "failed",
-      refundFailureReason: failure.slice(0, 300),
-      updatedAt: new Date().toISOString(),
-    };
-    await updateTenantPaymentsWorkspace(user.id, (cur) => ({
-      ...cur,
-      transactions: { ...cur.transactions, [key]: failedRec },
-    }));
-    await addOrderEvent("failed", `Paystack refund submission failed: ${failure}`);
+  }
+
+  const definitiveRejection = rRes.status >= 400 && rRes.status < 500 && rJson?.status === false;
+  if (!rRes.ok || !rJson?.status || !rJson.data?.id) {
+    const failure = rJson?.message || "Paystack did not accept the refund request.";
+    if (definitiveRejection) {
+      const row = await ledger.recordSubmission({ refundId: reserved.id, result: "rejected", failure });
+      if (row.status === "failed") {
+        await markRefundAttemptFailed(user.id, key, reserved.id, failure);
+        await addOrderEvent("failed", `Paystack refund not accepted: ${failure}`);
+        return jsonResponse(
+          { error: failure, record: (await getTenantPaymentsWorkspace(user.id)).transactions[key], paystackSynced: false },
+          502,
+        );
+      }
+    } else {
+      await ledger.recordSubmission({ refundId: reserved.id, result: "unknown", failure });
+      await updateRefundAttempt(user.id, key, attemptRef, (rec) => ({ ...rec, refundStatus: "pending", updatedAt: new Date().toISOString() }));
+    }
     return jsonResponse(
-      { error: "Paystack refund submission failed; no refund was confirmed.", record: failedRec },
-      502,
+      {
+        record: (await getTenantPaymentsWorkspace(user.id)).transactions[key],
+        paystackSynced: false,
+        refundReference: attemptRef,
+        confirmationStatus: "unknown",
+      },
+      202,
     );
   }
+
+  const providerRefundId = String(rJson.data.id);
+  const row = await ledger.recordSubmission({ refundId: reserved.id, result: "accepted", providerRefundId });
+  const refundReference = `PS-RFND-${row.providerRefundId ?? providerRefundId}`;
+  if (row.status === "processed" || row.status === "failed") {
+    // The webhook won the race and already reconciled this refund.
+    return jsonResponse(
+      {
+        record: (await getTenantPaymentsWorkspace(user.id)).transactions[key],
+        paystackSynced: true,
+        refundReference,
+        confirmationStatus: row.status === "processed" ? "processed" : "pending",
+      },
+      row.status === "processed" ? 200 : 202,
+    );
+  }
+  const pendingRec = await updateRefundAttempt(user.id, key, attemptRef, (rec) => ({
+    ...rec,
+    refundStatus: "pending",
+    refundReference,
+    refundPendingAmount: amount,
+    updatedAt: new Date().toISOString(),
+  }));
+  await addOrderEvent(
+    "pending",
+    `Paystack accepted refund (${formatNaira(amount)}); confirmation pending: ${reason}`,
+  );
+  return jsonResponse(
+    {
+      record: pendingRec ?? (await getTenantPaymentsWorkspace(user.id)).transactions[key],
+      paystackSynced: true,
+      refundReference,
+      confirmationStatus: "pending",
+      remainingRefundable: reservation.remaining,
+    },
+    202,
+  );
+}
+
+async function handleReconcilePaymentRefunds(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+  const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
+  if (!paystackKey) return jsonResponse({ error: "Paystack is not configured." }, 503);
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+  const parsed = z.object({ key: z.string().trim().min(1).max(140) }).safeParse(body);
+  if (!parsed.success) return jsonResponse({ error: "Invalid reconcile request." }, 400);
+  await reconcileOpenRefunds(user.id, parsed.data.key, paystackKey);
+  const record = (await getTenantPaymentsWorkspace(user.id)).transactions[parsed.data.key];
+  return jsonResponse({ record: record ?? null });
 }
 
 async function handleGetPublicDocumentLogo(token: string): Promise<Response> {
@@ -15259,6 +15525,9 @@ async function handleApiRequestInner(request: Request): Promise<Response | null>
     return handleConnectPaystackSubaccount(request);
   }
 
+  if (pathname === "/api/payments/refund/reconcile" && method === "POST") {
+    return handleReconcilePaymentRefunds(request);
+  }
   if (pathname === "/api/payments/refund" && method === "POST") {
     return handleIssuePaymentRefund(request);
   }

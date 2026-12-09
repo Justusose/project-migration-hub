@@ -1573,12 +1573,14 @@ export async function issuePaymentRefund(payload: {
   refundType: "partial" | "full";
   amount: number;
   reason: string;
+  idempotencyKey: string;
 }): Promise<{
   record?: PaymentRecord | undefined;
   paystackSynced?: boolean | undefined;
   refundReference?: string | undefined;
-  confirmationStatus?: "pending" | undefined;
+  confirmationStatus?: "pending" | "unknown" | "processed" | undefined;
   error?: string | undefined;
+  retrySameRequest?: boolean | undefined;
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to issue refunds." };
@@ -1594,10 +1596,16 @@ export async function issuePaymentRefund(payload: {
     record?: PaymentRecord;
     paystackSynced?: boolean;
     refundReference?: string;
-    confirmationStatus?: "pending";
+    confirmationStatus?: "pending" | "unknown" | "processed";
     error?: string;
+    retrySameRequest?: boolean;
   };
-  if (!res.ok) return { error: json.error || "Could not record refund." };
+  if (!res.ok) {
+    return {
+      error: json.error || "Could not record refund.",
+      ...(json.retrySameRequest ? { retrySameRequest: true } : {}),
+    };
+  }
   return json;
 }
 

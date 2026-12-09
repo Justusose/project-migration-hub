@@ -26,3 +26,10 @@ import {
   setOAuthSessionStoreForTests,
 } from "../server/oauth-sessions.server";
 setOAuthSessionStoreForTests(createMemoryOAuthSessionStore());
+
+// Refund ledger lives in PostgreSQL in production; tests share one in-memory ledger.
+import {
+  createMemoryRefundLedgerStore,
+  setRefundLedgerStoreForTests,
+} from "../server/refund-ledger.server";
+setRefundLedgerStoreForTests(createMemoryRefundLedgerStore());

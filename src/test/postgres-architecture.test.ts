@@ -322,11 +322,11 @@ describe("Enterprise PostgreSQL schema & DDL invariants", () => {
     ...WEBHOOK_POSTGRES_TABLE_NAMES,
   ];
 
-  it("declares all 86 tables cleanly without duplicate definitions", () => {
+  it("declares all 87 tables cleanly without duplicate definitions", () => {
     expect(CORE_SHARED_POSTGRES_TABLE_NAMES.length).toBe(5);
     expect(newNormalizedTables.length).toBe(81);
-    expect(ALL_ENTERPRISE_POSTGRES_TABLE_NAMES.length).toBe(86);
-    expect(new Set(ALL_ENTERPRISE_POSTGRES_TABLE_NAMES).size).toBe(86);
+    expect(ALL_ENTERPRISE_POSTGRES_TABLE_NAMES.length).toBe(87);
+    expect(new Set(ALL_ENTERPRISE_POSTGRES_TABLE_NAMES).size).toBe(87);
 
     for (const tbl of newNormalizedTables) {
       const rx = new RegExp(`CREATE TABLE IF NOT EXISTS public\\.${tbl}\\b`, "g");
@@ -803,8 +803,8 @@ describe("PostgreSQL-first routing & zero JSON blob writes", () => {
 
     const readiness = await getFullEnterpriseDatabaseReadiness();
     expect(readiness.postgresConfigured).toBe(true);
-    expect(readiness.totalCount).toBe(86);
-    expect(readiness.readyCount).toBe(86);
+    expect(readiness.totalCount).toBe(87);
+    expect(readiness.readyCount).toBe(87);
     expect(readiness.allReady).toBe(true);
     expect(readiness.strictMode).toBe(true);
 
