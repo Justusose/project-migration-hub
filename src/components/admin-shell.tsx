@@ -40,6 +40,7 @@ type AdminPath =
   | "/admin/plans"
   | "/admin/broadcasts"
   | "/admin/system"
+  | "/admin/scheduler"
   | "/admin/team"
   | "/admin/audit";
 
@@ -53,6 +54,7 @@ const NAV: ReadonlyArray<{ to: AdminPath; label: string; icon: LucideIcon }> = [
   { to: "/admin/plans", label: "Plans & ledger", icon: CreditCard },
   { to: "/admin/broadcasts", label: "Broadcasts & appeals", icon: Megaphone },
   { to: "/admin/system", label: "System & webhooks", icon: Settings2 },
+  { to: "/admin/scheduler", label: "Scheduler", icon: Settings2 },
   { to: "/admin/team", label: "Admin team", icon: ShieldCheck },
   { to: "/admin/audit", label: "Activity log", icon: ScrollText },
 ];

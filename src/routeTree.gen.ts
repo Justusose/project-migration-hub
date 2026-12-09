@@ -33,6 +33,7 @@ import { Route as AuthenticatedInsightsRouteImport } from './routes/_authenticat
 import { Route as AuthenticatedManageAccountsRouteImport } from './routes/_authenticated/manage-accounts'
 import { Route as AuthenticatedOrdersRouteImport } from './routes/_authenticated/orders'
 import { Route as AuthenticatedPaymentsRouteImport } from './routes/_authenticated/payments'
+import { Route as AuthenticatedSchedulerRouteImport } from './routes/_authenticated/scheduler'
 import { Route as AuthenticatedSettingsRouteImport } from './routes/_authenticated/settings'
 import { Route as AuthenticatedSocialLeadsRouteImport } from './routes/_authenticated/social-leads'
 import { Route as AuthenticatedWebsiteRouteImport } from './routes/_authenticated/website'
@@ -46,6 +47,7 @@ import { Route as AuthenticatedAdminMerchantsRouteImport } from './routes/_authe
 import { Route as AuthenticatedAdminOrdersRouteImport } from './routes/_authenticated/admin.orders'
 import { Route as AuthenticatedAdminPlansRouteImport } from './routes/_authenticated/admin.plans'
 import { Route as AuthenticatedAdminProductsRouteImport } from './routes/_authenticated/admin.products'
+import { Route as AuthenticatedAdminSchedulerRouteImport } from './routes/_authenticated/admin.scheduler'
 import { Route as AuthenticatedAdminStorefrontsRouteImport } from './routes/_authenticated/admin.storefronts'
 import { Route as AuthenticatedAdminSystemRouteImport } from './routes/_authenticated/admin.system'
 import { Route as AuthenticatedAdminTeamRouteImport } from './routes/_authenticated/admin.team'
@@ -54,6 +56,7 @@ import { Route as AuthenticatedInboxCustomerRouteImport } from './routes/_authen
 import { Route as AuthenticatedInboxNewRouteImport } from './routes/_authenticated/inbox_.new'
 import { Route as AuthenticatedInboxQuickRepliesRouteImport } from './routes/_authenticated/inbox_.quick-replies'
 import { Route as AuthenticatedInboxTeamRouteImport } from './routes/_authenticated/inbox_.team'
+import { Route as ApiPublicSchedulerRouteImport } from './routes/api/public/scheduler'
 import { Route as ShopSlugProductsRouteImport } from './routes/shop.$slug_.products'
 import { Route as ShopSlugTrackRouteImport } from './routes/shop.$slug_.track'
 import { Route as AuthenticatedAdminMerchantsUserIdRouteImport } from './routes/_authenticated/admin.merchants_.$userId'
@@ -179,6 +182,11 @@ const AuthenticatedPaymentsRoute = AuthenticatedPaymentsRouteImport.update({
   path: '/payments',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedSchedulerRoute = AuthenticatedSchedulerRouteImport.update({
+  id: '/scheduler',
+  path: '/scheduler',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedSettingsRoute = AuthenticatedSettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
@@ -250,6 +258,12 @@ const AuthenticatedAdminProductsRoute =
     path: '/products',
     getParentRoute: () => AuthenticatedAdminRoute,
   } as any)
+const AuthenticatedAdminSchedulerRoute =
+  AuthenticatedAdminSchedulerRouteImport.update({
+    id: '/scheduler',
+    path: '/scheduler',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
 const AuthenticatedAdminStorefrontsRoute =
   AuthenticatedAdminStorefrontsRouteImport.update({
     id: '/storefronts',
@@ -294,6 +308,11 @@ const AuthenticatedInboxTeamRoute = AuthenticatedInboxTeamRouteImport.update({
   id: '/inbox_/team',
   path: '/inbox/team',
   getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const ApiPublicSchedulerRoute = ApiPublicSchedulerRouteImport.update({
+  id: '/api/public/scheduler',
+  path: '/api/public/scheduler',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const ShopSlugProductsRoute = ShopSlugProductsRouteImport.update({
   id: '/shop/$slug_/products',
@@ -342,6 +361,7 @@ export interface FileRoutesByFullPath {
   '/manage-accounts': typeof AuthenticatedManageAccountsRoute
   '/orders': typeof AuthenticatedOrdersRoute
   '/payments': typeof AuthenticatedPaymentsRoute
+  '/scheduler': typeof AuthenticatedSchedulerRoute
   '/settings': typeof AuthenticatedSettingsRoute
   '/social-leads': typeof AuthenticatedSocialLeadsRoute
   '/website': typeof AuthenticatedWebsiteRoute
@@ -354,6 +374,7 @@ export interface FileRoutesByFullPath {
   '/admin/orders': typeof AuthenticatedAdminOrdersRoute
   '/admin/plans': typeof AuthenticatedAdminPlansRoute
   '/admin/products': typeof AuthenticatedAdminProductsRoute
+  '/admin/scheduler': typeof AuthenticatedAdminSchedulerRoute
   '/admin/storefronts': typeof AuthenticatedAdminStorefrontsRoute
   '/admin/system': typeof AuthenticatedAdminSystemRoute
   '/admin/team': typeof AuthenticatedAdminTeamRoute
@@ -362,6 +383,7 @@ export interface FileRoutesByFullPath {
   '/inbox/new': typeof AuthenticatedInboxNewRoute
   '/inbox/quick-replies': typeof AuthenticatedInboxQuickRepliesRoute
   '/inbox/team': typeof AuthenticatedInboxTeamRoute
+  '/api/public/scheduler': typeof ApiPublicSchedulerRoute
   '/shop/$slug/products': typeof ShopSlugProductsRoute
   '/shop/$slug/track': typeof ShopSlugTrackRoute
   '/admin/': typeof AuthenticatedAdminIndexRoute
@@ -391,6 +413,7 @@ export interface FileRoutesByTo {
   '/manage-accounts': typeof AuthenticatedManageAccountsRoute
   '/orders': typeof AuthenticatedOrdersRoute
   '/payments': typeof AuthenticatedPaymentsRoute
+  '/scheduler': typeof AuthenticatedSchedulerRoute
   '/settings': typeof AuthenticatedSettingsRoute
   '/social-leads': typeof AuthenticatedSocialLeadsRoute
   '/website': typeof AuthenticatedWebsiteRoute
@@ -403,6 +426,7 @@ export interface FileRoutesByTo {
   '/admin/orders': typeof AuthenticatedAdminOrdersRoute
   '/admin/plans': typeof AuthenticatedAdminPlansRoute
   '/admin/products': typeof AuthenticatedAdminProductsRoute
+  '/admin/scheduler': typeof AuthenticatedAdminSchedulerRoute
   '/admin/storefronts': typeof AuthenticatedAdminStorefrontsRoute
   '/admin/system': typeof AuthenticatedAdminSystemRoute
   '/admin/team': typeof AuthenticatedAdminTeamRoute
@@ -411,6 +435,7 @@ export interface FileRoutesByTo {
   '/inbox/new': typeof AuthenticatedInboxNewRoute
   '/inbox/quick-replies': typeof AuthenticatedInboxQuickRepliesRoute
   '/inbox/team': typeof AuthenticatedInboxTeamRoute
+  '/api/public/scheduler': typeof ApiPublicSchedulerRoute
   '/shop/$slug/products': typeof ShopSlugProductsRoute
   '/shop/$slug/track': typeof ShopSlugTrackRoute
   '/admin': typeof AuthenticatedAdminIndexRoute
@@ -443,6 +468,7 @@ export interface FileRoutesById {
   '/_authenticated/manage-accounts': typeof AuthenticatedManageAccountsRoute
   '/_authenticated/orders': typeof AuthenticatedOrdersRoute
   '/_authenticated/payments': typeof AuthenticatedPaymentsRoute
+  '/_authenticated/scheduler': typeof AuthenticatedSchedulerRoute
   '/_authenticated/settings': typeof AuthenticatedSettingsRoute
   '/_authenticated/social-leads': typeof AuthenticatedSocialLeadsRoute
   '/_authenticated/website': typeof AuthenticatedWebsiteRoute
@@ -455,6 +481,7 @@ export interface FileRoutesById {
   '/_authenticated/admin/orders': typeof AuthenticatedAdminOrdersRoute
   '/_authenticated/admin/plans': typeof AuthenticatedAdminPlansRoute
   '/_authenticated/admin/products': typeof AuthenticatedAdminProductsRoute
+  '/_authenticated/admin/scheduler': typeof AuthenticatedAdminSchedulerRoute
   '/_authenticated/admin/storefronts': typeof AuthenticatedAdminStorefrontsRoute
   '/_authenticated/admin/system': typeof AuthenticatedAdminSystemRoute
   '/_authenticated/admin/team': typeof AuthenticatedAdminTeamRoute
@@ -463,6 +490,7 @@ export interface FileRoutesById {
   '/_authenticated/inbox_/new': typeof AuthenticatedInboxNewRoute
   '/_authenticated/inbox_/quick-replies': typeof AuthenticatedInboxQuickRepliesRoute
   '/_authenticated/inbox_/team': typeof AuthenticatedInboxTeamRoute
+  '/api/public/scheduler': typeof ApiPublicSchedulerRoute
   '/shop/$slug_/products': typeof ShopSlugProductsRoute
   '/shop/$slug_/track': typeof ShopSlugTrackRoute
   '/_authenticated/admin/': typeof AuthenticatedAdminIndexRoute
@@ -495,6 +523,7 @@ export interface FileRouteTypes {
     | '/manage-accounts'
     | '/orders'
     | '/payments'
+    | '/scheduler'
     | '/settings'
     | '/social-leads'
     | '/website'
@@ -507,6 +536,7 @@ export interface FileRouteTypes {
     | '/admin/orders'
     | '/admin/plans'
     | '/admin/products'
+    | '/admin/scheduler'
     | '/admin/storefronts'
     | '/admin/system'
     | '/admin/team'
@@ -515,6 +545,7 @@ export interface FileRouteTypes {
     | '/inbox/new'
     | '/inbox/quick-replies'
     | '/inbox/team'
+    | '/api/public/scheduler'
     | '/shop/$slug/products'
     | '/shop/$slug/track'
     | '/admin/'
@@ -544,6 +575,7 @@ export interface FileRouteTypes {
     | '/manage-accounts'
     | '/orders'
     | '/payments'
+    | '/scheduler'
     | '/settings'
     | '/social-leads'
     | '/website'
@@ -556,6 +588,7 @@ export interface FileRouteTypes {
     | '/admin/orders'
     | '/admin/plans'
     | '/admin/products'
+    | '/admin/scheduler'
     | '/admin/storefronts'
     | '/admin/system'
     | '/admin/team'
@@ -564,6 +597,7 @@ export interface FileRouteTypes {
     | '/inbox/new'
     | '/inbox/quick-replies'
     | '/inbox/team'
+    | '/api/public/scheduler'
     | '/shop/$slug/products'
     | '/shop/$slug/track'
     | '/admin'
@@ -595,6 +629,7 @@ export interface FileRouteTypes {
     | '/_authenticated/manage-accounts'
     | '/_authenticated/orders'
     | '/_authenticated/payments'
+    | '/_authenticated/scheduler'
     | '/_authenticated/settings'
     | '/_authenticated/social-leads'
     | '/_authenticated/website'
@@ -607,6 +642,7 @@ export interface FileRouteTypes {
     | '/_authenticated/admin/orders'
     | '/_authenticated/admin/plans'
     | '/_authenticated/admin/products'
+    | '/_authenticated/admin/scheduler'
     | '/_authenticated/admin/storefronts'
     | '/_authenticated/admin/system'
     | '/_authenticated/admin/team'
@@ -615,6 +651,7 @@ export interface FileRouteTypes {
     | '/_authenticated/inbox_/new'
     | '/_authenticated/inbox_/quick-replies'
     | '/_authenticated/inbox_/team'
+    | '/api/public/scheduler'
     | '/shop/$slug_/products'
     | '/shop/$slug_/track'
     | '/_authenticated/admin/'
@@ -638,6 +675,7 @@ export interface RootRouteChildren {
   TermsRoute: typeof TermsRoute
   DocTokenRoute: typeof DocTokenRoute
   ShopSlugRoute: typeof ShopSlugRoute
+  ApiPublicSchedulerRoute: typeof ApiPublicSchedulerRoute
   ShopSlugProductsRoute: typeof ShopSlugProductsRoute
   ShopSlugTrackRoute: typeof ShopSlugTrackRoute
   ShopSlugProductsProductIdRoute: typeof ShopSlugProductsProductIdRoute
@@ -813,6 +851,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedPaymentsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/scheduler': {
+      id: '/_authenticated/scheduler'
+      path: '/scheduler'
+      fullPath: '/scheduler'
+      preLoaderRoute: typeof AuthenticatedSchedulerRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/settings': {
       id: '/_authenticated/settings'
       path: '/settings'
@@ -904,6 +949,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdminProductsRouteImport
       parentRoute: typeof AuthenticatedAdminRoute
     }
+    '/_authenticated/admin/scheduler': {
+      id: '/_authenticated/admin/scheduler'
+      path: '/scheduler'
+      fullPath: '/admin/scheduler'
+      preLoaderRoute: typeof AuthenticatedAdminSchedulerRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
     '/_authenticated/admin/storefronts': {
       id: '/_authenticated/admin/storefronts'
       path: '/storefronts'
@@ -960,6 +1012,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedInboxTeamRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/api/public/scheduler': {
+      id: '/api/public/scheduler'
+      path: '/api/public/scheduler'
+      fullPath: '/api/public/scheduler'
+      preLoaderRoute: typeof ApiPublicSchedulerRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/shop/$slug_/products': {
       id: '/shop/$slug_/products'
       path: '/shop/$slug/products'
@@ -999,6 +1058,7 @@ interface AuthenticatedAdminRouteChildren {
   AuthenticatedAdminOrdersRoute: typeof AuthenticatedAdminOrdersRoute
   AuthenticatedAdminPlansRoute: typeof AuthenticatedAdminPlansRoute
   AuthenticatedAdminProductsRoute: typeof AuthenticatedAdminProductsRoute
+  AuthenticatedAdminSchedulerRoute: typeof AuthenticatedAdminSchedulerRoute
   AuthenticatedAdminStorefrontsRoute: typeof AuthenticatedAdminStorefrontsRoute
   AuthenticatedAdminSystemRoute: typeof AuthenticatedAdminSystemRoute
   AuthenticatedAdminTeamRoute: typeof AuthenticatedAdminTeamRoute
@@ -1014,6 +1074,7 @@ const AuthenticatedAdminRouteChildren: AuthenticatedAdminRouteChildren = {
   AuthenticatedAdminOrdersRoute: AuthenticatedAdminOrdersRoute,
   AuthenticatedAdminPlansRoute: AuthenticatedAdminPlansRoute,
   AuthenticatedAdminProductsRoute: AuthenticatedAdminProductsRoute,
+  AuthenticatedAdminSchedulerRoute: AuthenticatedAdminSchedulerRoute,
   AuthenticatedAdminStorefrontsRoute: AuthenticatedAdminStorefrontsRoute,
   AuthenticatedAdminSystemRoute: AuthenticatedAdminSystemRoute,
   AuthenticatedAdminTeamRoute: AuthenticatedAdminTeamRoute,
@@ -1037,6 +1098,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedManageAccountsRoute: typeof AuthenticatedManageAccountsRoute
   AuthenticatedOrdersRoute: typeof AuthenticatedOrdersRoute
   AuthenticatedPaymentsRoute: typeof AuthenticatedPaymentsRoute
+  AuthenticatedSchedulerRoute: typeof AuthenticatedSchedulerRoute
   AuthenticatedSettingsRoute: typeof AuthenticatedSettingsRoute
   AuthenticatedSocialLeadsRoute: typeof AuthenticatedSocialLeadsRoute
   AuthenticatedWebsiteRoute: typeof AuthenticatedWebsiteRoute
@@ -1059,6 +1121,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedManageAccountsRoute: AuthenticatedManageAccountsRoute,
   AuthenticatedOrdersRoute: AuthenticatedOrdersRoute,
   AuthenticatedPaymentsRoute: AuthenticatedPaymentsRoute,
+  AuthenticatedSchedulerRoute: AuthenticatedSchedulerRoute,
   AuthenticatedSettingsRoute: AuthenticatedSettingsRoute,
   AuthenticatedSocialLeadsRoute: AuthenticatedSocialLeadsRoute,
   AuthenticatedWebsiteRoute: AuthenticatedWebsiteRoute,
@@ -1088,6 +1151,7 @@ const rootRouteChildren: RootRouteChildren = {
   TermsRoute: TermsRoute,
   DocTokenRoute: DocTokenRoute,
   ShopSlugRoute: ShopSlugRoute,
+  ApiPublicSchedulerRoute: ApiPublicSchedulerRoute,
   ShopSlugProductsRoute: ShopSlugProductsRoute,
   ShopSlugTrackRoute: ShopSlugTrackRoute,
   ShopSlugProductsProductIdRoute: ShopSlugProductsProductIdRoute,

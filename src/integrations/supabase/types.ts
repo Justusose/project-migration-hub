@@ -2947,6 +2947,7 @@ export type Database = {
           last_error: string | null
           lease_token: string | null
           lease_until: string | null
+          payload: NonNullable<Json>
           platform: string
           provider_id: string | null
           result: Json | null
@@ -2968,6 +2969,7 @@ export type Database = {
           last_error?: string | null
           lease_token?: string | null
           lease_until?: string | null
+          payload?: NonNullable<Json>
           platform: string
           provider_id?: string | null
           result?: Json | null
@@ -2988,6 +2990,7 @@ export type Database = {
           last_error?: string | null
           lease_token?: string | null
           lease_until?: string | null
+          payload?: NonNullable<Json>
           platform?: string
           provider_id?: string | null
           result?: Json | null
@@ -5304,6 +5307,7 @@ export type Database = {
           last_error: string | null
           lease_token: string | null
           lease_until: string | null
+          payload: NonNullable<Json>
           platform: string
           provider_id: string | null
           result: Json | null
@@ -5350,6 +5354,7 @@ export type Database = {
           last_error: string | null
           lease_token: string | null
           lease_until: string | null
+          payload: NonNullable<Json>
           platform: string
           provider_id: string | null
           result: Json | null
@@ -5394,6 +5399,7 @@ export type Database = {
           last_error: string | null
           lease_token: string | null
           lease_until: string | null
+          payload: NonNullable<Json>
           platform: string
           provider_id: string | null
           result: Json | null

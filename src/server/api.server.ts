@@ -15087,6 +15087,19 @@ async function handleApiRequestInner(request: Request): Promise<Response | null>
     return jsonResponse({ ok: true });
   }
 
+  // External durable execution is served by its signed TanStack endpoint.
+  if (pathname === "/api/public/scheduler") return null;
+  if (pathname.startsWith("/api/scheduler") || pathname.startsWith("/api/admin/scheduler")) {
+    const { handleSchedulerRoute } = await import("./scheduler-routes.server");
+    return handleSchedulerRoute(request, { verifyUser: verifySupabaseUser, verifyRawUser: verifyRawSupabaseUser });
+  }
+  // The old browser-driven runner has no distributed claim and must never publish.
+  if (pathname === "/api/meta/scheduled-posts/run-due" && method === "POST") {
+    const user = await verifySupabaseUser(request);
+    if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+    return jsonResponse({ error: "Use the persistent Scheduler; browser-driven publishing has been retired." }, 410);
+  }
+
   // Super Admin & Moderator server APIs (always use raw non-impersonated actor identity)
   const adminResponse = await handleAdminRoute(request, {
     verifySupabaseUser: verifyRawSupabaseUser,

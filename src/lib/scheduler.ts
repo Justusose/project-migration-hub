@@ -8,6 +8,8 @@ export const ScheduleJobSchema = z.object({
   timezone: z.string().min(1).max(80).refine(value => {
     try { new Intl.DateTimeFormat('en', { timeZone: value }); return true; } catch { return false; }
   }, 'Choose a valid timezone'),
+  templateName: z.string().trim().min(1).max(100).regex(/^[a-z0-9_]+$/).optional(),
+  templateLanguage: z.string().trim().min(2).max(12).regex(/^[A-Za-z_]+$/).optional(),
 });
 export type ScheduleInput = z.infer<typeof ScheduleJobSchema>;
 export interface SchedulerJob {
@@ -16,6 +18,7 @@ export interface SchedulerJob {
   status: 'scheduled'|'paused'|'cancelled'|'processing'|'succeeded'|'blocked'|'unknown'|'failed';
   attempts: number; provider_id: string|null; lease_token: string|null; last_error: string|null;
   result: Record<string, unknown>|null; created_at: string;
+  payload: { templateName?: string; templateLanguage?: string };
 }
 export function communicationEligibility(input: { consent: boolean; optedOut: boolean; lastInboundAt: string|null; now: number; template: boolean }) {
   if (input.optedOut) return 'Customer opted out';

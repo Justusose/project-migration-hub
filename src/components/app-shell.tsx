@@ -193,6 +193,7 @@ interface NavItem {
     | "/website"
     | "/catalog"
     | "/follow-ups"
+    | "/scheduler"
     | "/insights"
     | "/settings";
   label: string;
@@ -217,6 +218,7 @@ const navSections: ReadonlyArray<{ heading: string; items: readonly NavItem[] }>
       { to: "/ads-manager", label: "Ads Manager", icon: Megaphone },
       { to: "/customers", label: "Customers", icon: Users },
       { to: "/follow-ups", label: "Follow-ups", icon: Repeat },
+      { to: "/scheduler", label: "Scheduler", icon: Repeat },
       { to: "/insights", label: "Insights", icon: BarChart3 },
     ],
   },

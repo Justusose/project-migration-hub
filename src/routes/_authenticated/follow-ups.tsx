@@ -25,6 +25,7 @@ import {
   Zap,
 } from "lucide-react";
 import { AppShell, Empty, naira } from "@/components/app-shell";
+import { SchedulerPanel } from "@/components/scheduler-panel";
 import {
   FOLLOW_UP_CATEGORY_META,
   type FollowUpRule,
@@ -57,6 +58,8 @@ export const Route = createFileRoute("/_authenticated/follow-ups")({
   head: () => ({
     meta: [
       { title: "Follow-ups · selliboo" },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
       {
         name: "description",
         content:
@@ -1350,6 +1353,7 @@ function FollowUpsPage() {
           }}
         />
       )}
+      <div className="mt-8 border-t border-border pt-6"><SchedulerPanel /></div>
     </AppShell>
   );
 }

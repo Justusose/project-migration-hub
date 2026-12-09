@@ -29,6 +29,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { AppShell, useProfile } from "@/components/app-shell";
+import { SchedulerPanel } from "@/components/scheduler-panel";
 import { ResilientImage } from "@/components/resilient-image";
 import {
   compressProductVideo,
@@ -3151,6 +3152,7 @@ function SocialStudioPage() {
           </div>
         </div>
       )}
+      <div className="mt-8 border-t border-border pt-6"><SchedulerPanel /></div>
     </AppShell>
   );
 }

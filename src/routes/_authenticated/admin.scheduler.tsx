@@ -1,0 +1,4 @@
+import { createFileRoute } from '@tanstack/react-router';
+import { AdminShell } from '@/components/admin-shell';
+import { SchedulerPanel } from '@/components/scheduler-panel';
+export const Route=createFileRoute('/_authenticated/admin/scheduler')({head:()=>({meta:[{title:'Scheduler diagnostics · Selliboo admin'},{name:'description',content:'Inspect scheduler execution, heartbeat, history and blocked provider outcomes.'},{property:'og:title',content:'Scheduler diagnostics · Selliboo admin'},{property:'og:description',content:'Monitor persistent platform scheduling and provider execution results.'},{property:'og:type',content:'website'},{name:'twitter:card',content:'summary'},{name:'robots',content:'noindex'}]}),component:()=> <AdminShell title="Scheduler diagnostics" intro="Scheduled execution across merchant workspaces."><SchedulerPanel admin/></AdminShell>});

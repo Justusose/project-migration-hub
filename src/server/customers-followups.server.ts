@@ -300,18 +300,21 @@ export async function hydrateCustomersForUser(params: {
     pending,
     storefront,
   ] = await Promise.all([
-    db.from("customers").select("*").order("created_at", { ascending: false }),
+    db.from("customers").select("*").eq("user_id", userId).order("created_at", { ascending: false }),
     db
       .from("orders")
       .select("id,order_number,customer_name,items,total,status,channel,created_at,updated_at")
+      .eq("user_id", userId)
       .order("created_at", { ascending: false }),
     db
       .from("conversations")
       .select("id,customer_name,channel,mode,created_at,updated_at")
+      .eq("user_id", userId)
       .order("updated_at", { ascending: false }),
     db
       .from("messages")
       .select("conversation_id,sender,body,created_at")
+      .eq("user_id", userId)
       .order("created_at", { ascending: false })
       .limit(1500),
     db.from("profiles").select("business_name,business_type").eq("id", userId).maybeSingle(),
