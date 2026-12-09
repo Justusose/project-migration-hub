@@ -127,8 +127,6 @@ interface MetaPlatformStoreState {
 }
 
 const DEFAULT_SUPABASE_URL = "https://vjmftozvmglitnkeikiz.supabase.co";
-const STORAGE_BUCKET = "oja-storefronts";
-const META_STORE_OBJECT = "meta-platform-control.json";
 
 const IS_VERCEL = Boolean(process.env["VERCEL"]);
 const VITEST_WORKER =
@@ -189,19 +187,6 @@ export function decryptSensitiveMetaField(encoded: string): string {
   } catch {
     return "";
   }
-}
-
-function getRawServiceClient() {
-  const serviceKey = process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
-  if (!serviceKey) return null;
-  const url =
-    process.env["SUPABASE_URL"]?.trim() ||
-    process.env["VITE_SUPABASE_URL"]?.trim() ||
-    DEFAULT_SUPABASE_URL;
-  return createClient(url, serviceKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-    global: { fetch: (input, init) => fetch(input, { ...init, cache: "no-store" }) },
-  });
 }
 
 function buildDefaultApprovalRegistry(): Record<string, Meta29ApprovalEntry> {
@@ -317,61 +302,10 @@ let storeCache: { data: MetaPlatformStoreState; expiresAt: number } | null = nul
 const CACHE_TTL_MS = 2000;
 let storeWriteChain: Promise<void> = Promise.resolve();
 
-function isMetaStorageNotFoundError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const e = error as {
-    status?: number | string;
-    statusCode?: number | string;
-    message?: string;
-    error?: string;
-    originalError?: { status?: number | string };
-  };
-  const code = String(e.statusCode ?? e.status ?? e.originalError?.status ?? "").trim();
-  if (code === "404") return true;
-  const text = `${e.message || ""} ${e.error || ""}`.toLowerCase();
-  return (
-    text.includes("not found") || text.includes("no such key") || text.includes("does not exist")
-  );
-}
-
-let metaBucketReady = false;
-
-async function ensureMetaStorageBucket(
-  admin: NonNullable<ReturnType<typeof getRawServiceClient>>,
-): Promise<void> {
-  if (metaBucketReady) return;
-  const { error: getErr } = await admin.storage.getBucket(STORAGE_BUCKET);
-  if (!getErr) {
-    metaBucketReady = true;
-    return;
-  }
-  const { error: createErr } = await admin.storage.createBucket(STORAGE_BUCKET, {
-    public: false,
-  });
-  if (!createErr || /already exists/i.test(createErr.message)) {
-    metaBucketReady = true;
-    return;
-  }
-  throw new Error(`Meta storage bucket error: ${createErr.message}`);
-}
-
+// Local file only: used by unit tests without a database. Production hydrates the
+// Meta state from PostgreSQL and never touches meta-platform-control.json.
 async function readStoreDirect(): Promise<MetaPlatformStoreState> {
-  const admin = getRawServiceClient();
-  if (admin) {
-    const { data, error } = await admin.storage.from(STORAGE_BUCKET).download(META_STORE_OBJECT);
-    if (!error && data) {
-      const text = await data.text();
-      return normalizeStore(JSON.parse(text) as Partial<MetaPlatformStoreState>);
-    }
-    if (error) {
-      if (isMetaStorageNotFoundError(error)) {
-        return normalizeStore({});
-      }
-      throw new Error(
-        `Could not read Meta store from Supabase Storage: ${error.message || "unknown error"}`,
-      );
-    }
-  }
+  assertStorageFallbackAllowed("meta_asset_registry", "Meta JSON store is retired");
   assertConfinedMetaPath(META_STORE_FILE);
   try {
     const raw = await readFile(META_STORE_FILE, "utf8");
@@ -403,22 +337,6 @@ async function writeMetaStore(state: MetaPlatformStoreState): Promise<void> {
   );
   storeCache = null;
   const payload = JSON.stringify(state, null, 2);
-  const admin = getRawServiceClient();
-  if (admin) {
-    await ensureMetaStorageBucket(admin);
-    const { error } = await admin.storage
-      .from(STORAGE_BUCKET)
-      .upload(META_STORE_OBJECT, Buffer.from(payload, "utf8"), {
-        contentType: "application/json",
-        cacheControl: "0",
-        upsert: true,
-      });
-    if (error) {
-      throw new Error(`Could not save Meta store to Supabase Storage: ${error.message}`);
-    }
-    storeCache = { data: state, expiresAt: Date.now() + CACHE_TTL_MS };
-    return;
-  }
   assertConfinedMetaPath(META_STORE_FILE);
   await mkdir(DATA_DIR, { recursive: true });
   await writeFile(META_STORE_FILE, payload, "utf8");

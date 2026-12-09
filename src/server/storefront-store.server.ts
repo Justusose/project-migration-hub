@@ -63,7 +63,12 @@ import type { SocialLeadRecord, TenantSocialLeadsWorkspace } from "../lib/social
 import type { TenantSocialContentWorkspace } from "../lib/social-content";
 import { getUnifiedPlanSpec, normalizePlanId } from "../lib/plans";
 import { getDynamicPlanSpec } from "./enterprise-store.server";
-import { assertStorageFallbackAllowed } from "./postgres-db.server";
+import { isStrictPostgresRequired, PostgresRequiredError } from "./postgres-db.server";
+import {
+  pgHydrateStoreSnapshot,
+  pgPersistStoreSnapshotDiff,
+  type SnapshotDeps,
+} from "./storefront-pg-snapshot.server";
 import {
   pgAckPendingItemsForUser,
   pgAddPendingInquiry,
@@ -323,7 +328,7 @@ export interface StoredAdminAuditEntry {
   created_at: string;
 }
 
-interface StoreDataFile {
+export interface StoreDataFile {
   storefronts: Record<string, StorefrontSnapshot>;
   orders: PendingStorefrontOrder[];
   inquiries: PendingStorefrontInquiry[];
@@ -348,7 +353,6 @@ interface StoreDataFile {
 
 const DEFAULT_SUPABASE_URL = "https://vjmftozvmglitnkeikiz.supabase.co";
 const STORAGE_BUCKET = "oja-storefronts";
-const STORAGE_OBJECT = "storefronts.json";
 
 const IS_VERCEL = Boolean(process.env["VERCEL"]);
 const VITEST_WORKER =
@@ -481,44 +485,28 @@ const STORE_CACHE_TTL_MS = 3000;
 let storeCache: { data: StoreDataFile; expiresAt: number } | null = null;
 let inflightRead: Promise<StoreDataFile> | null = null;
 
-function isStorageNotFoundError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const e = error as {
-    status?: number | string;
-    statusCode?: number | string;
-    message?: string;
-    error?: string;
-    originalError?: { status?: number | string };
+/**
+ * The whole-store snapshot is no longer a JSON blob. In production (strict
+ * PostgreSQL mode, always on outside the test runner) it is hydrated from the
+ * normalized tables, and writes persist only the changed sections back to them.
+ * The local file below exists solely so unit tests can run without a database.
+ */
+const snapshotBaselines = new WeakMap<StoreDataFile, StoreDataFile>();
+
+function snapshotDeps(): SnapshotDeps {
+  return {
+    emptyStore: () => normalizeStoreData({}),
+    mergeSettings: mergeSettingsWorkspace,
+    buildFollowUps: (shopName, existing) => buildDefaultFollowUpsWorkspace(shopName, existing),
   };
-  const code = String(e.statusCode ?? e.status ?? e.originalError?.status ?? "").trim();
-  if (code === "404") return true;
-  const text = `${e.message || ""} ${e.error || ""}`.toLowerCase();
-  return (
-    text.includes("not found") || text.includes("no such key") || text.includes("does not exist")
-  );
 }
 
 async function fetchStoreFileDirect(): Promise<StoreDataFile> {
-  const admin = getSupabaseAdminClient();
-  if (admin) {
-    const { data, error } = await admin.storage.from(STORAGE_BUCKET).download(STORAGE_OBJECT);
-    if (!error && data) {
-      const text = await data.text();
-      const parsed = JSON.parse(text) as Partial<StoreDataFile>;
-      return normalizeStoreData(parsed);
-    }
-    // Only return an empty store when the bucket/object genuinely doesn't exist yet.
-    // Transient or auth errors must throw so a follow-up write never wipes other tenants' data.
-    if (error) {
-      if (isStorageNotFoundError(error)) {
-        return normalizeStoreData({});
-      }
-      throw new Error(
-        `Could not read storefront store from Supabase Storage: ${error.message || "unknown error"}`,
-      );
-    }
+  if (isStrictPostgresRequired()) {
+    const data = await pgHydrateStoreSnapshot(snapshotDeps());
+    snapshotBaselines.set(data, structuredClone(data));
+    return data;
   }
-
   assertConfinedDataPath(DATA_FILE);
   try {
     const raw = await readFile(DATA_FILE, "utf8");
@@ -551,32 +539,22 @@ async function readStoreFile(bypassCache = false): Promise<StoreDataFile> {
 }
 
 async function writeStoreFile(data: StoreDataFile): Promise<void> {
-  assertStorageFallbackAllowed(
-    "tenant_storefronts",
-    "Writing storefronts.json blob to Supabase Storage is disabled in strict PostgreSQL mode (REQUIRE_POSTGRES_PERSISTENCE=true).",
-  );
   storeCache = null;
-  const payload = JSON.stringify(data, null, 2);
-  const admin = getSupabaseAdminClient();
-  if (admin) {
-    await ensureStorageBucket(admin);
-    const { error } = await admin.storage
-      .from(STORAGE_BUCKET)
-      .upload(STORAGE_OBJECT, Buffer.from(payload, "utf8"), {
-        contentType: "application/json",
-        cacheControl: "0",
-        upsert: true,
-      });
-    if (error) {
-      throw new Error(`Could not save storefront to Supabase Storage: ${error.message}`);
+  if (isStrictPostgresRequired()) {
+    const baseline = snapshotBaselines.get(data);
+    if (!baseline) {
+      throw new PostgresRequiredError(
+        "tenant_storefronts",
+        "store snapshot was not hydrated from PostgreSQL before writing",
+      );
     }
-    storeCache = { data, expiresAt: Date.now() + STORE_CACHE_TTL_MS };
+    await pgPersistStoreSnapshotDiff(baseline, data, snapshotDeps());
+    snapshotBaselines.set(data, structuredClone(data));
     return;
   }
-
   assertConfinedDataPath(DATA_FILE);
   await mkdir(DATA_DIR, { recursive: true });
-  await writeFile(DATA_FILE, payload, "utf8");
+  await writeFile(DATA_FILE, JSON.stringify(data, null, 2), "utf8");
   storeCache = { data, expiresAt: Date.now() + STORE_CACHE_TTL_MS };
 }
 
@@ -4238,8 +4216,9 @@ export async function isWorkspaceSuspended(userId: string): Promise<boolean> {
     return cached.suspended;
   }
 
-  const data = await readStoreFile();
-  const snap = data.workspaceControlsSnapshots[cleanId];
+  const snap = isStrictPostgresRequired()
+    ? undefined
+    : (await readStoreFile()).workspaceControlsSnapshots[cleanId];
 
   const admin = getSupabaseAdminClient();
   if (admin) {
@@ -4328,6 +4307,11 @@ export async function getAllWorkspaceControlsLocal(): Promise<
 }
 
 export function appendAdminAuditFallback(entry: StoredAdminAuditEntry): Promise<void> {
+  if (isStrictPostgresRequired()) {
+    // admin_audit_log is the only audit store; a failed insert is reported, never filed elsewhere.
+    console.error("[admin-audit] could not write admin_audit_log entry", entry.action, entry.id);
+    return Promise.resolve();
+  }
   return serialized(async () => {
     const data = await readStoreFile(true);
     data.adminAuditFallback = [entry, ...data.adminAuditFallback].slice(0, 500);
@@ -4336,6 +4320,7 @@ export function appendAdminAuditFallback(entry: StoredAdminAuditEntry): Promise<
 }
 
 export async function getAdminAuditFallback(): Promise<StoredAdminAuditEntry[]> {
+  if (isStrictPostgresRequired()) return [];
   const data = await readStoreFile();
   return [...data.adminAuditFallback];
 }

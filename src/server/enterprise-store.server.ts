@@ -16,6 +16,7 @@ import {
   casSaveRow,
   casUpdateRow,
   isPgTableReady,
+  isStrictPostgresRequired,
   isUuid,
   probePgTable as sharedProbePgTable,
   resetPgProbeCache,
@@ -190,8 +191,6 @@ interface EnterpriseStateFile {
 // ENTERPRISE_POSTGRES_SCHEMA_SQL is defined in ./postgres-schema.server.ts and re-exported above.
 
 const DEFAULT_SUPABASE_URL = "https://vjmftozvmglitnkeikiz.supabase.co";
-const STORAGE_BUCKET = "oja-storefronts";
-const ENTERPRISE_OBJECT = "enterprise-control.json";
 
 const IS_VERCEL = Boolean(process.env["VERCEL"]);
 const VITEST_WORKER =
@@ -319,19 +318,10 @@ let enterpriseCache: { data: EnterpriseStateFile; expiresAt: number } | null = n
 const ENTERPRISE_CACHE_TTL_MS = 2500;
 let enterpriseWriteChain: Promise<void> = Promise.resolve();
 
+// Local file only: used by unit tests without a database. Production reads every
+// enterprise record from PostgreSQL and never touches enterprise-control.json.
 async function readEnterpriseStateDirect(): Promise<EnterpriseStateFile> {
-  const admin = getRawSupabaseServiceClient();
-  if (admin) {
-    const { data, error } = await admin.storage.from(STORAGE_BUCKET).download(ENTERPRISE_OBJECT);
-    if (!error && data) {
-      const text = await data.text();
-      return normalizeEnterpriseState(JSON.parse(text) as Partial<EnterpriseStateFile>);
-    }
-    if (error) {
-      return normalizeEnterpriseState({});
-    }
-  }
-
+  assertStorageFallbackAllowed("platform_settings", "enterprise JSON store is retired");
   assertConfinedEnterprisePath(ENTERPRISE_FILE);
   try {
     const raw = await readFile(ENTERPRISE_FILE, "utf8");
@@ -357,21 +347,6 @@ async function writeEnterpriseState(state: EnterpriseStateFile): Promise<void> {
   );
   enterpriseCache = null;
   const payload = JSON.stringify(state, null, 2);
-  const admin = getRawSupabaseServiceClient();
-  if (admin) {
-    await admin.storage.getBucket(STORAGE_BUCKET).catch(() => null);
-    const { error } = await admin.storage
-      .from(STORAGE_BUCKET)
-      .upload(ENTERPRISE_OBJECT, Buffer.from(payload, "utf8"), {
-        contentType: "application/json",
-        upsert: true,
-      });
-    if (!error) {
-      enterpriseCache = { data: state, expiresAt: Date.now() + ENTERPRISE_CACHE_TTL_MS };
-      return;
-    }
-  }
-
   assertConfinedEnterprisePath(ENTERPRISE_FILE);
   await mkdir(DATA_DIR, { recursive: true });
   await writeFile(ENTERPRISE_FILE, payload, "utf8");
@@ -1315,7 +1290,12 @@ export async function recordWebhookEvent(
     return record;
   }
 
-  assertStorageFallbackAllowed("webhook_events");
+  if (isStrictPostgresRequired()) {
+    // The event log is an audit trail: losing one entry during an outage must not
+    // change how the webhook itself is answered (e.g. turn a 401 into a 503).
+    console.error("[webhook-events] webhook_events unavailable; entry not recorded", record.id);
+    return record;
+  }
   await mutateEnterprise((state) => {
     state.webhooks = [record, ...state.webhooks].slice(0, 1000);
   });

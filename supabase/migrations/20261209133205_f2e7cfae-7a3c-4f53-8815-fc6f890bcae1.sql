@@ -1,0 +1,3 @@
+ALTER TABLE public.meta_asset_registry DROP CONSTRAINT meta_asset_registry_pkey, ADD CONSTRAINT meta_asset_registry_pkey PRIMARY KEY (user_id, id);
+ALTER TABLE public.meta_grants DROP CONSTRAINT meta_grants_pkey, ADD CONSTRAINT meta_grants_pkey PRIMARY KEY (user_id, id);
+ALTER TABLE public.meta_subscription_state DROP CONSTRAINT meta_subscription_state_pkey, ADD CONSTRAINT meta_subscription_state_pkey PRIMARY KEY (user_id, id);

@@ -51,6 +51,7 @@ import { SELLIBOO_FULL_POSTGRES_SCHEMA_SQL } from "./postgres-schema.server";
 import {
   getFullEnterpriseDatabaseReadiness,
   migrateLegacyStorageToPostgres,
+  verifyLegacyStorageMigration,
 } from "./storage-to-postgres-migration.server";
 import {
   adminAdjustMerchantCredits,
@@ -2780,6 +2781,14 @@ export async function handleAdminRoute(
       res.available ? res : { ...res, error: res.skippedReason || "PostgreSQL tables not ready." },
       res.available ? 200 : 412,
     );
+  }
+
+  if (pathname === "/api/admin/database/verify-migration" && method === "GET") {
+    if (actor.role !== "admin") {
+      return jsonResponse({ error: "Super Admin permission required." }, 403);
+    }
+    const verification = await verifyLegacyStorageMigration();
+    return jsonResponse({ ok: true, verification });
   }
 
   if (pathname === "/api/admin/webhooks/metrics" && method === "GET") {

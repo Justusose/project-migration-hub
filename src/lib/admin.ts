@@ -1335,6 +1335,20 @@ export async function adminBackfillPostgres(options?: { dryRun?: boolean }) {
   });
 }
 
+export interface AdminMigrationVerification {
+  verified: boolean;
+  checkedRecords: number;
+  missingCount: number;
+  missing: Record<string, string[]>;
+  errors: string[];
+}
+
+export async function adminVerifyPostgresMigration() {
+  return adminFetch<{ ok: boolean; verification: AdminMigrationVerification }>(
+    "/api/admin/database/verify-migration",
+  );
+}
+
 export async function adminReplayWebhook(webhookId: string) {
   return adminFetch<{ ok: boolean; httpStatus: number; detail: string }>(
     `/api/admin/webhooks/${encodeURIComponent(webhookId)}/replay`,

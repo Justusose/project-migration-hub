@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { aggregateInventoryLines, resolveCheckoutDeliveryFee } from "../lib/checkout-inventory";
 import { pgAbortCheckout } from "./storefront-pg-repo.server";
+import { PostgresRequiredError } from "./postgres-db.server";
 import {
   OAuthSessionStoreUnavailableError,
   digestOAuthState,
@@ -4146,8 +4147,8 @@ async function handleWhatsAppWebhookPost(
   const reqUrl = new URL(request.url);
   const appIdParam = (explicitAppId ?? reqUrl.searchParams.get("app_id") ?? "").trim() || undefined;
 
-  const globalSettings = await getPlatformGlobalSettings();
-  if (!globalSettings.whatsappWebhooksEnabled) {
+  const globalSettings = await getWebhookPlatformSettings();
+  if (globalSettings && !globalSettings.whatsappWebhooksEnabled) {
     await recordWebhookSecurityReject({
       endpoint: "whatsapp",
       reason: "paused_kill_switch",
@@ -4650,8 +4651,8 @@ async function handleMetaWebhookPost(
   const reqUrl = new URL(request.url);
   const appIdParam = (explicitAppId ?? reqUrl.searchParams.get("app_id") ?? "").trim() || undefined;
 
-  const globalSettings = await getPlatformGlobalSettings();
-  if (!globalSettings.metaWebhooksEnabled) {
+  const globalSettings = await getWebhookPlatformSettings();
+  if (globalSettings && !globalSettings.metaWebhooksEnabled) {
     await recordWebhookSecurityReject({
       endpoint,
       reason: "paused_kill_switch",
@@ -14436,8 +14437,8 @@ function handleTikTokWebhookGet(request: Request): Response {
 }
 
 async function handleTikTokWebhookPost(request: Request): Promise<Response> {
-  const globalSettings = await getPlatformGlobalSettings();
-  if (!globalSettings.tiktokWebhooksEnabled) {
+  const globalSettings = await getWebhookPlatformSettings();
+  if (globalSettings && !globalSettings.tiktokWebhooksEnabled) {
     await recordWebhookSecurityReject({
       endpoint: "tiktok",
       reason: "paused_kill_switch",
@@ -14759,7 +14760,43 @@ export async function replayWebhookEventById(
   };
 }
 
+/**
+ * Webhook kill switches. When the database is unreachable the switch cannot be read;
+ * the handler then still rejects bad signatures and answers 503 at its durable-storage
+ * step, so an outage never acknowledges an event it could not store.
+ */
+async function getWebhookPlatformSettings() {
+  try {
+    return await getPlatformGlobalSettings();
+  } catch (err) {
+    if (err instanceof PostgresRequiredError) return null;
+    throw err;
+  }
+}
+
+/**
+ * PostgreSQL is the only store: when it cannot be reached, answer 503 instead of
+ * crashing the request or falling back to any file-based store.
+ */
 export async function handleApiRequest(request: Request): Promise<Response | null> {
+  try {
+    return await handleApiRequestInner(request);
+  } catch (err) {
+    if (err instanceof PostgresRequiredError) {
+      console.error("[api] PostgreSQL unavailable:", err.table, err.reason);
+      return jsonResponse(
+        {
+          error: "Service temporarily unavailable. Please try again shortly.",
+          code: "DATABASE_UNAVAILABLE",
+        },
+        503,
+      );
+    }
+    throw err;
+  }
+}
+
+async function handleApiRequestInner(request: Request): Promise<Response | null> {
   const url = new URL(request.url);
   const { pathname } = url;
   if (!pathname.startsWith("/api/")) return null;
@@ -14781,7 +14818,10 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
   });
   if (adminResponse) return adminResponse;
 
-  const globalSettings = await getPlatformGlobalSettings();
+  // Webhook handlers verify signatures and read their own platform switches, so they
+  // must not wait on (or fail because of) this request-wide settings read.
+  const isWebhookPath = pathname.startsWith("/api/webhooks/");
+  const globalSettings = isWebhookPath ? null : await getPlatformGlobalSettings();
 
   // Public & authenticated platform endpoints (live plans, status, broadcasts, appeals, impersonation banner)
   if (pathname === "/api/platform/plans" && method === "GET") {
@@ -14814,12 +14854,12 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
       });
     }
     return jsonResponse({
-      maintenanceMode: globalSettings.maintenanceMode,
-      maintenanceMessage: globalSettings.maintenanceMessage,
-      disableNewSignups: globalSettings.disableNewSignups,
-      pauseAiAutoReplies: globalSettings.pauseAiAutoReplies,
-      pauseSocialPublishing: globalSettings.pauseSocialPublishing,
-      pausePaystackCheckouts: globalSettings.pausePaystackCheckouts,
+      maintenanceMode: globalSettings?.maintenanceMode ?? false,
+      maintenanceMessage: globalSettings?.maintenanceMessage ?? "",
+      disableNewSignups: globalSettings?.disableNewSignups ?? false,
+      pauseAiAutoReplies: globalSettings?.pauseAiAutoReplies ?? false,
+      pauseSocialPublishing: globalSettings?.pauseSocialPublishing ?? false,
+      pausePaystackCheckouts: globalSettings?.pausePaystackCheckouts ?? false,
       broadcasts,
     });
   }
@@ -14902,7 +14942,7 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
 
   // Maintenance kill switch blocks platform writes while allowing public storefront GETs and /api/admin/*
   if (
-    globalSettings.maintenanceMode &&
+    globalSettings?.maintenanceMode &&
     method !== "GET" &&
     method !== "HEAD" &&
     method !== "OPTIONS" &&
@@ -14911,7 +14951,7 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
   ) {
     return jsonResponse(
       {
-        error: globalSettings.maintenanceMessage || "Platform maintenance in progress.",
+        error: globalSettings?.maintenanceMessage || "Platform maintenance in progress.",
         code: "MAINTENANCE_MODE",
       },
       503,

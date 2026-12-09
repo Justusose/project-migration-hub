@@ -7,6 +7,7 @@ import {
   getPgAdminClient,
   getResolvedSupabaseHost,
   isPgTableReady,
+  isStrictPostgresRequired,
   isUuid,
   probeTableList,
   resetPgProbeCache,
@@ -96,11 +97,10 @@ export async function getFullEnterpriseDatabaseReadiness(): Promise<FullDatabase
   };
   const readyCount = ALL_ENTERPRISE_POSTGRES_TABLE_NAMES.filter((n) => probe.tables[n]).length;
   const totalCount = ALL_ENTERPRISE_POSTGRES_TABLE_NAMES.length;
-  const rawStrict = (process.env["REQUIRE_POSTGRES_PERSISTENCE"] || "").trim().toLowerCase();
   return {
     postgresConfigured: probe.postgresConfigured,
     supabaseHost: probe.supabaseHost,
-    strictMode: rawStrict === "true" || rawStrict === "1" || rawStrict === "yes",
+    strictMode: isStrictPostgresRequired(),
     readyCount,
     totalCount,
     allReady: readyCount === totalCount,
@@ -174,6 +174,8 @@ function emptyMetaSnapshot(): MetaFullStateSnapshotForPg {
  */
 export async function migrateLegacyStorageToPostgres(options?: {
   dryRun?: boolean | undefined;
+  /** Receives every normalized row the backfill derives, for verification. */
+  collect?: Array<{ table: string; rows: Record<string, unknown>[]; onConflict: string }>;
   overrides?: {
     storefronts?: Record<string, unknown> | null;
     meta?: Partial<MetaFullStateSnapshotForPg> | null;
@@ -231,6 +233,7 @@ export async function migrateLegacyStorageToPostgres(options?: {
     onConflict: string,
   ): Promise<void> => {
     if (rows.length === 0) return;
+    options?.collect?.push({ table, rows, onConflict });
     if (dryRun) {
       tableCounts[table] = (tableCounts[table] ?? 0) + rows.length;
       syncedRows += rows.length;
@@ -282,6 +285,21 @@ export async function migrateLegacyStorageToPostgres(options?: {
   // ── 1. Migrate storefronts.json ────────────────────────────────────────────
   if (sfBlob && typeof sfBlob === "object") {
     const storefrontsMap = (sfBlob["storefronts"] ?? {}) as Record<string, StorefrontSnapshot>;
+    // Legacy records may point at a slug the merchant later renamed. Re-point them at the
+    // merchant's current storefront (or none) so the slug foreign key never rejects history.
+    const knownSlugs = new Set<string>();
+    const currentSlugByUser = new Map<string, string>();
+    for (const sf of Object.values(storefrontsMap)) {
+      if (!sf?.slug) continue;
+      const clean = sf.slug.trim().toLowerCase();
+      knownSlugs.add(clean);
+      if (sf.userId) currentSlugByUser.set(sf.userId, clean);
+    }
+    const resolveLegacySlug = (raw: unknown, uid: string): string | null => {
+      const clean = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+      if (clean && knownSlugs.has(clean)) return clean;
+      return currentSlugByUser.get(uid) ?? null;
+    };
     const sfRows: Record<string, unknown>[] = [];
     const couponRows: Record<string, unknown>[] = [];
     for (const sf of Object.values(storefrontsMap)) {
@@ -391,8 +409,7 @@ export async function migrateLegacyStorageToPostgres(options?: {
       poRows.push({
         id: String(o["id"]),
         user_id: uid,
-        storefront_slug:
-          typeof o["slug"] === "string" && o["slug"] ? o["slug"].trim().toLowerCase() : null,
+        storefront_slug: resolveLegacySlug(o["slug"], uid),
         order_number: Number(o["orderNumber"] ?? 0),
         payment_reference:
           typeof o["paymentReference"] === "string" && o["paymentReference"].trim()
@@ -426,8 +443,7 @@ export async function migrateLegacyStorageToPostgres(options?: {
       piRows.push({
         id: String(iq["id"]),
         user_id: uid,
-        storefront_slug:
-          typeof iq["slug"] === "string" && iq["slug"] ? iq["slug"].trim().toLowerCase() : null,
+        storefront_slug: resolveLegacySlug(iq["slug"], uid),
         channel: String(iq["channel"] ?? "Storefront"),
         customer_name: String(iq["customerName"] ?? ""),
         customer_phone: String(iq["customerPhone"] ?? ""),
@@ -584,7 +600,21 @@ export async function migrateLegacyStorageToPostgres(options?: {
       }
       catMetaRows.push({ user_id: uid, import_logs: ws?.importLogs ?? [], updated_at: nowIso });
     }
-    await tryUpsert("tenant_catalog_products", catRows, "user_id,product_id");
+    // Never overwrite catalog rows already in PostgreSQL: they carry live stock and a
+    // version guard, so the legacy snapshot only fills in products that are missing.
+    let newCatRows = catRows;
+    if (catRows.length > 0 && (await isPgTableReady("tenant_catalog_products"))) {
+      const { data: existing } = await client
+        .from("tenant_catalog_products")
+        .select("id")
+        .in(
+          "id",
+          catRows.map((r) => String(r["id"])),
+        );
+      const have = new Set((existing ?? []).map((r) => String((r as { id: unknown }).id)));
+      newCatRows = catRows.filter((r) => !have.has(String(r["id"])));
+    }
+    await tryUpsert("tenant_catalog_products", newCatRows, "user_id,product_id");
     await tryUpsert("tenant_catalog_meta", catMetaRows, "user_id");
 
     // Social leads
@@ -986,5 +1016,135 @@ export async function migrateLegacyStorageToPostgres(options?: {
     missingTables,
     errors: errors.slice(0, 50),
     sourcesFound,
+  };
+}
+
+// ── Migration verification ───────────────────────────────────────────────────
+
+export interface LegacyMigrationVerification {
+  verified: boolean;
+  checkedRecords: number;
+  missingCount: number;
+  /** table → up to 20 missing record keys */
+  missing: Record<string, string[]>;
+  errors: string[];
+  sourcesFound: StorageToPostgresMigrationResult["sourcesFound"];
+}
+
+const META_VERIFY_SECTIONS = [
+  ["assets", "meta_asset_registry"],
+  ["tokenVault", "meta_token_vault"],
+  ["discoverySessions", "meta_discovery_sessions"],
+  ["grants", "meta_grants"],
+  ["subscriptions", "meta_subscription_state"],
+  ["adAccounts", "meta_ad_accounts"],
+  ["adCampaigns", "meta_ad_campaigns"],
+  ["adSets", "meta_ad_sets"],
+  ["ads", "meta_ads"],
+] as const;
+
+function legacyItemKey(item: unknown, byAdAccount: boolean): string {
+  if (!item || typeof item !== "object") return "";
+  const r = item as Record<string, unknown>;
+  return String((byAdAccount ? r["adAccountId"] : r["id"]) ?? "");
+}
+
+/**
+ * Proves the backfill is complete: every record the legacy JSON blobs hold must be
+ * present in PostgreSQL, matched on the same natural key the backfill upserts on.
+ * Read-only; strict PostgreSQL mode should only be enabled once this returns verified.
+ */
+export async function verifyLegacyStorageMigration(): Promise<LegacyMigrationVerification> {
+  const collect: Array<{ table: string; rows: Record<string, unknown>[]; onConflict: string }> =
+    [];
+  const dry = await migrateLegacyStorageToPostgres({ dryRun: true, collect });
+  const client = getPgAdminClient();
+  const missing: Record<string, string[]> = {};
+  const errors: string[] = [];
+  let checkedRecords = 0;
+  let missingCount = 0;
+  const addMissing = (table: string, key: string) => {
+    missingCount += 1;
+    const list = (missing[table] ??= []);
+    if (list.length < 20) list.push(key);
+  };
+
+  if (!client) {
+    return {
+      verified: false,
+      checkedRecords: 0,
+      missingCount: 0,
+      missing,
+      errors: ["SUPABASE_SERVICE_ROLE_KEY is not configured."],
+      sourcesFound: dry.sourcesFound,
+    };
+  }
+
+  // Merge batches per table so each table is queried once.
+  const byTable = new Map<string, { cols: string[]; rows: Record<string, unknown>[] }>();
+  for (const batch of collect) {
+    const cols = batch.onConflict.split(",").map((c) => c.trim());
+    const entry = byTable.get(batch.table) ?? { cols, rows: [] };
+    entry.rows.push(...batch.rows);
+    byTable.set(batch.table, entry);
+  }
+
+  for (const [table, { cols, rows }] of byTable) {
+    const keyOf = (r: Record<string, unknown>) => cols.map((c) => String(r[c] ?? "")).join("|");
+    const { data, error } = await client.from(table).select(cols.join(","));
+    if (error) {
+      errors.push(`${table}: ${error.message}`);
+      continue;
+    }
+    const have = new Set(
+      ((data ?? []) as unknown as Record<string, unknown>[]).map((r) => keyOf(r)),
+    );
+    for (const row of rows) {
+      checkedRecords += 1;
+      const key = keyOf(row);
+      if (!have.has(key)) addMissing(table, key);
+    }
+  }
+
+  const metaBlob = await readLegacyJsonBlob<MetaFullStateSnapshotForPg>(
+    "meta-platform-control.json",
+  );
+  if (metaBlob) {
+    for (const [section, table] of META_VERIFY_SECTIONS) {
+      const map = (metaBlob[section] ?? {}) as Record<string, unknown[]>;
+      const expected: Array<[string, string]> = [];
+      for (const [uid, arr] of Object.entries(map)) {
+        if (!isUuid(uid) || !Array.isArray(arr)) continue;
+        for (const item of arr) {
+          const k = legacyItemKey(item, table === "meta_ad_accounts");
+          if (k) expected.push([uid, k]);
+        }
+      }
+      if (expected.length === 0) continue;
+      const idCol = table === "meta_ad_accounts" ? "ad_account_id" : "id";
+      const { data, error } = await client.from(table).select(`user_id,${idCol}`);
+      if (error) {
+        errors.push(`${table}: ${error.message}`);
+        continue;
+      }
+      const have = new Set(
+        ((data ?? []) as unknown as Record<string, unknown>[]).map(
+          (r) => `${String(r["user_id"])}|${String(r[idCol])}`,
+        ),
+      );
+      for (const [uid, k] of expected) {
+        checkedRecords += 1;
+        if (!have.has(`${uid}|${k}`)) addMissing(table, `${uid}|${k}`);
+      }
+    }
+  }
+
+  return {
+    verified: errors.length === 0 && missingCount === 0,
+    checkedRecords,
+    missingCount,
+    missing,
+    errors,
+    sourcesFound: dry.sourcesFound,
   };
 }

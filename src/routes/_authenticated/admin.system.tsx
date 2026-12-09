@@ -12,6 +12,7 @@ import {
 } from "@/components/admin-shell";
 import {
   adminBackfillPostgres,
+  adminVerifyPostgresMigration,
   adminDrainWebhookQueue,
   adminReplayWebhook,
   adminReplayWebhookQueueJob,
@@ -121,6 +122,22 @@ function SystemConsole() {
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ["admin", "system"] });
     },
+  });
+
+  const verifyPg = useMutation({
+    mutationFn: () => adminVerifyPostgresMigration(),
+    onSuccess: ({ verification: v }) => {
+      if (v.verified) {
+        toast.success(`Verified: all ${v.checkedRecords} legacy records are in PostgreSQL`);
+      } else {
+        const tables = Object.keys(v.missing).join(", ");
+        toast.error(
+          v.errors[0] ??
+            `${v.missingCount} of ${v.checkedRecords} legacy records missing (${tables}). Run the sync again.`,
+        );
+      }
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Verification failed"),
   });
 
   const replayWh = useMutation({
@@ -911,6 +928,14 @@ function SystemConsole() {
                     >
                       {backfillPg.isPending ? "Syncing…" : "Sync Storage → Postgres"}
                     </button>
+                    <button
+                      type="button"
+                      disabled={verifyPg.isPending}
+                      onClick={() => verifyPg.mutate()}
+                      className="btn btn-ghost btn-sm"
+                    >
+                      {verifyPg.isPending ? "Verifying…" : "Verify migration"}
+                    </button>
                   </>
                 )}
               </div>
@@ -922,7 +947,7 @@ function SystemConsole() {
                   {dbStatus.readyCount ?? 0} / {dbStatus.totalCount} tables ready
                 </span>
                 {dbStatus.strictMode && (
-                  <AdminStatusBadge status="ok" label="Strict Postgres mode" />
+                  <AdminStatusBadge status="ok" label="PostgreSQL only — JSON fallback off" />
                 )}
                 {dbStatus.domains &&
                   (

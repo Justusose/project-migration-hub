@@ -82,10 +82,13 @@ export function getPgAdminClient(): SupabaseClient | null {
 }
 
 /**
- * When `REQUIRE_POSTGRES_PERSISTENCE=true` (or `1`), operational stores will NEVER
- * silently fall back to overwriting legacy JSON files in Supabase Storage.
+ * PostgreSQL is the only operational store. Outside the unit-test runner this is
+ * always true: the legacy JSON blobs are never read or written, and a missing
+ * table fails the request instead of falling back. `REQUIRE_POSTGRES_PERSISTENCE`
+ * only matters inside Vitest, where tests without a database use local files.
  */
 export function isStrictPostgresRequired(): boolean {
+  if (process.env["VITEST"] !== "true") return true;
   const raw = (process.env["REQUIRE_POSTGRES_PERSISTENCE"] || "").trim().toLowerCase();
   return raw === "true" || raw === "1" || raw === "yes";
 }
