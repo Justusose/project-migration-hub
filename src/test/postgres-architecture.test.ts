@@ -891,4 +891,87 @@ describe("PostgreSQL-first routing & zero JSON blob writes", () => {
     expect((mock.db.get("tenant_storefronts") ?? []).length).toBe(1);
     expect(mock.storageJsonWrites).toEqual([]);
   });
+
+  it("queries and acknowledges storefront_pending_orders and storefront_pending_inquiries via acked column", async () => {
+    const mock = createInMemoryPostgrestFetch();
+    globalThis.fetch = mock.mockFetch as unknown as typeof fetch;
+
+    const {
+      pgAckPendingItemsForUser,
+      pgAddPendingInquiry,
+      pgAddPendingOrder,
+      pgGetPendingItemsForUser,
+      pgMarkPendingOrderPaid,
+    } = await import("../server/storefront-pg-repo.server");
+
+    await expect(
+      pgAddPendingOrder({
+        id: "ord-pending-1",
+        slug: "alpha-shop",
+        userId: TENANT_A,
+        orderNumber: 1001,
+        customerName: "Ada",
+        customerPhone: "+2348012345678",
+        deliveryAddress: "Lagos",
+        itemsSummary: "1x Dress",
+        total: 15000,
+        status: "awaiting",
+        channel: "Website · Paystack",
+        paymentReference: "PAY-REF-1",
+        createdAt: new Date().toISOString(),
+        syncedToSupabase: false,
+      }),
+    ).resolves.toBe(true);
+
+    await expect(
+      pgAddPendingInquiry({
+        id: "inq-pending-1",
+        slug: "alpha-shop",
+        userId: TENANT_A,
+        customerName: "Ada",
+        customerPhone: "+2348012345678",
+        channel: "Storefront",
+        sectionTitle: "Contact",
+        body: "Is this available?",
+        createdAt: new Date().toISOString(),
+        syncedToSupabase: false,
+      }),
+    ).resolves.toBe(true);
+
+    const unsynced = await pgGetPendingItemsForUser(TENANT_A, false);
+    expect(unsynced.handled).toBe(true);
+    expect(unsynced.orders.map((o) => o.id)).toEqual(["ord-pending-1"]);
+    expect(unsynced.inquiries.map((i) => i.id)).toEqual(["inq-pending-1"]);
+    expect(unsynced.orders[0]?.syncedToSupabase).toBe(false);
+    expect(unsynced.inquiries[0]?.syncedToSupabase).toBe(false);
+
+    await expect(
+      pgAckPendingItemsForUser(TENANT_A, ["ord-pending-1"], ["inq-pending-1"]),
+    ).resolves.toBe(true);
+
+    const afterAckUnsynced = await pgGetPendingItemsForUser(TENANT_A, false);
+    expect(afterAckUnsynced.orders).toEqual([]);
+    expect(afterAckUnsynced.inquiries).toEqual([]);
+
+    const afterAckAll = await pgGetPendingItemsForUser(TENANT_A, true);
+    expect(afterAckAll.orders[0]?.syncedToSupabase).toBe(true);
+    expect(afterAckAll.inquiries[0]?.syncedToSupabase).toBe(true);
+
+    await expect(
+      pgMarkPendingOrderPaid({
+        ...afterAckAll.orders[0]!,
+        status: "paid",
+        syncedToSupabase: false,
+      }),
+    ).resolves.toBe(true);
+
+    const afterPaidUnsynced = await pgGetPendingItemsForUser(TENANT_A, false);
+    expect(afterPaidUnsynced.orders[0]?.status).toBe("paid");
+    expect(afterPaidUnsynced.orders[0]?.syncedToSupabase).toBe(false);
+
+    expect(mock.restCalls.some((c) => c.url.includes("synced_to_supabase"))).toBe(false);
+    const pendingOrderRows = mock.db.get("storefront_pending_orders") ?? [];
+    expect("synced_to_supabase" in (pendingOrderRows[0] ?? {})).toBe(false);
+    expect(pendingOrderRows[0]?.["acked"]).toBe(false);
+  });
 });

@@ -1136,7 +1136,7 @@ export async function pgAddPendingOrder(order: PendingStorefrontOrder): Promise<
       payment_method: typeof o["paymentMethod"] === "string" ? o["paymentMethod"] : "transfer",
       payment_status: typeof o["paymentStatus"] === "string" ? o["paymentStatus"] : "pending",
       status: typeof o["status"] === "string" ? o["status"] : "awaiting",
-      acked: Boolean(o["acked"]),
+      acked: Boolean(o["acked"] ?? o["syncedToSupabase"]),
       payload: order,
       created_at: order.createdAt || new Date().toISOString(),
       updated_at: new Date().toISOString(),
@@ -1160,7 +1160,7 @@ export async function pgAddPendingInquiry(inquiry: PendingStorefrontInquiry): Pr
       customer_name: inquiry.customerName || "",
       customer_phone: inquiry.customerPhone || "",
       message: inquiry.body || "",
-      acked: Boolean(iq["acked"]),
+      acked: Boolean(iq["acked"] ?? iq["syncedToSupabase"]),
       payload: inquiry,
       created_at: inquiry.createdAt || new Date().toISOString(),
       updated_at: new Date().toISOString(),
@@ -1324,25 +1324,31 @@ export async function pgGetPendingItemsForUser(
   if (!client) return { handled: false, orders: [], inquiries: [] };
   let oq = client
     .from("storefront_pending_orders")
-    .select("payload")
+    .select("acked,payload")
     .eq("user_id", userId)
     .order("created_at", { ascending: false });
   let iq = client
     .from("storefront_pending_inquiries")
-    .select("payload")
+    .select("acked,payload")
     .eq("user_id", userId)
     .order("created_at", { ascending: false });
   if (!includeSynced) {
-    oq = oq.eq("synced_to_supabase", false);
-    iq = iq.eq("synced_to_supabase", false);
+    oq = oq.eq("acked", false);
+    iq = iq.eq("acked", false);
   }
   const [ordRes, inqRes] = await Promise.all([oq, iq]);
   if (ordRes.error) throw new Error(ordRes.error.message);
   if (inqRes.error) throw new Error(inqRes.error.message);
   return {
     handled: true,
-    orders: (ordRes.data ?? []).map((r) => r.payload as PendingStorefrontOrder),
-    inquiries: (inqRes.data ?? []).map((r) => r.payload as PendingStorefrontInquiry),
+    orders: (ordRes.data ?? []).map((r) => ({
+      ...(r.payload as PendingStorefrontOrder),
+      syncedToSupabase: Boolean(r.acked),
+    })),
+    inquiries: (inqRes.data ?? []).map((r) => ({
+      ...(r.payload as PendingStorefrontInquiry),
+      syncedToSupabase: Boolean(r.acked),
+    })),
   };
 }
 
@@ -1364,7 +1370,7 @@ export async function pgAckPendingItemsForUser(
       const payload = { ...(row.payload as PendingStorefrontOrder), syncedToSupabase: true };
       const { error: uErr } = await client
         .from("storefront_pending_orders")
-        .update({ synced_to_supabase: true, payload })
+        .update({ acked: true, payload })
         .eq("user_id", userId)
         .eq("id", String(row.id));
       if (uErr) throw new Error(uErr.message);
@@ -1381,7 +1387,7 @@ export async function pgAckPendingItemsForUser(
       const payload = { ...(row.payload as PendingStorefrontInquiry), syncedToSupabase: true };
       const { error: uErr } = await client
         .from("storefront_pending_inquiries")
-        .update({ synced_to_supabase: true, payload })
+        .update({ acked: true, payload })
         .eq("user_id", userId)
         .eq("id", String(row.id));
       if (uErr) throw new Error(uErr.message);
@@ -1395,7 +1401,7 @@ export async function pgMarkPendingOrderPaid(order: PendingStorefrontOrder): Pro
   if (!client) return false;
   const { error } = await client
     .from("storefront_pending_orders")
-    .update({ status: order.status, synced_to_supabase: order.syncedToSupabase, payload: order })
+    .update({ status: order.status, acked: Boolean(order.syncedToSupabase), payload: order })
     .eq("user_id", order.userId)
     .eq("id", order.id);
   if (error) throw new Error(error.message);
