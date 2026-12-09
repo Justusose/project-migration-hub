@@ -1,4 +1,11 @@
-# Distributed OAuth replay protection
+# PostgreSQL-only persistence
+
+- [x] Confirm all 86 required tables exist in production.
+- [x] Migrate historical merchant records from the legacy JSON files and verify every record (94/94).
+- [x] Remove runtime JSON reads/writes; PostgreSQL is mandatory outside tests.
+- [ ] Optional: delete the three archived JSON files from storage once the owner approves.
+
+## Completed distributed OAuth replay protection
 
 - [x] Persist OAuth sessions and encrypted PKCE verifiers in PostgreSQL.
 - [x] Consume Meta, Instagram and TikTok callback states atomically, once, across instances.
