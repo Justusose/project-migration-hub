@@ -398,18 +398,22 @@ describe("OAuth & channel connection regressions", () => {
     expect(blocked.url).toContain("https://www.tiktok.com/v2/auth/authorize/");
   });
 
-  it("writes webhook reliability store under os.tmpdir() when VERCEL=1", async () => {
+  it("refuses ephemeral /tmp JSON webhook storage when VERCEL=1 and fails closed without PostgreSQL", async () => {
     const prevVitest = process.env["VITEST"];
     const prevNodeEnv = process.env["NODE_ENV"];
     const prevStorePath = process.env["WEBHOOK_STORE_PATH"];
+    const prevMetaSecret = process.env["META_APP_SECRET"];
+    const prevServiceKey = process.env["SUPABASE_SERVICE_ROLE_KEY"];
     const tmpStorePath = path.join(os.tmpdir(), "oja-data", "webhook-reliability-store.json");
     try {
+      fs.rmSync(tmpStorePath, { force: true });
       delete process.env["VITEST"];
       process.env["NODE_ENV"] = "production";
       delete process.env["WEBHOOK_STORE_PATH"];
+      delete process.env["SUPABASE_SERVICE_ROLE_KEY"];
+      process.env["META_APP_SECRET"] = "test-vercel-meta-secret";
       process.env["VERCEL"] = "1";
       resetWebhookReliabilityStoreCache();
-      await clearWebhookReliabilityStoreForTests();
 
       const badRes = await handleApiRequest(
         new Request("https://selliboo.com.ng/api/webhooks/meta", {
@@ -422,8 +426,27 @@ describe("OAuth & channel connection regressions", () => {
         }),
       );
       expect(badRes?.status).toBe(401);
-      expect(fs.existsSync(tmpStorePath)).toBe(true);
-      await clearWebhookReliabilityStoreForTests();
+      expect(fs.existsSync(tmpStorePath)).toBe(false);
+
+      // Valid signed webhook must NOT be acknowledged as 2xx when durable PostgreSQL is unavailable
+      const rawBody = JSON.stringify({ object: "page", entry: [] });
+      const sig = `sha256=${crypto.createHmac("sha256", "test-vercel-meta-secret").update(rawBody).digest("hex")}`;
+      const validRes = await handleApiRequest(
+        new Request("https://selliboo.com.ng/api/webhooks/meta", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-hub-signature-256": sig,
+          },
+          body: rawBody,
+        }),
+      );
+      expect(validRes?.status).toBe(503);
+      expect(validRes?.headers.get("retry-after")).toBe("30");
+      const validJson = (await validRes?.json()) as { code?: string; durable?: boolean };
+      expect(validJson.code).toBe("webhook_storage_unavailable");
+      expect(validJson.durable).toBe(false);
+      expect(fs.existsSync(tmpStorePath)).toBe(false);
     } finally {
       if (prevVitest === undefined) delete process.env["VITEST"];
       else process.env["VITEST"] = prevVitest;
@@ -431,6 +454,11 @@ describe("OAuth & channel connection regressions", () => {
       else process.env["NODE_ENV"] = prevNodeEnv;
       if (prevStorePath === undefined) delete process.env["WEBHOOK_STORE_PATH"];
       else process.env["WEBHOOK_STORE_PATH"] = prevStorePath;
+      if (prevMetaSecret === undefined) delete process.env["META_APP_SECRET"];
+      else process.env["META_APP_SECRET"] = prevMetaSecret;
+      if (prevServiceKey === undefined) delete process.env["SUPABASE_SERVICE_ROLE_KEY"];
+      else process.env["SUPABASE_SERVICE_ROLE_KEY"] = prevServiceKey;
+      fs.rmSync(tmpStorePath, { force: true });
       resetWebhookReliabilityStoreCache();
     }
   });

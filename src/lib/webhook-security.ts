@@ -562,6 +562,7 @@ export interface RedactedWebhookQueueItem {
   receivedAt: string;
   nextAttemptAt?: string | undefined;
   processingStartedAt?: string | undefined;
+  lockedBy?: string | undefined;
   leaseExpiresAt?: string | undefined;
   completedAt?: string | undefined;
   deadLetteredAt?: string | undefined;
@@ -574,6 +575,54 @@ export interface RedactedWebhookQueueItem {
   rawExpiresAt: string;
   rawPurgedAt?: string | undefined;
   payloadSummary: string;
+}
+
+export interface RedactedWebhookJobAttemptItem {
+  id: string;
+  jobId: string;
+  attemptNumber: number;
+  workerId: string;
+  status: "claimed" | "completed" | "retry_scheduled" | "dead_letter" | "lease_expired";
+  startedAt: string;
+  finishedAt?: string | undefined;
+  latencyMs?: number | undefined;
+  nextAttemptAt?: string | undefined;
+  errorMessage?: string | undefined;
+}
+
+export interface RedactedWebhookDeadLetterItem {
+  id: string;
+  jobId: string;
+  receiptId?: string | undefined;
+  endpoint: WebhookEndpointKind;
+  provider: string;
+  tenantUserId: string;
+  tenantSlug: string;
+  assetId: string;
+  eventKind: string;
+  idempotencyKey: string;
+  conversationKey: string;
+  attempts: number;
+  maxAttempts: number;
+  lastError: string;
+  payloadSummary: string;
+  rawPayloadAvailable: boolean;
+  rawExpiresAt: string;
+  rawPurgedAt?: string | undefined;
+  deadLetteredAt: string;
+  replayedAt?: string | undefined;
+  replayedBy?: string | undefined;
+  replayCount: number;
+  resolvedAt?: string | undefined;
+  resolutionNote?: string | undefined;
+}
+
+export interface WebhookStorageDiagnostics {
+  backend: "postgres" | "local_test_file" | "unavailable";
+  durable: boolean;
+  strictRequired: boolean;
+  reason?: string | undefined;
+  tablesReady?: Record<string, boolean> | undefined;
 }
 
 export interface WebhookReliabilityAlert {
@@ -633,6 +682,7 @@ export interface WebhookReliabilityMetricsSnapshot {
     dlqHealthy: boolean;
     overallHealthy: boolean;
   };
+  storage?: WebhookStorageDiagnostics | undefined;
   activeAlerts: WebhookReliabilityAlert[];
   generatedAt: string;
 }

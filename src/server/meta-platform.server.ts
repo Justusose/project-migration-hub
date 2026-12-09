@@ -51,548 +51,33 @@ import {
   type ScopedContactProfile,
   type UtilityNotificationRule,
 } from "../lib/meta-capabilities";
+import {
+  assertStorageFallbackAllowed,
+  probeTableList,
+  resetPgProbeCache,
+} from "./postgres-db.server";
+import {
+  META_PLATFORM_STANDALONE_POSTGRES_SCHEMA_SQL,
+  META_POSTGRES_TABLE_NAMES,
+} from "./postgres-schema.server";
+import {
+  pgCreateAdHierarchyTx,
+  pgFindOtherTenantsOnAsset,
+  pgGetAdsWorkspace,
+  pgGetDiscoverySession,
+  pgGetLinkedIdentity,
+  pgGetMetaVaultToken,
+  pgGetRateLimitSnapshot,
+  pgHydrateMetaFullState,
+  pgListDeletionRequests,
+  pgSaveRateLimitSnapshot,
+  pgSyncMetaStateDiff,
+  pgUpsertMetaVaultToken,
+  type MetaFullStateSnapshotForPg,
+} from "./meta-pg-repo.server";
 
-export const META_PLATFORM_POSTGRES_SCHEMA_SQL = `-- Selliboo Spec 02 Meta Capabilities PostgreSQL Schema & RLS
--- Run in Supabase SQL Editor alongside Enterprise Control Plane Schema (never stored in supabase/migrations)
-
-CREATE TABLE IF NOT EXISTS public.meta_asset_registry (
-  id text PRIMARY KEY,
-  user_id uuid NOT NULL,
-  asset_id text NOT NULL,
-  asset_type text NOT NULL,
-  provider text NOT NULL,
-  name text NOT NULL DEFAULT '',
-  handle text DEFAULT '',
-  parent_business_id text,
-  linked_page_id text,
-  tasks jsonb NOT NULL DEFAULT '[]'::jsonb,
-  granted_scopes jsonb NOT NULL DEFAULT '[]'::jsonb,
-  declined_scopes jsonb NOT NULL DEFAULT '[]'::jsonb,
-  selected boolean NOT NULL DEFAULT false,
-  state text NOT NULL DEFAULT 'discovered',
-  coexistence_mode boolean NOT NULL DEFAULT false,
-  verified_name text,
-  quality_rating text,
-  currency text,
-  timezone_name text,
-  api_version text NOT NULL DEFAULT 'v21.0',
-  last_error_code text,
-  last_error_message text,
-  token_expires_at timestamptz,
-  last_checked_at timestamptz,
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS meta_asset_registry_user_idx ON public.meta_asset_registry (user_id, asset_type, asset_id);
-ALTER TABLE public.meta_asset_registry ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS meta_asset_registry_owner ON public.meta_asset_registry;
-CREATE POLICY meta_asset_registry_owner ON public.meta_asset_registry
-  FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
-
--- Server-only token vault: denied to browser clients via RLS, readable exclusively by service_role
-CREATE TABLE IF NOT EXISTS public.meta_token_vault (
-  id text PRIMARY KEY,
-  user_id uuid NOT NULL,
-  provider text NOT NULL,
-  asset_id text NOT NULL,
-  encrypted_token text NOT NULL,
-  token_expires_at timestamptz,
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS meta_token_vault_user_idx ON public.meta_token_vault (user_id, provider, asset_id);
-ALTER TABLE public.meta_token_vault ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS meta_token_vault_deny_client ON public.meta_token_vault;
-CREATE POLICY meta_token_vault_deny_client ON public.meta_token_vault
-  FOR ALL USING (false) WITH CHECK (false);
-
-CREATE TABLE IF NOT EXISTS public.meta_grants (
-  id text PRIMARY KEY,
-  user_id uuid NOT NULL,
-  provider text NOT NULL,
-  asset_id text NOT NULL,
-  granted_scopes jsonb NOT NULL DEFAULT '[]'::jsonb,
-  declined_scopes jsonb NOT NULL DEFAULT '[]'::jsonb,
-  missing_tasks jsonb NOT NULL DEFAULT '[]'::jsonb,
-  feature_approvals jsonb NOT NULL DEFAULT '{}'::jsonb,
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-ALTER TABLE public.meta_grants ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS meta_grants_owner ON public.meta_grants;
-CREATE POLICY meta_grants_owner ON public.meta_grants
-  FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
-
-CREATE TABLE IF NOT EXISTS public.meta_subscription_state (
-  id text PRIMARY KEY,
-  user_id uuid NOT NULL,
-  asset_id text NOT NULL,
-  asset_type text NOT NULL,
-  subscribed_fields jsonb NOT NULL DEFAULT '[]'::jsonb,
-  healthy boolean NOT NULL DEFAULT false,
-  last_webhook_at timestamptz,
-  last_error text,
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-ALTER TABLE public.meta_subscription_state ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS meta_subscription_state_owner ON public.meta_subscription_state;
-CREATE POLICY meta_subscription_state_owner ON public.meta_subscription_state
-  FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
-
-CREATE TABLE IF NOT EXISTS public.meta_linked_identity (
-  id text PRIMARY KEY,
-  user_id uuid NOT NULL,
-  meta_user_id text NOT NULL,
-  display_name text NOT NULL DEFAULT '',
-  email text,
-  email_declined boolean NOT NULL DEFAULT false,
-  avatar_url text,
-  linked_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-CREATE UNIQUE INDEX IF NOT EXISTS meta_linked_identity_meta_uidx ON public.meta_linked_identity (meta_user_id);
-ALTER TABLE public.meta_linked_identity ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS meta_linked_identity_owner ON public.meta_linked_identity;
-CREATE POLICY meta_linked_identity_owner ON public.meta_linked_identity
-  FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
-
-CREATE TABLE IF NOT EXISTS public.meta_contact_identities (
-  id text PRIMARY KEY,
-  user_id uuid NOT NULL,
-  provider text NOT NULL,
-  asset_id text NOT NULL,
-  scoped_user_id text NOT NULL,
-  display_name text NOT NULL DEFAULT '',
-  username text,
-  avatar_url text,
-  profile_access_available boolean NOT NULL DEFAULT false,
-  cached_at timestamptz NOT NULL DEFAULT now(),
-  expires_at timestamptz NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS meta_contact_scoped_uidx
-  ON public.meta_contact_identities (user_id, provider, asset_id, scoped_user_id);
-ALTER TABLE public.meta_contact_identities ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS meta_contact_identities_owner ON public.meta_contact_identities;
-CREATE POLICY meta_contact_identities_owner ON public.meta_contact_identities
-  FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
-
-CREATE TABLE IF NOT EXISTS public.meta_human_agent_replies (
-  id text PRIMARY KEY,
-  user_id uuid NOT NULL,
-  conversation_id text NOT NULL,
-  asset_id text NOT NULL,
-  provider text NOT NULL,
-  agent_user_id text NOT NULL,
-  agent_label text NOT NULL DEFAULT '',
-  support_reason text NOT NULL,
-  message_preview text NOT NULL DEFAULT '',
-  delivery_status text NOT NULL,
-  remote_message_id text,
-  created_at timestamptz NOT NULL DEFAULT now()
-);
-ALTER TABLE public.meta_human_agent_replies ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS meta_human_agent_replies_owner ON public.meta_human_agent_replies;
-CREATE POLICY meta_human_agent_replies_owner ON public.meta_human_agent_replies
-  FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
-
-CREATE TABLE IF NOT EXISTS public.meta_scheduled_posts (
-  id text PRIMARY KEY,
-  user_id uuid NOT NULL,
-  post_id text NOT NULL,
-  caption text NOT NULL DEFAULT '',
-  media_type text NOT NULL DEFAULT 'text',
-  media_urls jsonb NOT NULL DEFAULT '[]'::jsonb,
-  targets jsonb NOT NULL DEFAULT '[]'::jsonb,
-  mention_page_ids jsonb NOT NULL DEFAULT '[]'::jsonb,
-  scheduled_for timestamptz NOT NULL,
-  timezone text NOT NULL DEFAULT 'Africa/Lagos',
-  status text NOT NULL DEFAULT 'scheduled',
-  attempt_count integer NOT NULL DEFAULT 0,
-  idempotency_key text NOT NULL,
-  last_error text,
-  channel_results jsonb NOT NULL DEFAULT '{}'::jsonb,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-ALTER TABLE public.meta_scheduled_posts ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS meta_scheduled_posts_owner ON public.meta_scheduled_posts;
-CREATE POLICY meta_scheduled_posts_owner ON public.meta_scheduled_posts
-  FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
-
-CREATE TABLE IF NOT EXISTS public.meta_page_mentions (
-  id text PRIMARY KEY,
-  user_id uuid NOT NULL,
-  page_id text NOT NULL,
-  page_name text NOT NULL DEFAULT '',
-  mention_post_id text NOT NULL,
-  author_name text NOT NULL DEFAULT '',
-  author_id text,
-  message text NOT NULL DEFAULT '',
-  permalink_url text,
-  replied boolean NOT NULL DEFAULT false,
-  reply_message text,
-  created_at timestamptz NOT NULL DEFAULT now()
-);
-ALTER TABLE public.meta_page_mentions ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS meta_page_mentions_owner ON public.meta_page_mentions;
-CREATE POLICY meta_page_mentions_owner ON public.meta_page_mentions
-  FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
-
-CREATE TABLE IF NOT EXISTS public.meta_lead_forms (
-  id text PRIMARY KEY,
-  user_id uuid NOT NULL,
-  page_id text NOT NULL,
-  page_name text NOT NULL DEFAULT '',
-  form_id text NOT NULL,
-  form_name text NOT NULL DEFAULT '',
-  status text NOT NULL DEFAULT 'ACTIVE',
-  leads_count integer NOT NULL DEFAULT 0,
-  subscribed boolean NOT NULL DEFAULT false,
-  retention_notice_confirmed boolean NOT NULL DEFAULT false,
-  field_mappings jsonb NOT NULL DEFAULT '[]'::jsonb,
-  sync_cursor text,
-  last_synced_at timestamptz,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-ALTER TABLE public.meta_lead_forms ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS meta_lead_forms_owner ON public.meta_lead_forms;
-CREATE POLICY meta_lead_forms_owner ON public.meta_lead_forms
-  FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
-
-CREATE TABLE IF NOT EXISTS public.meta_paid_leads (
-  id text PRIMARY KEY,
-  user_id uuid NOT NULL,
-  source text NOT NULL DEFAULT 'instant_form',
-  page_id text NOT NULL,
-  form_id text NOT NULL,
-  form_name text NOT NULL DEFAULT '',
-  leadgen_id text NOT NULL,
-  ad_id text,
-  ad_name text,
-  campaign_id text,
-  campaign_name text,
-  full_name text NOT NULL DEFAULT '',
-  encrypted_contact_payload text NOT NULL,
-  contact_preview jsonb NOT NULL DEFAULT '{}'::jsonb,
-  answers jsonb NOT NULL DEFAULT '[]'::jsonb,
-  marketing_consent_granted boolean NOT NULL DEFAULT false,
-  status text NOT NULL DEFAULT 'new',
-  customer_id text,
-  order_number integer,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-ALTER TABLE public.meta_paid_leads ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS meta_paid_leads_owner ON public.meta_paid_leads;
-CREATE POLICY meta_paid_leads_owner ON public.meta_paid_leads
-  FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
-
-CREATE TABLE IF NOT EXISTS public.meta_utility_templates (
-  id text PRIMARY KEY,
-  user_id uuid NOT NULL,
-  page_id text NOT NULL,
-  name text NOT NULL,
-  language text NOT NULL DEFAULT 'en_US',
-  category text NOT NULL DEFAULT 'UTILITY',
-  status text NOT NULL DEFAULT 'PENDING',
-  body_text text NOT NULL,
-  example_values jsonb NOT NULL DEFAULT '[]'::jsonb,
-  button_label text,
-  button_url_pattern text,
-  meta_template_id text,
-  rejection_reason text,
-  source text NOT NULL DEFAULT 'custom',
-  version integer NOT NULL DEFAULT 1,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-ALTER TABLE public.meta_utility_templates ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS meta_utility_templates_owner ON public.meta_utility_templates;
-CREATE POLICY meta_utility_templates_owner ON public.meta_utility_templates
-  FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
-
-CREATE TABLE IF NOT EXISTS public.meta_notification_rules (
-  id text PRIMARY KEY,
-  user_id uuid NOT NULL,
-  trigger text NOT NULL,
-  provider text NOT NULL,
-  template_name text NOT NULL,
-  enabled boolean NOT NULL DEFAULT false,
-  require_explicit_consent boolean NOT NULL DEFAULT true,
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-ALTER TABLE public.meta_notification_rules ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS meta_notification_rules_owner ON public.meta_notification_rules;
-CREATE POLICY meta_notification_rules_owner ON public.meta_notification_rules
-  FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
-
-CREATE TABLE IF NOT EXISTS public.meta_consent_records (
-  id text PRIMARY KEY,
-  user_id uuid NOT NULL,
-  channel text NOT NULL,
-  contact_key text NOT NULL,
-  purpose text NOT NULL,
-  source text NOT NULL DEFAULT '',
-  granted boolean NOT NULL DEFAULT false,
-  opted_out_at timestamptz,
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-ALTER TABLE public.meta_consent_records ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS meta_consent_records_owner ON public.meta_consent_records;
-CREATE POLICY meta_consent_records_owner ON public.meta_consent_records
-  FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
-
-CREATE TABLE IF NOT EXISTS public.meta_insight_snapshots (
-  id text PRIMARY KEY,
-  user_id uuid NOT NULL,
-  platform text NOT NULL,
-  asset_id text NOT NULL,
-  metric_key text NOT NULL,
-  payload jsonb NOT NULL DEFAULT '{}'::jsonb,
-  fetched_at timestamptz NOT NULL DEFAULT now()
-);
-ALTER TABLE public.meta_insight_snapshots ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS meta_insight_snapshots_owner ON public.meta_insight_snapshots;
-CREATE POLICY meta_insight_snapshots_owner ON public.meta_insight_snapshots
-  FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
-
-CREATE TABLE IF NOT EXISTS public.meta_ad_accounts (
-  id text PRIMARY KEY,
-  user_id uuid NOT NULL,
-  ad_account_id text NOT NULL,
-  name text NOT NULL,
-  business_id text,
-  business_name text,
-  currency text NOT NULL DEFAULT 'NGN',
-  timezone_name text NOT NULL DEFAULT 'Africa/Lagos',
-  account_status integer NOT NULL DEFAULT 1,
-  disable_reason integer,
-  spend_cap_minor bigint,
-  amount_spent_minor bigint,
-  balance_minor bigint,
-  min_daily_budget_minor bigint,
-  is_prepay_account boolean,
-  funding_source_display text,
-  funding_source_type integer,
-  has_payment_method boolean,
-  last_synced_at timestamptz,
-  access_tier text NOT NULL DEFAULT 'development',
-  selected boolean NOT NULL DEFAULT false,
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-ALTER TABLE public.meta_ad_accounts ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS meta_ad_accounts_owner ON public.meta_ad_accounts;
-CREATE POLICY meta_ad_accounts_owner ON public.meta_ad_accounts
-  FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
-
-CREATE TABLE IF NOT EXISTS public.meta_ad_campaigns (
-  id text PRIMARY KEY,
-  user_id uuid NOT NULL,
-  ad_account_id text NOT NULL,
-  page_id text NOT NULL,
-  meta_campaign_id text,
-  name text NOT NULL,
-  objective text NOT NULL,
-  special_ad_categories jsonb NOT NULL DEFAULT '[]'::jsonb,
-  daily_budget_minor bigint NOT NULL DEFAULT 0,
-  currency text NOT NULL DEFAULT 'NGN',
-  status text NOT NULL DEFAULT 'PAUSED',
-  spend_minor bigint NOT NULL DEFAULT 0,
-  impressions bigint NOT NULL DEFAULT 0,
-  clicks bigint NOT NULL DEFAULT 0,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-ALTER TABLE public.meta_ad_campaigns ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS meta_ad_campaigns_owner ON public.meta_ad_campaigns;
-CREATE POLICY meta_ad_campaigns_owner ON public.meta_ad_campaigns
-  FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
-
-CREATE TABLE IF NOT EXISTS public.meta_ad_sets (
-  id text PRIMARY KEY,
-  user_id uuid NOT NULL,
-  campaign_id text NOT NULL,
-  ad_account_id text NOT NULL,
-  meta_ad_set_id text,
-  name text NOT NULL,
-  daily_budget_minor bigint NOT NULL DEFAULT 0,
-  optimization_goal text NOT NULL DEFAULT 'CONVERSATIONS',
-  billing_event text NOT NULL DEFAULT 'IMPRESSIONS',
-  targeting_summary text NOT NULL DEFAULT '',
-  status text NOT NULL DEFAULT 'PAUSED',
-  created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-ALTER TABLE public.meta_ad_sets ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS meta_ad_sets_owner ON public.meta_ad_sets;
-CREATE POLICY meta_ad_sets_owner ON public.meta_ad_sets
-  FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
-
-CREATE TABLE IF NOT EXISTS public.meta_ads (
-  id text PRIMARY KEY,
-  user_id uuid NOT NULL,
-  ad_set_id text NOT NULL,
-  campaign_id text NOT NULL,
-  ad_account_id text NOT NULL,
-  page_id text NOT NULL,
-  instagram_actor_id text,
-  meta_ad_id text,
-  name text NOT NULL,
-  headline text NOT NULL DEFAULT '',
-  primary_text text NOT NULL DEFAULT '',
-  destination_url text NOT NULL DEFAULT '',
-  media_url text,
-  partnership_content_id text,
-  status text NOT NULL DEFAULT 'PAUSED',
-  created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-ALTER TABLE public.meta_ads ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS meta_ads_owner ON public.meta_ads;
-CREATE POLICY meta_ads_owner ON public.meta_ads
-  FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
-
-CREATE TABLE IF NOT EXISTS public.meta_ad_actions (
-  id text PRIMARY KEY,
-  user_id uuid NOT NULL,
-  actor_id text NOT NULL,
-  actor_email text NOT NULL DEFAULT '',
-  ad_account_id text NOT NULL,
-  entity_type text NOT NULL,
-  entity_id text NOT NULL,
-  action text NOT NULL,
-  before_state jsonb NOT NULL DEFAULT '{}'::jsonb,
-  after_state jsonb NOT NULL DEFAULT '{}'::jsonb,
-  confirmed_spend_modal boolean NOT NULL DEFAULT false,
-  created_at timestamptz NOT NULL DEFAULT now()
-);
-ALTER TABLE public.meta_ad_actions ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS meta_ad_actions_owner ON public.meta_ad_actions;
-CREATE POLICY meta_ad_actions_owner ON public.meta_ad_actions
-  FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
-
-CREATE TABLE IF NOT EXISTS public.meta_partnership_grants (
-  id text PRIMARY KEY,
-  user_id uuid NOT NULL,
-  brand_page_id text NOT NULL,
-  brand_page_name text NOT NULL DEFAULT '',
-  creator_handle text NOT NULL DEFAULT '',
-  creator_id text NOT NULL DEFAULT '',
-  content_id text NOT NULL,
-  permalink_url text,
-  caption_preview text NOT NULL DEFAULT '',
-  allowlist_status text NOT NULL DEFAULT 'not_allowlisted',
-  grant_status text NOT NULL DEFAULT 'pending',
-  requested_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-ALTER TABLE public.meta_partnership_grants ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS meta_partnership_grants_owner ON public.meta_partnership_grants;
-CREATE POLICY meta_partnership_grants_owner ON public.meta_partnership_grants
-  FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
-
-CREATE TABLE IF NOT EXISTS public.meta_conversion_configs (
-  id text PRIMARY KEY,
-  user_id uuid NOT NULL,
-  page_id text NOT NULL,
-  instagram_account_id text NOT NULL,
-  dataset_id text NOT NULL,
-  test_event_code text,
-  test_mode boolean NOT NULL DEFAULT true,
-  enabled boolean NOT NULL DEFAULT false,
-  lawful_consent_basis_confirmed boolean NOT NULL DEFAULT false,
-  mappings jsonb NOT NULL DEFAULT '{}'::jsonb,
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-ALTER TABLE public.meta_conversion_configs ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS meta_conversion_configs_owner ON public.meta_conversion_configs;
-CREATE POLICY meta_conversion_configs_owner ON public.meta_conversion_configs
-  FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
-
-CREATE TABLE IF NOT EXISTS public.meta_conversion_outbox (
-  id text PRIMARY KEY,
-  user_id uuid NOT NULL,
-  event_id text NOT NULL,
-  event_name text NOT NULL,
-  order_id text,
-  order_number integer,
-  dataset_id text NOT NULL,
-  page_id text NOT NULL,
-  psid_or_igsid_masked text NOT NULL DEFAULT '',
-  value_ngn integer,
-  currency text NOT NULL DEFAULT 'NGN',
-  test_mode boolean NOT NULL DEFAULT true,
-  status text NOT NULL DEFAULT 'queued',
-  attempts integer NOT NULL DEFAULT 0,
-  last_error text,
-  fbtrace_id text,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-CREATE UNIQUE INDEX IF NOT EXISTS meta_conversion_event_uidx ON public.meta_conversion_outbox (user_id, event_id);
-ALTER TABLE public.meta_conversion_outbox ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS meta_conversion_outbox_owner ON public.meta_conversion_outbox;
-CREATE POLICY meta_conversion_outbox_owner ON public.meta_conversion_outbox
-  FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
-
-CREATE TABLE IF NOT EXISTS public.meta_deletion_requests (
-  id text PRIMARY KEY,
-  confirmation_code text UNIQUE NOT NULL,
-  meta_user_id text NOT NULL,
-  user_id text,
-  source text NOT NULL DEFAULT 'meta_signed_callback',
-  status text NOT NULL DEFAULT 'completed',
-  purged_domains jsonb NOT NULL DEFAULT '[]'::jsonb,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  completed_at timestamptz
-);
-
-CREATE TABLE IF NOT EXISTS public.meta_approval_registry (
-  capability_code text PRIMARY KEY,
-  capability_index integer NOT NULL,
-  code_review_status text NOT NULL DEFAULT 'verified',
-  external_meta_status text NOT NULL DEFAULT 'pending_review',
-  sanitized_test_asset_alias text NOT NULL DEFAULT '',
-  build_sha text NOT NULL DEFAULT '',
-  ui_verified boolean NOT NULL DEFAULT false,
-  server_gate_verified boolean NOT NULL DEFAULT false,
-  positive_test_passed boolean NOT NULL DEFAULT false,
-  negative_test_passed boolean NOT NULL DEFAULT false,
-  evidence_ready boolean NOT NULL DEFAULT false,
-  reviewer_notes text NOT NULL DEFAULT '',
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-
-GRANT USAGE ON SCHEMA public TO service_role;
-GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
-NOTIFY pgrst, 'reload schema';
-`;
-
-export const META_POSTGRES_TABLE_NAMES = [
-  "meta_asset_registry",
-  "meta_token_vault",
-  "meta_grants",
-  "meta_subscription_state",
-  "meta_linked_identity",
-  "meta_contact_identities",
-  "meta_human_agent_replies",
-  "meta_scheduled_posts",
-  "meta_page_mentions",
-  "meta_lead_forms",
-  "meta_paid_leads",
-  "meta_utility_templates",
-  "meta_notification_rules",
-  "meta_consent_records",
-  "meta_insight_snapshots",
-  "meta_ad_accounts",
-  "meta_ad_campaigns",
-  "meta_ad_sets",
-  "meta_ads",
-  "meta_ad_actions",
-  "meta_partnership_grants",
-  "meta_conversion_configs",
-  "meta_conversion_outbox",
-  "meta_deletion_requests",
-  "meta_approval_registry",
-] as const;
+export const META_PLATFORM_POSTGRES_SCHEMA_SQL = META_PLATFORM_STANDALONE_POSTGRES_SCHEMA_SQL;
+export { META_POSTGRES_TABLE_NAMES };
 
 interface ServerTokenVaultRecord {
   id: string;
@@ -900,12 +385,22 @@ async function readMetaStore(bypassCache = false): Promise<MetaPlatformStoreStat
   if (!bypassCache && storeCache && Date.now() < storeCache.expiresAt) {
     return storeCache.data;
   }
+  const pgHydrated = await pgHydrateMetaFullState(buildDefaultApprovalRegistry());
+  if (pgHydrated.handled && pgHydrated.state) {
+    const data = normalizeStore(pgHydrated.state as unknown as Partial<MetaPlatformStoreState>);
+    storeCache = { data, expiresAt: Date.now() + CACHE_TTL_MS };
+    return data;
+  }
   const data = await readStoreDirect();
   storeCache = { data, expiresAt: Date.now() + CACHE_TTL_MS };
   return data;
 }
 
 async function writeMetaStore(state: MetaPlatformStoreState): Promise<void> {
+  assertStorageFallbackAllowed(
+    "meta_asset_registry",
+    "Writing meta-platform-control.json blob to Supabase Storage is disabled in strict PostgreSQL mode (REQUIRE_POSTGRES_PERSISTENCE=true).",
+  );
   storeCache = null;
   const payload = JSON.stringify(state, null, 2);
   const admin = getRawServiceClient();
@@ -933,7 +428,25 @@ async function writeMetaStore(state: MetaPlatformStoreState): Promise<void> {
 function mutateMetaStore<T>(fn: (state: MetaPlatformStoreState) => Promise<T> | T): Promise<T> {
   let result!: T;
   const run = storeWriteChain.then(async () => {
-    const state = await readMetaStore(true);
+    const pgHydrated = await pgHydrateMetaFullState(buildDefaultApprovalRegistry());
+    if (pgHydrated.handled && pgHydrated.state) {
+      const state = normalizeStore(pgHydrated.state as unknown as Partial<MetaPlatformStoreState>);
+      const before = structuredClone(state);
+      result = await fn(state);
+      const diffRes = await pgSyncMetaStateDiff(
+        before as unknown as MetaFullStateSnapshotForPg,
+        state as unknown as MetaFullStateSnapshotForPg,
+      );
+      if (diffRes.handled) {
+        if (diffRes.errors.length > 0) {
+          storeCache = null;
+          throw new Error(`Meta PostgreSQL diff sync failed: ${diffRes.errors.join("; ")}`);
+        }
+        storeCache = { data: state, expiresAt: Date.now() + CACHE_TTL_MS };
+        return;
+      }
+    }
+    const state = await readStoreDirect();
     result = await fn(state);
     await writeMetaStore(state);
   });
@@ -943,10 +456,12 @@ function mutateMetaStore<T>(fn: (state: MetaPlatformStoreState) => Promise<T> | 
 
 export function resetMetaStoreCache(): void {
   storeCache = null;
+  resetPgProbeCache();
 }
 
 export async function clearMetaStoreForTests(): Promise<void> {
   storeCache = null;
+  resetPgProbeCache();
   if (VITEST_WORKER) {
     assertConfinedMetaPath(META_STORE_FILE);
     await rm(META_STORE_FILE, { force: true }).catch(() => undefined);
@@ -960,26 +475,7 @@ export async function getMetaPlatformDatabaseStatus(): Promise<{
   tables: Record<string, boolean>;
   tableErrors: Record<string, string>;
 }> {
-  const admin = getRawServiceClient();
-  const tables: Record<string, boolean> = {};
-  const tableErrors: Record<string, string> = {};
-  if (!admin) {
-    for (const t of META_POSTGRES_TABLE_NAMES) tables[t] = false;
-    return { postgresConfigured: false, tables, tableErrors };
-  }
-  await Promise.all(
-    META_POSTGRES_TABLE_NAMES.map(async (t) => {
-      const { error, status } = await admin.from(t).select("*").limit(1);
-      if (error) {
-        tables[t] = false;
-        const msg = [error.message, error.details, error.hint].filter(Boolean).join(" — ");
-        tableErrors[t] = error.code ? `${error.code}: ${msg}` : msg || `HTTP ${status}`;
-      } else {
-        tables[t] = true;
-      }
-    }),
-  );
-  return { postgresConfigured: true, tables, tableErrors };
+  return probeTableList(META_POSTGRES_TABLE_NAMES, true);
 }
 
 // ── Server-Only Token Vault & Rate Limit Tracking ────────────────────────────
@@ -996,6 +492,20 @@ export async function storeMetaVaultToken(params: {
   const id = `tok_${params.provider}_${params.assetId}`;
   const encryptedToken = encryptSensitiveMetaField(params.rawToken.trim());
 
+  const savedDirectly = await pgUpsertMetaVaultToken({
+    id,
+    userId: params.userId,
+    provider: params.provider,
+    assetId: params.assetId,
+    encryptedToken,
+    ...(params.tokenExpiresAt ? { tokenExpiresAt: params.tokenExpiresAt } : {}),
+    updatedAt: now,
+  });
+  if (savedDirectly) {
+    storeCache = null;
+    return;
+  }
+
   await mutateMetaStore((state) => {
     const list = (state.tokenVault[params.userId] ?? []).filter((t) => t.id !== id);
     list.unshift({
@@ -1009,25 +519,6 @@ export async function storeMetaVaultToken(params: {
     });
     state.tokenVault[params.userId] = list.slice(0, 60);
   });
-
-  const admin = getRawServiceClient();
-  if (admin) {
-    await admin
-      .from("meta_token_vault")
-      .upsert({
-        id,
-        user_id: params.userId,
-        provider: params.provider,
-        asset_id: params.assetId,
-        encrypted_token: encryptedToken,
-        token_expires_at: params.tokenExpiresAt ?? null,
-        updated_at: now,
-      })
-      .then(
-        () => undefined,
-        () => undefined,
-      );
-  }
 }
 
 export async function getMetaVaultToken(params: {
@@ -1035,6 +526,12 @@ export async function getMetaVaultToken(params: {
   provider?: MetaProviderKind | undefined;
   assetId: string;
 }): Promise<string | null> {
+  const pg = await pgGetMetaVaultToken(params);
+  if (pg.handled) {
+    if (!pg.encryptedToken) return null;
+    const decrypted = decryptSensitiveMetaField(pg.encryptedToken);
+    return decrypted || null;
+  }
   const store = await readMetaStore();
   const list = store.tokenVault[params.userId] ?? [];
   const match = list.find(
@@ -1049,6 +546,10 @@ export async function recordMetaResponseRateHeaders(
   headers: Headers,
 ): Promise<MetaRateLimitSnapshot> {
   const snap = parseMetaRateLimitHeaders(headers);
+  if (await pgSaveRateLimitSnapshot(snap)) {
+    if (storeCache) storeCache.data.rateLimitSnapshot = snap;
+    return snap;
+  }
   await mutateMetaStore((state) => {
     state.rateLimitSnapshot = snap;
   });
@@ -1056,6 +557,8 @@ export async function recordMetaResponseRateHeaders(
 }
 
 export async function getMetaRateLimitSnapshot(): Promise<MetaRateLimitSnapshot> {
+  const pg = await pgGetRateLimitSnapshot();
+  if (pg.handled && pg.value) return pg.value;
   const store = await readMetaStore();
   return store.rateLimitSnapshot;
 }
@@ -1336,8 +839,17 @@ export async function getMetaDiscoverySession(params: {
   sessionId?: string | undefined;
   includeInactive?: boolean | undefined;
 }): Promise<MetaDiscoverySessionPublic | null> {
-  const store = await readMetaStore(true);
   const nowMs = Date.now();
+  if (params.sessionId) {
+    const pg = await pgGetDiscoverySession(params.userId, params.sessionId);
+    if (pg.handled) {
+      if (!pg.value) return null;
+      const pub = toPublicDiscoverySession(pg.value, nowMs);
+      if (!params.includeInactive && pub.status !== "pending") return null;
+      return pub;
+    }
+  }
+  const store = await readMetaStore(true);
   const list = store.discoverySessions[params.userId] ?? [];
   if (params.sessionId) {
     const found = list.find((s) => s.id === params.sessionId);
@@ -1805,6 +1317,8 @@ export async function findOtherTenantsDependingOnMetaAsset(params: {
   wabaId?: string | undefined;
   excludeUserId: string;
 }): Promise<string[]> {
+  const pg = await pgFindOtherTenantsOnAsset(params);
+  if (pg.handled) return pg.userIds;
   const store = await readMetaStore();
   const cleanAssetId = params.assetId.trim();
   const cleanWabaId = (params.wabaId || "").trim();
@@ -2697,6 +2211,26 @@ export async function getAdsWorkspaceForUser(userId: string): Promise<{
   rateLimit: MetaRateLimitSnapshot;
   marketingTier: "development" | "standard";
 }> {
+  const pg = await pgGetAdsWorkspace(userId);
+  if (pg.handled) {
+    const rateRes = await pgGetRateLimitSnapshot();
+    const rateLimit: MetaRateLimitSnapshot = rateRes.value ?? {
+      callCountPct: 0,
+      totalCpuTimePct: 0,
+      totalTimePct: 0,
+      adAccountUtilPct: 0,
+      updatedAt: new Date(0).toISOString(),
+    };
+    return {
+      adAccounts: pg.adAccounts,
+      campaigns: pg.campaigns,
+      adSets: pg.adSets,
+      ads: pg.ads,
+      audits: pg.auditActions,
+      rateLimit,
+      marketingTier: getConfiguredMarketingApiTier(),
+    };
+  }
   const store = await readMetaStore(true);
   return {
     adAccounts: store.adAccounts[userId] ?? [],
@@ -2739,84 +2273,90 @@ export async function createPausedCampaignHierarchy(params: {
   audit: MetaAdAuditAction;
 }> {
   const now = new Date().toISOString();
-  return mutateMetaStore((state) => {
-    const campaign: MetaCampaignEntity = {
-      id: `cmp_${crypto.randomUUID().slice(0, 12)}`,
-      userId: params.userId,
-      adAccountId: params.adAccountId,
-      pageId: params.pageId,
-      ...(params.metaCampaignId ? { metaCampaignId: params.metaCampaignId } : {}),
-      name: params.campaignName.trim(),
-      objective: params.objective,
-      specialAdCategories: params.specialAdCategories,
+  const campaign: MetaCampaignEntity = {
+    id: `cmp_${crypto.randomUUID().slice(0, 12)}`,
+    userId: params.userId,
+    adAccountId: params.adAccountId,
+    pageId: params.pageId,
+    ...(params.metaCampaignId ? { metaCampaignId: params.metaCampaignId } : {}),
+    name: params.campaignName.trim(),
+    objective: params.objective,
+    specialAdCategories: params.specialAdCategories,
+    dailyBudgetMinor: params.dailyBudgetMinor,
+    currency: params.currency || "NGN",
+    status: "PAUSED",
+    spendMinor: 0,
+    impressions: 0,
+    clicks: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const adSet: MetaAdSetEntity = {
+    id: `ads_${crypto.randomUUID().slice(0, 12)}`,
+    userId: params.userId,
+    campaignId: campaign.id,
+    adAccountId: params.adAccountId,
+    ...(params.metaAdSetId ? { metaAdSetId: params.metaAdSetId } : {}),
+    name: params.adSetName.trim(),
+    dailyBudgetMinor: params.dailyBudgetMinor,
+    optimizationGoal:
+      params.objective === "OUTCOME_LEADS"
+        ? "LEAD_GENERATION"
+        : params.objective === "OUTCOME_SALES"
+          ? "CONVERSATIONS"
+          : "LINK_CLICKS",
+    billingEvent: "IMPRESSIONS",
+    targetingSummary: params.targetingSummary.trim() || "Nigeria · Ages 18–55",
+    status: "PAUSED",
+    createdAt: now,
+    updatedAt: now,
+  };
+  const ad: MetaAdEntity = {
+    id: `ad_${crypto.randomUUID().slice(0, 12)}`,
+    userId: params.userId,
+    adSetId: adSet.id,
+    campaignId: campaign.id,
+    adAccountId: params.adAccountId,
+    pageId: params.pageId,
+    ...(params.instagramActorId ? { instagramActorId: params.instagramActorId } : {}),
+    ...(params.metaAdId ? { metaAdId: params.metaAdId } : {}),
+    name: params.adName.trim(),
+    headline: params.headline.trim(),
+    primaryText: params.primaryText.trim(),
+    destinationUrl: params.destinationUrl.trim(),
+    ...(params.mediaUrl ? { mediaUrl: params.mediaUrl } : {}),
+    ...(params.partnershipContentId ? { partnershipContentId: params.partnershipContentId } : {}),
+    status: "PAUSED",
+    createdAt: now,
+    updatedAt: now,
+  };
+  const audit: MetaAdAuditAction = {
+    id: `adaud_${crypto.randomUUID().slice(0, 12)}`,
+    userId: params.userId,
+    actorId: params.actorId,
+    actorEmail: params.actorEmail,
+    adAccountId: params.adAccountId,
+    entityType: "campaign",
+    entityId: campaign.id,
+    action: params.partnershipContentId ? "partnership_create" : "create_paused",
+    beforeState: {},
+    afterState: {
+      status: "PAUSED",
       dailyBudgetMinor: params.dailyBudgetMinor,
-      currency: params.currency || "NGN",
-      status: "PAUSED",
-      spendMinor: 0,
-      impressions: 0,
-      clicks: 0,
-      createdAt: now,
-      updatedAt: now,
-    };
-    const adSet: MetaAdSetEntity = {
-      id: `ads_${crypto.randomUUID().slice(0, 12)}`,
-      userId: params.userId,
-      campaignId: campaign.id,
-      adAccountId: params.adAccountId,
-      ...(params.metaAdSetId ? { metaAdSetId: params.metaAdSetId } : {}),
-      name: params.adSetName.trim(),
-      dailyBudgetMinor: params.dailyBudgetMinor,
-      optimizationGoal:
-        params.objective === "OUTCOME_LEADS"
-          ? "LEAD_GENERATION"
-          : params.objective === "OUTCOME_SALES"
-            ? "CONVERSATIONS"
-            : "LINK_CLICKS",
-      billingEvent: "IMPRESSIONS",
-      targetingSummary: params.targetingSummary.trim() || "Nigeria · Ages 18–55",
-      status: "PAUSED",
-      createdAt: now,
-      updatedAt: now,
-    };
-    const ad: MetaAdEntity = {
-      id: `ad_${crypto.randomUUID().slice(0, 12)}`,
-      userId: params.userId,
-      adSetId: adSet.id,
-      campaignId: campaign.id,
-      adAccountId: params.adAccountId,
+      currency: params.currency,
       pageId: params.pageId,
-      ...(params.instagramActorId ? { instagramActorId: params.instagramActorId } : {}),
-      ...(params.metaAdId ? { metaAdId: params.metaAdId } : {}),
-      name: params.adName.trim(),
-      headline: params.headline.trim(),
-      primaryText: params.primaryText.trim(),
-      destinationUrl: params.destinationUrl.trim(),
-      ...(params.mediaUrl ? { mediaUrl: params.mediaUrl } : {}),
-      ...(params.partnershipContentId ? { partnershipContentId: params.partnershipContentId } : {}),
-      status: "PAUSED",
-      createdAt: now,
-      updatedAt: now,
-    };
-    const audit: MetaAdAuditAction = {
-      id: `adaud_${crypto.randomUUID().slice(0, 12)}`,
-      userId: params.userId,
-      actorId: params.actorId,
-      actorEmail: params.actorEmail,
-      adAccountId: params.adAccountId,
-      entityType: "campaign",
-      entityId: campaign.id,
-      action: params.partnershipContentId ? "partnership_create" : "create_paused",
-      beforeState: {},
-      afterState: {
-        status: "PAUSED",
-        dailyBudgetMinor: params.dailyBudgetMinor,
-        currency: params.currency,
-        pageId: params.pageId,
-      },
-      confirmedSpendModal: false,
-      createdAt: now,
-    };
+    },
+    confirmedSpendModal: false,
+    createdAt: now,
+  };
 
+  // Atomic 4-table PostgreSQL transaction (campaign + ad set + ad + audit)
+  if (await pgCreateAdHierarchyTx({ userId: params.userId, campaign, adSet, ad, audit })) {
+    storeCache = null;
+    return { campaign, adSet, ad, audit };
+  }
+
+  return mutateMetaStore((state) => {
     state.adCampaigns[params.userId] = [
       campaign,
       ...(state.adCampaigns[params.userId] ?? []),
@@ -3295,6 +2835,8 @@ export async function enqueueAndDispatchIgConversionEvent(params: {
 export async function getLinkedIdentityForUser(
   userId: string,
 ): Promise<FacebookLinkedIdentity | null> {
+  const pg = await pgGetLinkedIdentity({ userId });
+  if (pg.handled) return pg.value;
   const store = await readMetaStore();
   return store.linkedIdentities[userId] ?? null;
 }
@@ -3302,10 +2844,11 @@ export async function getLinkedIdentityForUser(
 export async function findLinkedIdentityByMetaUserId(
   metaUserId: string,
 ): Promise<FacebookLinkedIdentity | null> {
+  const cleanMetaId = metaUserId.trim();
+  const pg = await pgGetLinkedIdentity({ metaUserId: cleanMetaId });
+  if (pg.handled) return pg.value;
   const store = await readMetaStore();
-  return (
-    Object.values(store.linkedIdentities).find((li) => li.metaUserId === metaUserId.trim()) ?? null
-  );
+  return Object.values(store.linkedIdentities).find((li) => li.metaUserId === cleanMetaId) ?? null;
 }
 
 export async function linkFacebookIdentityToUser(params: {
@@ -3410,13 +2953,18 @@ export async function recordMetaDeletionRequest(params: {
 export async function getMetaDeletionRequestByCode(
   code: string,
 ): Promise<MetaDeletionRequestRecord | null> {
+  const clean = code.trim();
+  const pg = await pgListDeletionRequests(clean);
+  if (pg.handled) return pg.items[0] ?? null;
   const store = await readMetaStore();
-  return store.deletionRequests.find((r) => r.confirmationCode === code.trim()) ?? null;
+  return store.deletionRequests.find((r) => r.confirmationCode === clean) ?? null;
 }
 
 export async function listMetaDeletionRequests(
   userId?: string,
 ): Promise<MetaDeletionRequestRecord[]> {
+  const pg = await pgListDeletionRequests();
+  if (pg.handled) return userId ? pg.items.filter((r) => r.userId === userId) : pg.items;
   const store = await readMetaStore();
   if (userId) return store.deletionRequests.filter((r) => r.userId === userId);
   return store.deletionRequests;

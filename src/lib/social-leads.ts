@@ -51,6 +51,8 @@ export const SocialLeadRecordSchema = z.object({
   commenterName: z.string().max(140).default(""),
   commenterAvatar: z.string().max(1500).optional(),
   commenterId: z.string().max(160).optional(),
+  assetId: z.string().max(160).optional(),
+  customerIdentityId: z.string().max(100).optional(),
   commentText: z.string().min(1).max(2000),
   intentCategory: SocialLeadIntentCategorySchema,
   secondaryCategories: z.array(SocialLeadIntentCategorySchema).default([]),

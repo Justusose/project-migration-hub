@@ -49,6 +49,7 @@ import {
   sendHumanAgentReplyClient,
   sendUtilityTemplateClient,
 } from "@/lib/meta-sync";
+import { formatIdentityDisambiguationTag } from "@/lib/customer-identity";
 import {
   fetchCatalogWorkspace,
   fetchInboxWorkspace,
@@ -275,6 +276,12 @@ function InboxPage() {
       handled: 2,
     };
 
+    const nameCounts = new Map<string, number>();
+    for (const c of convs) {
+      const k = `${c.channel.toLowerCase()}:${c.customer_name.trim().toLowerCase()}`;
+      nameCounts.set(k, (nameCounts.get(k) ?? 0) + 1);
+    }
+
     return convs
       .map((c) => {
         const meta = workspace?.threadMeta[c.id];
@@ -285,6 +292,11 @@ function InboxPage() {
         const cust = customerByLowerName.get(c.customer_name.trim().toLowerCase());
         const custOrders = ordersByLowerName.get(c.customer_name.trim().toLowerCase()) ?? [];
         const stats = computeResponseStats(threadMsgs);
+        const dupKey = `${c.channel.toLowerCase()}:${c.customer_name.trim().toLowerCase()}`;
+        const hasDuplicateName = (nameCounts.get(dupKey) ?? 0) > 1;
+        const disambiguationTag = hasDuplicateName
+          ? formatIdentityDisambiguationTag(meta?.externalCustomerId, meta?.customerHandle)
+          : "";
         return {
           convo: c,
           meta,
@@ -293,6 +305,7 @@ function InboxPage() {
           lastMsg,
           customer: cust,
           orders: custOrders,
+          disambiguationTag,
           stats,
         };
       })
@@ -529,24 +542,32 @@ function InboxPage() {
 
       if (
         activeSender === "you" &&
-        (activeConvo.channel === "Instagram" || activeConvo.channel === "Facebook")
+        (activeConvo.channel === "Instagram" ||
+          activeConvo.channel === "Facebook" ||
+          activeConvo.channel === "TikTok")
       ) {
         const res = await sendChannelReply({
           channel: activeConvo.channel,
           customerName: activeConvo.customer_name,
+          conversationId: activeConvo.id,
+          ...(activeThread?.meta?.customerIdentityId
+            ? { customerIdentityId: activeThread.meta.customerIdentityId }
+            : {}),
           message: textToSend,
         });
         setDraft("");
         setLastWaUrl(null);
         refreshAll();
         if (!res.delivered && (res.error || res.reconnectUrl)) {
-          const permCh = activeConvo.channel === "Instagram" ? "instagram" : "facebook";
-          setReplyPermissionError({
-            channel: permCh,
-            error: res.error || `${activeConvo.channel} messaging permission needs attention.`,
-            missingPermissions: res.missingPermissions,
-          });
-          say(res.error || "Reconnect channel permissions in Settings.");
+          if (activeConvo.channel === "Instagram" || activeConvo.channel === "Facebook") {
+            const permCh = activeConvo.channel === "Instagram" ? "instagram" : "facebook";
+            setReplyPermissionError({
+              channel: permCh,
+              error: res.error || `${activeConvo.channel} messaging permission needs attention.`,
+              missingPermissions: res.missingPermissions,
+            });
+          }
+          say(res.error || "Could not deliver reply automatically.");
         } else {
           say(res.delivered ? `Sent on ${activeConvo.channel}` : res.reason || "Reply saved");
         }
@@ -742,6 +763,10 @@ function InboxPage() {
       const res = await sendHumanAgentReplyClient({
         channel: activeConvo.channel,
         customerName: activeConvo.customer_name,
+        conversationId: activeConvo.id,
+        ...(activeThread?.meta?.customerIdentityId
+          ? { customerIdentityId: activeThread.meta.customerIdentityId }
+          : {}),
         message: humanAgentMessage.trim(),
         supportReason: humanAgentReason.trim(),
         ...(lastCustomerMsgAt ? { lastCustomerMessageAt: lastCustomerMsgAt } : {}),
@@ -782,6 +807,10 @@ function InboxPage() {
       const res = await sendUtilityTemplateClient({
         templateId: pickedId,
         customerName: activeConvo.customer_name,
+        conversationId: activeConvo.id,
+        ...(activeThread?.meta?.customerIdentityId
+          ? { customerIdentityId: activeThread.meta.customerIdentityId }
+          : {}),
         variables: [
           activeConvo.customer_name,
           String(orderNum ?? "1001"),
@@ -1077,6 +1106,11 @@ function InboxPage() {
                         <div className="flex items-baseline justify-between gap-2">
                           <span className="truncate text-[15px] font-semibold text-[#16132B]">
                             {t.convo.customer_name}
+                            {t.disambiguationTag ? (
+                              <span className="ml-1.5 font-mono text-[11px] font-normal text-[#524E6E]">
+                                {t.disambiguationTag}
+                              </span>
+                            ) : null}
                           </span>
                           <span
                             className={`font-mono text-[11px] tabular-nums shrink-0 ${
@@ -1188,6 +1222,11 @@ function InboxPage() {
                       <div className="min-w-0 flex-1">
                         <h2 className="truncate text-[15px] sm:text-base font-bold text-[#16132B]">
                           {activeConvo.customer_name}
+                          {activeThread.disambiguationTag ? (
+                            <span className="ml-1.5 font-mono text-xs font-normal text-[#524E6E]">
+                              {activeThread.disambiguationTag}
+                            </span>
+                          ) : null}
                         </h2>
                         <p className="truncate text-[11px] text-[#524E6E]">
                           <span>{activeConvo.channel}</span>

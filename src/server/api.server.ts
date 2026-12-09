@@ -3,6 +3,7 @@ import { GoogleGenAI, Type } from "@google/genai";
 import { z } from "zod";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "../integrations/supabase/types";
+import { normalizeCustomerProvider } from "../lib/customer-identity";
 import {
   buildStorefrontHostname,
   BusinessProfileSettingsSchema,
@@ -108,10 +109,12 @@ import {
   ackPendingItemsForUser,
   addPendingInquiry,
   addPendingOrder,
+  bindConversationCustomerIdentity,
   computeInstagramTokenRef,
   deleteAllTenantData,
   disconnectInstagramByAccountId,
   disconnectMetaOAuthByMetaUserId,
+  findConversationIdForCustomerIdentity,
   findOtherTenantUsingFacebookPage,
   findOtherTenantUsingInstagramAccount,
   findOtherTenantUsingWhatsAppPhone,
@@ -120,6 +123,7 @@ import {
   findTenantByWhatsAppMetadata,
   getAbandonedBagsForUser,
   getAllWorkspaceControlsLocal,
+  getConnectedChannelAssetId,
   getNextOrderNumberForUser,
   getOrdersForGuestTracking,
   getPaymentDocumentKeyByReference,
@@ -133,8 +137,8 @@ import {
   getTenantBusinessTikTok,
   getTenantCatalogWorkspace,
   getTenantChannels,
+  getTenantCustomerIdentityById,
   getTenantCustomersWorkspace,
-  getTenantExternalContact,
   getTenantFullExportData,
   getTenantInboxWorkspace,
   getTenantOrdersWorkspace,
@@ -149,7 +153,8 @@ import {
   recordPaystackVerificationOutcome,
   recordStorefrontAnalyticsEvent,
   recordStorefrontCheckoutBundle,
-  saveTenantExternalContact,
+  resolveTenantExternalContact,
+  saveTenantExternalContactIdentity,
   saveTenantInboxMedia,
   saveTenantQuickReplies,
   saveTenantStaff,
@@ -225,6 +230,13 @@ import { handleInsightsRoute } from "./insights.server";
 import { handleSocialContentRoute } from "./social-content.server";
 import { handleSocialLeadsRoute, ingestSocialCommentWebhook } from "./social-leads.server";
 import {
+  hasCompleteMerchantWhatsAppCredentialSet,
+  resolveAuthorizedMerchantWhatsAppCredentials,
+  sendMerchantWhatsAppCloudText,
+  verifyRemoteWhatsAppCredentialSet,
+} from "./merchant-whatsapp.server";
+import { matchesPlatformWhatsAppCredential } from "./platform-whatsapp.server";
+import {
   disconnectTenantMetaAssets,
   enqueueAndDispatchIgConversionEvent,
   findLinkedIdentityByMetaUserId,
@@ -253,10 +265,13 @@ import {
   redactWebhookAuditPayload,
 } from "../lib/webhook-security";
 import {
+  WebhookDurabilityError,
+  claimDurableWebhookEventIdempotency,
   drainWebhookQueue,
   enqueueVerifiedWebhookBatch,
   readBoundedRawBodyBytes,
   recordWebhookSecurityReject,
+  recoverStuckWebhookJobs,
   registerWebhookJobExecutor,
   replayVerifiedWebhookJob,
   resolveExpectedWebhookSecrets,
@@ -338,7 +353,11 @@ function getSupabasePublicConfig() {
   };
 }
 
-function jsonResponse(data: unknown, status = 200): Response {
+function jsonResponse(
+  data: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>,
+): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
@@ -346,6 +365,7 @@ function jsonResponse(data: unknown, status = 200): Response {
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
       "referrer-policy": "same-origin",
+      ...(extraHeaders ?? {}),
     },
   });
 }
@@ -541,21 +561,45 @@ async function tryMirrorInquiryToSupabaseAdmin(
       auth: { persistSession: false, autoRefreshToken: false },
     });
 
-    const { data: existingConvo } = await admin
-      .from("conversations")
-      .select("id")
-      .eq("user_id", inquiry.userId)
-      .ilike("customer_name", inquiry.customerName.trim())
-      .order("updated_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
+    let conversationId = "";
+    if (inquiry.customerIdentityId) {
+      // Strictly resolve by immutable customerIdentityId — never merge same-name social buyers.
+      const boundId =
+        inquiry.conversationId ||
+        (await findConversationIdForCustomerIdentity(inquiry.userId, inquiry.customerIdentityId));
+      if (boundId) {
+        const { data: boundConvo } = await admin
+          .from("conversations")
+          .select("id")
+          .eq("id", boundId)
+          .eq("user_id", inquiry.userId)
+          .maybeSingle();
+        conversationId = boundConvo?.id ?? "";
+      }
+    } else {
+      // Storefront web inquiry without an external social identity ID
+      const { data: existingConvo } = await admin
+        .from("conversations")
+        .select("id")
+        .eq("user_id", inquiry.userId)
+        .eq("channel", inquiry.channel)
+        .ilike("customer_name", inquiry.customerName.trim())
+        .order("updated_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      conversationId = existingConvo?.id ?? "";
+    }
 
-    let conversationId = existingConvo?.id ?? "";
     if (conversationId) {
       await admin
         .from("conversations")
-        .update({ mode: "you", updated_at: new Date().toISOString() })
-        .eq("id", conversationId);
+        .update({
+          mode: "you",
+          customer_name: inquiry.customerName.trim(),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", conversationId)
+        .eq("user_id", inquiry.userId);
     } else {
       const { data: created, error: convoErr } = await admin
         .from("conversations")
@@ -569,6 +613,21 @@ async function tryMirrorInquiryToSupabaseAdmin(
         .single();
       if (convoErr || !created) return false;
       conversationId = created.id;
+    }
+
+    inquiry.conversationId = conversationId;
+    if (inquiry.customerIdentityId && inquiry.externalCustomerId) {
+      await bindConversationCustomerIdentity({
+        userId: inquiry.userId,
+        conversationId,
+        identity: {
+          id: inquiry.customerIdentityId,
+          provider: inquiry.provider ?? normalizeCustomerProvider(inquiry.channel),
+          assetId: inquiry.assetId || "default",
+          providerScopedId: inquiry.externalCustomerId,
+          ...(inquiry.customerHandle ? { handle: inquiry.customerHandle } : {}),
+        },
+      }).catch(() => undefined);
     }
 
     const { error: msgErr } = await admin.from("messages").insert({
@@ -929,17 +988,26 @@ const ConnectTikTokSchema = z
     message: "Enter your TikTok Business @handle (e.g. @mybrand)",
   });
 
-const ChannelReplySchema = z.object({
-  channel: z.enum(["Instagram", "Facebook", "TikTok"]),
-  customerName: z.string().trim().min(1).max(120),
-  message: z.string().trim().min(1).max(1600),
-});
+const ChannelReplySchema = z
+  .object({
+    channel: z.enum(["Instagram", "Facebook", "TikTok"]),
+    customerName: z.string().trim().max(120).optional(),
+    conversationId: z.string().trim().max(160).optional(),
+    customerIdentityId: z.string().trim().max(160).optional(),
+    recipientId: z.string().trim().max(160).optional(),
+    message: z.string().trim().min(1).max(1600),
+  })
+  .refine(
+    (d) => Boolean(d.customerIdentityId || d.conversationId || d.recipientId || d.customerName),
+    { message: "Specify a customerIdentityId, conversationId, recipientId, or customerName." },
+  );
 
 const ThreadMetaSchema = z.object({
   conversationId: z.string().trim().min(1).max(120),
   internalNote: z.string().max(1500).optional(),
   assignedToId: z.string().max(80).optional(),
   statusLabel: z.enum(["needs_action", "waiting_customer", "handled"]).optional(),
+  customerIdentityId: z.string().trim().min(1).max(160).optional(),
 });
 
 const QuickRepliesSaveSchema = z.object({
@@ -1210,9 +1278,10 @@ async function handleGetMine(request: Request): Promise<Response> {
   const user = await verifySupabaseUser(request);
   if (!user) return jsonResponse({ error: "Authentication required." }, 401);
 
-  const [storefront, pending] = await Promise.all([
+  const [storefront, pending, tenantChannels] = await Promise.all([
     getStorefrontByUserId(user.id),
     getPendingItemsForUser(user.id),
+    getTenantChannels(user.id),
   ]);
 
   return jsonResponse({
@@ -1224,9 +1293,8 @@ async function handleGetMine(request: Request): Promise<Response> {
       geminiConfigured: Boolean(process.env["GEMINI_API_KEY"]),
       paystackConfigured: Boolean(process.env["PAYSTACK_SECRET_KEY"]),
       whatsappConfigured: Boolean(process.env["WHATSAPP_VERIFY_TOKEN"]?.trim()),
-      whatsappCloudApiConfigured: Boolean(
-        process.env["WHATSAPP_ACCESS_TOKEN"]?.trim() &&
-        process.env["WHATSAPP_PHONE_NUMBER_ID"]?.trim(),
+      whatsappCloudApiConfigured: hasCompleteMerchantWhatsAppCredentialSet(
+        tenantChannels?.whatsapp,
       ),
       storagePersistent: isPersistentStorageConfigured(),
     },
@@ -2610,102 +2678,7 @@ async function sendWhatsAppCloudTextForUser(
   blocked?: boolean | undefined;
   waDigits: string;
 }> {
-  const waDigits = normalizeNigerianWhatsApp(customerPhone);
-  const tenantCh = await getTenantChannels(userId);
-  const tenantToken = tenantCh?.whatsapp?.connected ? tenantCh.whatsapp.accessToken?.trim() : "";
-  const tenantPhoneId = tenantCh?.whatsapp?.connected
-    ? tenantCh.whatsapp.phoneNumberId?.trim()
-    : "";
-
-  const envToken = process.env["WHATSAPP_ACCESS_TOKEN"]?.trim() ?? "";
-  const envPhoneId = process.env["WHATSAPP_PHONE_NUMBER_ID"]?.trim() ?? "";
-
-  const accessToken = tenantToken || envToken;
-  const phoneNumberId = tenantPhoneId || envPhoneId;
-  const cloudApiConfigured = Boolean(accessToken && phoneNumberId);
-
-  if (tenantToken && tenantCh?.whatsapp?.capabilitiesSnapshot) {
-    const gate = checkMetaCapabilityAccess({
-      snapshot: tenantCh.whatsapp.capabilitiesSnapshot,
-      channel: "whatsapp",
-      capability: "wa_messaging",
-    });
-    if (!gate.allowed) {
-      return {
-        sent: false,
-        cloudApiConfigured,
-        blocked: true,
-        error: gate.details.error,
-        code: gate.details.code,
-        missingPermissions: gate.details.missingPermissions,
-        declinedPermissions: gate.details.declinedPermissions,
-        reconnectUrl: gate.details.reconnectUrl,
-        waDigits,
-      };
-    }
-  }
-
-  if (!cloudApiConfigured || !accessToken || !phoneNumberId || !waDigits) {
-    return { sent: false, cloudApiConfigured, waDigits };
-  }
-
-  try {
-    const waRes = await fetch(
-      `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(phoneNumberId)}/messages`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          messaging_product: "whatsapp",
-          to: waDigits,
-          type: "text",
-          text: { body: text },
-        }),
-      },
-    );
-    const waJson = (await waRes.json()) as {
-      error?: { code?: number; error_subcode?: number; message?: string };
-    };
-    if (waRes.ok) {
-      return { sent: true, cloudApiConfigured: true, waDigits };
-    }
-    if (waJson.error && tenantToken) {
-      await recordMetaGraphErrorIntoSnapshot({
-        userId,
-        channel: "whatsapp",
-        error: waJson.error,
-      });
-    }
-    const classified = waJson.error ? classifyMetaGraphError(waJson.error) : null;
-    return {
-      sent: false,
-      cloudApiConfigured: true,
-      error: waJson.error?.message || "Meta WhatsApp API could not deliver this message.",
-      ...(classified?.isPermissionError || classified?.tokenStatus
-        ? {
-            code:
-              classified.tokenStatus === "revoked"
-                ? "meta_token_revoked"
-                : classified.tokenStatus === "expired"
-                  ? "meta_token_expired"
-                  : "meta_permission_missing",
-            missingPermissions: classified.missingPermissions,
-            reconnectUrl: buildMetaReconnectUrl("whatsapp", ["wa_messaging"]),
-          }
-        : {}),
-      waDigits,
-    };
-  } catch {
-    return {
-      sent: false,
-      cloudApiConfigured: true,
-      error: "Could not reach WhatsApp Cloud API.",
-      waDigits,
-    };
-  }
+  return sendMerchantWhatsAppCloudText(userId, customerPhone, text);
 }
 
 async function syncPaymentOutcomeToSupabaseAndReceipt(params: {
@@ -3106,18 +3079,25 @@ async function processPaystackWebhookPayload(rawBody: string): Promise<{
           outcome.paymentRecord.status === "overpaid") &&
         outcome.paymentRecord.channel.toLowerCase().includes("instagram")
       ) {
-        const igSid = await getTenantExternalContact(
-          outcome.userId,
-          "Instagram",
-          outcome.paymentRecord.customerName,
-        );
+        const tenantCh = await getTenantChannels(outcome.userId);
+        const igRes = await resolveTenantExternalContact({
+          userId: outcome.userId,
+          channelOrProvider: "instagram",
+          assetId:
+            outcome.paymentRecord.assetId || getConnectedChannelAssetId(tenantCh, "instagram"),
+          customerIdentityId: outcome.paymentRecord.customerIdentityId,
+          conversationId: outcome.paymentRecord.conversationId,
+          explicitRecipientId: outcome.paymentRecord.externalCustomerId,
+          customerName: outcome.paymentRecord.customerName,
+        });
+        const igSid = igRes.status === "resolved" ? igRes.recipientId : undefined;
         await enqueueAndDispatchIgConversionEvent({
           userId: outcome.userId,
           eventName: "Purchase",
           eventId: `sb_purchase_${outcome.paymentRecord.reference}`,
           orderId: outcome.paymentRecord.orderId,
           orderNumber: outcome.paymentRecord.orderNumber,
-          psidOrIgSid: igSid || undefined,
+          psidOrIgSid: igSid,
           valueNgn: outcome.paymentRecord.amountPaid || outcome.paymentRecord.orderAmount,
           currency: "NGN",
         }).catch(() => undefined);
@@ -3209,19 +3189,13 @@ async function handlePaystackWebhook(request: Request): Promise<Response> {
   }
 
   const rawBody = bodyRead.bytes.toString("utf8");
+  const rawBytesSha256 = sha256Hex(bodyRead.bytes);
+  let parsedPaystack: {
+    event?: unknown;
+    data?: { id?: unknown; reference?: unknown; metadata?: { userId?: unknown } };
+  };
   try {
-    const result = await processPaystackWebhookPayload(rawBody);
-    await recordWebhookEvent({
-      provider: "paystack",
-      eventType: result.eventType,
-      ...(result.tenantUserId ? { tenantUserId: result.tenantUserId } : {}),
-      status: "ok",
-      httpStatus: 200,
-      signatureVerified: true,
-      payloadSummary: result.summary,
-      rawPayload: rawBody,
-    });
-    return jsonResponse({ received: true });
+    parsedPaystack = JSON.parse(rawBody) as typeof parsedPaystack;
   } catch (err) {
     await recordWebhookEvent({
       provider: "paystack",
@@ -3234,6 +3208,92 @@ async function handlePaystackWebhook(request: Request): Promise<Response> {
       errorMessage: err instanceof Error ? err.message : "Invalid JSON",
     });
     return jsonResponse({ error: "Invalid webhook JSON." }, 400);
+  }
+
+  const psEvent =
+    typeof parsedPaystack?.event === "string" ? parsedPaystack.event.trim() : "unknown";
+  const psEventId =
+    parsedPaystack?.data?.id !== undefined && parsedPaystack?.data?.id !== null
+      ? String(parsedPaystack.data.id).trim()
+      : "";
+  const psRef =
+    typeof parsedPaystack?.data?.reference === "string" ? parsedPaystack.data.reference.trim() : "";
+  const psTenantId =
+    typeof parsedPaystack?.data?.metadata?.userId === "string"
+      ? parsedPaystack.data.metadata.userId.trim()
+      : "";
+  const psIdemKey = `paystack:${psEvent}:${psEventId || psRef || rawBytesSha256.slice(0, 40)}`;
+
+  let receipt: Awaited<ReturnType<typeof claimDurableWebhookEventIdempotency>>;
+  try {
+    receipt = await claimDurableWebhookEventIdempotency({
+      endpoint: "paystack",
+      provider: "paystack",
+      idempotencyKey: psIdemKey,
+      rawBytesSha256,
+      ...(psTenantId ? { tenantUserId: psTenantId } : {}),
+    });
+  } catch (err) {
+    const status = err instanceof WebhookDurabilityError ? 503 : 500;
+    const code =
+      err instanceof WebhookDurabilityError
+        ? "webhook_storage_unavailable"
+        : "webhook_persist_failed";
+    return jsonResponse(
+      {
+        error: "Could not durably commit Paystack webhook receipt; please retry.",
+        code,
+        durable: false,
+        detail: err instanceof Error ? err.message : "Persistence error",
+      },
+      status,
+      status === 503 ? { "Retry-After": "30" } : undefined,
+    );
+  }
+
+  if (receipt.duplicate) {
+    return jsonResponse({
+      received: true,
+      duplicate: true,
+      receiptId: receipt.receiptId,
+      durable: receipt.durablyCommitted,
+      storage: receipt.storageBackend,
+    });
+  }
+
+  try {
+    const result = await processPaystackWebhookPayload(rawBody);
+    await recordWebhookEvent({
+      provider: "paystack",
+      eventType: result.eventType,
+      ...(result.tenantUserId ? { tenantUserId: result.tenantUserId } : {}),
+      status: "ok",
+      httpStatus: 200,
+      signatureVerified: true,
+      receiptId: receipt.receiptId,
+      payloadSummary: result.summary,
+      rawPayload: rawBody,
+    });
+    return jsonResponse({
+      received: true,
+      duplicate: false,
+      receiptId: receipt.receiptId,
+      durable: receipt.durablyCommitted,
+      storage: receipt.storageBackend,
+    });
+  } catch (err) {
+    await recordWebhookEvent({
+      provider: "paystack",
+      eventType: "processing_error",
+      status: "failed",
+      httpStatus: 500,
+      signatureVerified: true,
+      receiptId: receipt.receiptId,
+      payloadSummary: "Paystack webhook processing failed",
+      rawPayload: "",
+      errorMessage: err instanceof Error ? err.message : "Processing error",
+    });
+    return jsonResponse({ error: "Failed to process Paystack webhook." }, 500);
   }
 }
 
@@ -3567,10 +3627,14 @@ async function executeVerifiedWebhookJob(params: {
     const senderName = String(payload["senderName"] || msg.from || "WhatsApp Customer");
     const wabaId = typeof payload["wabaId"] === "string" ? payload["wabaId"] : undefined;
     const tenantChannels = await getTenantChannels(job.tenantUserId);
+    const waCreds = await resolveAuthorizedMerchantWhatsAppCredentials(job.tenantUserId, {
+      channels: tenantChannels,
+      requireMessagingCapability: false,
+    });
     const mediaAccessToken =
-      tenantChannels?.whatsapp?.accessToken?.trim() ||
-      process.env["WHATSAPP_ACCESS_TOKEN"]?.trim() ||
-      "";
+      waCreds.ok && (!job.assetId || waCreds.credentials.phoneNumberId === job.assetId)
+        ? waCreds.credentials.accessToken
+        : "";
     const textBody = await extractWhatsAppMessageBody(msg, {
       userId: job.tenantUserId,
       accessToken: mediaAccessToken,
@@ -3578,21 +3642,37 @@ async function executeVerifiedWebhookJob(params: {
     let ingested = 0;
     if (textBody) {
       const senderPhone = msg.from ? normalizeNigerianWhatsApp(msg.from) : "";
+      const waAssetId = job.assetId || tenantChannels?.whatsapp?.phoneNumberId;
+      const identity = msg.from
+        ? await saveTenantExternalContactIdentity({
+            userId: job.tenantUserId,
+            channelOrProvider: "whatsapp",
+            assetId: waAssetId,
+            providerScopedId: msg.from,
+            displayName: senderName,
+            phone: senderPhone || msg.from,
+          })
+        : null;
       const inquiry: PendingStorefrontInquiry = {
         id: `wa_${crypto.randomUUID()}`,
         slug: job.tenantSlug,
         userId: job.tenantUserId,
         customerName: senderName,
         ...(senderPhone ? { customerPhone: senderPhone } : {}),
+        ...(identity
+          ? {
+              customerIdentityId: identity.id,
+              provider: identity.provider,
+              assetId: identity.assetId,
+              externalCustomerId: identity.providerScopedId,
+            }
+          : {}),
         channel: "WhatsApp",
         sectionTitle: "WhatsApp message",
         body: textBody,
         createdAt: new Date().toISOString(),
         syncedToSupabase: false,
       };
-      if (msg.from) {
-        await saveTenantExternalContact(job.tenantUserId, "WhatsApp", senderName, msg.from);
-      }
       inquiry.syncedToSupabase = await tryMirrorInquiryToSupabaseAdmin(inquiry);
       await addPendingInquiry(inquiry);
       ingested = 1;
@@ -3695,16 +3775,33 @@ async function executeVerifiedWebhookJob(params: {
           : "";
       const textBody = [...mediaTokens, rawText || fallbackAtt].filter(Boolean).join("\n");
       if (textBody) {
+        const senderHandle = ev.sender?.username
+          ? `@${ev.sender.username.replace(/^@/, "")}`
+          : undefined;
         const customerName =
-          ev.sender?.name?.trim() ||
-          (ev.sender?.username ? `@${ev.sender.username.replace(/^@/, "")}` : "") ||
-          `${channelKind} ${senderId.slice(-6)}`;
-        await saveTenantExternalContact(job.tenantUserId, channelKind, customerName, senderId);
+          ev.sender?.name?.trim() || senderHandle || `${channelKind} ${senderId.slice(-6)}`;
+        const identity = await saveTenantExternalContactIdentity({
+          userId: job.tenantUserId,
+          channelOrProvider: channelKind,
+          assetId: job.assetId,
+          providerScopedId: senderId,
+          displayName: customerName,
+          handle: senderHandle,
+        });
         const inquiry: PendingStorefrontInquiry = {
           id: `meta_${crypto.randomUUID()}`,
           slug: job.tenantSlug,
           userId: job.tenantUserId,
           customerName,
+          ...(identity
+            ? {
+                customerIdentityId: identity.id,
+                provider: identity.provider,
+                assetId: identity.assetId,
+                externalCustomerId: identity.providerScopedId,
+                ...(senderHandle ? { customerHandle: senderHandle } : {}),
+              }
+            : {}),
           channel: channelKind,
           sectionTitle: `${channelKind} message`,
           body: textBody,
@@ -3800,7 +3897,10 @@ async function executeVerifiedWebhookJob(params: {
 
   if (job.eventKind === "meta.comment") {
     const leadArgs = payload["leadArgs"] as Parameters<typeof ingestSocialCommentWebhook>[0];
-    const leadResult = await ingestSocialCommentWebhook(leadArgs);
+    const leadResult = await ingestSocialCommentWebhook({
+      ...leadArgs,
+      assetId: leadArgs.assetId || job.assetId,
+    });
     await recordMetaAssetEvent();
     return { ingested: leadResult.stored && leadResult.inserted ? 1 : 0 };
   }
@@ -4176,18 +4276,25 @@ async function handleWhatsAppWebhookPost(
   try {
     batch = await enqueueVerifiedWebhookBatch({
       signatureVerified: true,
+      endpoint: "whatsapp",
       rawBytesSha256,
       items: itemsToEnqueue,
       ignoredCount,
     });
+    if (!batch.durablyCommitted) {
+      throw new WebhookDurabilityError("webhook_queue_jobs", "batch commit flag was not confirmed");
+    }
   } catch (err) {
+    const isDurability = err instanceof WebhookDurabilityError;
     return jsonResponse(
       {
         error: "Could not durably persist webhook receipt; please retry.",
-        code: "webhook_persist_failed",
+        code: isDurability ? "webhook_storage_unavailable" : "webhook_persist_failed",
+        durable: false,
         detail: err instanceof Error ? err.message : "Persistence error",
       },
-      500,
+      isDurability ? 503 : 500,
+      isDurability ? { "Retry-After": "30" } : undefined,
     );
   }
 
@@ -4220,6 +4327,8 @@ async function handleWhatsAppWebhookPost(
         duplicates: batch.duplicateCount,
         ignored: ignoredCount,
         receiptId: batch.receiptId,
+        durable: batch.durablyCommitted,
+        storage: batch.storageBackend,
         jobIds,
       },
       202,
@@ -4250,6 +4359,8 @@ async function handleWhatsAppWebhookPost(
     duplicates: batch.duplicateCount,
     ignored: ignoredCount,
     receiptId: batch.receiptId,
+    durable: batch.durablyCommitted,
+    storage: batch.storageBackend,
     jobIds,
   });
 }
@@ -4898,18 +5009,25 @@ async function handleMetaWebhookPost(
   try {
     batch = await enqueueVerifiedWebhookBatch({
       signatureVerified: true,
+      endpoint,
       rawBytesSha256,
       items: itemsToEnqueue,
       ignoredCount,
     });
+    if (!batch.durablyCommitted) {
+      throw new WebhookDurabilityError("webhook_queue_jobs", "batch commit flag was not confirmed");
+    }
   } catch (err) {
+    const isDurability = err instanceof WebhookDurabilityError;
     return jsonResponse(
       {
         error: "Could not durably persist webhook receipt; please retry.",
-        code: "webhook_persist_failed",
+        code: isDurability ? "webhook_storage_unavailable" : "webhook_persist_failed",
+        durable: false,
         detail: err instanceof Error ? err.message : "Persistence error",
       },
-      500,
+      isDurability ? 503 : 500,
+      isDurability ? { "Retry-After": "30" } : undefined,
     );
   }
 
@@ -4942,6 +5060,8 @@ async function handleMetaWebhookPost(
         duplicates: batch.duplicateCount,
         ignored: ignoredCount,
         receiptId: batch.receiptId,
+        durable: batch.durablyCommitted,
+        storage: batch.storageBackend,
         jobIds,
       },
       202,
@@ -4972,6 +5092,8 @@ async function handleMetaWebhookPost(
     duplicates: batch.duplicateCount,
     ignored: ignoredCount,
     receiptId: batch.receiptId,
+    durable: batch.durablyCommitted,
+    storage: batch.storageBackend,
     jobIds,
   });
 }
@@ -4998,11 +5120,29 @@ function defaultHealthForChannel(
       return { status: "disconnected", detail: "Not connected yet" };
     }
     if (tenantCh.whatsapp.lastHealthCheck) return tenantCh.whatsapp.lastHealthCheck;
-    if (
-      tenantCh.whatsapp.phoneNumberId &&
-      (tenantCh.whatsapp.accessToken || process.env["WHATSAPP_ACCESS_TOKEN"])
-    ) {
+    if (hasCompleteMerchantWhatsAppCredentialSet(tenantCh.whatsapp)) {
       return { status: "healthy", detail: "Cloud API connected and ready" };
+    }
+    if (
+      tenantCh.whatsapp.connectionMode !== "easy" &&
+      (tenantCh.whatsapp.phoneNumberId || tenantCh.whatsapp.accessToken || tenantCh.whatsapp.wabaId)
+    ) {
+      const platformMatch = matchesPlatformWhatsAppCredential({
+        accessToken: tenantCh.whatsapp.accessToken,
+        phoneNumberId: tenantCh.whatsapp.phoneNumberId,
+      });
+      if (platformMatch.matchesAny) {
+        return {
+          status: "error",
+          detail:
+            "Platform WhatsApp credentials are not permitted on a merchant workspace · Reconnect your own WABA",
+        };
+      }
+      return {
+        status: "warning",
+        detail:
+          "Incomplete Cloud API credential set · Provide WABA ID, Phone Number ID, and Access Token",
+      };
     }
     return {
       status: "warning",
@@ -5423,11 +5563,6 @@ async function handleConnectChannel(
       (cleanPhoneNumberId || d.accessToken?.trim() || d.wabaId.trim() ? "manual" : "easy");
 
     if (mode === "manual") {
-      const nextToken =
-        d.accessToken?.trim() ||
-        existingChannels?.whatsapp?.accessToken?.trim() ||
-        process.env["WHATSAPP_ACCESS_TOKEN"]?.trim() ||
-        "";
       if (!cleanPhoneNumberId) {
         return jsonResponse(
           {
@@ -5437,10 +5572,52 @@ async function handleConnectChannel(
           400,
         );
       }
+
+      const cleanWabaInput = d.wabaId.trim();
+      const existingWa = existingChannels?.whatsapp;
+      const existingToken = existingWa?.accessToken?.trim() ?? "";
+      const samePhoneAsExisting = cleanPhoneNumberId === (existingWa?.phoneNumberId?.trim() ?? "");
+      const sameWabaAsExisting =
+        !cleanWabaInput || cleanWabaInput === (existingWa?.wabaId?.trim() ?? "");
+      const canReuseExistingToken =
+        samePhoneAsExisting &&
+        sameWabaAsExisting &&
+        Boolean(existingToken) &&
+        !matchesPlatformWhatsAppCredential({ accessToken: existingToken }).matchesAny;
+
+      const submittedToken = d.accessToken?.trim() ?? "";
+      if (!submittedToken && existingToken && (!samePhoneAsExisting || !sameWabaAsExisting)) {
+        return jsonResponse(
+          {
+            error:
+              "Provide an Access Token belonging to the new WhatsApp Phone Number ID and WABA ID instead of reusing the previous number's token.",
+            code: "wa_credential_set_incomplete",
+          },
+          400,
+        );
+      }
+
+      const nextToken = submittedToken || (canReuseExistingToken ? existingToken : "");
       if (!nextToken) {
         return jsonResponse(
           {
             error: "Enter your Permanent Cloud API Access Token alongside your Phone Number ID.",
+            code: "wa_credential_set_incomplete",
+          },
+          400,
+        );
+      }
+
+      const platformCheck = matchesPlatformWhatsAppCredential({
+        accessToken: nextToken,
+        phoneNumberId: cleanPhoneNumberId,
+      });
+      if (platformCheck.matchesAny) {
+        return jsonResponse(
+          {
+            error:
+              "Platform operational WhatsApp credentials cannot be saved to a merchant workspace. Use your own WhatsApp Business Account credentials.",
+            code: "wa_platform_credential_forbidden",
           },
           400,
         );
@@ -5460,60 +5637,35 @@ async function handleConnectChannel(
       let resolvedDisplayPhone = cleanDisplayInput;
       let resolvedVerifiedName = "";
       let resolvedQualityRating = "";
-      let resolvedWabaId =
-        d.wabaId.trim() ||
-        (cleanPhoneNumberId === existingChannels?.whatsapp?.phoneNumberId
-          ? existingChannels.whatsapp.wabaId?.trim() || ""
-          : "");
+      const expectedWabaId =
+        cleanWabaInput || (samePhoneAsExisting ? existingWa?.wabaId?.trim() || "" : "");
 
-      try {
-        const phoneRes = await fetch(
-          `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(cleanPhoneNumberId)}?fields=id,display_phone_number,verified_name,quality_rating,whatsapp_business_account`,
-          { headers: { Authorization: `Bearer ${nextToken}` } },
-        );
-        const phoneJson = (await phoneRes.json()) as {
-          id?: string;
-          display_phone_number?: string;
-          verified_name?: string;
-          quality_rating?: string;
-          whatsapp_business_account?: { id?: string; name?: string };
-          error?: { message?: string; code?: number };
-        };
-        if (!phoneRes.ok || phoneJson.error || !phoneJson.id) {
-          return jsonResponse(
-            {
-              error: redactSensitiveDiagnosticText(
-                phoneJson.error?.message ||
-                  `Meta rejected this WhatsApp Phone Number ID or Access Token (HTTP ${phoneRes.status}).`,
-              ),
-            },
-            400,
-          );
-        }
-        if (phoneJson.display_phone_number?.trim()) {
-          resolvedDisplayPhone = phoneJson.display_phone_number.trim();
-        }
-        if (phoneJson.verified_name?.trim()) {
-          resolvedVerifiedName = phoneJson.verified_name.trim();
-        }
-        if (phoneJson.quality_rating?.trim()) {
-          resolvedQualityRating = phoneJson.quality_rating.trim();
-        }
-        if (!resolvedWabaId && phoneJson.whatsapp_business_account?.id?.trim()) {
-          resolvedWabaId = phoneJson.whatsapp_business_account.id.trim();
-        }
-      } catch (err) {
+      const verifyRes = await verifyRemoteWhatsAppCredentialSet({
+        accessToken: nextToken,
+        phoneNumberId: cleanPhoneNumberId,
+        expectedWabaId: expectedWabaId || undefined,
+        requireResolvedWabaId: true,
+        apiVersion: META_GRAPH_API_VERSION,
+      });
+      if (!verifyRes.ok) {
         return jsonResponse(
           {
-            error: redactSensitiveDiagnosticText(
-              err instanceof Error
-                ? `Could not reach Meta Graph API to verify WhatsApp number: ${err.message}`
-                : "Could not reach Meta Graph API to verify your WhatsApp Phone Number ID.",
-            ),
+            error: verifyRes.error,
+            code: verifyRes.code,
           },
-          502,
+          verifyRes.httpStatus,
         );
       }
+      if (verifyRes.displayPhone) {
+        resolvedDisplayPhone = verifyRes.displayPhone;
+      }
+      if (verifyRes.verifiedName) {
+        resolvedVerifiedName = verifyRes.verifiedName;
+      }
+      if (verifyRes.qualityRating) {
+        resolvedQualityRating = verifyRes.qualityRating;
+      }
+      const resolvedWabaId = verifyRes.wabaId;
 
       const pin = d.registerPin?.trim();
       let regSuffix = "";
@@ -5992,9 +6144,43 @@ async function handleChannelReply(request: Request): Promise<Response> {
     return jsonResponse({ error: parsed.error.issues[0]?.message || "Invalid reply." }, 400);
   }
 
-  const { channel, customerName, message } = parsed.data;
+  const {
+    channel,
+    customerName: rawCustomerName,
+    conversationId,
+    customerIdentityId,
+    recipientId: explicitRecipientId,
+    message,
+  } = parsed.data;
+  const customerName = rawCustomerName || "this customer";
   const tenantCh = await getTenantChannels(user.id);
-  const recipientId = await getTenantExternalContact(user.id, channel, customerName);
+  const provider = normalizeCustomerProvider(channel);
+  const resolution = await resolveTenantExternalContact({
+    userId: user.id,
+    channelOrProvider: provider,
+    assetId: getConnectedChannelAssetId(tenantCh, provider),
+    customerIdentityId,
+    conversationId,
+    explicitRecipientId,
+    customerName: rawCustomerName,
+  });
+
+  if (resolution.status === "ambiguous") {
+    return jsonResponse(
+      {
+        ok: false,
+        delivered: false,
+        code: resolution.code,
+        error: resolution.reason,
+        reason: resolution.reason,
+        candidateCount: resolution.candidateCount,
+        candidates: resolution.candidates,
+      },
+      409,
+    );
+  }
+
+  const recipientId = resolution.status === "resolved" ? resolution.recipientId : null;
 
   if (channel === "TikTok") {
     const bizTt = getTenantBusinessTikTok(tenantCh);
@@ -6437,6 +6623,17 @@ async function handleSaveThreadMeta(request: Request): Promise<Response> {
   }
 
   const d = parsed.data;
+  if (d.customerIdentityId) {
+    const identity = await getTenantCustomerIdentityById(user.id, d.customerIdentityId);
+    if (!identity) {
+      return jsonResponse({ error: "Customer identity not found in your workspace." }, 404);
+    }
+    await bindConversationCustomerIdentity({
+      userId: user.id,
+      conversationId: d.conversationId,
+      identity,
+    });
+  }
   const updated = await updateTenantThreadMeta(user.id, d.conversationId, {
     ...(d.internalNote !== undefined ? { internalNote: d.internalNote } : {}),
     ...(d.assignedToId !== undefined ? { assignedToId: d.assignedToId || undefined } : {}),
@@ -8580,7 +8777,19 @@ async function handleMetaOAuthCallback(request: Request): Promise<Response> {
     if (shouldCheckWhatsApp && allWaPhones.length === 1 && allWaPhones[0]) {
       const { waba, phone: firstPhone } = allWaPhones[0];
       const dupWa = await findOtherTenantUsingWhatsAppPhone(firstPhone.id, verifiedState.userId);
-      if (dupWa) {
+      const isPlatformWa = matchesPlatformWhatsAppCredential({
+        accessToken,
+        phoneNumberId: firstPhone.id,
+      }).matchesAny;
+      if (isPlatformWa) {
+        conflictWarnings.push(
+          `WhatsApp number ${firstPhone.display_phone_number || firstPhone.id} uses Selliboo platform operational credentials and cannot be assigned to a merchant workspace.`,
+        );
+      } else if (!waba.id?.trim()) {
+        conflictWarnings.push(
+          `WhatsApp number ${firstPhone.display_phone_number || firstPhone.id} is missing a verified WhatsApp Business Account ID (WABA ID).`,
+        );
+      } else if (dupWa) {
         conflictWarnings.push(
           `WhatsApp number ${firstPhone.display_phone_number || firstPhone.id} is already connected to another Selliboo workspace.`,
         );
@@ -9498,74 +9707,82 @@ async function runTenantChannelsHealthCheck(
   let waResolvedDisplayPhone: string | undefined;
   let waResolvedWabaId: string | undefined;
   if (checkPlatform("whatsapp") && cur?.whatsapp?.connected) {
-    const token = cur.whatsapp.accessToken?.trim() || process.env["WHATSAPP_ACCESS_TOKEN"]?.trim();
-    const phoneId = cur.whatsapp.phoneNumberId?.trim();
-    if (phoneId && token) {
-      try {
-        const r = await fetch(
-          `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(phoneId)}?fields=display_phone_number,verified_name,quality_rating,whatsapp_business_account`,
-          { headers: { Authorization: `Bearer ${token}` } },
-        );
-        const j = (await r.json()) as {
-          verified_name?: string;
-          display_phone_number?: string;
-          quality_rating?: string;
-          whatsapp_business_account?: { id?: string; name?: string };
-          error?: { message?: string };
-        };
-        if (r.ok) {
-          if (j.display_phone_number?.trim()) {
-            waResolvedDisplayPhone = j.display_phone_number.trim();
-          }
-          const effectiveWabaId =
-            cur.whatsapp.wabaId?.trim() || j.whatsapp_business_account?.id?.trim() || "";
-          if (!cur.whatsapp.wabaId?.trim() && effectiveWabaId) {
-            waResolvedWabaId = effectiveWabaId;
-          }
-          let waWebhookSuffix = "";
-          let waSubDegraded = false;
-          if (effectiveWabaId) {
-            const waSub = await ensureMetaAssetWebhookSubscription({
-              userId,
-              asset: {
-                assetId: phoneId,
-                assetType: "whatsapp_waba",
-                provider: "whatsapp_embedded",
-                wabaId: effectiveWabaId,
-                parentBusinessId: cur.whatsapp.businessId,
-                grantedScopes: cur.whatsapp.capabilitiesSnapshot?.grantedScopes ?? [],
-                coexistenceMode: cur.whatsapp.coexistenceMode,
-                appId: cur.whatsapp.appId,
-                apiVersion: META_GRAPH_API_VERSION,
-              },
-              token,
-            }).catch(() => null);
-            if (waSub?.ok) {
-              waWebhookSuffix = " · WABA webhooks active";
-            } else if (waSub && waSub.record?.lastProviderResponse?.httpStatus) {
-              waSubDegraded = true;
-              waWebhookSuffix = ` · Webhook repair needed (${waSub.error || "failed"})`;
-            }
-          }
-          waHealth = {
-            status: waSubDegraded ? "warning" : "healthy",
-            detail: `Cloud API verified (${j.verified_name || j.display_phone_number || phoneId}${j.quality_rating ? ` · Quality ${j.quality_rating}` : ""})${waWebhookSuffix}`,
-            checkedAt: now,
-          };
-        } else {
-          waHealth = {
-            status: "error",
-            detail: j.error?.message || "Meta rejected the WhatsApp token or Phone Number ID",
-            checkedAt: now,
-          };
+    const token = cur.whatsapp.accessToken?.trim() ?? "";
+    const phoneId = cur.whatsapp.phoneNumberId?.trim() ?? "";
+    const savedWabaId = cur.whatsapp.wabaId?.trim() ?? "";
+    if (cur.whatsapp.connectionMode === "easy") {
+      waHealth = {
+        status: "warning",
+        detail: "Easy Link Mode active · Customers can order & pay via WhatsApp links",
+        checkedAt: now,
+      };
+    } else if (matchesPlatformWhatsAppCredential({ accessToken: token, phoneNumberId: phoneId }).matchesAny) {
+      waHealth = {
+        status: "error",
+        detail:
+          "This workspace cannot use Selliboo's platform WhatsApp credentials. Reconnect your own WhatsApp Business Account in Settings → Channels.",
+        checkedAt: now,
+      };
+    } else if (phoneId && token) {
+      const verifyRes = await verifyRemoteWhatsAppCredentialSet({
+        accessToken: token,
+        phoneNumberId: phoneId,
+        expectedWabaId: savedWabaId || undefined,
+        requireResolvedWabaId: true,
+        apiVersion: META_GRAPH_API_VERSION,
+      });
+      if (verifyRes.ok) {
+        if (verifyRes.displayPhone) {
+          waResolvedDisplayPhone = verifyRes.displayPhone;
         }
-      } catch {
+        const effectiveWabaId = savedWabaId || verifyRes.wabaId;
+        if (!savedWabaId && effectiveWabaId) {
+          waResolvedWabaId = effectiveWabaId;
+        }
+        let waWebhookSuffix = "";
+        let waSubDegraded = false;
+        if (effectiveWabaId) {
+          const waSub = await ensureMetaAssetWebhookSubscription({
+            userId,
+            asset: {
+              assetId: phoneId,
+              assetType: "whatsapp_waba",
+              provider: "whatsapp_embedded",
+              wabaId: effectiveWabaId,
+              parentBusinessId: cur.whatsapp.businessId,
+              grantedScopes: cur.whatsapp.capabilitiesSnapshot?.grantedScopes ?? [],
+              coexistenceMode: cur.whatsapp.coexistenceMode,
+              appId: cur.whatsapp.appId,
+              apiVersion: META_GRAPH_API_VERSION,
+            },
+            token,
+          }).catch(() => null);
+          if (waSub?.ok) {
+            waWebhookSuffix = " · WABA webhooks active";
+          } else if (waSub && waSub.record?.lastProviderResponse?.httpStatus) {
+            waSubDegraded = true;
+            waWebhookSuffix = ` · Webhook repair needed (${waSub.error || "failed"})`;
+          }
+        }
+        waHealth = {
+          status: waSubDegraded ? "warning" : "healthy",
+          detail: `Cloud API verified (${verifyRes.verifiedName || verifyRes.displayPhone || phoneId}${verifyRes.qualityRating ? ` · Quality ${verifyRes.qualityRating}` : ""})${waWebhookSuffix}`,
+          checkedAt: now,
+        };
+      } else {
         waHealth = {
           status: "error",
-          detail: "Could not reach Meta Graph API for WhatsApp verification",
+          detail: verifyRes.error,
           checkedAt: now,
         };
       }
+    } else if (phoneId || token || savedWabaId) {
+      waHealth = {
+        status: "warning",
+        detail:
+          "WhatsApp Cloud API credentials are incomplete (requires WABA ID, Phone Number ID, and Access Token). Reconnect WhatsApp in Settings → Channels.",
+        checkedAt: now,
+      };
     } else {
       waHealth = {
         status: "warning",
@@ -9983,37 +10200,71 @@ async function handleSyncTemplates(request: Request): Promise<Response> {
 
   const curCh = await getTenantChannels(user.id);
   const currentSettings = await getTenantSettingsWorkspace(user.id);
-  const token =
-    curCh?.whatsapp?.accessToken?.trim() || process.env["WHATSAPP_ACCESS_TOKEN"]?.trim();
-  const phoneId = curCh?.whatsapp?.phoneNumberId?.trim();
+  const credRes = await resolveAuthorizedMerchantWhatsAppCredentials(user.id, {
+    channels: curCh,
+    requireMessagingCapability: false,
+  });
 
-  if (!token || !phoneId) {
+  if (!credRes.ok) {
+    if (credRes.blocked) {
+      return jsonResponse(
+        {
+          templates: currentSettings.templates,
+          syncedFromMeta: false,
+          code: credRes.code,
+          error: credRes.error,
+          message: credRes.error,
+        },
+        403,
+      );
+    }
     return jsonResponse({
       templates: currentSettings.templates,
       syncedFromMeta: false,
-      message: "WhatsApp Cloud API is not linked yet. Showing your workspace templates.",
+      code: credRes.code,
+      message: credRes.error,
     });
   }
 
+  const { accessToken: token, phoneNumberId: phoneId, wabaId: expectedWabaId } =
+    credRes.credentials;
+
   try {
     const phoneMetaRes = await fetch(
-      `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneId)}?fields=whatsapp_business_account`,
+      `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(phoneId)}?fields=whatsapp_business_account`,
       { headers: { Authorization: `Bearer ${token}` } },
     );
     const phoneMetaJson = (await phoneMetaRes.json()) as {
       whatsapp_business_account?: { id?: string };
+      error?: { message?: string };
     };
-    const wabaId = phoneMetaJson.whatsapp_business_account?.id;
-    if (!wabaId) {
+    if (!phoneMetaRes.ok || phoneMetaJson.error) {
       return jsonResponse({
         templates: currentSettings.templates,
         syncedFromMeta: false,
-        message: "Could not locate your WhatsApp Business Account ID for template sync.",
+        message: redactSensitiveDiagnosticText(
+          phoneMetaJson.error?.message ||
+            "Meta rejected your WhatsApp credentials during template sync.",
+        ),
       });
     }
+    const remoteWabaId = phoneMetaJson.whatsapp_business_account?.id?.trim() ?? "";
+    if (remoteWabaId && remoteWabaId !== expectedWabaId) {
+      return jsonResponse(
+        {
+          templates: currentSettings.templates,
+          syncedFromMeta: false,
+          code: "wa_credential_set_mismatch",
+          error: `Phone Number ID ${phoneId} belongs to WABA ${remoteWabaId}, not ${expectedWabaId}. Reconnect WhatsApp in Settings → Channels.`,
+          message: `Phone Number ID ${phoneId} belongs to WABA ${remoteWabaId}, not ${expectedWabaId}. Reconnect WhatsApp in Settings → Channels.`,
+        },
+        403,
+      );
+    }
+    const wabaId = remoteWabaId || expectedWabaId;
 
     const tplRes = await fetch(
-      `https://graph.facebook.com/v21.0/${encodeURIComponent(wabaId)}/message_templates?limit=25`,
+      `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(wabaId)}/message_templates?limit=25`,
       { headers: { Authorization: `Bearer ${token}` } },
     );
     if (!tplRes.ok) {
@@ -11595,6 +11846,8 @@ const SendPaymentNudgeSchema = z.object({
   key: z.string().trim().min(1).max(140),
   kind: z.enum(["nudge", "receipt"]),
   message: z.string().trim().min(2).max(2000),
+  conversationId: z.string().trim().max(160).optional(),
+  customerIdentityId: z.string().trim().max(160).optional(),
 });
 
 const ConnectPaystackSubaccountSchema = z.object({
@@ -12428,14 +12681,24 @@ async function handleVerifyOrderPayment(request: Request): Promise<Response> {
       (finalRec.status === "confirmed" || finalRec.status === "overpaid") &&
       finalRec.channel.toLowerCase().includes("instagram")
     ) {
-      const igSid = await getTenantExternalContact(user.id, "Instagram", finalRec.customerName);
+      const tenantCh = await getTenantChannels(user.id);
+      const igRes = await resolveTenantExternalContact({
+        userId: user.id,
+        channelOrProvider: "instagram",
+        assetId: finalRec.assetId || getConnectedChannelAssetId(tenantCh, "instagram"),
+        customerIdentityId: finalRec.customerIdentityId,
+        conversationId: finalRec.conversationId,
+        explicitRecipientId: finalRec.externalCustomerId,
+        customerName: finalRec.customerName,
+      });
+      const igSid = igRes.status === "resolved" ? igRes.recipientId : undefined;
       await enqueueAndDispatchIgConversionEvent({
         userId: user.id,
         eventName: "Purchase",
         eventId: `sb_purchase_${finalRec.reference}`,
         orderId: finalRec.orderId,
         orderNumber: finalRec.orderNumber,
-        psidOrIgSid: igSid || undefined,
+        psidOrIgSid: igSid,
         valueNgn: finalRec.amountPaid || finalRec.orderAmount,
         currency: "NGN",
       }).catch(() => undefined);
@@ -12465,12 +12728,19 @@ async function handleSendPaymentNudgeOrReceipt(request: Request): Promise<Respon
     return jsonResponse({ error: "Invalid nudge or receipt payload." }, 400);
   }
 
-  const { key, kind, message } = parsed.data;
+  const {
+    key,
+    kind,
+    message,
+    conversationId: reqConvoId,
+    customerIdentityId: reqIdentityId,
+  } = parsed.data;
   const pws = await getTenantPaymentsWorkspace(user.id);
   let rec = pws.transactions[key];
   let customerPhone = rec?.customerPhone ?? "";
   let customerName = rec?.customerName ?? "";
   let orderNumber = rec?.orderNumber;
+  const effectiveIdentityId = reqIdentityId || rec?.customerIdentityId;
 
   if (!rec && key.startsWith("ord:")) {
     const id = key.slice(4);
@@ -12478,13 +12748,35 @@ async function handleSendPaymentNudgeOrReceipt(request: Request): Promise<Respon
     if (!ord) return jsonResponse({ error: "Order not found." }, 404);
     customerName = ord.customer_name;
     orderNumber = ord.order_number;
-    const { data: cust } = await db
-      .from("customers")
-      .select("phone")
-      .ilike("name", ord.customer_name.trim())
-      .limit(1)
-      .maybeSingle();
-    customerPhone = cust?.phone ?? "";
+    if (effectiveIdentityId) {
+      const boundIdentity = await getTenantCustomerIdentityById(user.id, effectiveIdentityId);
+      if (boundIdentity?.phone) customerPhone = boundIdentity.phone;
+    }
+    if (!customerPhone) {
+      const { data: custMatches } = await db
+        .from("customers")
+        .select("phone")
+        .ilike("name", ord.customer_name.trim())
+        .limit(5);
+      const distinctPhones = Array.from(
+        new Set(
+          (custMatches ?? [])
+            .map((c) => normalizeNigerianWhatsApp(c.phone || "") || (c.phone || "").trim())
+            .filter(Boolean),
+        ),
+      );
+      if (distinctPhones.length > 1) {
+        return jsonResponse(
+          {
+            error: `Blocked to prevent misrouting: ${distinctPhones.length} distinct phone numbers belong to customers named "${ord.customer_name}". Pass a customerIdentityId or link the payment record directly.`,
+            code: "ambiguous_customer_identity",
+            candidateCount: distinctPhones.length,
+          },
+          409,
+        );
+      }
+      customerPhone = distinctPhones[0] ?? "";
+    }
   } else if (!rec) {
     return jsonResponse({ error: "Payment record not found." }, 404);
   }
@@ -12496,20 +12788,31 @@ async function handleSendPaymentNudgeOrReceipt(request: Request): Promise<Respon
 
   const now = new Date().toISOString();
 
-  // Log in Inbox & follow_ups
+  // Log in Inbox & follow_ups (prefer bound conversationId/customerIdentityId; never guess among same-name threads)
   try {
-    const { data: convo } = await db
-      .from("conversations")
-      .select("id")
-      .ilike("customer_name", customerName.trim())
-      .order("updated_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
+    let targetConvoId =
+      reqConvoId ||
+      rec?.conversationId ||
+      (effectiveIdentityId
+        ? await findConversationIdForCustomerIdentity(user.id, effectiveIdentityId)
+        : null) ||
+      "";
+    if (!targetConvoId) {
+      const { data: convoMatches } = await db
+        .from("conversations")
+        .select("id")
+        .ilike("customer_name", customerName.trim())
+        .order("updated_at", { ascending: false })
+        .limit(2);
+      if ((convoMatches ?? []).length === 1) {
+        targetConvoId = convoMatches![0]!.id;
+      }
+    }
 
-    if (convo) {
+    if (targetConvoId) {
       await db.from("messages").insert({
         user_id: user.id,
-        conversation_id: convo.id,
+        conversation_id: targetConvoId,
         sender: "you",
         body: message,
       });
@@ -13755,6 +14058,42 @@ async function handleTikTokWebhookPost(request: Request): Promise<Response> {
   if (!bizTikTok) return jsonResponse({ ok: true, ingested: 0 });
 
   const isCommentEvent = event.includes("comment");
+  const rawBytesSha256 = sha256Hex(bodyRead.bytes);
+  const remoteTikTokId = pickStr(content["comment_id"], content["message_id"], content["id"]);
+  const ttIdemKey = `tiktok:${targetAccountId || "default"}:${event}:${remoteTikTokId || rawBytesSha256.slice(0, 40)}`;
+  try {
+    const ttReceipt = await claimDurableWebhookEventIdempotency({
+      endpoint: "tiktok",
+      provider: "tiktok",
+      idempotencyKey: ttIdemKey,
+      rawBytesSha256,
+      tenantUserId: matched.userId,
+      tenantSlug: matched.slug,
+    });
+    if (ttReceipt.duplicate) {
+      return jsonResponse({
+        ok: true,
+        ingested: 0,
+        duplicate: true,
+        receiptId: ttReceipt.receiptId,
+        durable: ttReceipt.durablyCommitted,
+        storage: ttReceipt.storageBackend,
+      });
+    }
+  } catch (err) {
+    const isDurability = err instanceof WebhookDurabilityError;
+    return jsonResponse(
+      {
+        error: "Could not durably commit TikTok webhook receipt; please retry.",
+        code: isDurability ? "webhook_storage_unavailable" : "webhook_persist_failed",
+        durable: false,
+        detail: err instanceof Error ? err.message : "Persistence error",
+      },
+      isDurability ? 503 : 500,
+      isDurability ? { "Retry-After": "30" } : undefined,
+    );
+  }
+
   const commentId = pickStr(content["comment_id"], content["id"]) || `tt_c_${crypto.randomUUID()}`;
   const postId =
     pickStr(content["video_id"], content["item_id"], content["object_id"]) || "general";
@@ -13829,15 +14168,23 @@ async function handleTikTokWebhookPost(request: Request): Promise<Response> {
   const resolvedCustomerName = customerName || `TikTok ${senderId.slice(-6) || "buyer"}`;
   const resolvedHandle = commenterHandle || resolvedCustomerName;
 
-  if (senderId) {
-    await saveTenantExternalContact(matched.userId, "TikTok", resolvedCustomerName, senderId);
-  }
+  const identity = senderId
+    ? await saveTenantExternalContactIdentity({
+        userId: matched.userId,
+        channelOrProvider: "tiktok",
+        assetId: bizTikTok.openId,
+        providerScopedId: senderId,
+        displayName: resolvedCustomerName,
+        handle: commenterHandle || undefined,
+      })
+    : null;
 
   if (isCommentEvent) {
     if (isReply) return jsonResponse({ ok: true, ingested: 0 });
     const leadOutcome = await ingestSocialCommentWebhook({
       userId: matched.userId,
       platform: "tiktok",
+      assetId: bizTikTok.openId,
       postId,
       postCaption,
       postMediaUrl: postMediaUrl || undefined,
@@ -13859,6 +14206,15 @@ async function handleTikTokWebhookPost(request: Request): Promise<Response> {
     slug: matched.slug,
     userId: matched.userId,
     customerName: resolvedCustomerName,
+    ...(identity
+      ? {
+          customerIdentityId: identity.id,
+          provider: identity.provider,
+          assetId: identity.assetId,
+          externalCustomerId: identity.providerScopedId,
+          ...(commenterHandle ? { customerHandle: commenterHandle } : {}),
+        }
+      : {}),
     channel: "TikTok",
     sectionTitle: isCommentEvent ? "TikTok comment" : "TikTok message",
     body: text.slice(0, 4000),
@@ -14058,7 +14414,8 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
     method !== "GET" &&
     method !== "HEAD" &&
     method !== "OPTIONS" &&
-    !pathname.startsWith("/api/webhooks/")
+    !pathname.startsWith("/api/webhooks/") &&
+    !pathname.startsWith("/api/internal/")
   ) {
     return jsonResponse(
       {
@@ -14106,6 +14463,7 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
     pathname !== "/api/settings/account/delete" &&
     !pathname.startsWith("/api/admin") &&
     !pathname.startsWith("/api/webhooks/") &&
+    !pathname.startsWith("/api/internal/") &&
     !pathname.startsWith("/api/oauth/") &&
     !publicStorefrontRouteMatch;
   if (isMerchantWrite && request.headers.get("authorization")) {
@@ -14379,6 +14737,38 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
   const documentMatch = /^\/api\/documents\/([^/]+)$/.exec(pathname);
   if (documentMatch?.[1] && method === "GET") {
     return handleGetPublicDocument(decodeURIComponent(documentMatch[1]));
+  }
+
+  if (pathname === "/api/internal/webhooks/drain" && (method === "POST" || method === "GET")) {
+    const cronSecret = process.env["CRON_SECRET"]?.trim();
+    if (!cronSecret) {
+      return jsonResponse({ error: "CRON_SECRET is not configured." }, 503);
+    }
+    const authHeader = (request.headers.get("authorization") ?? "").trim();
+    const provided = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (!provided || !safeTimingEqual(provided, cronSecret)) {
+      return jsonResponse({ error: "Unauthorized worker drain request." }, 401);
+    }
+    const url = new URL(request.url);
+    const rawLimit = Number(url.searchParams.get("limit") ?? "100");
+    const limit = Number.isFinite(rawLimit)
+      ? Math.max(1, Math.min(200, Math.floor(rawLimit)))
+      : 100;
+    try {
+      const recovered = await recoverStuckWebhookJobs();
+      const drained = await drainWebhookQueue({ limit });
+      return jsonResponse({ ok: true, recovered, drained });
+    } catch (err) {
+      if (err instanceof WebhookDurabilityError) {
+        return jsonResponse({ error: err.message, code: err.code, durable: false }, 503, {
+          "Retry-After": "30",
+        });
+      }
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Failed to drain webhook queue." },
+        500,
+      );
+    }
   }
 
   if (pathname === "/api/webhooks/paystack" && method === "POST") {

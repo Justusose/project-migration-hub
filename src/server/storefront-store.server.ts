@@ -5,6 +5,21 @@ import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import type { MetaChannelCapabilitySnapshot } from "../lib/meta-permissions";
 import {
+  DEFAULT_CUSTOMER_ASSET_ID,
+  buildCustomerIdentityKey,
+  customerProviderDisplayName,
+  maskProviderScopedId,
+  normalizeComparableDisplayName,
+  normalizeComparableHandle,
+  normalizeCustomerAssetId,
+  normalizeCustomerProvider,
+  normalizeProviderScopedId,
+  type CustomerIdentityProvider,
+  type CustomerIdentityRecord,
+  type CustomerIdentityResolution,
+  type RedactedCustomerIdentityCandidate,
+} from "../lib/customer-identity";
+import {
   extractStoreSlugFromHost,
   normalizeStorefrontThemeConfig,
   normalizeStorefrontTrustConfig,
@@ -48,6 +63,69 @@ import type { SocialLeadRecord, TenantSocialLeadsWorkspace } from "../lib/social
 import type { TenantSocialContentWorkspace } from "../lib/social-content";
 import { getUnifiedPlanSpec, normalizePlanId } from "../lib/plans";
 import { getDynamicPlanSpec } from "./enterprise-store.server";
+import { assertStorageFallbackAllowed } from "./postgres-db.server";
+import {
+  pgAckPendingItemsForUser,
+  pgAddPendingInquiry,
+  deriveImmutableCustomerIdentityId,
+  pgAddPendingOrder,
+  pgAppendSocialLead,
+  pgBindConversationToIdentity,
+  pgDeleteAllTenantDataTx,
+  pgFindActiveChannelRow,
+  pgFindConversationIdByIdentity,
+  pgFindPaymentKeyByReference,
+  pgFindStorefrontByPhoneTail,
+  pgFindStorefrontSlugByCustomDomain,
+  pgGetAbandonedBags,
+  pgGetCatalogWorkspace,
+  pgGetCustomerIdentityById,
+  pgGetCustomersWorkspace,
+  pgGetFollowUpsWorkspace,
+  pgGetInboxWorkspace,
+  pgGetInsightsWorkspace,
+  pgGetMediaAssetMeta,
+  pgGetNextOrderNumber,
+  pgGetOrdersWorkspace,
+  pgGetPaymentsWorkspace,
+  pgGetPendingItemsForUser,
+  pgGetPendingOrderByNumber,
+  pgGetPendingOrderByReference,
+  pgGetSettingsWorkspace,
+  pgGetSocialContentWorkspace,
+  pgGetSocialLeadsWorkspace,
+  pgGetStorefrontAnalytics,
+  pgGetStorefrontBySlug,
+  pgGetStorefrontByUserId,
+  pgGetTenantChannels,
+  pgGetThreadMetaByConversation,
+  pgIncrementStorefrontCouponUsage,
+  pgIncrementSuppressedNoise,
+  pgListCustomerIdentities,
+  pgMarkMatchingAbandonedBagRecovered,
+  pgRecordAnalyticsEvent,
+  pgRecordCheckoutBundleTx,
+  pgSaveCustomerIdentity,
+  pgSaveInboxStaff,
+  pgSaveMediaAssetMeta,
+  pgSaveQuickReplies,
+  pgSaveSuggestedReply,
+  pgSaveTenantChannels,
+  pgSyncCatalogWorkspace,
+  pgSyncCustomersWorkspace,
+  pgSyncFollowUpsWorkspace,
+  pgSyncOrdersWorkspace,
+  pgSyncPaymentsWorkspace,
+  pgSyncSocialContentWorkspace,
+  pgSyncSocialLeadsWorkspace,
+  pgUpdateAbandonedBagStatus,
+  pgUpdateInsightsWorkspace,
+  pgUpdateSettingsWorkspace,
+  pgUpdateStorefrontPhone,
+  pgUpdateThreadMeta,
+  pgUpsertAbandonedBag,
+  pgUpsertStorefront,
+} from "./storefront-pg-repo.server";
 
 export interface TenantWhatsAppChannel {
   connected: boolean;
@@ -182,7 +260,10 @@ export interface TenantSocialChannels {
   whatsapp?: TenantWhatsAppChannel | undefined;
   instagram?: TenantInstagramChannel | undefined;
   facebook?: TenantFacebookChannel | undefined;
+  /** @deprecated Legacy pre-v3 name-keyed map kept read-only for migration compatibility. */
   externalContacts?: Record<string, string> | undefined;
+  /** Immutable customer identities keyed strictly by opaque `cid_*` ID (never display name). */
+  customerIdentities?: Record<string, CustomerIdentityRecord> | undefined;
 }
 
 export function getTenantBusinessTikTok(
@@ -470,6 +551,10 @@ async function readStoreFile(bypassCache = false): Promise<StoreDataFile> {
 }
 
 async function writeStoreFile(data: StoreDataFile): Promise<void> {
+  assertStorageFallbackAllowed(
+    "tenant_storefronts",
+    "Writing storefronts.json blob to Supabase Storage is disabled in strict PostgreSQL mode (REQUIRE_POSTGRES_PERSISTENCE=true).",
+  );
   storeCache = null;
   const payload = JSON.stringify(data, null, 2);
   const admin = getSupabaseAdminClient();
@@ -509,6 +594,8 @@ export function isPersistentStorageConfigured(): boolean {
 }
 
 export async function getStorefrontBySlug(slug: string): Promise<StorefrontSnapshot | null> {
+  const pg = await pgGetStorefrontBySlug(slug);
+  if (pg.handled) return pg.value;
   const data = await readStoreFile();
   return data.storefronts[slug] ?? null;
 }
@@ -534,6 +621,9 @@ export async function findStorefrontSlugByHost(hostHeader: string): Promise<stri
     return null;
   }
 
+  const pg = await pgFindStorefrontSlugByCustomDomain(cleanHost);
+  if (pg.handled) return pg.value;
+
   const data = await readStoreFile();
   const matched = Object.values(data.storefronts).find(
     (s) => s.published && s.customDomain && s.customDomain.trim().toLowerCase() === cleanHost,
@@ -542,6 +632,8 @@ export async function findStorefrontSlugByHost(hostHeader: string): Promise<stri
 }
 
 export async function getStorefrontByUserId(userId: string): Promise<StorefrontSnapshot | null> {
+  const pg = await pgGetStorefrontByUserId(userId);
+  if (pg.handled) return pg.value;
   const data = await readStoreFile();
   return Object.values(data.storefronts).find((s) => s.userId === userId) ?? null;
 }
@@ -550,8 +642,10 @@ export async function getStorefrontByPhoneDigits(
   phoneDigits: string,
 ): Promise<StorefrontSnapshot | null> {
   if (!phoneDigits) return null;
-  const data = await readStoreFile();
   const tail = phoneDigits.slice(-10);
+  const pg = await pgFindStorefrontByPhoneTail(tail);
+  if (pg.handled) return pg.value;
+  const data = await readStoreFile();
   return (
     Object.values(data.storefronts).find((s) => {
       const digits = s.whatsappPhone.replace(/\D/g, "");
@@ -564,6 +658,12 @@ export async function getTenantChannels(
   userId: string,
   options?: { bypassCache?: boolean | undefined },
 ): Promise<TenantSocialChannels | null> {
+  const pgCfg = await pgGetTenantChannels(userId);
+  if (pgCfg.handled) {
+    const pgRows = await readSocialConnectionsFromPostgres(userId);
+    if (!pgRows || pgRows.length === 0) return pgCfg.value;
+    return mergeChannelsWithPostgresRows(userId, pgCfg.value, pgRows);
+  }
   const bypass = Boolean(options?.bypassCache);
   let stored: TenantSocialChannels | null = null;
   try {
@@ -585,6 +685,22 @@ export function upsertTenantChannels(
   updater: (current: TenantSocialChannels) => TenantSocialChannels,
 ): Promise<TenantSocialChannels> {
   return serialized(async () => {
+    const pgCfg = await pgGetTenantChannels(userId);
+    if (pgCfg.handled) {
+      const pgRows = await readSocialConnectionsFromPostgres(userId);
+      const hydrated =
+        pgRows && pgRows.length > 0
+          ? mergeChannelsWithPostgresRows(userId, pgCfg.value, pgRows)
+          : pgCfg.value;
+      const current: TenantSocialChannels = hydrated ?? { userId };
+      const next = updater(current);
+      const saved = await pgSaveTenantChannels(userId, next, current);
+      if (saved) {
+        await mirrorSocialConnections(userId, next, current);
+        return next;
+      }
+    }
+
     let data: StoreDataFile | null = null;
     let storageReadError: unknown = null;
     try {
@@ -709,6 +825,23 @@ export async function findOtherTenantUsingInstagramAccount(
 ): Promise<{ userId: string; handle: string; authProvider: "meta" | "instagram_login" } | null> {
   const cleanId = accountId.trim();
   if (!cleanId) return null;
+  const pg = await pgFindActiveChannelRow({
+    platform: "instagram",
+    accountId: cleanId,
+    excludeUserId,
+  });
+  if (pg.handled) {
+    if (!pg.row) return null;
+    const meta = (pg.row["metadata"] as Record<string, unknown> | undefined) ?? {};
+    return {
+      userId: String(pg.row["user_id"]),
+      handle: String(pg.row["handle"] ?? meta["handle"] ?? cleanId),
+      authProvider:
+        pg.row["auth_provider"] === "instagram_login" || meta["authProvider"] === "instagram_login"
+          ? "instagram_login"
+          : "meta",
+    };
+  }
   const data = await readStoreFile(true);
   for (const [uid, cur] of Object.entries(data.channels)) {
     if (uid === excludeUserId) continue;
@@ -730,6 +863,19 @@ export async function findOtherTenantUsingFacebookPage(
 ): Promise<{ userId: string; pageName: string } | null> {
   const cleanId = pageId.trim();
   if (!cleanId) return null;
+  const pg = await pgFindActiveChannelRow({
+    platform: "facebook",
+    accountId: cleanId,
+    excludeUserId,
+  });
+  if (pg.handled) {
+    if (!pg.row) return null;
+    const meta = (pg.row["metadata"] as Record<string, unknown> | undefined) ?? {};
+    return {
+      userId: String(pg.row["user_id"]),
+      pageName: String(pg.row["display_name"] ?? meta["pageName"] ?? cleanId),
+    };
+  }
   const data = await readStoreFile(true);
   for (const [uid, cur] of Object.entries(data.channels)) {
     if (uid === excludeUserId) continue;
@@ -750,6 +896,20 @@ export async function findOtherTenantUsingWhatsAppPhone(
 ): Promise<{ userId: string; displayPhone: string; wabaId?: string | undefined } | null> {
   const cleanId = phoneNumberId.trim();
   if (!cleanId) return null;
+  const pg = await pgFindActiveChannelRow({
+    platform: "whatsapp",
+    accountId: cleanId,
+    excludeUserId,
+  });
+  if (pg.handled) {
+    if (!pg.row) return null;
+    const waba = pg.row["waba_id"] ? String(pg.row["waba_id"]) : undefined;
+    return {
+      userId: String(pg.row["user_id"]),
+      displayPhone: String(pg.row["display_phone"] ?? pg.row["display_name"] ?? cleanId),
+      ...(waba ? { wabaId: waba } : {}),
+    };
+  }
   const data = await readStoreFile(true);
   for (const [uid, cur] of Object.entries(data.channels)) {
     if (uid === excludeUserId) continue;
@@ -771,6 +931,20 @@ export async function findOtherTenantUsingWhatsAppWaba(
 ): Promise<{ userId: string; phoneNumberId: string; displayPhone: string } | null> {
   const cleanWabaId = wabaId.trim();
   if (!cleanWabaId) return null;
+  const pg = await pgFindActiveChannelRow({
+    platform: "whatsapp",
+    wabaId: cleanWabaId,
+    excludeUserId,
+  });
+  if (pg.handled) {
+    if (!pg.row) return null;
+    const phoneNumberId = String(pg.row["account_id"] ?? "");
+    return {
+      userId: String(pg.row["user_id"]),
+      phoneNumberId,
+      displayPhone: String(pg.row["display_phone"] ?? (phoneNumberId || cleanWabaId)),
+    };
+  }
   const data = await readStoreFile(true);
   for (const [uid, cur] of Object.entries(data.channels)) {
     if (uid === excludeUserId) continue;
@@ -1116,35 +1290,541 @@ async function mirrorSocialConnections(
   }
 }
 
-export function saveTenantExternalContact(
+export function getConnectedChannelAssetId(
+  channels: TenantSocialChannels | null | undefined,
+  provider: CustomerIdentityProvider,
+): string {
+  if (!channels) return DEFAULT_CUSTOMER_ASSET_ID;
+  switch (provider) {
+    case "instagram":
+      return normalizeCustomerAssetId(channels.instagram?.accountId);
+    case "facebook":
+      return normalizeCustomerAssetId(channels.facebook?.pageId);
+    case "whatsapp":
+      return normalizeCustomerAssetId(
+        channels.whatsapp?.phoneNumberId || channels.whatsapp?.wabaId,
+      );
+    case "tiktok": {
+      const biz = getTenantBusinessTikTok(channels);
+      return normalizeCustomerAssetId(biz?.openId || channels.tiktok?.openId);
+    }
+  }
+}
+
+export interface SaveCustomerIdentityInput {
+  userId: string;
+  channelOrProvider: string;
+  assetId?: string | null | undefined;
+  providerScopedId: string;
+  displayName?: string | null | undefined;
+  handle?: string | null | undefined;
+  phone?: string | null | undefined;
+  conversationId?: string | null | undefined;
+}
+
+/**
+ * Persists an immutable customer identity keyed strictly by
+ * `(merchantId, provider, assetId, providerScopedId)`.
+ * Display names and handles are stored strictly as mutable display attributes,
+ * so two customers sharing the same name on the same channel never overwrite each other.
+ */
+export function saveTenantExternalContactIdentity(
+  input: SaveCustomerIdentityInput,
+): Promise<CustomerIdentityRecord | null> {
+  const provider = normalizeCustomerProvider(input.channelOrProvider);
+  const providerScopedId = normalizeProviderScopedId(provider, input.providerScopedId);
+  if (!providerScopedId || !input.userId.trim()) return Promise.resolve(null);
+
+  const assetId = normalizeCustomerAssetId(input.assetId);
+  const identityKey = buildCustomerIdentityKey(provider, assetId, providerScopedId);
+  const id = deriveImmutableCustomerIdentityId(input.userId, provider, assetId, providerScopedId);
+  const nowIso = new Date().toISOString();
+  const cleanDisplay = (input.displayName ?? "").trim();
+  const cleanHandle = (input.handle ?? "").trim() || undefined;
+  const cleanPhone = (input.phone ?? "").trim() || undefined;
+  const cleanConvoId = (input.conversationId ?? "").trim() || undefined;
+
+  const baseRecord: CustomerIdentityRecord = {
+    id,
+    merchantId: input.userId,
+    provider,
+    assetId,
+    providerScopedId,
+    identityKey,
+    displayName: cleanDisplay,
+    ...(cleanHandle ? { handle: cleanHandle } : {}),
+    ...(cleanPhone ? { phone: cleanPhone } : {}),
+    ...(cleanConvoId ? { conversationId: cleanConvoId } : {}),
+    firstSeenAt: nowIso,
+    lastSeenAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  return serialized(async () => {
+    const pg = await pgSaveCustomerIdentity(baseRecord);
+    if (pg.handled) return pg.record;
+
+    const data = await readStoreFile(true);
+    const current: TenantSocialChannels = data.channels[input.userId] ?? { userId: input.userId };
+    const existing = current.customerIdentities?.[id];
+    const merged: CustomerIdentityRecord = {
+      id,
+      merchantId: input.userId,
+      provider,
+      assetId,
+      providerScopedId,
+      identityKey,
+      displayName: cleanDisplay || existing?.displayName || "",
+      ...(cleanHandle || existing?.handle ? { handle: cleanHandle || existing?.handle } : {}),
+      ...(cleanPhone || existing?.phone ? { phone: cleanPhone || existing?.phone } : {}),
+      ...(cleanConvoId || existing?.conversationId
+        ? { conversationId: cleanConvoId || existing?.conversationId }
+        : {}),
+      firstSeenAt: existing?.firstSeenAt ?? nowIso,
+      lastSeenAt: nowIso,
+      updatedAt: nowIso,
+    };
+    current.customerIdentities = {
+      ...(current.customerIdentities ?? {}),
+      [id]: merged,
+    };
+    data.channels[input.userId] = current;
+    await writeStoreFile(data);
+    return merged;
+  });
+}
+
+/**
+ * Binds an inbox conversation ID to an immutable customer identity in both
+ * `tenant_external_contacts` and `tenant_inbox_threads`.
+ */
+export async function bindConversationCustomerIdentity(params: {
+  userId: string;
+  conversationId: string;
+  identity: Pick<
+    CustomerIdentityRecord,
+    "id" | "provider" | "assetId" | "providerScopedId" | "handle"
+  >;
+}): Promise<void> {
+  const { userId, conversationId, identity } = params;
+  if (!userId.trim() || !conversationId.trim() || !identity.id.trim()) return;
+
+  await serialized(async () => {
+    const pgBound = await pgBindConversationToIdentity(userId, identity.id, conversationId);
+    if (!pgBound) {
+      const data = await readStoreFile(true);
+      const ch = data.channels[userId];
+      const existing = ch?.customerIdentities?.[identity.id];
+      if (ch && existing) {
+        ch.customerIdentities = {
+          ...ch.customerIdentities,
+          [identity.id]: {
+            ...existing,
+            conversationId,
+            updatedAt: new Date().toISOString(),
+          },
+        };
+        data.channels[userId] = ch;
+        await writeStoreFile(data);
+      }
+    }
+  });
+
+  await updateTenantThreadMeta(userId, conversationId, {
+    customerIdentityId: identity.id,
+    provider: identity.provider,
+    assetId: identity.assetId,
+    externalCustomerId: identity.providerScopedId,
+    ...(identity.handle ? { customerHandle: identity.handle } : {}),
+  });
+}
+
+export async function findConversationIdForCustomerIdentity(
+  userId: string,
+  identityId: string,
+): Promise<string | null> {
+  if (!userId.trim() || !identityId.trim()) return null;
+  const pg = await pgFindConversationIdByIdentity(userId, identityId);
+  if (pg.handled) return pg.conversationId;
+  const data = await readStoreFile();
+  const fromIdentity = data.channels[userId]?.customerIdentities?.[identityId]?.conversationId;
+  if (fromIdentity) return fromIdentity;
+  const threads = data.inboxWorkspaces?.[userId]?.threadMeta ?? {};
+  for (const meta of Object.values(threads)) {
+    if (meta.customerIdentityId === identityId && meta.conversationId) {
+      return meta.conversationId;
+    }
+  }
+  return null;
+}
+
+export async function listTenantCustomerIdentities(
+  userId: string,
+  channelOrProvider?: string,
+): Promise<CustomerIdentityRecord[]> {
+  const provider = channelOrProvider ? normalizeCustomerProvider(channelOrProvider) : undefined;
+  const pg = await pgListCustomerIdentities(userId, provider);
+  if (pg.handled) return pg.identities;
+  const data = await readStoreFile();
+  const map = data.channels[userId]?.customerIdentities ?? {};
+  const list = Object.values(map);
+  return provider ? list.filter((r) => r.provider === provider) : list;
+}
+
+export async function getTenantCustomerIdentityById(
+  userId: string,
+  identityId: string,
+): Promise<CustomerIdentityRecord | null> {
+  if (!userId.trim() || !identityId.trim()) return null;
+  const pg = await pgGetCustomerIdentityById(userId, identityId);
+  if (pg.handled) return pg.record;
+  const data = await readStoreFile();
+  return data.channels[userId]?.customerIdentities?.[identityId] ?? null;
+}
+
+export interface ResolveCustomerIdentityInput {
+  userId: string;
+  channelOrProvider: string;
+  assetId?: string | null | undefined;
+  customerIdentityId?: string | null | undefined;
+  conversationId?: string | null | undefined;
+  explicitRecipientId?: string | null | undefined;
+  customerName?: string | null | undefined;
+  handle?: string | null | undefined;
+}
+
+function toRedactedCandidate(rec: CustomerIdentityRecord): RedactedCustomerIdentityCandidate {
+  return {
+    identityId: rec.id,
+    displayName:
+      rec.displayName || rec.handle || `${customerProviderDisplayName(rec.provider)} customer`,
+    ...(rec.handle ? { handle: rec.handle } : {}),
+    provider: rec.provider,
+    assetId: rec.assetId,
+    maskedId: maskProviderScopedId(rec.providerScopedId),
+    ...(rec.conversationId ? { conversationId: rec.conversationId } : {}),
+  };
+}
+
+/**
+ * Resolves a customer's outbound recipient ID strictly and fails closed on ambiguity.
+ * Precedence:
+ *   1. Immutable `customerIdentityId` (verifying merchant, provider, and asset scope)
+ *   2. Bound `conversationId` (`tenant_inbox_threads` -> `tenant_external_contacts`)
+ *   3. Explicit provider-scoped `explicitRecipientId`
+ *   4. Unique display-name/handle match ONLY when zero ambiguity exists (`distinct.length === 1`).
+ *      If 2+ distinct provider-scoped customer IDs share the same display name, returns
+ *      `{ status: "ambiguous" }` so messages/invoices/payment links NEVER route to the wrong buyer.
+ */
+export async function resolveTenantExternalContact(
+  input: ResolveCustomerIdentityInput,
+): Promise<CustomerIdentityResolution> {
+  const provider = normalizeCustomerProvider(input.channelOrProvider);
+  const providerLabel = customerProviderDisplayName(provider);
+  const requestedAsset = normalizeCustomerAssetId(input.assetId);
+  const hasExplicitAsset = requestedAsset !== DEFAULT_CUSTOMER_ASSET_ID;
+
+  // 1. Direct immutable customerIdentityId lookup (strictly scoped to merchant & provider)
+  const cleanIdentityId = (input.customerIdentityId ?? "").trim();
+  if (cleanIdentityId) {
+    const rec = await getTenantCustomerIdentityById(input.userId, cleanIdentityId);
+    if (!rec) {
+      return {
+        status: "not_found",
+        reason: `Customer identity ${cleanIdentityId} was not found in this workspace.`,
+      };
+    }
+    if (rec.provider !== provider) {
+      return {
+        status: "not_found",
+        reason: `Customer identity belongs to ${customerProviderDisplayName(rec.provider)}, not ${providerLabel}.`,
+      };
+    }
+    if (
+      hasExplicitAsset &&
+      rec.assetId !== DEFAULT_CUSTOMER_ASSET_ID &&
+      rec.assetId !== requestedAsset
+    ) {
+      return {
+        status: "not_found",
+        reason: `Customer identity is scoped to a different connected ${providerLabel} asset (${rec.assetId}).`,
+      };
+    }
+    return {
+      status: "resolved",
+      recipientId: rec.providerScopedId,
+      identity: rec,
+      matchedBy: "identity_id",
+    };
+  }
+
+  // 2. Conversation-bound lookup (`tenant_inbox_threads` / `conversation_id` FK)
+  const cleanConvoId = (input.conversationId ?? "").trim();
+  if (cleanConvoId) {
+    const pgMeta = await pgGetThreadMetaByConversation(input.userId, cleanConvoId);
+    let threadMeta: InboxThreadMeta | null = pgMeta.handled ? pgMeta.value : null;
+    if (!pgMeta.handled) {
+      const data = await readStoreFile();
+      threadMeta = data.inboxWorkspaces?.[input.userId]?.threadMeta?.[cleanConvoId] ?? null;
+    }
+
+    if (threadMeta?.customerIdentityId) {
+      const bound = await getTenantCustomerIdentityById(
+        input.userId,
+        threadMeta.customerIdentityId,
+      );
+      if (bound && bound.provider === provider) {
+        if (
+          hasExplicitAsset &&
+          bound.assetId !== DEFAULT_CUSTOMER_ASSET_ID &&
+          bound.assetId !== requestedAsset
+        ) {
+          return {
+            status: "not_found",
+            reason: `This conversation belongs to a different connected ${providerLabel} asset (${bound.assetId}).`,
+          };
+        }
+        return {
+          status: "resolved",
+          recipientId: bound.providerScopedId,
+          identity: bound,
+          matchedBy: "conversation_id",
+        };
+      }
+    }
+
+    if (
+      threadMeta?.externalCustomerId &&
+      (!threadMeta.provider || threadMeta.provider === provider)
+    ) {
+      const boundAsset = normalizeCustomerAssetId(threadMeta.assetId);
+      if (
+        hasExplicitAsset &&
+        boundAsset !== DEFAULT_CUSTOMER_ASSET_ID &&
+        boundAsset !== requestedAsset
+      ) {
+        return {
+          status: "not_found",
+          reason: `This conversation belongs to a different connected ${providerLabel} asset (${boundAsset}).`,
+        };
+      }
+      return {
+        status: "resolved",
+        recipientId: normalizeProviderScopedId(provider, threadMeta.externalCustomerId),
+        matchedBy: "conversation_id",
+      };
+    }
+
+    // Also scan identities bound directly via `conversationId`
+    const allForProvider = await listTenantCustomerIdentities(input.userId, provider);
+    const byConvo = allForProvider.filter((r) => r.conversationId === cleanConvoId);
+    const uniqueConvoIds = new Map<string, CustomerIdentityRecord>();
+    for (const r of byConvo) uniqueConvoIds.set(r.providerScopedId, r);
+    if (uniqueConvoIds.size === 1) {
+      const only = Array.from(uniqueConvoIds.values())[0]!;
+      return {
+        status: "resolved",
+        recipientId: only.providerScopedId,
+        identity: only,
+        matchedBy: "conversation_id",
+      };
+    }
+    if (uniqueConvoIds.size > 1) {
+      const candidates = Array.from(uniqueConvoIds.values()).map(toRedactedCandidate);
+      return {
+        status: "ambiguous",
+        code: "ambiguous_customer_identity",
+        candidateCount: candidates.length,
+        candidates,
+        reason: `Multiple ${providerLabel} customer identities are linked to this conversation. Re-select the exact customer identity before sending.`,
+      };
+    }
+  }
+
+  // 3. Explicit provider-scoped recipient ID
+  const explicit = normalizeProviderScopedId(provider, input.explicitRecipientId ?? "");
+  if (explicit) {
+    const idForExplicit = deriveImmutableCustomerIdentityId(
+      input.userId,
+      provider,
+      requestedAsset,
+      explicit,
+    );
+    const existing = await getTenantCustomerIdentityById(input.userId, idForExplicit);
+    return {
+      status: "resolved",
+      recipientId: explicit,
+      ...(existing ? { identity: existing } : {}),
+      matchedBy: existing ? "scoped_key" : "explicit_recipient_id",
+    };
+  }
+
+  // 4. Display-name / handle lookup — strictly read-only compatibility & FAIL-CLOSED on collision
+  const nameNeedle = normalizeComparableDisplayName(input.customerName);
+  const handleNeedle = normalizeComparableHandle(input.handle || input.customerName);
+  if (!nameNeedle && !handleNeedle) {
+    return {
+      status: "not_found",
+      reason: `No ${providerLabel} customer identity was specified.`,
+    };
+  }
+
+  const pgList = await pgListCustomerIdentities(input.userId, provider);
+  let identities: CustomerIdentityRecord[];
+  let legacyMap: Record<string, string>;
+  if (pgList.handled) {
+    identities = pgList.identities;
+    legacyMap = pgList.legacyMap;
+  } else {
+    const data = await readStoreFile();
+    const ch = data.channels[input.userId];
+    identities = Object.values(ch?.customerIdentities ?? {}).filter((r) => r.provider === provider);
+    legacyMap = ch?.externalContacts ?? {};
+  }
+
+  // Respect connected asset boundary: never match an identity bound to a *different* real asset.
+  const assetEligible = hasExplicitAsset
+    ? identities.filter(
+        (r) => r.assetId === requestedAsset || r.assetId === DEFAULT_CUSTOMER_ASSET_ID,
+      )
+    : identities;
+
+  // Prefer matches on the exact connected asset when present, otherwise allow unbound `"default"`
+  const matchesNameOrHandle = (r: CustomerIdentityRecord): boolean => {
+    const recName = normalizeComparableDisplayName(r.displayName);
+    const recHandle = normalizeComparableHandle(r.handle);
+    if (nameNeedle && recName && recName === nameNeedle) return true;
+    if (handleNeedle && recHandle && recHandle === handleNeedle) return true;
+    if (handleNeedle && recName && recName.replace(/^@+/, "") === handleNeedle) return true;
+    return false;
+  };
+
+  const matchedAll = assetEligible.filter(matchesNameOrHandle);
+  const exactAssetMatches = hasExplicitAsset
+    ? matchedAll.filter((r) => r.assetId === requestedAsset)
+    : matchedAll;
+  const pool = exactAssetMatches.length > 0 ? exactAssetMatches : matchedAll;
+
+  const distinctByScopedId = new Map<string, CustomerIdentityRecord>();
+  for (const r of pool) {
+    const prev = distinctByScopedId.get(r.providerScopedId);
+    if (!prev || r.lastSeenAt > prev.lastSeenAt) {
+      distinctByScopedId.set(r.providerScopedId, r);
+    }
+  }
+
+  // Include any legacy pre-v3 name-keyed entry ONLY if it does not introduce ambiguity
+  const legacyKey = `${provider}:${nameNeedle}`;
+  const legacyExt = legacyMap[legacyKey]?.trim();
+  if (legacyExt) {
+    const normLegacy = normalizeProviderScopedId(provider, legacyExt);
+    if (normLegacy && !distinctByScopedId.has(normLegacy)) {
+      const nowIso = new Date().toISOString();
+      distinctByScopedId.set(normLegacy, {
+        id: deriveImmutableCustomerIdentityId(
+          input.userId,
+          provider,
+          DEFAULT_CUSTOMER_ASSET_ID,
+          normLegacy,
+        ),
+        merchantId: input.userId,
+        provider,
+        assetId: DEFAULT_CUSTOMER_ASSET_ID,
+        providerScopedId: normLegacy,
+        identityKey: buildCustomerIdentityKey(provider, DEFAULT_CUSTOMER_ASSET_ID, normLegacy),
+        displayName: (input.customerName ?? "").trim(),
+        firstSeenAt: nowIso,
+        lastSeenAt: nowIso,
+        updatedAt: nowIso,
+      });
+    }
+  }
+
+  if (distinctByScopedId.size === 0) {
+    return {
+      status: "not_found",
+      reason: `No ${providerLabel} customer ID is linked to ${(input.customerName ?? input.handle ?? "this customer").trim()} yet.`,
+    };
+  }
+
+  if (distinctByScopedId.size > 1) {
+    const candidates = Array.from(distinctByScopedId.values()).map(toRedactedCandidate);
+    const label = (input.customerName ?? input.handle ?? "this name").trim();
+    return {
+      status: "ambiguous",
+      code: "ambiguous_customer_identity",
+      candidateCount: candidates.length,
+      candidates,
+      reason: `Blocked to prevent misrouting: ${candidates.length} distinct ${providerLabel} customers share the display name "${label}". Open the specific conversation or pass a customerIdentityId.`,
+    };
+  }
+
+  const only = Array.from(distinctByScopedId.values())[0]!;
+  return {
+    status: "resolved",
+    recipientId: only.providerScopedId,
+    identity: only,
+    matchedBy: legacyExt && pool.length === 0 ? "legacy_key" : "unique_display_name",
+  };
+}
+
+/**
+ * Persists an external contact under its immutable `(merchant, provider, asset, scopedId)` identity.
+ * Display names are never used as identity keys.
+ */
+export async function saveTenantExternalContact(
   userId: string,
   channel: string,
   customerName: string,
   externalId: string,
+  options?: {
+    assetId?: string | null | undefined;
+    handle?: string | null | undefined;
+    phone?: string | null | undefined;
+    conversationId?: string | null | undefined;
+  },
 ): Promise<void> {
   const cleanId = externalId.trim();
-  const key = `${channel.toLowerCase()}:${customerName.trim().toLowerCase()}`;
-  if (!cleanId || !customerName.trim()) return Promise.resolve();
-  return serialized(async () => {
-    const data = await readStoreFile(true);
-    const current: TenantSocialChannels = data.channels[userId] ?? { userId };
-    current.externalContacts = {
-      ...(current.externalContacts ?? {}),
-      [key]: cleanId,
-    };
-    data.channels[userId] = current;
-    await writeStoreFile(data);
+  if (!cleanId) return;
+  const cleanName = customerName.trim();
+  const inferredHandle = options?.handle ?? (cleanName.startsWith("@") ? cleanName : undefined);
+  await saveTenantExternalContactIdentity({
+    userId,
+    channelOrProvider: channel,
+    assetId: options?.assetId,
+    providerScopedId: cleanId,
+    displayName: cleanName,
+    handle: inferredHandle,
+    phone: options?.phone,
+    conversationId: options?.conversationId,
   });
 }
 
+/**
+ * Returns the recipient's provider-scoped ID ONLY when unambiguously resolved.
+ * Returns `null` both when not found AND when multiple distinct customers share a display name.
+ */
 export async function getTenantExternalContact(
   userId: string,
   channel: string,
   customerName: string,
+  options?: {
+    assetId?: string | null | undefined;
+    customerIdentityId?: string | null | undefined;
+    conversationId?: string | null | undefined;
+    handle?: string | null | undefined;
+  },
 ): Promise<string | null> {
-  const data = await readStoreFile();
-  const key = `${channel.toLowerCase()}:${customerName.trim().toLowerCase()}`;
-  return data.channels[userId]?.externalContacts?.[key] ?? null;
+  const res = await resolveTenantExternalContact({
+    userId,
+    channelOrProvider: channel,
+    assetId: options?.assetId,
+    customerIdentityId: options?.customerIdentityId,
+    conversationId: options?.conversationId,
+    customerName,
+    handle: options?.handle,
+  });
+  return res.status === "resolved" ? res.recipientId : null;
 }
 
 export async function findTenantByWhatsAppMetadata(params: {
@@ -1155,8 +1835,25 @@ export async function findTenantByWhatsAppMetadata(params: {
   slug: string;
   channels: TenantSocialChannels | null;
 } | null> {
-  const data = await readStoreFile();
   const cleanId = params.phoneNumberId?.trim();
+  if (cleanId) {
+    const pgRow = await pgFindActiveChannelRow({ platform: "whatsapp", accountId: cleanId });
+    if (pgRow.handled) {
+      if (!pgRow.row) return null;
+      const uid = String(pgRow.row["user_id"]);
+      const [sfRes, chRes] = await Promise.all([
+        pgGetStorefrontByUserId(uid),
+        pgGetTenantChannels(uid),
+      ]);
+      return {
+        userId: uid,
+        slug: sfRes.value?.slug || "shop",
+        channels: chRes.value,
+      };
+    }
+  }
+
+  const data = await readStoreFile();
   if (cleanId) {
     const matchedCh = Object.values(data.channels).find(
       (ch) => ch.whatsapp?.connected && ch.whatsapp.phoneNumberId.trim() === cleanId,
@@ -1176,6 +1873,15 @@ export async function findTenantByWhatsAppMetadata(params: {
   const digits = (params.displayPhone ?? "").replace(/\D/g, "");
   if (digits.length >= 10) {
     const tail = digits.slice(-10);
+    const pgSf = await pgFindStorefrontByPhoneTail(tail);
+    if (pgSf.handled && pgSf.value) {
+      const chRes = await pgGetTenantChannels(pgSf.value.userId);
+      return {
+        userId: pgSf.value.userId,
+        slug: pgSf.value.slug,
+        channels: chRes.value,
+      };
+    }
     const matchedCh = Object.values(data.channels).find((ch) => {
       const d = (ch.whatsapp?.displayPhone ?? "").replace(/\D/g, "");
       return ch.whatsapp?.connected && d.length >= 10 && d.slice(-10) === tail;
@@ -1215,6 +1921,21 @@ export async function findTenantByMetaChannelId(
 } | null> {
   const cleanId = targetId.trim();
   if (!cleanId) return null;
+  const pgRow = await pgFindActiveChannelRow({ platform: channel, accountId: cleanId });
+  if (pgRow.handled) {
+    if (!pgRow.row) return null;
+    const uid = String(pgRow.row["user_id"]);
+    const [sfRes, chRes] = await Promise.all([
+      pgGetStorefrontByUserId(uid),
+      pgGetTenantChannels(uid),
+    ]);
+    if (!chRes.value) return null;
+    return {
+      userId: uid,
+      slug: sfRes.value?.slug || "shop",
+      channels: chRes.value,
+    };
+  }
   const data = await readStoreFile();
   const matchedCh = Object.values(data.channels).find((ch) =>
     channel === "instagram"
@@ -1241,6 +1962,24 @@ export async function findTenantByTikTokOpenId(
 } | null> {
   const cleanId = openId.trim();
   if (!cleanId) return null;
+  const pgBiz = await pgFindActiveChannelRow({ platform: "tiktok_business", accountId: cleanId });
+  if (pgBiz.handled) {
+    const matchRow =
+      pgBiz.row ?? (await pgFindActiveChannelRow({ platform: "tiktok", accountId: cleanId })).row;
+    if (!matchRow) return null;
+    const uid = String(matchRow["user_id"]);
+    const [sfRes, chRes] = await Promise.all([
+      pgGetStorefrontByUserId(uid),
+      pgGetTenantChannels(uid),
+    ]);
+    if (!chRes.value) return null;
+    return {
+      userId: uid,
+      slug: sfRes.value?.slug || "shop",
+      channels: chRes.value,
+      matchedAccountType: "business",
+    };
+  }
   const data = await readStoreFile();
   const matchedCh = Object.values(data.channels).find((ch) => {
     const biz = getTenantBusinessTikTok(ch);
@@ -1259,28 +1998,14 @@ export async function findTenantByTikTokOpenId(
 export function upsertStorefront(
   snapshot: StorefrontSnapshot,
 ): Promise<{ ok: true; snapshot: StorefrontSnapshot } | { ok: false; conflict: string }> {
-  return serialized(async () => {
-    const data = await readStoreFile(true);
-    const existingSlugOwner = data.storefronts[snapshot.slug];
-    if (existingSlugOwner && existingSlugOwner.userId !== snapshot.userId) {
-      return {
-        ok: false,
-        conflict: `The shop link "${snapshot.slug}" is already taken.`,
-      };
-    }
-    let previousTrust = existingSlugOwner?.trust;
-    let previousTheme = existingSlugOwner?.theme;
-    let previousCoupons = existingSlugOwner?.coupons;
-    let previousPixels = existingSlugOwner?.pixels;
-    for (const [key, val] of Object.entries(data.storefronts)) {
-      if (val.userId === snapshot.userId && key !== snapshot.slug) {
-        if (!previousTrust && val.trust) previousTrust = val.trust;
-        if (!previousTheme && val.theme) previousTheme = val.theme;
-        if (!previousCoupons && val.coupons) previousCoupons = val.coupons;
-        if (!previousPixels && val.pixels) previousPixels = val.pixels;
-        delete data.storefronts[key];
-      }
-    }
+  const buildMerged = (
+    existingSlugOwner: StorefrontSnapshot | null,
+    existingUserStorefront: StorefrontSnapshot | null,
+  ): StorefrontSnapshot => {
+    const previousTrust = existingSlugOwner?.trust ?? existingUserStorefront?.trust;
+    const previousTheme = existingSlugOwner?.theme ?? existingUserStorefront?.theme;
+    const previousCoupons = existingSlugOwner?.coupons ?? existingUserStorefront?.coupons;
+    const previousPixels = existingSlugOwner?.pixels ?? existingUserStorefront?.pixels;
     const resolvedTrust = snapshot.trust ?? previousTrust;
     const resolvedTheme =
       snapshot.theme !== undefined ? normalizeStorefrontThemeConfig(snapshot.theme) : previousTheme;
@@ -1294,7 +2019,7 @@ export function upsertStorefront(
         : previousCoupons;
     const resolvedPixels =
       snapshot.pixels !== undefined ? sanitizePublicPixels(snapshot.pixels) : previousPixels;
-    const saved: StorefrontSnapshot = {
+    return {
       ...snapshot,
       ...(resolvedTrust ? { trust: resolvedTrust } : {}),
       ...(resolvedTheme ? { theme: resolvedTheme } : {}),
@@ -1302,6 +2027,28 @@ export function upsertStorefront(
       ...(resolvedPixels ? { pixels: resolvedPixels } : {}),
       updatedAt: new Date().toISOString(),
     };
+  };
+
+  return serialized(async () => {
+    const pg = await pgUpsertStorefront(snapshot, buildMerged);
+    if (pg.handled) return pg.result;
+
+    const data = await readStoreFile(true);
+    const existingSlugOwner = data.storefronts[snapshot.slug] ?? null;
+    if (existingSlugOwner && existingSlugOwner.userId !== snapshot.userId) {
+      return {
+        ok: false,
+        conflict: `The shop link "${snapshot.slug}" is already taken.`,
+      };
+    }
+    let existingUserStorefront: StorefrontSnapshot | null = null;
+    for (const [key, val] of Object.entries(data.storefronts)) {
+      if (val.userId === snapshot.userId && key !== snapshot.slug) {
+        if (!existingUserStorefront) existingUserStorefront = val;
+        delete data.storefronts[key];
+      }
+    }
+    const saved = buildMerged(existingSlugOwner, existingUserStorefront);
     data.storefronts[snapshot.slug] = saved;
     await writeStoreFile(data);
     return { ok: true, snapshot: saved };
@@ -1312,6 +2059,7 @@ export function updateStorefrontPhoneForUser(userId: string, displayPhone: strin
   const cleanPhone = displayPhone.trim();
   if (!cleanPhone) return Promise.resolve();
   return serialized(async () => {
+    if (await pgUpdateStorefrontPhone(userId, cleanPhone)) return;
     const data = await readStoreFile(true);
     let changed = false;
     for (const sf of Object.values(data.storefronts)) {
@@ -1329,6 +2077,7 @@ export function updateStorefrontPhoneForUser(userId: string, displayPhone: strin
 
 export function addPendingOrder(order: PendingStorefrontOrder): Promise<PendingStorefrontOrder> {
   return serialized(async () => {
+    if (await pgAddPendingOrder(order)) return order;
     const data = await readStoreFile(true);
     data.orders.unshift(order);
     await writeStoreFile(data);
@@ -1344,9 +2093,53 @@ export function recordStorefrontCheckoutBundle(params: {
   stockDecrements?: Array<{ productId: string; variantId?: string | undefined; qty: number }>;
 }): Promise<void> {
   return serialized(async () => {
-    const data = await readStoreFile(true);
     const { pendingOrder, paymentRecord, inquiry } = params;
     const nowIso = new Date().toISOString();
+
+    const txHandled = await pgRecordCheckoutBundleTx({
+      pendingOrder,
+      paymentRecord,
+      inquiry,
+      appliedCouponCode: params.appliedCouponCode,
+    });
+    if (txHandled) {
+      if (params.stockDecrements && params.stockDecrements.length > 0) {
+        const catRes = await pgGetCatalogWorkspace(pendingOrder.userId);
+        if (catRes.handled) {
+          const prevKeys = Object.keys(catRes.value.products);
+          const nextProducts = { ...catRes.value.products };
+          for (const dec of params.stockDecrements) {
+            const prod = nextProducts[dec.productId];
+            if (!prod) continue;
+            if (dec.variantId) {
+              nextProducts[dec.productId] = {
+                ...prod,
+                variants: prod.variants.map((v) =>
+                  v.id === dec.variantId && typeof v.stockCount === "number"
+                    ? { ...v, stockCount: Math.max(0, v.stockCount - dec.qty) }
+                    : v,
+                ),
+                updatedAt: nowIso,
+              };
+            } else if (typeof prod.stockCount === "number") {
+              nextProducts[dec.productId] = {
+                ...prod,
+                stockCount: Math.max(0, prod.stockCount - dec.qty),
+                updatedAt: nowIso,
+              };
+            }
+          }
+          await pgSyncCatalogWorkspace(
+            pendingOrder.userId,
+            { ...catRes.value, products: nextProducts, updatedAt: nowIso },
+            prevKeys,
+          );
+        }
+      }
+      return;
+    }
+
+    const data = await readStoreFile(true);
 
     data.orders.unshift(pendingOrder);
 
@@ -1764,6 +2557,8 @@ export function getPendingOrderByReference(
   const cleanRef = reference.trim().toLowerCase();
   if (!cleanRef) return Promise.resolve(null);
   return serialized(async () => {
+    const pg = await pgGetPendingOrderByReference(reference);
+    if (pg.handled) return pg.value;
     const data = await readStoreFile(true);
     const direct = data.orders.find((o) => o.paymentReference?.trim().toLowerCase() === cleanRef);
     if (direct) return direct;
@@ -1804,6 +2599,8 @@ export async function getPaymentDocumentKeyByReference(
 ): Promise<string | null> {
   const cleanRef = reference.trim().toLowerCase();
   if (!cleanRef) return null;
+  const pg = await pgFindPaymentKeyByReference(userId, reference);
+  if (pg.handled) return pg.value;
   const data = await readStoreFile(true);
   const pws = data.paymentWorkspaces[userId];
   if (!pws) return null;
@@ -1819,6 +2616,8 @@ export function getPendingOrderByNumber(
   orderNumber: number,
 ): Promise<PendingStorefrontOrder | null> {
   return serialized(async () => {
+    const pg = await pgGetPendingOrderByNumber(userId, orderNumber);
+    if (pg.handled) return pg.value;
     const data = await readStoreFile(true);
     return data.orders.find((o) => o.userId === userId && o.orderNumber === orderNumber) ?? null;
   });
@@ -1826,6 +2625,8 @@ export function getPendingOrderByNumber(
 
 export function getNextOrderNumberForUser(userId: string): Promise<number> {
   return serialized(async () => {
+    const pg = await pgGetNextOrderNumber(userId);
+    if (pg.handled) return pg.value;
     const data = await readStoreFile(true);
     const maxNum = data.orders
       .filter((o) => o.userId === userId)
@@ -1838,6 +2639,7 @@ export function addPendingInquiry(
   inquiry: PendingStorefrontInquiry,
 ): Promise<PendingStorefrontInquiry> {
   return serialized(async () => {
+    if (await pgAddPendingInquiry(inquiry)) return inquiry;
     const data = await readStoreFile(true);
     data.inquiries.unshift(inquiry);
     await writeStoreFile(data);
@@ -1849,6 +2651,8 @@ export async function getPendingItemsForUser(userId: string): Promise<{
   orders: PendingStorefrontOrder[];
   inquiries: PendingStorefrontInquiry[];
 }> {
+  const pg = await pgGetPendingItemsForUser(userId, false);
+  if (pg.handled) return { orders: pg.orders, inquiries: pg.inquiries };
   const data = await readStoreFile();
   return {
     orders: data.orders.filter((o) => o.userId === userId && !o.syncedToSupabase),
@@ -1862,6 +2666,7 @@ export function ackPendingItemsForUser(
   inquiryIds: string[],
 ): Promise<void> {
   return serialized(async () => {
+    if (await pgAckPendingItemsForUser(userId, orderIds, inquiryIds)) return;
     const data = await readStoreFile(true);
     const orderSet = new Set(orderIds);
     const inquirySet = new Set(inquiryIds);
@@ -1921,6 +2726,16 @@ function ensureWorkspace(raw?: TenantInboxWorkspacePublic): TenantInboxWorkspace
 }
 
 export async function getTenantInboxWorkspace(userId: string): Promise<TenantInboxWorkspacePublic> {
+  const pg = await pgGetInboxWorkspace(userId);
+  if (pg.handled) {
+    return {
+      threadMeta: pg.value.threadMeta,
+      quickReplies:
+        pg.value.quickReplies.length > 0 ? pg.value.quickReplies : [...DEFAULT_QUICK_REPLIES],
+      staff: pg.value.staff,
+      pendingSuggestions: pg.value.pendingSuggestions,
+    };
+  }
   const data = await readStoreFile();
   return ensureWorkspace(data.inboxWorkspaces[userId]);
 }
@@ -1931,6 +2746,8 @@ export function updateTenantThreadMeta(
   patch: Partial<InboxThreadMeta>,
 ): Promise<InboxThreadMeta> {
   return serialized(async () => {
+    const pg = await pgUpdateThreadMeta(userId, conversationId, patch);
+    if (pg.handled) return pg.value;
     const data = await readStoreFile(true);
     const ws = ensureWorkspace(data.inboxWorkspaces[userId]);
     const current = ws.threadMeta[conversationId] ?? {
@@ -1955,6 +2772,7 @@ export function saveTenantQuickReplies(
   quickReplies: InboxQuickReply[],
 ): Promise<InboxQuickReply[]> {
   return serialized(async () => {
+    if (await pgSaveQuickReplies(userId, quickReplies)) return quickReplies;
     const data = await readStoreFile(true);
     const ws = ensureWorkspace(data.inboxWorkspaces[userId]);
     ws.quickReplies = quickReplies;
@@ -1969,6 +2787,7 @@ export function saveTenantStaff(
   staff: InboxStaffMember[],
 ): Promise<InboxStaffMember[]> {
   return serialized(async () => {
+    if (await pgSaveInboxStaff(userId, staff)) return staff;
     const data = await readStoreFile(true);
     const ws = ensureWorkspace(data.inboxWorkspaces[userId]);
     ws.staff = staff;
@@ -1984,6 +2803,7 @@ export function saveTenantSuggestedReply(
   suggestion: InboxSuggestedReply | null,
 ): Promise<void> {
   return serialized(async () => {
+    if (await pgSaveSuggestedReply(userId, conversationId, suggestion)) return;
     const data = await readStoreFile(true);
     const ws = ensureWorkspace(data.inboxWorkspaces[userId]);
     if (suggestion) {
@@ -2035,9 +2855,12 @@ export function saveTenantInboxMedia(params: {
       createdAt: new Date().toISOString(),
     };
 
-    const data = await readStoreFile(true);
-    data.mediaIndex[params.mediaId] = meta;
-    await writeStoreFile(data);
+    const savedInPg = await pgSaveMediaAssetMeta({ ...meta, scope: "inbox" });
+    if (!savedInPg) {
+      const data = await readStoreFile(true);
+      data.mediaIndex[params.mediaId] = meta;
+      await writeStoreFile(data);
+    }
     return meta;
   });
 }
@@ -2047,11 +2870,17 @@ export async function readTenantInboxMedia(
   mediaId: string,
 ): Promise<{ meta: StoredInboxMediaMeta; bytes: Buffer } | null> {
   if (!SAFE_MEDIA_ID_REGEX.test(mediaId)) return null;
-  let data = await readStoreFile();
-  let meta = data.mediaIndex[mediaId];
-  if (!meta) {
-    data = await readStoreFile(true);
+  const pgMeta = await pgGetMediaAssetMeta(mediaId, "inbox");
+  let meta: StoredInboxMediaMeta | undefined = pgMeta.handled
+    ? (pgMeta.value ?? undefined)
+    : undefined;
+  if (!pgMeta.handled) {
+    let data = await readStoreFile();
     meta = data.mediaIndex[mediaId];
+    if (!meta) {
+      data = await readStoreFile(true);
+      meta = data.mediaIndex[mediaId];
+    }
   }
   if (meta && meta.userId !== userId) return null;
 
@@ -2169,9 +2998,12 @@ export function savePublicCatalogMedia(params: {
       createdAt: new Date().toISOString(),
     };
 
-    const data = await readStoreFile(true);
-    data.catalogMediaIndex[params.mediaId] = meta;
-    await writeStoreFile(data);
+    const savedInPg = await pgSaveMediaAssetMeta({ ...meta, scope: "catalog" });
+    if (!savedInPg) {
+      const data = await readStoreFile(true);
+      data.catalogMediaIndex[params.mediaId] = meta;
+      await writeStoreFile(data);
+    }
     return meta;
   });
 }
@@ -2180,11 +3012,26 @@ export async function readPublicCatalogMedia(
   mediaId: string,
 ): Promise<{ meta: StoredCatalogMediaMeta; bytes: Buffer } | null> {
   if (!SAFE_MEDIA_ID_REGEX.test(mediaId)) return null;
-  let data = await readStoreFile();
-  let meta = data.catalogMediaIndex[mediaId];
-  if (!meta) {
-    data = await readStoreFile(true);
+  const pgMeta = await pgGetMediaAssetMeta(mediaId, "catalog");
+  let data: StoreDataFile | null = null;
+  let meta: StoredCatalogMediaMeta | undefined;
+  if (pgMeta.handled && pgMeta.value) {
+    meta = {
+      id: pgMeta.value.id,
+      userId: pgMeta.value.userId,
+      kind: pgMeta.value.kind === "video" ? "video" : "image",
+      mimeType: pgMeta.value.mimeType,
+      sizeBytes: pgMeta.value.sizeBytes,
+      storageKey: pgMeta.value.storageKey,
+      createdAt: pgMeta.value.createdAt,
+    };
+  } else if (!pgMeta.handled) {
+    data = await readStoreFile();
     meta = data.catalogMediaIndex[mediaId];
+    if (!meta) {
+      data = await readStoreFile(true);
+      meta = data.catalogMediaIndex[mediaId];
+    }
   }
 
   const admin = getSupabaseAdminClient();
@@ -2218,12 +3065,14 @@ export async function readPublicCatalogMedia(
   // Fallback recovery: if catalogMediaIndex missed an entry due to concurrent writes or worker lag,
   // probe storage directly across known tenant folders under catalog-media/<userId>/<mediaId>.
   const candidateUserIds = new Set<string>();
-  for (const sf of Object.values(data.storefronts)) {
-    if (sf.userId) candidateUserIds.add(sf.userId);
+  if (data) {
+    for (const sf of Object.values(data.storefronts)) {
+      if (sf.userId) candidateUserIds.add(sf.userId);
+    }
+    for (const uid of Object.keys(data.catalogWorkspaces)) candidateUserIds.add(uid);
+    for (const uid of Object.keys(data.settingsWorkspaces)) candidateUserIds.add(uid);
+    for (const uid of Object.keys(data.channels)) candidateUserIds.add(uid);
   }
-  for (const uid of Object.keys(data.catalogWorkspaces)) candidateUserIds.add(uid);
-  for (const uid of Object.keys(data.settingsWorkspaces)) candidateUserIds.add(uid);
-  for (const uid of Object.keys(data.channels)) candidateUserIds.add(uid);
 
   if (admin) {
     try {
@@ -2466,6 +3315,8 @@ function mergeSettingsWorkspace(raw?: Partial<TenantSettingsWorkspace>): TenantS
 }
 
 export async function getTenantSettingsWorkspace(userId: string): Promise<TenantSettingsWorkspace> {
+  const pg = await pgGetSettingsWorkspace(userId);
+  if (pg.handled) return mergeSettingsWorkspace(pg.value ?? undefined);
   const data = await readStoreFile();
   return mergeSettingsWorkspace(data.settingsWorkspaces[userId]);
 }
@@ -2475,6 +3326,8 @@ export function updateTenantSettingsWorkspace(
   updater: (current: TenantSettingsWorkspace) => TenantSettingsWorkspace,
 ): Promise<TenantSettingsWorkspace> {
   return serialized(async () => {
+    const pg = await pgUpdateSettingsWorkspace(userId, mergeSettingsWorkspace, updater);
+    if (pg.handled) return pg.value;
     const data = await readStoreFile(true);
     const current = mergeSettingsWorkspace(data.settingsWorkspaces[userId]);
     const next: TenantSettingsWorkspace = {
@@ -2488,6 +3341,8 @@ export function updateTenantSettingsWorkspace(
 }
 
 export async function getTenantOrdersWorkspace(userId: string): Promise<TenantOrdersWorkspace> {
+  const pg = await pgGetOrdersWorkspace(userId);
+  if (pg.handled) return pg.value;
   const data = await readStoreFile();
   const ws = data.ordersWorkspaces[userId];
   if (!ws || typeof ws !== "object") {
@@ -2504,6 +3359,15 @@ export function updateTenantOrdersWorkspace(
   updater: (current: TenantOrdersWorkspace) => TenantOrdersWorkspace,
 ): Promise<TenantOrdersWorkspace> {
   return serialized(async () => {
+    const pg = await pgGetOrdersWorkspace(userId);
+    if (pg.handled) {
+      const prevKeys = Object.keys(pg.value.records);
+      const next: TenantOrdersWorkspace = {
+        ...updater(pg.value),
+        updatedAt: new Date().toISOString(),
+      };
+      if (await pgSyncOrdersWorkspace(userId, next, prevKeys)) return next;
+    }
     const data = await readStoreFile(true);
     const raw = data.ordersWorkspaces[userId];
     const current: TenantOrdersWorkspace = {
@@ -2521,6 +3385,8 @@ export function updateTenantOrdersWorkspace(
 }
 
 export async function getTenantPaymentsWorkspace(userId: string): Promise<TenantPaymentsWorkspace> {
+  const pg = await pgGetPaymentsWorkspace(userId);
+  if (pg.handled) return pg.value;
   const data = await readStoreFile();
   const ws = data.paymentWorkspaces[userId];
   if (!ws || typeof ws !== "object") {
@@ -2537,6 +3403,15 @@ export function updateTenantPaymentsWorkspace(
   updater: (current: TenantPaymentsWorkspace) => TenantPaymentsWorkspace,
 ): Promise<TenantPaymentsWorkspace> {
   return serialized(async () => {
+    const pg = await pgGetPaymentsWorkspace(userId);
+    if (pg.handled) {
+      const prevKeys = Object.keys(pg.value.transactions);
+      const next: TenantPaymentsWorkspace = {
+        ...updater(pg.value),
+        updatedAt: new Date().toISOString(),
+      };
+      if (await pgSyncPaymentsWorkspace(userId, next, prevKeys)) return next;
+    }
     const data = await readStoreFile(true);
     const raw = data.paymentWorkspaces[userId];
     const current: TenantPaymentsWorkspace = {
@@ -2557,6 +3432,8 @@ export function updateTenantPaymentsWorkspace(
 export async function getTenantCustomersWorkspace(
   userId: string,
 ): Promise<TenantCustomersWorkspace> {
+  const pg = await pgGetCustomersWorkspace(userId);
+  if (pg.handled) return pg.value;
   const data = await readStoreFile();
   const ws = data.customerWorkspaces[userId];
   if (!ws || typeof ws !== "object") {
@@ -2573,6 +3450,15 @@ export function updateTenantCustomersWorkspace(
   updater: (current: TenantCustomersWorkspace) => TenantCustomersWorkspace,
 ): Promise<TenantCustomersWorkspace> {
   return serialized(async () => {
+    const pg = await pgGetCustomersWorkspace(userId);
+    if (pg.handled) {
+      const prevKeys = Object.keys(pg.value.profiles);
+      const next: TenantCustomersWorkspace = {
+        ...updater(pg.value),
+        updatedAt: new Date().toISOString(),
+      };
+      if (await pgSyncCustomersWorkspace(userId, next, prevKeys)) return next;
+    }
     const data = await readStoreFile(true);
     const raw = data.customerWorkspaces[userId];
     const current: TenantCustomersWorkspace = {
@@ -2627,6 +3513,23 @@ export async function getTenantFollowUpsWorkspace(
   userId: string,
   shopName?: string,
 ): Promise<TenantFollowUpsWorkspace> {
+  const pg = await pgGetFollowUpsWorkspace(userId);
+  if (pg.handled) {
+    const sfRes = shopName ? null : await pgGetStorefrontByUserId(userId);
+    const effectiveShopName = shopName || sfRes?.value?.businessName || "Oja Shop";
+    const existing = pg.value;
+    if (
+      existing &&
+      existing.samplesSeeded &&
+      Array.isArray(existing.rules) &&
+      existing.rules.length > 0
+    ) {
+      return buildDefaultFollowUpsWorkspace(effectiveShopName, existing);
+    }
+    const initialized = buildDefaultFollowUpsWorkspace(effectiveShopName, existing ?? undefined);
+    await pgSyncFollowUpsWorkspace(userId, initialized);
+    return initialized;
+  }
   const data = await readStoreFile();
   const existing = data.followUpsWorkspaces[userId];
   const storefront = Object.values(data.storefronts).find((s) => s.userId === userId);
@@ -2655,6 +3558,18 @@ export function updateTenantFollowUpsWorkspace(
   shopName?: string,
 ): Promise<TenantFollowUpsWorkspace> {
   return serialized(async () => {
+    const pg = await pgGetFollowUpsWorkspace(userId);
+    if (pg.handled) {
+      const sfRes = shopName ? null : await pgGetStorefrontByUserId(userId);
+      const effectiveShopName = shopName || sfRes?.value?.businessName || "Oja Shop";
+      const current = buildDefaultFollowUpsWorkspace(effectiveShopName, pg.value ?? undefined);
+      const next: TenantFollowUpsWorkspace = {
+        ...updater(current),
+        samplesSeeded: true,
+        updatedAt: new Date().toISOString(),
+      };
+      if (await pgSyncFollowUpsWorkspace(userId, next)) return next;
+    }
     const data = await readStoreFile(true);
     const storefront = Object.values(data.storefronts).find((s) => s.userId === userId);
     const effectiveShopName = shopName || storefront?.businessName || "Oja Shop";
@@ -2674,6 +3589,8 @@ export function updateTenantFollowUpsWorkspace(
 }
 
 export async function getTenantCatalogWorkspace(userId: string): Promise<TenantCatalogWorkspace> {
+  const pg = await pgGetCatalogWorkspace(userId);
+  if (pg.handled) return pg.value;
   const data = await readStoreFile();
   const ws = data.catalogWorkspaces[userId];
   if (!ws || typeof ws !== "object") {
@@ -2691,6 +3608,15 @@ export function updateTenantCatalogWorkspace(
   updater: (current: TenantCatalogWorkspace) => TenantCatalogWorkspace,
 ): Promise<TenantCatalogWorkspace> {
   return serialized(async () => {
+    const pg = await pgGetCatalogWorkspace(userId);
+    if (pg.handled) {
+      const prevKeys = Object.keys(pg.value.products);
+      const next: TenantCatalogWorkspace = {
+        ...updater(pg.value),
+        updatedAt: new Date().toISOString(),
+      };
+      if (await pgSyncCatalogWorkspace(userId, next, prevKeys)) return next;
+    }
     const data = await readStoreFile(true);
     const raw = data.catalogWorkspaces[userId];
     const current: TenantCatalogWorkspace = {
@@ -2709,6 +3635,8 @@ export function updateTenantCatalogWorkspace(
 }
 
 export async function getTenantInsightsWorkspace(userId: string): Promise<TenantInsightsWorkspace> {
+  const pg = await pgGetInsightsWorkspace(userId);
+  if (pg.handled) return pg.value;
   const data = await readStoreFile();
   const ws = data.insightsWorkspaces[userId];
   if (!ws || typeof ws !== "object") {
@@ -2725,6 +3653,8 @@ export function updateTenantInsightsWorkspace(
   updater: (current: TenantInsightsWorkspace) => TenantInsightsWorkspace,
 ): Promise<TenantInsightsWorkspace> {
   return serialized(async () => {
+    const pg = await pgUpdateInsightsWorkspace(userId, updater);
+    if (pg.handled) return pg.value;
     const data = await readStoreFile(true);
     const raw = data.insightsWorkspaces[userId];
     const current: TenantInsightsWorkspace = {
@@ -2757,6 +3687,8 @@ function normalizeSocialLeadsWorkspace(
 export async function getTenantSocialLeadsWorkspace(
   userId: string,
 ): Promise<TenantSocialLeadsWorkspace> {
+  const pg = await pgGetSocialLeadsWorkspace(userId);
+  if (pg.handled) return pg.value;
   const data = await readStoreFile();
   return normalizeSocialLeadsWorkspace(data.socialLeadsWorkspaces[userId]);
 }
@@ -2766,6 +3698,16 @@ export function updateTenantSocialLeadsWorkspace(
   updater: (current: TenantSocialLeadsWorkspace) => TenantSocialLeadsWorkspace,
 ): Promise<TenantSocialLeadsWorkspace> {
   return serialized(async () => {
+    const pg = await pgGetSocialLeadsWorkspace(userId);
+    if (pg.handled) {
+      const nextRaw = updater(pg.value);
+      const saved: TenantSocialLeadsWorkspace = {
+        leads: nextRaw.leads.slice(0, 500),
+        suppressedNoiseCount: Math.max(0, Math.floor(nextRaw.suppressedNoiseCount)),
+        updatedAt: new Date().toISOString(),
+      };
+      if (await pgSyncSocialLeadsWorkspace(userId, saved)) return saved;
+    }
     const data = await readStoreFile(true);
     const current = normalizeSocialLeadsWorkspace(data.socialLeadsWorkspaces[userId]);
     const next: TenantSocialLeadsWorkspace = {
@@ -2787,6 +3729,8 @@ export function appendTenantSocialLead(
   lead: SocialLeadRecord,
 ): Promise<{ saved: SocialLeadRecord; inserted: boolean }> {
   return serialized(async () => {
+    const pg = await pgAppendSocialLead(userId, lead);
+    if (pg.handled) return { saved: pg.saved, inserted: pg.inserted };
     const data = await readStoreFile(true);
     const current = normalizeSocialLeadsWorkspace(data.socialLeadsWorkspaces[userId]);
     const existingIdx = current.leads.findIndex(
@@ -2808,6 +3752,7 @@ export function appendTenantSocialLead(
 
 export function incrementTenantSuppressedNoise(userId: string, amount = 1): Promise<void> {
   return serialized(async () => {
+    if (await pgIncrementSuppressedNoise(userId, amount)) return;
     const data = await readStoreFile(true);
     const current = normalizeSocialLeadsWorkspace(data.socialLeadsWorkspaces[userId]);
     data.socialLeadsWorkspaces[userId] = {
@@ -2833,6 +3778,8 @@ function normalizeSocialContentWorkspace(
 export async function getTenantSocialContentWorkspace(
   userId: string,
 ): Promise<TenantSocialContentWorkspace> {
+  const pg = await pgGetSocialContentWorkspace(userId);
+  if (pg.handled) return pg.value;
   const data = await readStoreFile();
   return normalizeSocialContentWorkspace(data.socialContentWorkspaces[userId]);
 }
@@ -2842,6 +3789,17 @@ export function updateTenantSocialContentWorkspace(
   updater: (current: TenantSocialContentWorkspace) => TenantSocialContentWorkspace,
 ): Promise<TenantSocialContentWorkspace> {
   return serialized(async () => {
+    const pg = await pgGetSocialContentWorkspace(userId);
+    if (pg.handled) {
+      const next = updater(pg.value);
+      const saved: TenantSocialContentWorkspace = {
+        posts: next.posts.slice(0, 250),
+        syncedPosts: next.syncedPosts.slice(0, 250),
+        ...(next.lastSyncedAt ? { lastSyncedAt: next.lastSyncedAt } : {}),
+        updatedAt: new Date().toISOString(),
+      };
+      if (await pgSyncSocialContentWorkspace(userId, saved)) return saved;
+    }
     const data = await readStoreFile(true);
     const current = normalizeSocialContentWorkspace(data.socialContentWorkspaces[userId]);
     const next = updater(current);
@@ -2969,44 +3927,48 @@ export function deleteAllTenantData(userId: string): Promise<void> {
   }
 
   return serialized(async () => {
-    const data = await readStoreFile(true);
-    for (const [slug, sf] of Object.entries(data.storefronts)) {
-      if (sf.userId === cleanUserId) {
-        delete data.storefronts[slug];
-      }
-    }
-    data.orders = data.orders.filter((o) => o.userId !== cleanUserId);
-    data.inquiries = data.inquiries.filter((i) => i.userId !== cleanUserId);
-    delete data.channels[cleanUserId];
-    delete data.inboxWorkspaces[cleanUserId];
-    delete data.settingsWorkspaces[cleanUserId];
-    delete data.ordersWorkspaces[cleanUserId];
-    delete data.paymentWorkspaces[cleanUserId];
-    delete data.customerWorkspaces[cleanUserId];
-    delete data.followUpsWorkspaces[cleanUserId];
-    delete data.catalogWorkspaces[cleanUserId];
-    delete data.insightsWorkspaces[cleanUserId];
-    delete data.socialLeadsWorkspaces[cleanUserId];
-    delete data.socialContentWorkspaces[cleanUserId];
-    delete data.analyticsWorkspaces[cleanUserId];
-    delete data.abandonedBags[cleanUserId];
-    delete data.workspaceControlsSnapshots[cleanUserId];
+    const deletedInPg = await pgDeleteAllTenantDataTx(cleanUserId);
     workspaceStatusCache.delete(cleanUserId);
 
     const mediaStorageKeys = new Set<string>();
-    for (const [mediaId, meta] of Object.entries(data.mediaIndex)) {
-      if (meta.userId === cleanUserId) {
-        if (meta.storageKey) mediaStorageKeys.add(meta.storageKey);
-        delete data.mediaIndex[mediaId];
+    if (!deletedInPg) {
+      const data = await readStoreFile(true);
+      for (const [slug, sf] of Object.entries(data.storefronts)) {
+        if (sf.userId === cleanUserId) {
+          delete data.storefronts[slug];
+        }
       }
-    }
-    for (const [mediaId, meta] of Object.entries(data.catalogMediaIndex)) {
-      if (meta.userId === cleanUserId) {
-        if (meta.storageKey) mediaStorageKeys.add(meta.storageKey);
-        delete data.catalogMediaIndex[mediaId];
+      data.orders = data.orders.filter((o) => o.userId !== cleanUserId);
+      data.inquiries = data.inquiries.filter((i) => i.userId !== cleanUserId);
+      delete data.channels[cleanUserId];
+      delete data.inboxWorkspaces[cleanUserId];
+      delete data.settingsWorkspaces[cleanUserId];
+      delete data.ordersWorkspaces[cleanUserId];
+      delete data.paymentWorkspaces[cleanUserId];
+      delete data.customerWorkspaces[cleanUserId];
+      delete data.followUpsWorkspaces[cleanUserId];
+      delete data.catalogWorkspaces[cleanUserId];
+      delete data.insightsWorkspaces[cleanUserId];
+      delete data.socialLeadsWorkspaces[cleanUserId];
+      delete data.socialContentWorkspaces[cleanUserId];
+      delete data.analyticsWorkspaces[cleanUserId];
+      delete data.abandonedBags[cleanUserId];
+      delete data.workspaceControlsSnapshots[cleanUserId];
+
+      for (const [mediaId, meta] of Object.entries(data.mediaIndex)) {
+        if (meta.userId === cleanUserId) {
+          if (meta.storageKey) mediaStorageKeys.add(meta.storageKey);
+          delete data.mediaIndex[mediaId];
+        }
       }
+      for (const [mediaId, meta] of Object.entries(data.catalogMediaIndex)) {
+        if (meta.userId === cleanUserId) {
+          if (meta.storageKey) mediaStorageKeys.add(meta.storageKey);
+          delete data.catalogMediaIndex[mediaId];
+        }
+      }
+      await writeStoreFile(data);
     }
-    await writeStoreFile(data);
 
     // Purge stored binary media blobs (Supabase Storage + local fallback directories)
     const admin = getSupabaseAdminClient();
@@ -3084,6 +4046,7 @@ export function incrementStorefrontCouponUsage(slug: string, code: string): Prom
   const cleanCode = code.trim().toUpperCase();
   if (!cleanSlug || !cleanCode) return Promise.resolve();
   return serialized(async () => {
+    if (await pgIncrementStorefrontCouponUsage(cleanSlug, cleanCode)) return;
     const data = await readStoreFile(true);
     const sf = data.storefronts[cleanSlug];
     if (!sf || !Array.isArray(sf.coupons)) return;
@@ -3110,6 +4073,7 @@ export function recordStorefrontAnalyticsEvent(params: {
   revenue?: number | undefined;
 }): Promise<void> {
   return serialized(async () => {
+    if (await pgRecordAnalyticsEvent(params)) return;
     const data = await readStoreFile(true);
     const current = createNormalizedAnalytics(data.analyticsWorkspaces[params.userId]);
     const nowIso = new Date().toISOString();
@@ -3159,6 +4123,8 @@ export function recordStorefrontAnalyticsEvent(params: {
 export async function getTenantStorefrontAnalytics(
   userId: string,
 ): Promise<TenantStorefrontAnalytics> {
+  const pg = await pgGetStorefrontAnalytics(userId);
+  if (pg.handled) return createNormalizedAnalytics(pg.value ?? undefined);
   const data = await readStoreFile();
   return createNormalizedAnalytics(data.analyticsWorkspaces[userId]);
 }
@@ -3170,6 +4136,8 @@ function phoneTailDigits(phone: string): string {
 
 export function upsertAbandonedBagRecord(bag: AbandonedBagRecord): Promise<AbandonedBagRecord> {
   return serialized(async () => {
+    const pg = await pgUpsertAbandonedBag(bag);
+    if (pg.handled) return pg.value;
     const data = await readStoreFile(true);
     const existingList = data.abandonedBags[bag.userId];
     const list = Array.isArray(existingList) ? [...existingList] : [];
@@ -3203,6 +4171,8 @@ export function upsertAbandonedBagRecord(bag: AbandonedBagRecord): Promise<Aband
 }
 
 export async function getAbandonedBagsForUser(userId: string): Promise<AbandonedBagRecord[]> {
+  const pg = await pgGetAbandonedBags(userId);
+  if (pg.handled) return [...pg.value].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const data = await readStoreFile();
   const list = Array.isArray(data.abandonedBags[userId]) ? data.abandonedBags[userId] : [];
   return [...list].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -3215,6 +4185,8 @@ export function updateAbandonedBagStatus(
   recoveryDraftId?: string,
 ): Promise<AbandonedBagRecord | null> {
   return serialized(async () => {
+    const pg = await pgUpdateAbandonedBagStatus(userId, bagId, status, recoveryDraftId);
+    if (pg.handled) return pg.value;
     const data = await readStoreFile(true);
     const existingList = data.abandonedBags[userId];
     const list = Array.isArray(existingList) ? [...existingList] : [];
@@ -3240,6 +4212,7 @@ export function markMatchingAbandonedBagRecovered(
   const targetTail = phoneTailDigits(customerPhone);
   if (targetTail.length < 10) return Promise.resolve();
   return serialized(async () => {
+    if (await pgMarkMatchingAbandonedBagRecovered(userId, targetTail)) return;
     const data = await readStoreFile(true);
     const list = data.abandonedBags[userId];
     if (!Array.isArray(list) || list.length === 0) return;
@@ -3263,6 +4236,18 @@ export async function getOrdersForGuestTracking(userId: string): Promise<{
   pipelineRecords: OrderPipelineRecord[];
   paymentRecords: PaymentRecord[];
 }> {
+  const [pgItems, pgOrders, pgPayments] = await Promise.all([
+    pgGetPendingItemsForUser(userId, true),
+    pgGetOrdersWorkspace(userId),
+    pgGetPaymentsWorkspace(userId),
+  ]);
+  if (pgItems.handled || pgOrders.handled || pgPayments.handled) {
+    return {
+      pendingOrders: pgItems.handled ? pgItems.orders : [],
+      pipelineRecords: pgOrders.handled ? Object.values(pgOrders.value.records) : [],
+      paymentRecords: pgPayments.handled ? Object.values(pgPayments.value.transactions) : [],
+    };
+  }
   const data = await readStoreFile();
   const pendingOrders = data.orders.filter((o) => o.userId === userId);
   const ows = data.ordersWorkspaces[userId];

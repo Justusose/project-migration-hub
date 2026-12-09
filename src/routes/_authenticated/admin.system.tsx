@@ -78,10 +78,14 @@ function SystemConsole() {
   });
 
   const backfillPg = useMutation({
-    mutationFn: () => adminBackfillPostgres(),
+    mutationFn: (dryRun: boolean) => adminBackfillPostgres({ dryRun }),
     onSuccess: (res) => {
       if (res.available) {
-        toast.success(`Synced ${res.syncedRows} tenant rows to PostgreSQL`);
+        const touched = Object.keys(res.tableCounts ?? {}).length;
+        const prefix = res.dryRun ? "Dry-run preview:" : "Synced";
+        toast.success(
+          `${prefix} ${res.syncedRows} rows across ${touched} normalized PostgreSQL tables`,
+        );
       } else {
         toast.error(res.skippedReason || "Apply the PostgreSQL schema first.");
       }
@@ -464,17 +468,55 @@ function SystemConsole() {
                   <span>{systemQuery.isFetching ? "Checking…" : "Re-check status"}</span>
                 </button>
                 {isSuperAdmin && (
-                  <button
-                    type="button"
-                    disabled={backfillPg.isPending}
-                    onClick={() => backfillPg.mutate()}
-                    className="btn btn-primary btn-sm"
-                  >
-                    {backfillPg.isPending ? "Syncing…" : "Sync Storage → Postgres"}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      disabled={backfillPg.isPending}
+                      onClick={() => backfillPg.mutate(true)}
+                      className="btn btn-ghost btn-sm"
+                    >
+                      {backfillPg.isPending ? "Running…" : "Dry-run preview"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={backfillPg.isPending}
+                      onClick={() => backfillPg.mutate(false)}
+                      className="btn btn-primary btn-sm"
+                    >
+                      {backfillPg.isPending ? "Syncing…" : "Sync Storage → Postgres"}
+                    </button>
+                  </>
                 )}
               </div>
             </div>
+
+            {typeof dbStatus?.totalCount === "number" && (
+              <div className="mt-4 flex flex-wrap items-center gap-2 border-y border-[#F1EFF9] py-3 text-xs">
+                <span className="font-semibold text-[#16132B] tabular-nums">
+                  {dbStatus.readyCount ?? 0} / {dbStatus.totalCount} tables ready
+                </span>
+                {dbStatus.strictMode && (
+                  <AdminStatusBadge status="ok" label="Strict Postgres mode" />
+                )}
+                {dbStatus.domains &&
+                  (
+                    [
+                      ["Core", dbStatus.domains.core],
+                      ["Enterprise", dbStatus.domains.enterprise],
+                      ["Storefront", dbStatus.domains.storefront],
+                      ["Meta", dbStatus.domains.meta],
+                      ["Webhooks", dbStatus.domains.webhooks],
+                    ] as const
+                  ).map(([label, d]) => (
+                    <span
+                      key={label}
+                      className="rounded-md border border-[#E5E2F5] bg-[#FAF9FE] px-2 py-0.5 font-mono text-[11px] text-[#35314E] tabular-nums"
+                    >
+                      {label}: {d.ready}/{d.total}
+                    </span>
+                  ))}
+              </div>
+            )}
 
             {(() => {
               const errEntries = Object.entries(dbStatus?.tableErrors ?? {});

@@ -32,15 +32,16 @@ import {
 import { recordMetaGraphErrorIntoSnapshot } from "./meta-permissions.server";
 import {
   appendTenantSocialLead,
+  getConnectedChannelAssetId,
   getInstagramGraphApiBase,
   getStorefrontByUserId,
   getTenantBusinessTikTok,
   getTenantCatalogWorkspace,
   getTenantChannels,
-  getTenantExternalContact,
   getTenantSocialLeadsWorkspace,
   incrementTenantSuppressedNoise,
-  saveTenantExternalContact,
+  resolveTenantExternalContact,
+  saveTenantExternalContactIdentity,
   updateTenantSocialLeadsWorkspace,
   upsertTenantChannels,
 } from "./storefront-store.server";
@@ -222,6 +223,7 @@ async function loadCatalogOptionsForUser(
 export async function ingestSocialCommentWebhook(params: {
   userId: string;
   platform: SocialLeadPlatform;
+  assetId?: string | undefined;
   postId?: string | undefined;
   postCaption?: string | undefined;
   postMediaUrl?: string | undefined;
@@ -251,10 +253,14 @@ export async function ingestSocialCommentWebhook(params: {
     };
   }
 
-  const [existingWs, catalogInfo] = await Promise.all([
+  const [existingWs, catalogInfo, tenantChannels] = await Promise.all([
     getTenantSocialLeadsWorkspace(params.userId),
     loadCatalogOptionsForUser(params.userId),
+    params.assetId?.trim() ? Promise.resolve(null) : getTenantChannels(params.userId),
   ]);
+
+  const resolvedAssetId =
+    params.assetId?.trim() || getConnectedChannelAssetId(tenantChannels, params.platform);
 
   const cleanPostId = (params.postId || "").trim() || "general";
   const cleanCaption = (params.postCaption || "").trim().slice(0, 400);
@@ -274,14 +280,16 @@ export async function ingestSocialCommentWebhook(params: {
   const handle = normalizeHandle(params.commenterHandle || params.commenterName || "buyer");
   const displayName = (params.commenterName || "").trim() || handle;
 
-  if (params.commenterId) {
-    await saveTenantExternalContact(
-      params.userId,
-      platformDisplayName(params.platform),
-      displayName,
-      params.commenterId,
-    );
-  }
+  const savedIdentity = params.commenterId
+    ? await saveTenantExternalContactIdentity({
+        userId: params.userId,
+        channelOrProvider: params.platform,
+        assetId: resolvedAssetId,
+        providerScopedId: params.commenterId,
+        displayName,
+        handle,
+      })
+    : null;
 
   const nowIso = new Date().toISOString();
   const safePostMediaUrl =
@@ -297,6 +305,8 @@ export async function ingestSocialCommentWebhook(params: {
     id: `sl_${crypto.randomUUID().slice(0, 12)}`,
     userId: params.userId,
     platform: params.platform,
+    ...(resolvedAssetId && resolvedAssetId !== "default" ? { assetId: resolvedAssetId } : {}),
+    ...(savedIdentity ? { customerIdentityId: savedIdentity.id } : {}),
     postId: cleanPostId,
     postCaption: cleanCaption,
     ...(safePostMediaUrl ? { postMediaUrl: safePostMediaUrl } : {}),
@@ -1084,6 +1094,7 @@ async function syncMetaCommentsForUser(
               const outcome = await ingestSocialCommentWebhook({
                 userId,
                 platform: "facebook",
+                assetId: fb.pageId,
                 postId: post.id,
                 postCaption: post.caption,
                 postMediaUrl: post.mediaUrl,
@@ -1180,6 +1191,7 @@ async function syncMetaCommentsForUser(
               const outcome = await ingestSocialCommentWebhook({
                 userId,
                 platform: "instagram",
+                assetId: ig.accountId,
                 postId: media.id,
                 postCaption: media.caption,
                 postMediaUrl: media.mediaUrl,
@@ -1491,12 +1503,17 @@ export async function handleSocialLeadsRoute(
       .slice(0, 10);
 
     const platformLabel = platformDisplayName(target.platform);
+    const threadIdentityRes = await resolveTenantExternalContact({
+      userId: user.id,
+      channelOrProvider: target.platform,
+      assetId: target.assetId || getConnectedChannelAssetId(channels, target.platform),
+      customerIdentityId: target.customerIdentityId,
+      explicitRecipientId: target.commenterId?.trim() || undefined,
+      customerName: target.commenterName,
+      handle: target.commenterHandle,
+    });
     const resolvedRecipientId =
-      target.commenterId?.trim() ||
-      (await getTenantExternalContact(user.id, platformLabel, target.commenterHandle)) ||
-      (target.commenterName
-        ? await getTenantExternalContact(user.id, platformLabel, target.commenterName)
-        : undefined);
+      threadIdentityRes.status === "resolved" ? threadIdentityRes.recipientId : undefined;
 
     const hasRealCommentId = isRealSocialCommentId(target.commentId);
     const commentAgeMs = Date.now() - new Date(target.createdAt).getTime();
@@ -1715,18 +1732,42 @@ export async function handleSocialLeadsRoute(
             : undefined;
 
     const platformLabel = platformDisplayName(target.platform);
-    const resolvedRecipientId =
-      (target.commenterId?.trim() ||
-        (await getTenantExternalContact(user.id, platformLabel, target.commenterHandle)) ||
-        (target.commenterName
-          ? await getTenantExternalContact(user.id, platformLabel, target.commenterName)
-          : undefined)) ??
-      undefined;
+    const dmAssetId = target.assetId || getConnectedChannelAssetId(channels, target.platform);
+    const dmIdentityRes = await resolveTenantExternalContact({
+      userId: user.id,
+      channelOrProvider: target.platform,
+      assetId: dmAssetId,
+      customerIdentityId: target.customerIdentityId,
+      explicitRecipientId: target.commenterId?.trim() || undefined,
+      customerName: target.commenterName,
+      handle: target.commenterHandle,
+    });
+    const hasRealLeadCommentId = isRealSocialCommentId(target.commentId);
     const alreadySentLiveDm = Boolean(
       target.dmReplyText &&
       target.dmDeliveryProvider &&
       !target.dmDeliveryProvider.endsWith("_manual"),
     );
+    const needsRecipientId =
+      target.platform === "tiktok" || !hasRealLeadCommentId || alreadySentLiveDm;
+    if (!input.manualConfirm && dmIdentityRes.status === "ambiguous" && needsRecipientId) {
+      return jsonResponse(
+        {
+          lead: target,
+          delivered: false,
+          provider: `${target.platform}_manual`,
+          code: dmIdentityRes.code,
+          error: dmIdentityRes.reason,
+          reason: dmIdentityRes.reason,
+          candidateCount: dmIdentityRes.candidateCount,
+          candidates: dmIdentityRes.candidates,
+          canSaveManualFallback: true,
+        },
+        409,
+      );
+    }
+    const resolvedRecipientId =
+      dmIdentityRes.status === "resolved" ? dmIdentityRes.recipientId : undefined;
     const preferRecipientIdFirst = alreadySentLiveDm && Boolean(resolvedRecipientId);
 
     let delivery: {
@@ -1917,14 +1958,17 @@ export async function handleSocialLeadsRoute(
       });
     }
 
-    if (delivery.delivered && delivery.recipientId) {
-      await saveTenantExternalContact(
-        user.id,
-        platformLabel,
-        target.commenterName || target.commenterHandle,
-        delivery.recipientId,
-      );
-    }
+    const persistedDeliveryIdentity =
+      delivery.delivered && delivery.recipientId
+        ? await saveTenantExternalContactIdentity({
+            userId: user.id,
+            channelOrProvider: target.platform,
+            assetId: dmAssetId,
+            providerScopedId: delivery.recipientId,
+            displayName: target.commenterName || target.commenterHandle,
+            handle: target.commenterHandle,
+          })
+        : null;
 
     const nowIso = new Date().toISOString();
     const resolvedProvider = delivery.delivered ? delivery.provider : `${target.platform}_manual`;
@@ -1958,6 +2002,14 @@ export async function handleSocialLeadsRoute(
         updatedLead = {
           ...base,
           ...(delivery.recipientId && !l.commenterId ? { commenterId: delivery.recipientId } : {}),
+          ...(persistedDeliveryIdentity
+            ? {
+                customerIdentityId: persistedDeliveryIdentity.id,
+                ...(persistedDeliveryIdentity.assetId !== "default"
+                  ? { assetId: persistedDeliveryIdentity.assetId }
+                  : {}),
+              }
+            : {}),
           status: nextStatus,
           dmReplyText: input.message,
           dmDeliveryProvider: resolvedProvider,

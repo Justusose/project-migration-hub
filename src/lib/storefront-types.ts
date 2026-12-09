@@ -521,6 +521,13 @@ export interface PendingStorefrontInquiry {
   userId: string;
   customerName: string;
   customerPhone?: string | undefined;
+  /** Immutable merchant/provider/asset/scoped-ID reference — prevents merging same-named buyers. */
+  customerIdentityId?: string | undefined;
+  provider?: "whatsapp" | "instagram" | "facebook" | "tiktok" | undefined;
+  assetId?: string | undefined;
+  externalCustomerId?: string | undefined;
+  customerHandle?: string | undefined;
+  conversationId?: string | undefined;
   channel: string;
   sectionTitle: string;
   body: string;
@@ -820,6 +827,12 @@ export interface InboxThreadMeta {
   internalNote: string;
   assignedToId?: string | undefined;
   statusLabel?: ThreadStatusLabel | undefined;
+  /** Immutable customer identity bound to this conversation thread. */
+  customerIdentityId?: string | undefined;
+  provider?: "whatsapp" | "instagram" | "facebook" | "tiktok" | undefined;
+  assetId?: string | undefined;
+  externalCustomerId?: string | undefined;
+  customerHandle?: string | undefined;
   updatedAt?: string | undefined;
 }
 
@@ -1173,6 +1186,9 @@ export const OrderPipelineRecordSchema = z.object({
   orderId: z.string().max(100).optional(),
   orderNumber: z.number().int().min(1).optional(),
   conversationId: z.string().max(100).optional(),
+  customerIdentityId: z.string().max(100).optional(),
+  externalCustomerId: z.string().max(160).optional(),
+  assetId: z.string().max(160).optional(),
   customerName: z.string().min(1).max(160),
   customerPhone: z.string().max(40).default(""),
   channel: z.string().max(60).default("WhatsApp"),
@@ -1231,6 +1247,10 @@ export const PaymentRecordSchema = z.object({
   key: z.string().min(1).max(140),
   orderId: z.string().max(100).optional(),
   orderNumber: z.number().int().min(1).optional(),
+  conversationId: z.string().max(100).optional(),
+  customerIdentityId: z.string().max(100).optional(),
+  externalCustomerId: z.string().max(160).optional(),
+  assetId: z.string().max(160).optional(),
   customerName: z.string().min(1).max(160),
   customerPhone: z.string().max(40).default(""),
   customerEmail: z.string().max(160).default(""),

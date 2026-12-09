@@ -285,14 +285,18 @@ export async function disconnectTenantChannel(
 }
 
 export async function sendChannelReply(payload: {
-  channel: "Instagram" | "Facebook";
+  channel: "Instagram" | "Facebook" | "TikTok";
   customerName: string;
+  conversationId?: string | undefined;
+  customerIdentityId?: string | undefined;
+  recipientId?: string | undefined;
   message: string;
 }): Promise<{
   delivered: boolean;
   reason?: string | undefined;
   error?: string | undefined;
   code?: string | undefined;
+  candidateCount?: number | undefined;
   missingPermissions?: string[] | undefined;
   reconnectUrl?: string | undefined;
 }> {
@@ -311,6 +315,7 @@ export async function sendChannelReply(payload: {
     reason?: string;
     error?: string;
     code?: string;
+    candidateCount?: number;
     missingPermissions?: string[];
     reconnectUrl?: string;
   };
@@ -319,6 +324,7 @@ export async function sendChannelReply(payload: {
       delivered: false,
       error: json.error || "Could not send reply.",
       ...(json.code ? { code: json.code } : {}),
+      ...(typeof json.candidateCount === "number" ? { candidateCount: json.candidateCount } : {}),
       ...(Array.isArray(json.missingPermissions)
         ? { missingPermissions: json.missingPermissions }
         : {}),
@@ -357,6 +363,7 @@ export async function saveThreadMeta(payload: {
   internalNote?: string | undefined;
   assignedToId?: string | undefined;
   statusLabel?: ThreadStatusLabel | undefined;
+  customerIdentityId?: string | undefined;
 }): Promise<{ threadMeta?: InboxThreadMeta | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to update thread." };
@@ -956,26 +963,52 @@ export async function appendMessageToCustomerInbox(params: {
   sender: "you" | "customer";
   channel?: string | undefined;
   mode?: "you" | "oja" | undefined;
-}): Promise<boolean> {
+  conversationId?: string | undefined;
+  customerIdentityId?: string | undefined;
+  boundConversationId?: string | undefined;
+}): Promise<{ ok: boolean; conversationId?: string | undefined }> {
   const cleanName = params.customerName.trim();
-  if (!cleanName || !params.body.trim()) return false;
+  if (!cleanName || !params.body.trim()) return { ok: false };
 
-  const { data: existingConvo } = await supabase
-    .from("conversations")
-    .select("id,mode")
-    .ilike("customer_name", cleanName)
-    .order("updated_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
+  let convoId = "";
+  let existingMode: string | undefined;
 
-  let convoId = existingConvo?.id ?? "";
-  const nextMode =
-    params.mode ?? (params.sender === "customer" ? "you" : (existingConvo?.mode ?? "you"));
+  const preferredId = (params.conversationId || params.boundConversationId || "").trim();
+  if (preferredId) {
+    const { data: boundConvo } = await supabase
+      .from("conversations")
+      .select("id,mode")
+      .eq("id", preferredId)
+      .maybeSingle();
+    if (boundConvo?.id) {
+      convoId = boundConvo.id;
+      existingMode = boundConvo.mode;
+    }
+  } else if (!params.customerIdentityId) {
+    // Only match by display name for non-social storefront inquiries that lack an immutable identity.
+    const { data: existingConvo } = await supabase
+      .from("conversations")
+      .select("id,mode")
+      .ilike("customer_name", cleanName)
+      .order("updated_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (existingConvo?.id) {
+      convoId = existingConvo.id;
+      existingMode = existingConvo.mode;
+    }
+  }
+
+  const nextMode = params.mode ?? (params.sender === "customer" ? "you" : (existingMode ?? "you"));
 
   if (convoId) {
     await supabase
       .from("conversations")
-      .update({ mode: nextMode, updated_at: new Date().toISOString() })
+      .update({
+        mode: nextMode,
+        customer_name: cleanName,
+        updated_at: new Date().toISOString(),
+      })
       .eq("id", convoId);
   } else {
     const { data: created, error: convoErr } = await supabase
@@ -987,8 +1020,15 @@ export async function appendMessageToCustomerInbox(params: {
       })
       .select("id")
       .single();
-    if (convoErr || !created) return false;
+    if (convoErr || !created) return { ok: false };
     convoId = created.id;
+  }
+
+  if (params.customerIdentityId && convoId) {
+    await saveThreadMeta({
+      conversationId: convoId,
+      customerIdentityId: params.customerIdentityId,
+    }).catch(() => undefined);
   }
 
   const { error: msgErr } = await supabase.from("messages").insert({
@@ -997,7 +1037,7 @@ export async function appendMessageToCustomerInbox(params: {
     body: params.body,
   });
 
-  return !msgErr;
+  return msgErr ? { ok: false } : { ok: true, conversationId: convoId };
 }
 
 let inflightSync: Promise<number> | null = null;
@@ -1115,15 +1155,34 @@ async function runReconcilePendingStorefrontItems(): Promise<number> {
     }
   }
 
+  const convoByIdentityId = new Map<string, string>();
+  if (pendingInquiries.some((inq) => Boolean(inq.customerIdentityId))) {
+    const wsRes = await fetchInboxWorkspace().catch(() => null);
+    for (const meta of Object.values(wsRes?.workspace.threadMeta ?? {})) {
+      if (meta.customerIdentityId && meta.conversationId) {
+        convoByIdentityId.set(meta.customerIdentityId, meta.conversationId);
+      }
+    }
+  }
+
   for (const inq of pendingInquiries) {
-    const ok = await appendMessageToCustomerInbox({
+    const boundConvoId = inq.customerIdentityId
+      ? convoByIdentityId.get(inq.customerIdentityId)
+      : undefined;
+    const res = await appendMessageToCustomerInbox({
       customerName: inq.customerName,
       body: inq.body,
       sender: "customer",
       channel: inq.channel,
       mode: "you",
+      conversationId: inq.conversationId,
+      customerIdentityId: inq.customerIdentityId,
+      boundConversationId: boundConvoId,
     });
-    if (!ok) continue;
+    if (!res.ok) continue;
+    if (inq.customerIdentityId && res.conversationId) {
+      convoByIdentityId.set(inq.customerIdentityId, res.conversationId);
+    }
 
     if (inq.customerPhone) {
       await ensureClientCustomer(inq.customerName, inq.customerPhone, inq.channel);

@@ -10,6 +10,20 @@ import {
   type UnifiedPlanId,
   type UnifiedPlanSpec,
 } from "../lib/plans";
+import {
+  assertStorageFallbackAllowed,
+  batchUpsertRows,
+  casSaveRow,
+  casUpdateRow,
+  isPgTableReady,
+  isUuid,
+  probePgTable as sharedProbePgTable,
+  resetPgProbeCache,
+  withOptimisticRetry,
+} from "./postgres-db.server";
+import { ENTERPRISE_POSTGRES_SCHEMA_SQL } from "./postgres-schema.server";
+
+export { ENTERPRISE_POSTGRES_SCHEMA_SQL };
 
 export interface PlatformTopupPackSpec {
   id: "pack_500" | "pack_2000" | "pack_5000";
@@ -173,156 +187,7 @@ interface EnterpriseStateFile {
   auditDiffs: EnterpriseAuditDiffEntry[];
 }
 
-export const ENTERPRISE_POSTGRES_SCHEMA_SQL = `-- Selliboo Enterprise Control Plane PostgreSQL Schema
--- Run in Supabase SQL Editor or Lovable Database Migration Runner
-
-CREATE TABLE IF NOT EXISTS public.tenant_workspaces (
-  user_id uuid NOT NULL,
-  domain text NOT NULL,
-  payload jsonb NOT NULL DEFAULT '{}'::jsonb,
-  updated_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (user_id, domain)
-);
-CREATE INDEX IF NOT EXISTS tenant_workspaces_domain_idx ON public.tenant_workspaces (domain, updated_at DESC);
-
-CREATE TABLE IF NOT EXISTS public.platform_plans (
-  id text PRIMARY KEY,
-  name text NOT NULL,
-  price integer NOT NULL DEFAULT 0,
-  ad_days integer NOT NULL DEFAULT 0,
-  monthly_credits integer NOT NULL DEFAULT 250,
-  tagline text NOT NULL DEFAULT '',
-  audience text NOT NULL DEFAULT '',
-  seats text NOT NULL DEFAULT '',
-  channels_summary text NOT NULL DEFAULT '',
-  features jsonb NOT NULL DEFAULT '[]'::jsonb,
-  topup_packs jsonb NOT NULL DEFAULT '[]'::jsonb,
-  promos jsonb NOT NULL DEFAULT '[]'::jsonb,
-  highlight boolean NOT NULL DEFAULT false,
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-
-CREATE TABLE IF NOT EXISTS public.platform_settings (
-  id text PRIMARY KEY DEFAULT 'global',
-  maintenance_mode boolean NOT NULL DEFAULT false,
-  maintenance_message text NOT NULL DEFAULT '',
-  disable_new_signups boolean NOT NULL DEFAULT false,
-  pause_ai_auto_replies boolean NOT NULL DEFAULT false,
-  pause_social_publishing boolean NOT NULL DEFAULT false,
-  pause_paystack_checkouts boolean NOT NULL DEFAULT false,
-  whatsapp_webhooks_enabled boolean NOT NULL DEFAULT true,
-  meta_webhooks_enabled boolean NOT NULL DEFAULT true,
-  tiktok_webhooks_enabled boolean NOT NULL DEFAULT true,
-  default_platform_fee_percent numeric(5,2) NOT NULL DEFAULT 2.00,
-  min_platform_fee_ngn integer NOT NULL DEFAULT 50,
-  max_platform_fee_ngn integer NOT NULL DEFAULT 5000,
-  custom_fee_overrides jsonb NOT NULL DEFAULT '{}'::jsonb,
-  updated_at timestamptz NOT NULL DEFAULT now(),
-  updated_by text DEFAULT ''
-);
-
-CREATE TABLE IF NOT EXISTS public.credit_ledger (
-  id text PRIMARY KEY,
-  user_id text NOT NULL,
-  delta integer NOT NULL,
-  balance_after integer NOT NULL,
-  kind text NOT NULL,
-  reason text NOT NULL DEFAULT '',
-  actor_id text NOT NULL,
-  actor_email text DEFAULT '',
-  created_at timestamptz NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS credit_ledger_user_idx ON public.credit_ledger (user_id, created_at DESC);
-
-CREATE TABLE IF NOT EXISTS public.merchant_appeals (
-  id text PRIMARY KEY,
-  user_id text NOT NULL,
-  merchant_name text NOT NULL DEFAULT '',
-  merchant_email text NOT NULL DEFAULT '',
-  suspension_reason text NOT NULL DEFAULT '',
-  appeal_message text NOT NULL,
-  status text NOT NULL DEFAULT 'open',
-  resolution_notes text NOT NULL DEFAULT '',
-  resolved_by text DEFAULT '',
-  resolved_by_email text DEFAULT '',
-  resolved_at timestamptz,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS merchant_appeals_status_idx ON public.merchant_appeals (status, created_at DESC);
-
-CREATE TABLE IF NOT EXISTS public.platform_broadcasts (
-  id text PRIMARY KEY,
-  title text NOT NULL,
-  body text NOT NULL,
-  severity text NOT NULL DEFAULT 'info',
-  target_plan text NOT NULL DEFAULT 'all',
-  target_status text NOT NULL DEFAULT 'all',
-  target_user_id text,
-  dismissible boolean NOT NULL DEFAULT true,
-  active boolean NOT NULL DEFAULT true,
-  expires_at timestamptz,
-  created_by text NOT NULL,
-  created_by_email text DEFAULT '',
-  dismissed_by jsonb NOT NULL DEFAULT '[]'::jsonb,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-
-CREATE TABLE IF NOT EXISTS public.webhook_events (
-  id text PRIMARY KEY,
-  provider text NOT NULL,
-  event_type text NOT NULL,
-  tenant_user_id text,
-  tenant_slug text,
-  status text NOT NULL,
-  http_status integer NOT NULL DEFAULT 200,
-  payload_summary text NOT NULL DEFAULT '',
-  raw_payload text NOT NULL DEFAULT '',
-  error_message text DEFAULT '',
-  replay_count integer NOT NULL DEFAULT 0,
-  last_replayed_at timestamptz,
-  created_at timestamptz NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS webhook_events_created_idx ON public.webhook_events (created_at DESC);
-
-CREATE TABLE IF NOT EXISTS public.impersonation_sessions (
-  id text PRIMARY KEY,
-  token_hash text NOT NULL,
-  admin_id text NOT NULL,
-  admin_email text NOT NULL DEFAULT '',
-  target_user_id text NOT NULL,
-  target_email text NOT NULL DEFAULT '',
-  target_business_name text NOT NULL DEFAULT '',
-  reason text NOT NULL DEFAULT '',
-  expires_at timestamptz NOT NULL,
-  revoked_at timestamptz,
-  created_at timestamptz NOT NULL DEFAULT now()
-);
-
-CREATE TABLE IF NOT EXISTS public.storefront_governance (
-  slug text PRIMARY KEY,
-  user_id text NOT NULL,
-  frozen boolean NOT NULL DEFAULT false,
-  freeze_reason text NOT NULL DEFAULT '',
-  trust_approved boolean,
-  custom_domain_status text NOT NULL DEFAULT 'unconfigured',
-  custom_domain_note text NOT NULL DEFAULT '',
-  updated_at timestamptz NOT NULL DEFAULT now(),
-  updated_by text DEFAULT ''
-);
-
-ALTER TABLE IF EXISTS public.admin_audit_log
-  ADD COLUMN IF NOT EXISTS before_state jsonb,
-  ADD COLUMN IF NOT EXISTS after_state jsonb,
-  ADD COLUMN IF NOT EXISTS impersonated_user_id text,
-  ADD COLUMN IF NOT EXISTS severity text NOT NULL DEFAULT 'standard',
-  ADD COLUMN IF NOT EXISTS ip_address text DEFAULT '';
-
-GRANT USAGE ON SCHEMA public TO service_role;
-GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
-NOTIFY pgrst, 'reload schema';
-`;
+// ENTERPRISE_POSTGRES_SCHEMA_SQL is defined in ./postgres-schema.server.ts and re-exported above.
 
 const DEFAULT_SUPABASE_URL = "https://vjmftozvmglitnkeikiz.supabase.co";
 const STORAGE_BUCKET = "oja-storefronts";
@@ -486,6 +351,10 @@ async function readEnterpriseState(bypassCache = false): Promise<EnterpriseState
 }
 
 async function writeEnterpriseState(state: EnterpriseStateFile): Promise<void> {
+  assertStorageFallbackAllowed(
+    "platform_settings",
+    "enterprise JSON fallback blocked in strict Postgres mode",
+  );
   enterpriseCache = null;
   const payload = JSON.stringify(state, null, 2);
   const admin = getRawSupabaseServiceClient();
@@ -520,54 +389,26 @@ function mutateEnterprise<T>(fn: (state: EnterpriseStateFile) => Promise<T> | T)
   return run.then(() => result);
 }
 
-// Track optional Postgres enterprise tables availability safely (re-checked periodically)
+// Track optional Postgres enterprise tables availability safely via shared probe cache
 const missingPgTableCache = new Map<string, number>();
 
 async function probePgTable(
   tableName: string,
   bypassCache = false,
-): Promise<{ ok: boolean; errorCode?: string; errorMessage?: string; httpStatus?: number }> {
-  const admin = getRawSupabaseServiceClient();
-  if (!admin) {
-    return {
-      ok: false,
-      errorCode: "NO_SERVICE_KEY",
-      errorMessage: "SUPABASE_SERVICE_ROLE_KEY is missing.",
-    };
-  }
-  if (!bypassCache) {
-    const missedAt = missingPgTableCache.get(tableName);
-    if (missedAt && Date.now() - missedAt < 15_000) {
-      return {
-        ok: false,
-        errorCode: "CACHED_MISSING",
-        errorMessage: `Table ${tableName} recently failed check; retrying shortly.`,
-      };
-    }
-  }
-  // Use HTTP GET (.limit(1)) instead of HEAD (head: true) because HTTP HEAD responses strip
-  // PostgREST JSON error bodies (such as PGRST205 schema cache or 42501 permission errors).
-  const { error, status } = await admin.from(tableName).select("*").limit(1);
-  if (error) {
-    missingPgTableCache.set(tableName, Date.now());
-    const detailParts = [error.message, error.details, error.hint]
-      .map((s) => (typeof s === "string" ? s.trim() : ""))
-      .filter(Boolean);
-    const errorMessage = detailParts.join(" — ") || `PostgREST HTTP ${status || "error"}`;
-    return {
-      ok: false,
-      ...(error.code ? { errorCode: error.code } : {}),
-      ...(status ? { httpStatus: status } : {}),
-      errorMessage,
-    };
-  }
-  missingPgTableCache.delete(tableName);
-  return { ok: true };
+): Promise<{
+  ok: boolean;
+  errorCode?: string | undefined;
+  errorMessage?: string | undefined;
+  httpStatus?: number | undefined;
+}> {
+  const res = await sharedProbePgTable(tableName, bypassCache);
+  if (!res.ok) missingPgTableCache.set(tableName, Date.now());
+  else missingPgTableCache.delete(tableName);
+  return res;
 }
 
 async function isPgTableAvailable(tableName: string, bypassCache = false): Promise<boolean> {
-  const res = await probePgTable(tableName, bypassCache);
-  return res.ok;
+  return isPgTableReady(tableName, bypassCache);
 }
 
 export async function getEnterpriseDatabaseStatus(): Promise<{
@@ -581,15 +422,27 @@ export async function getEnterpriseDatabaseStatus(): Promise<{
     "workspace_controls",
     "user_roles",
     "admin_audit_log",
+    "social_connections",
     "tenant_workspaces",
     "platform_plans",
+    "platform_topup_packs",
+    "platform_subscription_promos",
     "platform_settings",
+    "platform_fee_overrides",
     "credit_ledger",
     "merchant_appeals",
     "platform_broadcasts",
+    "platform_broadcast_dismissals",
     "webhook_events",
     "impersonation_sessions",
     "storefront_governance",
+    "webhook_inbox_receipts",
+    "webhook_queue_jobs",
+    "webhook_idempotency_keys",
+    "webhook_job_attempts",
+    "webhook_dead_letters",
+    "webhook_reliability_counters",
+    "webhook_reliability_alerts",
   ];
   const admin = getRawSupabaseServiceClient();
   const supabaseHost = getResolvedSupabaseHost();
@@ -615,44 +468,84 @@ export async function getEnterpriseDatabaseStatus(): Promise<{
 // ── Live Plan Catalog & Promos ───────────────────────────────────────────────
 
 export async function getPlatformPlansConfig(): Promise<PlatformPlansConfig> {
-  const state = await readEnterpriseState();
   if (await isPgTableAvailable("platform_plans")) {
     const admin = getRawSupabaseServiceClient()!;
-    const { data } = await admin.from("platform_plans").select("*");
-    if (data && data.length >= 4) {
+    const { data, error } = await admin.from("platform_plans").select("*");
+    if (!error) {
+      const defaults = defaultPlansConfig();
       const order: UnifiedPlanId[] = ["free", "starter", "growth", "pro"];
-      const mapped = order
-        .map((id) => data.find((r) => r.id === id))
-        .filter(Boolean)
-        .map((r) => ({
-          id: r.id as UnifiedPlanId,
-          name: String(r.name),
-          price: Number(r.price) || 0,
-          adDays: Number(r.ad_days) || 0,
-          monthlyCredits: Number(r.monthly_credits) || 250,
-          tagline: String(r.tagline || ""),
-          audience: String(r.audience || ""),
-          seats: String(r.seats || ""),
-          channelsSummary: String(r.channels_summary || ""),
-          features: Array.isArray(r.features) ? r.features.map(String) : [],
-          highlight: Boolean(r.highlight),
-        }));
-      if (mapped.length === 4) {
-        const first = data[0];
-        return {
-          plans: mapped,
-          topupPacks:
-            Array.isArray(first?.topup_packs) && first.topup_packs.length > 0
-              ? (first.topup_packs as PlatformTopupPackSpec[])
-              : state.plansConfig.topupPacks,
-          promos: Array.isArray(first?.promos)
-            ? (first.promos as PlatformSubscriptionPromo[])
-            : state.plansConfig.promos,
-          updatedAt: String(first?.updated_at || state.plansConfig.updatedAt),
-        };
+      const mapped =
+        data && data.length >= 4
+          ? order
+              .map((id) => data.find((r) => r.id === id))
+              .filter(Boolean)
+              .map((r) => ({
+                id: r.id as UnifiedPlanId,
+                name: String(r.name),
+                price: Number(r.price) || 0,
+                adDays: Number(r.ad_days) || 0,
+                monthlyCredits: Number(r.monthly_credits) || 250,
+                tagline: String(r.tagline || ""),
+                audience: String(r.audience || ""),
+                seats: String(r.seats || ""),
+                channelsSummary: String(r.channels_summary || ""),
+                features: Array.isArray(r.features) ? r.features.map(String) : [],
+                highlight: Boolean(r.highlight),
+              }))
+          : defaults.plans;
+
+      let topupPacks: PlatformTopupPackSpec[] = defaults.topupPacks;
+      if (await isPgTableAvailable("platform_topup_packs")) {
+        const tpRes = await admin.from("platform_topup_packs").select("*");
+        if (!tpRes.error && tpRes.data && tpRes.data.length > 0) {
+          topupPacks = tpRes.data.map((r) => ({
+            id: r.id as PlatformTopupPackSpec["id"],
+            label: String(r.label || ""),
+            priceNgn: Number(r.price_ngn) || 0,
+            credits: Number(r.credits) || 0,
+          }));
+        }
+      } else if (
+        data?.[0] &&
+        Array.isArray(data[0].topup_packs) &&
+        data[0].topup_packs.length > 0
+      ) {
+        topupPacks = data[0].topup_packs as PlatformTopupPackSpec[];
       }
+
+      let promos: PlatformSubscriptionPromo[] = [];
+      if (await isPgTableAvailable("platform_subscription_promos")) {
+        const prRes = await admin
+          .from("platform_subscription_promos")
+          .select("*")
+          .order("created_at", { ascending: false });
+        if (!prRes.error && prRes.data) {
+          promos = prRes.data.map((r) => ({
+            id: String(r.id),
+            code: String(r.code),
+            discountPercent: Number(r.discount_percent) || 0,
+            maxUses: r.max_uses === null || r.max_uses === undefined ? null : Number(r.max_uses),
+            usedCount: Number(r.used_count) || 0,
+            active: r.active !== false,
+            ...(r.expires_at ? { expiresAt: String(r.expires_at) } : {}),
+            createdAt: String(r.created_at || defaults.updatedAt),
+          }));
+        }
+      } else if (data?.[0] && Array.isArray(data[0].promos)) {
+        promos = data[0].promos as PlatformSubscriptionPromo[];
+      }
+
+      return {
+        plans: mapped.length === 4 ? mapped : defaults.plans,
+        topupPacks,
+        promos,
+        updatedAt: String(data?.[0]?.updated_at || defaults.updatedAt),
+        ...(data?.[0]?.updated_by ? { updatedBy: String(data[0].updated_by) } : {}),
+      };
     }
   }
+  assertStorageFallbackAllowed("platform_plans");
+  const state = await readEnterpriseState();
   return state.plansConfig;
 }
 
@@ -668,7 +561,78 @@ export async function savePlatformPlansConfig(params: {
   updatedBy: string;
 }): Promise<PlatformPlansConfig> {
   const now = new Date().toISOString();
-  const next = await mutateEnterprise((state) => {
+  if (await isPgTableAvailable("platform_plans")) {
+    const admin = getRawSupabaseServiceClient()!;
+    const current = await getPlatformPlansConfig();
+    const next: PlatformPlansConfig = {
+      plans: params.plans ?? current.plans,
+      topupPacks: params.topupPacks ?? current.topupPacks,
+      promos: params.promos ?? current.promos,
+      updatedAt: now,
+      updatedBy: params.updatedBy,
+    };
+    const planRows = next.plans.map((p) => ({
+      id: p.id,
+      name: p.name,
+      price: p.price,
+      ad_days: p.adDays,
+      monthly_credits: p.monthlyCredits,
+      tagline: p.tagline,
+      audience: p.audience,
+      seats: p.seats,
+      channels_summary: p.channelsSummary,
+      features: p.features,
+      topup_packs: next.topupPacks,
+      promos: next.promos,
+      highlight: Boolean(p.highlight),
+      updated_by: params.updatedBy,
+      updated_at: now,
+    }));
+    const upRes = await batchUpsertRows({
+      client: admin,
+      table: "platform_plans",
+      rows: planRows,
+      onConflict: "id",
+    });
+    if (upRes.errors.length > 0) throw new Error(upRes.errors[0]);
+
+    if (await isPgTableAvailable("platform_topup_packs")) {
+      await batchUpsertRows({
+        client: admin,
+        table: "platform_topup_packs",
+        rows: next.topupPacks.map((tp) => ({
+          id: tp.id,
+          label: tp.label,
+          price_ngn: tp.priceNgn,
+          credits: tp.credits,
+          updated_at: now,
+        })),
+        onConflict: "id",
+      });
+    }
+    if (await isPgTableAvailable("platform_subscription_promos")) {
+      await batchUpsertRows({
+        client: admin,
+        table: "platform_subscription_promos",
+        rows: next.promos.map((pr) => ({
+          id: pr.id,
+          code: pr.code.trim().toUpperCase(),
+          discount_percent: pr.discountPercent,
+          max_uses: pr.maxUses,
+          used_count: pr.usedCount,
+          active: pr.active,
+          expires_at: pr.expiresAt ?? null,
+          created_at: pr.createdAt || now,
+          updated_at: now,
+        })),
+        onConflict: "id",
+      });
+    }
+    return next;
+  }
+
+  assertStorageFallbackAllowed("platform_plans");
+  return mutateEnterprise((state) => {
     state.plansConfig = {
       plans: params.plans ?? state.plansConfig.plans,
       topupPacks: params.topupPacks ?? state.plansConfig.topupPacks,
@@ -678,43 +642,32 @@ export async function savePlatformPlansConfig(params: {
     };
     return state.plansConfig;
   });
-
-  if (await isPgTableAvailable("platform_plans")) {
-    const admin = getRawSupabaseServiceClient()!;
-    for (const p of next.plans) {
-      await admin.from("platform_plans").upsert({
-        id: p.id,
-        name: p.name,
-        price: p.price,
-        ad_days: p.adDays,
-        monthly_credits: p.monthlyCredits,
-        tagline: p.tagline,
-        audience: p.audience,
-        seats: p.seats,
-        channels_summary: p.channelsSummary,
-        features: p.features,
-        topup_packs: next.topupPacks,
-        promos: next.promos,
-        highlight: Boolean(p.highlight),
-        updated_at: now,
-      });
-    }
-  }
-  return next;
 }
 
-// ── Global Settings & Kill Switches ──────────────────────────────────────────
+// ── Global Settings & Kill Switches (CAS Optimistic Locking) ─────────────────
 
 export async function getPlatformGlobalSettings(): Promise<PlatformGlobalSettings> {
-  const state = await readEnterpriseState();
   if (await isPgTableAvailable("platform_settings")) {
     const admin = getRawSupabaseServiceClient()!;
-    const { data } = await admin
+    const { data, error } = await admin
       .from("platform_settings")
       .select("*")
       .eq("id", "global")
       .maybeSingle();
-    if (data) {
+    if (!error) {
+      if (!data) return defaultGlobalSettings();
+      const overrides: Record<string, number> =
+        data.custom_fee_overrides && typeof data.custom_fee_overrides === "object"
+          ? { ...(data.custom_fee_overrides as Record<string, number>) }
+          : {};
+      if (await isPgTableAvailable("platform_fee_overrides")) {
+        const ovRes = await admin.from("platform_fee_overrides").select("user_id,fee_percent");
+        if (!ovRes.error && ovRes.data) {
+          for (const o of ovRes.data) {
+            overrides[String(o.user_id)] = Number(o.fee_percent);
+          }
+        }
+      }
       return {
         maintenanceMode: Boolean(data.maintenance_mode),
         maintenanceMessage: String(data.maintenance_message || ""),
@@ -728,15 +681,14 @@ export async function getPlatformGlobalSettings(): Promise<PlatformGlobalSetting
         defaultPlatformFeePercent: Number(data.default_platform_fee_percent ?? 2),
         minPlatformFeeNgn: Number(data.min_platform_fee_ngn ?? 50),
         maxPlatformFeeNgn: Number(data.max_platform_fee_ngn ?? 5000),
-        customFeeOverrides:
-          data.custom_fee_overrides && typeof data.custom_fee_overrides === "object"
-            ? (data.custom_fee_overrides as Record<string, number>)
-            : {},
+        customFeeOverrides: overrides,
         updatedAt: String(data.updated_at || new Date().toISOString()),
         updatedBy: data.updated_by ? String(data.updated_by) : undefined,
       };
     }
   }
+  assertStorageFallbackAllowed("platform_settings");
+  const state = await readEnterpriseState();
   return state.globalSettings;
 }
 
@@ -744,8 +696,92 @@ export async function updatePlatformGlobalSettings(
   patch: Partial<Omit<PlatformGlobalSettings, "updatedAt" | "updatedBy">>,
   updatedBy: string,
 ): Promise<PlatformGlobalSettings> {
+  if (await isPgTableAvailable("platform_settings")) {
+    const admin = getRawSupabaseServiceClient()!;
+    return withOptimisticRetry(async () => {
+      const { data, error } = await admin
+        .from("platform_settings")
+        .select("*")
+        .eq("id", "global")
+        .maybeSingle();
+      if (error) throw new Error(error.message);
+      const cur: PlatformGlobalSettings = data
+        ? {
+            maintenanceMode: Boolean(data.maintenance_mode),
+            maintenanceMessage: String(data.maintenance_message || ""),
+            disableNewSignups: Boolean(data.disable_new_signups),
+            pauseAiAutoReplies: Boolean(data.pause_ai_auto_replies),
+            pauseSocialPublishing: Boolean(data.pause_social_publishing),
+            pausePaystackCheckouts: Boolean(data.pause_paystack_checkouts),
+            whatsappWebhooksEnabled: data.whatsapp_webhooks_enabled !== false,
+            metaWebhooksEnabled: data.meta_webhooks_enabled !== false,
+            tiktokWebhooksEnabled: data.tiktok_webhooks_enabled !== false,
+            defaultPlatformFeePercent: Number(data.default_platform_fee_percent ?? 2),
+            minPlatformFeeNgn: Number(data.min_platform_fee_ngn ?? 50),
+            maxPlatformFeeNgn: Number(data.max_platform_fee_ngn ?? 5000),
+            customFeeOverrides:
+              data.custom_fee_overrides && typeof data.custom_fee_overrides === "object"
+                ? (data.custom_fee_overrides as Record<string, number>)
+                : {},
+            updatedAt: String(data.updated_at || new Date(0).toISOString()),
+            updatedBy: data.updated_by ? String(data.updated_by) : undefined,
+          }
+        : defaultGlobalSettings();
+      const now = new Date().toISOString();
+      const next: PlatformGlobalSettings = {
+        ...cur,
+        ...patch,
+        updatedAt: now,
+        updatedBy,
+      };
+      await casSaveRow({
+        client: admin,
+        table: "platform_settings",
+        match: { id: "global" },
+        expectedVersion: data ? Number(data.version ?? 1) : null,
+        row: {
+          id: "global",
+          maintenance_mode: next.maintenanceMode,
+          maintenance_message: next.maintenanceMessage,
+          disable_new_signups: next.disableNewSignups,
+          pause_ai_auto_replies: next.pauseAiAutoReplies,
+          pause_social_publishing: next.pauseSocialPublishing,
+          pause_paystack_checkouts: next.pausePaystackCheckouts,
+          whatsapp_webhooks_enabled: next.whatsappWebhooksEnabled,
+          meta_webhooks_enabled: next.metaWebhooksEnabled,
+          tiktok_webhooks_enabled: next.tiktokWebhooksEnabled,
+          default_platform_fee_percent: next.defaultPlatformFeePercent,
+          min_platform_fee_ngn: next.minPlatformFeeNgn,
+          max_platform_fee_ngn: next.maxPlatformFeeNgn,
+          custom_fee_overrides: next.customFeeOverrides,
+          updated_at: now,
+          updated_by: updatedBy,
+        },
+        recordKey: "platform_settings:global",
+      });
+      if (patch.customFeeOverrides && (await isPgTableAvailable("platform_fee_overrides"))) {
+        const ovRows = Object.entries(next.customFeeOverrides)
+          .filter(([uid]) => isUuid(uid))
+          .map(([uid, pct]) => ({
+            user_id: uid,
+            fee_percent: pct,
+            updated_by: updatedBy,
+            updated_at: now,
+          }));
+        await batchUpsertRows({
+          client: admin,
+          table: "platform_fee_overrides",
+          rows: ovRows,
+          onConflict: "user_id",
+        });
+      }
+      return next;
+    });
+  }
+
+  assertStorageFallbackAllowed("platform_settings");
   const now = new Date().toISOString();
-  const next = await mutateEnterprise((state) => {
+  return mutateEnterprise((state) => {
     state.globalSettings = {
       ...state.globalSettings,
       ...patch,
@@ -754,30 +790,6 @@ export async function updatePlatformGlobalSettings(
     };
     return state.globalSettings;
   });
-
-  if (await isPgTableAvailable("platform_settings")) {
-    const admin = getRawSupabaseServiceClient()!;
-    await admin.from("platform_settings").upsert({
-      id: "global",
-      maintenance_mode: next.maintenanceMode,
-      maintenance_message: next.maintenanceMessage,
-      disable_new_signups: next.disableNewSignups,
-      pause_ai_auto_replies: next.pauseAiAutoReplies,
-      pause_social_publishing: next.pauseSocialPublishing,
-      pause_paystack_checkouts: next.pausePaystackCheckouts,
-      whatsapp_webhooks_enabled: next.whatsappWebhooksEnabled,
-      meta_webhooks_enabled: next.metaWebhooksEnabled,
-      tiktok_webhooks_enabled: next.tiktokWebhooksEnabled,
-      default_platform_fee_percent: next.defaultPlatformFeePercent,
-      min_platform_fee_ngn: next.minPlatformFeeNgn,
-      max_platform_fee_ngn: next.maxPlatformFeeNgn,
-      custom_fee_overrides: next.customFeeOverrides,
-      updated_at: now,
-      updated_by: updatedBy,
-    });
-  }
-
-  return next;
 }
 
 export async function getEffectiveMerchantFeePolicy(userId: string): Promise<{
@@ -808,13 +820,9 @@ export async function appendCreditLedgerEntry(
     createdAt: new Date().toISOString(),
   };
 
-  await mutateEnterprise((state) => {
-    state.creditLedger = [full, ...state.creditLedger].slice(0, 2000);
-  });
-
   if (await isPgTableAvailable("credit_ledger")) {
     const admin = getRawSupabaseServiceClient()!;
-    await admin.from("credit_ledger").insert({
+    const { error } = await admin.from("credit_ledger").insert({
       id: full.id,
       user_id: full.userId,
       delta: full.delta,
@@ -825,7 +833,14 @@ export async function appendCreditLedgerEntry(
       actor_email: full.actorEmail || "",
       created_at: full.createdAt,
     });
+    if (error) throw new Error(`Failed to append credit ledger entry: ${error.message}`);
+    return full;
   }
+
+  assertStorageFallbackAllowed("credit_ledger");
+  await mutateEnterprise((state) => {
+    state.creditLedger = [full, ...state.creditLedger].slice(0, 2000);
+  });
   return full;
 }
 
@@ -835,13 +850,13 @@ export async function getCreditLedgerForUser(
 ): Promise<CreditLedgerEntry[]> {
   if (await isPgTableAvailable("credit_ledger")) {
     const admin = getRawSupabaseServiceClient()!;
-    const { data } = await admin
+    const { data, error } = await admin
       .from("credit_ledger")
       .select("*")
       .eq("user_id", userId)
       .order("created_at", { ascending: false })
       .limit(limit);
-    if (data && data.length > 0) {
+    if (!error && data) {
       return data.map((r) => ({
         id: String(r.id),
         userId: String(r.user_id),
@@ -855,6 +870,7 @@ export async function getCreditLedgerForUser(
       }));
     }
   }
+  assertStorageFallbackAllowed("credit_ledger");
   const state = await readEnterpriseState();
   return state.creditLedger.filter((c) => c.userId === userId).slice(0, limit);
 }
@@ -882,13 +898,9 @@ export async function createMerchantAppeal(params: {
     updatedAt: now,
   };
 
-  await mutateEnterprise((state) => {
-    state.appeals = [record, ...state.appeals].slice(0, 1000);
-  });
-
   if (await isPgTableAvailable("merchant_appeals")) {
     const admin = getRawSupabaseServiceClient()!;
-    await admin.from("merchant_appeals").insert({
+    const { error } = await admin.from("merchant_appeals").insert({
       id: record.id,
       user_id: record.userId,
       merchant_name: record.merchantName,
@@ -900,7 +912,14 @@ export async function createMerchantAppeal(params: {
       created_at: record.createdAt,
       updated_at: record.updatedAt,
     });
+    if (error) throw new Error(`Failed to create appeal: ${error.message}`);
+    return record;
   }
+
+  assertStorageFallbackAllowed("merchant_appeals");
+  await mutateEnterprise((state) => {
+    state.appeals = [record, ...state.appeals].slice(0, 1000);
+  });
   return record;
 }
 
@@ -909,8 +928,8 @@ export async function listMerchantAppeals(userId?: string): Promise<MerchantAppe
     const admin = getRawSupabaseServiceClient()!;
     let q = admin.from("merchant_appeals").select("*").order("created_at", { ascending: false });
     if (userId) q = q.eq("user_id", userId);
-    const { data } = await q.limit(500);
-    if (data && data.length > 0) {
+    const { data, error } = await q.limit(500);
+    if (!error && data) {
       return data.map((r) => ({
         id: String(r.id),
         userId: String(r.user_id),
@@ -928,6 +947,7 @@ export async function listMerchantAppeals(userId?: string): Promise<MerchantAppe
       }));
     }
   }
+  assertStorageFallbackAllowed("merchant_appeals");
   const state = await readEnterpriseState();
   const list = userId ? state.appeals.filter((a) => a.userId === userId) : state.appeals;
   return [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -940,8 +960,54 @@ export async function resolveMerchantAppeal(params: {
   resolvedBy: string;
   resolvedByEmail: string;
 }): Promise<MerchantAppealRecord | null> {
+  if (await isPgTableAvailable("merchant_appeals")) {
+    const admin = getRawSupabaseServiceClient()!;
+    return withOptimisticRetry(async () => {
+      const { data, error } = await admin
+        .from("merchant_appeals")
+        .select("*")
+        .eq("id", params.id)
+        .maybeSingle();
+      if (error) throw new Error(error.message);
+      if (!data) return null;
+      const now = new Date().toISOString();
+      const notes = params.resolutionNotes.trim().slice(0, 1500);
+      await casUpdateRow({
+        client: admin,
+        table: "merchant_appeals",
+        match: { id: params.id },
+        expectedVersion: Number(data.version ?? 1),
+        patch: {
+          status: params.status,
+          resolution_notes: notes,
+          resolved_by: params.resolvedBy,
+          resolved_by_email: params.resolvedByEmail,
+          resolved_at: now,
+          updated_at: now,
+        },
+        recordKey: `merchant_appeals:${params.id}`,
+      });
+      return {
+        id: String(data.id),
+        userId: String(data.user_id),
+        merchantName: String(data.merchant_name || ""),
+        merchantEmail: String(data.merchant_email || ""),
+        suspensionReason: String(data.suspension_reason || ""),
+        appealMessage: String(data.appeal_message || ""),
+        status: params.status,
+        resolutionNotes: notes,
+        resolvedBy: params.resolvedBy,
+        resolvedByEmail: params.resolvedByEmail,
+        resolvedAt: now,
+        createdAt: String(data.created_at),
+        updatedAt: now,
+      };
+    });
+  }
+
+  assertStorageFallbackAllowed("merchant_appeals");
   const now = new Date().toISOString();
-  const updated = await mutateEnterprise((state) => {
+  return mutateEnterprise((state) => {
     const idx = state.appeals.findIndex((a) => a.id === params.id);
     if (idx === -1) return null;
     const cur = state.appeals[idx]!;
@@ -957,22 +1023,6 @@ export async function resolveMerchantAppeal(params: {
     state.appeals[idx] = next;
     return next;
   });
-
-  if (updated && (await isPgTableAvailable("merchant_appeals"))) {
-    const admin = getRawSupabaseServiceClient()!;
-    await admin
-      .from("merchant_appeals")
-      .update({
-        status: updated.status,
-        resolution_notes: updated.resolutionNotes,
-        resolved_by: updated.resolvedBy,
-        resolved_by_email: updated.resolvedByEmail,
-        resolved_at: now,
-        updated_at: now,
-      })
-      .eq("id", params.id);
-  }
-  return updated;
 }
 
 // ── Platform Broadcasts ──────────────────────────────────────────────────────
@@ -980,31 +1030,52 @@ export async function resolveMerchantAppeal(params: {
 export async function listPlatformBroadcasts(): Promise<PlatformBroadcastRecord[]> {
   if (await isPgTableAvailable("platform_broadcasts")) {
     const admin = getRawSupabaseServiceClient()!;
-    const { data } = await admin
+    const { data, error } = await admin
       .from("platform_broadcasts")
       .select("*")
       .order("created_at", { ascending: false })
       .limit(200);
-    if (data && data.length > 0) {
-      return data.map((r) => ({
-        id: String(r.id),
-        title: String(r.title),
-        body: String(r.body),
-        severity: r.severity as PlatformBroadcastRecord["severity"],
-        targetPlan: r.target_plan as PlatformBroadcastRecord["targetPlan"],
-        targetStatus: r.target_status as PlatformBroadcastRecord["targetStatus"],
-        targetUserId: r.target_user_id ? String(r.target_user_id) : undefined,
-        dismissible: r.dismissible !== false,
-        active: Boolean(r.active),
-        expiresAt: r.expires_at ? String(r.expires_at) : undefined,
-        createdBy: String(r.created_by),
-        createdByEmail: r.created_by_email ? String(r.created_by_email) : undefined,
-        dismissedBy: Array.isArray(r.dismissed_by) ? r.dismissed_by.map(String) : [],
-        createdAt: String(r.created_at),
-        updatedAt: String(r.updated_at),
-      }));
+    if (!error && data) {
+      const dismissalMap = new Map<string, Set<string>>();
+      if (await isPgTableAvailable("platform_broadcast_dismissals")) {
+        const dRes = await admin
+          .from("platform_broadcast_dismissals")
+          .select("broadcast_id,user_id");
+        if (!dRes.error && dRes.data) {
+          for (const row of dRes.data) {
+            const set = dismissalMap.get(String(row.broadcast_id)) ?? new Set<string>();
+            set.add(String(row.user_id));
+            dismissalMap.set(String(row.broadcast_id), set);
+          }
+        }
+      }
+      return data.map((r) => {
+        const id = String(r.id);
+        const mergedDismissed = new Set<string>(
+          Array.isArray(r.dismissed_by) ? r.dismissed_by.map(String) : [],
+        );
+        for (const uid of dismissalMap.get(id) ?? []) mergedDismissed.add(uid);
+        return {
+          id,
+          title: String(r.title),
+          body: String(r.body),
+          severity: r.severity as PlatformBroadcastRecord["severity"],
+          targetPlan: r.target_plan as PlatformBroadcastRecord["targetPlan"],
+          targetStatus: r.target_status as PlatformBroadcastRecord["targetStatus"],
+          targetUserId: r.target_user_id ? String(r.target_user_id) : undefined,
+          dismissible: r.dismissible !== false,
+          active: Boolean(r.active),
+          expiresAt: r.expires_at ? String(r.expires_at) : undefined,
+          createdBy: String(r.created_by),
+          createdByEmail: r.created_by_email ? String(r.created_by_email) : undefined,
+          dismissedBy: [...mergedDismissed],
+          createdAt: String(r.created_at),
+          updatedAt: String(r.updated_at),
+        };
+      });
     }
   }
+  assertStorageFallbackAllowed("platform_broadcasts");
   const state = await readEnterpriseState();
   return [...state.broadcasts].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
@@ -1040,13 +1111,9 @@ export async function createPlatformBroadcast(params: {
     updatedAt: now,
   };
 
-  await mutateEnterprise((state) => {
-    state.broadcasts = [record, ...state.broadcasts].slice(0, 200);
-  });
-
   if (await isPgTableAvailable("platform_broadcasts")) {
     const admin = getRawSupabaseServiceClient()!;
-    await admin.from("platform_broadcasts").insert({
+    const { error } = await admin.from("platform_broadcasts").insert({
       id: record.id,
       title: record.title,
       body: record.body,
@@ -1063,7 +1130,14 @@ export async function createPlatformBroadcast(params: {
       created_at: now,
       updated_at: now,
     });
+    if (error) throw new Error(`Failed to create broadcast: ${error.message}`);
+    return record;
   }
+
+  assertStorageFallbackAllowed("platform_broadcasts");
+  await mutateEnterprise((state) => {
+    state.broadcasts = [record, ...state.broadcasts].slice(0, 200);
+  });
   return record;
 }
 
@@ -1071,8 +1145,49 @@ export async function updatePlatformBroadcast(
   id: string,
   patch: { active?: boolean | undefined },
 ): Promise<PlatformBroadcastRecord | null> {
+  if (await isPgTableAvailable("platform_broadcasts")) {
+    const admin = getRawSupabaseServiceClient()!;
+    return withOptimisticRetry(async () => {
+      const { data, error } = await admin
+        .from("platform_broadcasts")
+        .select("*")
+        .eq("id", id)
+        .maybeSingle();
+      if (error) throw new Error(error.message);
+      if (!data) return null;
+      const now = new Date().toISOString();
+      const nextActive = patch.active !== undefined ? patch.active : Boolean(data.active);
+      await casUpdateRow({
+        client: admin,
+        table: "platform_broadcasts",
+        match: { id },
+        expectedVersion: Number(data.version ?? 1),
+        patch: { active: nextActive, updated_at: now },
+        recordKey: `platform_broadcasts:${id}`,
+      });
+      return {
+        id: String(data.id),
+        title: String(data.title),
+        body: String(data.body),
+        severity: data.severity as PlatformBroadcastRecord["severity"],
+        targetPlan: data.target_plan as PlatformBroadcastRecord["targetPlan"],
+        targetStatus: data.target_status as PlatformBroadcastRecord["targetStatus"],
+        targetUserId: data.target_user_id ? String(data.target_user_id) : undefined,
+        dismissible: data.dismissible !== false,
+        active: nextActive,
+        expiresAt: data.expires_at ? String(data.expires_at) : undefined,
+        createdBy: String(data.created_by),
+        createdByEmail: data.created_by_email ? String(data.created_by_email) : undefined,
+        dismissedBy: Array.isArray(data.dismissed_by) ? data.dismissed_by.map(String) : [],
+        createdAt: String(data.created_at),
+        updatedAt: now,
+      };
+    });
+  }
+
+  assertStorageFallbackAllowed("platform_broadcasts");
   const now = new Date().toISOString();
-  const next = await mutateEnterprise((state) => {
+  return mutateEnterprise((state) => {
     const idx = state.broadcasts.findIndex((b) => b.id === id);
     if (idx === -1) return null;
     state.broadcasts[idx] = {
@@ -1082,19 +1197,47 @@ export async function updatePlatformBroadcast(
     };
     return state.broadcasts[idx]!;
   });
-
-  if (next && (await isPgTableAvailable("platform_broadcasts"))) {
-    const admin = getRawSupabaseServiceClient()!;
-    await admin
-      .from("platform_broadcasts")
-      .update({ active: next.active, updated_at: now })
-      .eq("id", id);
-  }
-  return next;
 }
 
 export async function dismissBroadcastForUser(broadcastId: string, userId: string): Promise<void> {
-  const updated = await mutateEnterprise((state) => {
+  if (await isPgTableAvailable("platform_broadcast_dismissals")) {
+    const admin = getRawSupabaseServiceClient()!;
+    await admin
+      .from("platform_broadcast_dismissals")
+      .upsert(
+        { broadcast_id: broadcastId, user_id: userId, dismissed_at: new Date().toISOString() },
+        { onConflict: "broadcast_id,user_id" },
+      );
+    return;
+  }
+  if (await isPgTableAvailable("platform_broadcasts")) {
+    const admin = getRawSupabaseServiceClient()!;
+    await withOptimisticRetry(async () => {
+      const { data, error } = await admin
+        .from("platform_broadcasts")
+        .select("dismissed_by,version")
+        .eq("id", broadcastId)
+        .maybeSingle();
+      if (error || !data) return;
+      const list = Array.isArray(data.dismissed_by) ? data.dismissed_by.map(String) : [];
+      if (list.includes(userId)) return;
+      await casUpdateRow({
+        client: admin,
+        table: "platform_broadcasts",
+        match: { id: broadcastId },
+        expectedVersion: Number(data.version ?? 1),
+        patch: {
+          dismissed_by: [...list, userId].slice(-5000),
+          updated_at: new Date().toISOString(),
+        },
+        recordKey: `platform_broadcasts:${broadcastId}`,
+      });
+    });
+    return;
+  }
+
+  assertStorageFallbackAllowed("platform_broadcasts");
+  await mutateEnterprise((state) => {
     const b = state.broadcasts.find((x) => x.id === broadcastId);
     if (!b) return null;
     if (!b.dismissedBy.includes(userId)) {
@@ -1103,14 +1246,6 @@ export async function dismissBroadcastForUser(broadcastId: string, userId: strin
     }
     return b;
   });
-
-  if (updated && (await isPgTableAvailable("platform_broadcasts"))) {
-    const admin = getRawSupabaseServiceClient()!;
-    await admin
-      .from("platform_broadcasts")
-      .update({ dismissed_by: updated.dismissedBy, updated_at: updated.updatedAt })
-      .eq("id", broadcastId);
-  }
 }
 
 export async function getActiveBroadcastsForMerchant(params: {
@@ -1157,13 +1292,9 @@ export async function recordWebhookEvent(
     createdAt: new Date().toISOString(),
   };
 
-  await mutateEnterprise((state) => {
-    state.webhooks = [record, ...state.webhooks].slice(0, 1000);
-  });
-
   if (await isPgTableAvailable("webhook_events")) {
     const admin = getRawSupabaseServiceClient()!;
-    await admin.from("webhook_events").insert({
+    const { error } = await admin.from("webhook_events").insert({
       id: record.id,
       provider: record.provider,
       event_type: record.eventType,
@@ -1174,22 +1305,32 @@ export async function recordWebhookEvent(
       payload_summary: record.payloadSummary,
       raw_payload: record.rawPayload,
       error_message: record.errorMessage ?? "",
+      signature_verified: record.signatureVerified !== false,
+      receipt_id: record.receiptId ?? null,
       replay_count: 0,
       created_at: record.createdAt,
+      updated_at: record.createdAt,
     });
+    if (error) throw new Error(`Failed to record webhook event: ${error.message}`);
+    return record;
   }
+
+  assertStorageFallbackAllowed("webhook_events");
+  await mutateEnterprise((state) => {
+    state.webhooks = [record, ...state.webhooks].slice(0, 1000);
+  });
   return record;
 }
 
 export async function listWebhookEvents(limit = 300): Promise<WebhookEventRecord[]> {
   if (await isPgTableAvailable("webhook_events")) {
     const admin = getRawSupabaseServiceClient()!;
-    const { data } = await admin
+    const { data, error } = await admin
       .from("webhook_events")
       .select("*")
       .order("created_at", { ascending: false })
       .limit(limit);
-    if (data && data.length > 0) {
+    if (!error && data) {
       return data.map((r) => ({
         id: String(r.id),
         provider: r.provider as WebhookEventRecord["provider"],
@@ -1203,15 +1344,46 @@ export async function listWebhookEvents(limit = 300): Promise<WebhookEventRecord
         errorMessage: r.error_message ? String(r.error_message) : undefined,
         replayCount: Number(r.replay_count || 0),
         lastReplayedAt: r.last_replayed_at ? String(r.last_replayed_at) : undefined,
+        signatureVerified: r.signature_verified !== false,
+        receiptId: r.receipt_id ? String(r.receipt_id) : undefined,
         createdAt: String(r.created_at),
       }));
     }
   }
+  assertStorageFallbackAllowed("webhook_events");
   const state = await readEnterpriseState();
   return state.webhooks.slice(0, limit);
 }
 
 export async function getWebhookEventById(id: string): Promise<WebhookEventRecord | null> {
+  if (await isPgTableAvailable("webhook_events")) {
+    const admin = getRawSupabaseServiceClient()!;
+    const { data, error } = await admin
+      .from("webhook_events")
+      .select("*")
+      .eq("id", id)
+      .maybeSingle();
+    if (!error) {
+      if (!data) return null;
+      return {
+        id: String(data.id),
+        provider: data.provider as WebhookEventRecord["provider"],
+        eventType: String(data.event_type),
+        tenantUserId: data.tenant_user_id ? String(data.tenant_user_id) : undefined,
+        tenantSlug: data.tenant_slug ? String(data.tenant_slug) : undefined,
+        status: data.status as WebhookEventRecord["status"],
+        httpStatus: Number(data.http_status || 200),
+        payloadSummary: String(data.payload_summary || ""),
+        rawPayload: String(data.raw_payload || ""),
+        errorMessage: data.error_message ? String(data.error_message) : undefined,
+        replayCount: Number(data.replay_count || 0),
+        lastReplayedAt: data.last_replayed_at ? String(data.last_replayed_at) : undefined,
+        signatureVerified: data.signature_verified !== false,
+        receiptId: data.receipt_id ? String(data.receipt_id) : undefined,
+        createdAt: String(data.created_at),
+      };
+    }
+  }
   const list = await listWebhookEvents(1000);
   return list.find((w) => w.id === id) ?? null;
 }
@@ -1222,8 +1394,54 @@ export async function markWebhookEventReplayed(
   httpStatus: number,
   errorMessage?: string,
 ): Promise<WebhookEventRecord | null> {
+  if (await isPgTableAvailable("webhook_events")) {
+    const admin = getRawSupabaseServiceClient()!;
+    return withOptimisticRetry(async () => {
+      const { data, error } = await admin
+        .from("webhook_events")
+        .select("*")
+        .eq("id", id)
+        .maybeSingle();
+      if (error) throw new Error(error.message);
+      if (!data) return null;
+      const now = new Date().toISOString();
+      const nextCount = Number(data.replay_count || 0) + 1;
+      await casUpdateRow({
+        client: admin,
+        table: "webhook_events",
+        match: { id },
+        expectedVersion: Number(data.version ?? 1),
+        patch: {
+          status,
+          http_status: httpStatus,
+          error_message: errorMessage ?? "",
+          replay_count: nextCount,
+          last_replayed_at: now,
+          updated_at: now,
+        },
+        recordKey: `webhook_events:${id}`,
+      });
+      return {
+        id: String(data.id),
+        provider: data.provider as WebhookEventRecord["provider"],
+        eventType: String(data.event_type),
+        tenantUserId: data.tenant_user_id ? String(data.tenant_user_id) : undefined,
+        tenantSlug: data.tenant_slug ? String(data.tenant_slug) : undefined,
+        status,
+        httpStatus,
+        payloadSummary: String(data.payload_summary || ""),
+        rawPayload: String(data.raw_payload || ""),
+        errorMessage,
+        replayCount: nextCount,
+        lastReplayedAt: now,
+        createdAt: String(data.created_at),
+      };
+    });
+  }
+
+  assertStorageFallbackAllowed("webhook_events");
   const now = new Date().toISOString();
-  const next = await mutateEnterprise((state) => {
+  return mutateEnterprise((state) => {
     const idx = state.webhooks.findIndex((w) => w.id === id);
     if (idx === -1) return null;
     const cur = state.webhooks[idx]!;
@@ -1238,21 +1456,6 @@ export async function markWebhookEventReplayed(
     state.webhooks[idx] = updated;
     return updated;
   });
-
-  if (next && (await isPgTableAvailable("webhook_events"))) {
-    const admin = getRawSupabaseServiceClient()!;
-    await admin
-      .from("webhook_events")
-      .update({
-        status: next.status,
-        http_status: next.httpStatus,
-        error_message: next.errorMessage ?? "",
-        replay_count: next.replayCount,
-        last_replayed_at: now,
-      })
-      .eq("id", id);
-  }
-  return next;
 }
 
 // ── Time-Boxed Merchant Impersonation (HMAC + Session Store) ─────────────────
@@ -1305,13 +1508,9 @@ export async function createImpersonationSession(params: {
     createdAt: new Date(nowMs).toISOString(),
   };
 
-  await mutateEnterprise((state) => {
-    state.impersonations = [session, ...state.impersonations].slice(0, 500);
-  });
-
   if (await isPgTableAvailable("impersonation_sessions")) {
     const admin = getRawSupabaseServiceClient()!;
-    await admin.from("impersonation_sessions").insert({
+    const { error } = await admin.from("impersonation_sessions").insert({
       id: session.id,
       token_hash: session.tokenHash,
       admin_id: session.adminId,
@@ -1322,8 +1521,16 @@ export async function createImpersonationSession(params: {
       reason: session.reason,
       expires_at: session.expiresAt,
       created_at: session.createdAt,
+      updated_at: session.createdAt,
     });
+    if (error) throw new Error(`Failed to create impersonation session: ${error.message}`);
+    return { token, session };
   }
+
+  assertStorageFallbackAllowed("impersonation_sessions");
+  await mutateEnterprise((state) => {
+    state.impersonations = [session, ...state.impersonations].slice(0, 500);
+  });
 
   return { token, session };
 }
@@ -1360,17 +1567,16 @@ export async function verifyImpersonationToken(
   if (new Date(parsed.exp).getTime() <= Date.now()) return null;
 
   const expectedHash = hashToken(token.trim());
-  const state = await readEnterpriseState();
-  let rec = state.impersonations.find((s) => s.id === parsed.sid);
+  let rec: ImpersonationSessionRecord | undefined;
 
-  if (!rec && (await isPgTableAvailable("impersonation_sessions"))) {
+  if (await isPgTableAvailable("impersonation_sessions")) {
     const admin = getRawSupabaseServiceClient()!;
-    const { data } = await admin
+    const { data, error } = await admin
       .from("impersonation_sessions")
       .select("*")
       .eq("id", parsed.sid)
       .maybeSingle();
-    if (data) {
+    if (!error && data) {
       rec = {
         id: String(data.id),
         tokenHash: String(data.token_hash),
@@ -1384,7 +1590,13 @@ export async function verifyImpersonationToken(
         revokedAt: data.revoked_at ? String(data.revoked_at) : undefined,
         createdAt: String(data.created_at),
       };
+    } else if (!error) {
+      return null;
     }
+  } else {
+    assertStorageFallbackAllowed("impersonation_sessions");
+    const state = await readEnterpriseState();
+    rec = state.impersonations.find((s) => s.id === parsed.sid);
   }
 
   if (!rec) return null;
@@ -1400,7 +1612,20 @@ export async function revokeImpersonationSession(
   adminId?: string,
 ): Promise<boolean> {
   const now = new Date().toISOString();
-  const revoked = await mutateEnterprise((state) => {
+  if (await isPgTableAvailable("impersonation_sessions")) {
+    const admin = getRawSupabaseServiceClient()!;
+    let q = admin
+      .from("impersonation_sessions")
+      .update({ revoked_at: now, updated_at: now })
+      .eq("id", sessionId);
+    if (adminId) q = q.eq("admin_id", adminId);
+    const { data, error } = await q.select("id");
+    if (error) throw new Error(error.message);
+    return Array.isArray(data) && data.length > 0;
+  }
+
+  assertStorageFallbackAllowed("impersonation_sessions");
+  return mutateEnterprise((state) => {
     const idx = state.impersonations.findIndex(
       (s) => s.id === sessionId && (!adminId || s.adminId === adminId),
     );
@@ -1408,12 +1633,6 @@ export async function revokeImpersonationSession(
     state.impersonations[idx] = { ...state.impersonations[idx]!, revokedAt: now };
     return true;
   });
-
-  if (await isPgTableAvailable("impersonation_sessions")) {
-    const admin = getRawSupabaseServiceClient()!;
-    await admin.from("impersonation_sessions").update({ revoked_at: now }).eq("id", sessionId);
-  }
-  return revoked;
 }
 
 // ── Storefront Governance & Domain Verification ──────────────────────────────
@@ -1423,8 +1642,8 @@ export async function getAllStorefrontGovernance(): Promise<
 > {
   if (await isPgTableAvailable("storefront_governance")) {
     const admin = getRawSupabaseServiceClient()!;
-    const { data } = await admin.from("storefront_governance").select("*");
-    if (data && data.length > 0) {
+    const { data, error } = await admin.from("storefront_governance").select("*");
+    if (!error && data) {
       const out: Record<string, StorefrontGovernanceRecord> = {};
       for (const r of data) {
         out[String(r.slug)] = {
@@ -1444,6 +1663,7 @@ export async function getAllStorefrontGovernance(): Promise<
       return out;
     }
   }
+  assertStorageFallbackAllowed("storefront_governance");
   const state = await readEnterpriseState();
   return state.storefrontGovernance;
 }
@@ -1452,6 +1672,30 @@ export async function getStorefrontGovernanceBySlug(
   slug: string,
 ): Promise<StorefrontGovernanceRecord | null> {
   const clean = slug.trim().toLowerCase();
+  if (await isPgTableAvailable("storefront_governance")) {
+    const admin = getRawSupabaseServiceClient()!;
+    const { data, error } = await admin
+      .from("storefront_governance")
+      .select("*")
+      .eq("slug", clean)
+      .maybeSingle();
+    if (!error) {
+      if (!data) return null;
+      return {
+        slug: String(data.slug),
+        userId: String(data.user_id),
+        frozen: Boolean(data.frozen),
+        freezeReason: String(data.freeze_reason || ""),
+        trustApproved: data.trust_approved === null ? null : Boolean(data.trust_approved),
+        customDomainStatus:
+          (data.custom_domain_status as StorefrontGovernanceRecord["customDomainStatus"]) ||
+          "unconfigured",
+        customDomainNote: String(data.custom_domain_note || ""),
+        updatedAt: String(data.updated_at || new Date().toISOString()),
+        updatedBy: data.updated_by ? String(data.updated_by) : undefined,
+      };
+    }
+  }
   const map = await getAllStorefrontGovernance();
   return map[clean] ?? null;
 }
@@ -1467,8 +1711,67 @@ export async function setStorefrontGovernance(params: {
   updatedBy: string;
 }): Promise<StorefrontGovernanceRecord> {
   const cleanSlug = params.slug.trim().toLowerCase();
+  if (await isPgTableAvailable("storefront_governance")) {
+    const admin = getRawSupabaseServiceClient()!;
+    return withOptimisticRetry(async () => {
+      const { data, error } = await admin
+        .from("storefront_governance")
+        .select("*")
+        .eq("slug", cleanSlug)
+        .maybeSingle();
+      if (error) throw new Error(error.message);
+      const now = new Date().toISOString();
+      const updated: StorefrontGovernanceRecord = {
+        slug: cleanSlug,
+        userId: params.userId,
+        frozen: params.frozen !== undefined ? params.frozen : Boolean(data?.frozen),
+        freezeReason:
+          params.freezeReason !== undefined
+            ? params.freezeReason
+            : String(data?.freeze_reason || ""),
+        trustApproved:
+          params.trustApproved !== undefined
+            ? params.trustApproved
+            : data?.trust_approved === null || data?.trust_approved === undefined
+              ? null
+              : Boolean(data.trust_approved),
+        customDomainStatus:
+          params.customDomainStatus !== undefined
+            ? params.customDomainStatus
+            : (data?.custom_domain_status as StorefrontGovernanceRecord["customDomainStatus"]) ||
+              "unconfigured",
+        customDomainNote:
+          params.customDomainNote !== undefined
+            ? params.customDomainNote
+            : String(data?.custom_domain_note || ""),
+        updatedAt: now,
+        updatedBy: params.updatedBy,
+      };
+      await casSaveRow({
+        client: admin,
+        table: "storefront_governance",
+        match: { slug: cleanSlug },
+        expectedVersion: data ? Number(data.version ?? 1) : null,
+        row: {
+          slug: updated.slug,
+          user_id: updated.userId,
+          frozen: updated.frozen,
+          freeze_reason: updated.freezeReason,
+          trust_approved: updated.trustApproved,
+          custom_domain_status: updated.customDomainStatus,
+          custom_domain_note: updated.customDomainNote,
+          updated_at: now,
+          updated_by: params.updatedBy,
+        },
+        recordKey: `storefront_governance:${cleanSlug}`,
+      });
+      return updated;
+    });
+  }
+
+  assertStorageFallbackAllowed("storefront_governance");
   const now = new Date().toISOString();
-  const next = await mutateEnterprise((state) => {
+  return mutateEnterprise((state) => {
     const prev = state.storefrontGovernance[cleanSlug] ?? {
       slug: cleanSlug,
       userId: params.userId,
@@ -1497,22 +1800,6 @@ export async function setStorefrontGovernance(params: {
     state.storefrontGovernance[cleanSlug] = updated;
     return updated;
   });
-
-  if (await isPgTableAvailable("storefront_governance")) {
-    const admin = getRawSupabaseServiceClient()!;
-    await admin.from("storefront_governance").upsert({
-      slug: next.slug,
-      user_id: next.userId,
-      frozen: next.frozen,
-      freeze_reason: next.freezeReason,
-      trust_approved: next.trustApproved,
-      custom_domain_status: next.customDomainStatus,
-      custom_domain_note: next.customDomainNote,
-      updated_at: now,
-      updated_by: params.updatedBy,
-    });
-  }
-  return next;
 }
 
 // ── Audit Diff Persistence ───────────────────────────────────────────────────
@@ -1526,13 +1813,8 @@ export async function appendEnterpriseAuditDiff(
     created_at: new Date().toISOString(),
   };
 
-  await mutateEnterprise((state) => {
-    state.auditDiffs = [full, ...state.auditDiffs].slice(0, 3000);
-  });
-
-  const admin = getRawSupabaseServiceClient();
-  if (admin) {
-    // Try extended columns first, fall back to base admin_audit_log columns cleanly
+  if (await isPgTableAvailable("admin_audit_log")) {
+    const admin = getRawSupabaseServiceClient()!;
     const extRes = await admin.from("admin_audit_log").insert({
       admin_id: full.admin_id,
       action: full.action,
@@ -1545,26 +1827,51 @@ export async function appendEnterpriseAuditDiff(
       severity: full.severity,
       ip_address: full.ip_address || "",
     });
-    if (extRes.error) {
-      await admin
-        .from("admin_audit_log")
-        .insert({
-          admin_id: full.admin_id,
-          action: full.action,
-          target_type: full.target_type,
-          target_id: full.target_id,
-          details: full.details.slice(0, 1000),
-        })
-        .then(
-          () => undefined,
-          () => undefined,
-        );
-    }
+    if (!extRes.error) return full;
+    const baseRes = await admin.from("admin_audit_log").insert({
+      admin_id: full.admin_id,
+      action: full.action,
+      target_type: full.target_type,
+      target_id: full.target_id,
+      details: full.details.slice(0, 1000),
+    });
+    if (!baseRes.error) return full;
   }
+
+  assertStorageFallbackAllowed("admin_audit_log");
+  await mutateEnterprise((state) => {
+    state.auditDiffs = [full, ...state.auditDiffs].slice(0, 3000);
+  });
   return full;
 }
 
 export async function getEnterpriseAuditDiffs(): Promise<EnterpriseAuditDiffEntry[]> {
+  if (await isPgTableAvailable("admin_audit_log")) {
+    const admin = getRawSupabaseServiceClient()!;
+    const { data, error } = await admin
+      .from("admin_audit_log")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(500);
+    if (!error && data) {
+      return data.map((r) => ({
+        id: String(r.id),
+        admin_id: String(r.admin_id),
+        admin_email: r.admin_email ? String(r.admin_email) : undefined,
+        action: String(r.action),
+        target_type: String(r.target_type || ""),
+        target_id: String(r.target_id || ""),
+        details: String(r.details || ""),
+        before_state: (r.before_state as Record<string, unknown> | null) ?? null,
+        after_state: (r.after_state as Record<string, unknown> | null) ?? null,
+        impersonated_user_id: r.impersonated_user_id ? String(r.impersonated_user_id) : null,
+        ip_address: r.ip_address ? String(r.ip_address) : undefined,
+        severity: (r.severity as EnterpriseAuditDiffEntry["severity"]) || "standard",
+        created_at: String(r.created_at),
+      }));
+    }
+  }
+  assertStorageFallbackAllowed("admin_audit_log");
   const state = await readEnterpriseState();
   return state.auditDiffs;
 }
@@ -1599,6 +1906,7 @@ export async function backfillTenantsToPostgres(snapshot: {
     };
   }
   missingPgTableCache.clear();
+  resetPgProbeCache();
   const admin = getRawSupabaseServiceClient()!;
   const now = new Date().toISOString();
   const deduped = new Map<

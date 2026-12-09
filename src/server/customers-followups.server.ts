@@ -25,20 +25,24 @@ import {
   type HydratedCustomer,
   type HydratedCustomerOrder,
 } from "../lib/customers-followups";
+import type { RedactedCustomerIdentityCandidate } from "../lib/customer-identity";
 import {
   isPaidRevenueStatus,
   normalizeNigerianWhatsApp,
   type WhatsAppTemplateItem,
 } from "../lib/storefront-types";
 import {
+  findConversationIdForCustomerIdentity,
+  getConnectedChannelAssetId,
   getPendingItemsForUser,
   getStorefrontByUserId,
   getTenantChannels,
+  getTenantCustomerIdentityById,
   getTenantCustomersWorkspace,
-  getTenantExternalContact,
   getTenantFollowUpsWorkspace,
   getTenantOrdersWorkspace,
   getTenantSettingsWorkspace,
+  resolveTenantExternalContact,
   updateTenantCustomersWorkspace,
   updateTenantFollowUpsWorkspace,
   updateTenantSettingsWorkspace,
@@ -47,6 +51,7 @@ import {
   createInstagramAdapter,
   sendFacebookPageMessengerMessage,
 } from "./instagram-adapters.server";
+import { hasCompleteMerchantWhatsAppCredentialSet } from "./merchant-whatsapp.server";
 
 export interface CustomersFollowUpsDeps {
   verifySupabaseUser: (
@@ -147,6 +152,10 @@ const SaveFollowUpRuleSchema = z.object({
 const CreateFollowUpDraftSchema = z.object({
   loadSamples: z.boolean().optional(),
   customerId: z.string().max(100).optional(),
+  customerIdentityId: z.string().trim().max(160).optional(),
+  conversationId: z.string().trim().max(160).optional(),
+  assetId: z.string().trim().max(120).optional(),
+  externalCustomerId: z.string().trim().max(160).optional(),
   customerName: z.string().trim().min(1).max(160).optional(),
   customerPhone: z.string().max(40).optional(),
   channel: z.enum(["WhatsApp", "Instagram", "Facebook"]).default("WhatsApp"),
@@ -658,25 +667,36 @@ async function appendOutboundMessageToInbox(params: {
   customerName: string;
   channel: string;
   body: string;
+  conversationId?: string | undefined;
+  customerIdentityId?: string | undefined;
 }): Promise<void> {
   const cleanName = params.customerName.trim();
   if (!cleanName || !params.body.trim()) return;
   try {
-    const { data: convo } = await params.db
-      .from("conversations")
-      .select("id")
-      .eq("user_id", params.userId)
-      .ilike("customer_name", cleanName)
-      .order("updated_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    let convoId = convo?.id ?? "";
+    let convoId =
+      params.conversationId ||
+      (params.customerIdentityId
+        ? await findConversationIdForCustomerIdentity(params.userId, params.customerIdentityId)
+        : null) ||
+      "";
+    if (!convoId && !params.customerIdentityId) {
+      const { data: matches } = await params.db
+        .from("conversations")
+        .select("id")
+        .eq("user_id", params.userId)
+        .ilike("customer_name", cleanName)
+        .order("updated_at", { ascending: false })
+        .limit(2);
+      if ((matches ?? []).length === 1) {
+        convoId = matches![0]!.id;
+      }
+    }
     if (convoId) {
       await params.db
         .from("conversations")
         .update({ mode: "oja", updated_at: new Date().toISOString() })
-        .eq("id", convoId);
+        .eq("id", convoId)
+        .eq("user_id", params.userId);
     } else {
       const { data: created } = await params.db
         .from("conversations")
@@ -720,6 +740,9 @@ async function dispatchDraftThroughProvider(params: {
   paymentUrl?: string | undefined;
   finalMessage: string;
   error?: string | undefined;
+  code?: string | undefined;
+  candidateCount?: number | undefined;
+  candidates?: RedactedCustomerIdentityCandidate[] | undefined;
 }> {
   const { userId, origin, db, draft, deps, confirmLinkSent } = params;
   let finalMessage = params.messageText.trim();
@@ -744,11 +767,35 @@ async function dispatchDraftThroughProvider(params: {
 
   if (draft.channel === "Instagram" || draft.channel === "Facebook") {
     const tenantCh = await getTenantChannels(userId);
+    const provider = draft.channel === "Instagram" ? "instagram" : "facebook";
     const token =
       draft.channel === "Instagram"
         ? tenantCh?.instagram?.accessToken
         : tenantCh?.facebook?.accessToken;
-    const recipientId = await getTenantExternalContact(userId, draft.channel, draft.customerName);
+    const resolution = await resolveTenantExternalContact({
+      userId,
+      channelOrProvider: provider,
+      assetId: draft.assetId || getConnectedChannelAssetId(tenantCh, provider),
+      customerIdentityId: draft.customerIdentityId,
+      conversationId: draft.conversationId,
+      explicitRecipientId: draft.externalCustomerId,
+      customerName: draft.customerName,
+    });
+
+    if (resolution.status === "ambiguous") {
+      return {
+        sent: false,
+        providerUsed: undefined,
+        ...(paymentUrl ? { paymentUrl } : {}),
+        finalMessage,
+        code: resolution.code,
+        candidateCount: resolution.candidateCount,
+        candidates: resolution.candidates,
+        error: resolution.reason,
+      };
+    }
+
+    const recipientId = resolution.status === "resolved" ? resolution.recipientId : null;
 
     if (!token || !recipientId) {
       const reason = !token
@@ -761,6 +808,8 @@ async function dispatchDraftThroughProvider(params: {
           customerName: draft.customerName,
           channel: draft.channel,
           body: finalMessage,
+          conversationId: draft.conversationId,
+          customerIdentityId: draft.customerIdentityId,
         });
         return {
           sent: true,
@@ -799,6 +848,12 @@ async function dispatchDraftThroughProvider(params: {
           customerName: draft.customerName,
           channel: draft.channel,
           body: finalMessage,
+          conversationId:
+            draft.conversationId ??
+            (resolution.status === "resolved" ? resolution.identity?.conversationId : undefined),
+          customerIdentityId:
+            draft.customerIdentityId ??
+            (resolution.status === "resolved" ? resolution.identity?.id : undefined),
         });
         return {
           sent: true,
@@ -1417,13 +1472,7 @@ export async function handleCustomersAndFollowUpsRoute(
         };
       });
 
-      const waConfigured = Boolean(
-        (channels?.whatsapp?.connected &&
-          channels.whatsapp.phoneNumberId &&
-          channels.whatsapp.accessToken) ||
-        (process.env["WHATSAPP_ACCESS_TOKEN"]?.trim() &&
-          process.env["WHATSAPP_PHONE_NUMBER_ID"]?.trim()),
-      );
+      const waConfigured = hasCompleteMerchantWhatsAppCredentialSet(channels?.whatsapp);
 
       const whatsappTemplates: WhatsAppTemplateItem[] = settingsWs.templates ?? [];
 
@@ -1794,6 +1843,14 @@ export async function handleCustomersAndFollowUpsRoute(
       );
     }
 
+    let verifiedIdentity = null;
+    if (input.customerIdentityId) {
+      verifiedIdentity = await getTenantCustomerIdentityById(user.id, input.customerIdentityId);
+      if (!verifiedIdentity) {
+        return jsonResponse({ error: "Customer identity not found in your workspace." }, 404);
+      }
+    }
+
     const status = input.scheduledFor ? "scheduled" : "draft";
     const draft = FollowUpDraftItemSchema.parse({
       id: `fu_${crypto.randomUUID().slice(0, 10)}`,
@@ -1801,8 +1858,22 @@ export async function handleCustomersAndFollowUpsRoute(
       ruleName: input.ruleName ?? "Custom follow-up",
       category: input.category,
       customerId: cust?.id ?? input.customerId ?? "",
+      ...(verifiedIdentity
+        ? {
+            customerIdentityId: verifiedIdentity.id,
+            assetId: verifiedIdentity.assetId,
+            externalCustomerId: verifiedIdentity.providerScopedId,
+            ...(verifiedIdentity.conversationId
+              ? { conversationId: verifiedIdentity.conversationId }
+              : {}),
+          }
+        : {
+            ...(input.assetId ? { assetId: input.assetId } : {}),
+            ...(input.externalCustomerId ? { externalCustomerId: input.externalCustomerId } : {}),
+          }),
+      ...(input.conversationId ? { conversationId: input.conversationId } : {}),
       customerName: cust?.name ?? input.customerName,
-      customerPhone: input.customerPhone || cust?.phone || "",
+      customerPhone: input.customerPhone || verifiedIdentity?.phone || cust?.phone || "",
       channel: input.channel,
       ...(input.orderNumber !== undefined ? { orderNumber: input.orderNumber } : {}),
       ...(input.orderAmount !== undefined ? { orderAmount: input.orderAmount } : {}),
@@ -2036,6 +2107,21 @@ export async function handleCustomersAndFollowUpsRoute(
       } catch {
         // Non-fatal Supabase follow_ups mirror
       }
+    }
+
+    if (result.code === "ambiguous_customer_identity") {
+      return jsonResponse(
+        {
+          ok: false,
+          sent: false,
+          code: result.code,
+          candidateCount: result.candidateCount,
+          candidates: result.candidates,
+          error: result.error,
+          draft: savedDraft,
+        },
+        409,
+      );
     }
 
     return jsonResponse({

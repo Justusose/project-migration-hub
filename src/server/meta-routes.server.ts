@@ -29,6 +29,8 @@ import {
 } from "../lib/meta-permissions";
 import { buildWebhookCallbackRegistry } from "../lib/meta-webhook-subscriptions";
 import { introspectMetaAccessToken } from "./meta-permissions.server";
+import { verifyRemoteWhatsAppCredentialSet } from "./merchant-whatsapp.server";
+import { matchesPlatformWhatsAppCredential } from "./platform-whatsapp.server";
 import { resolveAdminActor } from "./admin.server";
 import {
   buildTenantMetaWebhookHealthReport,
@@ -112,12 +114,12 @@ import {
   findOtherTenantUsingFacebookPage,
   findOtherTenantUsingInstagramAccount,
   findOtherTenantUsingWhatsAppPhone,
+  getConnectedChannelAssetId,
   getInstagramGraphApiBase,
   getNextOrderNumberForUser,
   getStorefrontByUserId,
   getTenantChannels,
-  getTenantExternalContact,
-  saveTenantExternalContact,
+  resolveTenantExternalContact,
   updateStorefrontPhoneForUser,
   upsertTenantChannels,
   type InstagramConnectionHistoryEntry,
@@ -166,6 +168,8 @@ const EmbeddedSignupCompleteSchema = z
 const HumanAgentReplySchema = z.object({
   channel: z.enum(["Facebook", "Instagram"]),
   customerName: z.string().trim().min(1).max(160),
+  conversationId: z.string().trim().max(160).optional(),
+  customerIdentityId: z.string().trim().max(160).optional(),
   contactKey: z.string().trim().max(160).optional(),
   recipientId: z.string().trim().max(120).optional(),
   message: z.string().trim().min(1).max(2000),
@@ -234,6 +238,8 @@ const UtilityTemplateCreateSchema = z.object({
 const SendUtilityTemplateSchema = z.object({
   templateId: z.string().trim().min(1).max(120),
   customerName: z.string().trim().min(1).max(160),
+  conversationId: z.string().trim().max(160).optional(),
+  customerIdentityId: z.string().trim().max(160).optional(),
   recipientId: z.string().trim().max(120).optional(),
   variables: z.array(z.string().trim().max(200)).max(6).default([]),
   orderNumber: z.number().int().positive().optional(),
@@ -318,6 +324,8 @@ const DispatchConversionSchema = z.object({
   ]),
   orderId: z.string().trim().max(120).optional(),
   orderNumber: z.number().int().positive().optional(),
+  conversationId: z.string().trim().max(160).optional(),
+  customerIdentityId: z.string().trim().max(160).optional(),
   psidOrIgSid: z.string().trim().max(120).optional(),
   customerName: z.string().trim().max(160).optional(),
   valueNgn: z.number().finite().min(0).optional(),
@@ -1334,7 +1342,7 @@ export async function handleMetaPlatformRoute(
     const metaAppSecret = process.env["META_APP_SECRET"]?.trim() || "";
     const resolvedCfg = resolveMetaLoginConfig("whatsapp_embedded", { strict: false });
     const effectiveConfigId = d.configId || resolvedCfg.configId || undefined;
-    let token = process.env["WHATSAPP_ACCESS_TOKEN"]?.trim() || "";
+    let token = "";
 
     if (d.code) {
       if (!metaAppId || !metaAppSecret) {
@@ -1458,6 +1466,22 @@ export async function handleMetaPlatformRoute(
       }
     }
 
+    if (
+      matchesPlatformWhatsAppCredential({
+        accessToken: token || undefined,
+        phoneNumberId: resolvedPhoneNumberId,
+      }).matchesAny
+    ) {
+      return deps.jsonResponse(
+        {
+          error:
+            "Platform operational WhatsApp credentials cannot be connected to a merchant workspace. Use your own WhatsApp Business Account credentials.",
+          code: "wa_platform_credential_forbidden",
+        },
+        400,
+      );
+    }
+
     let resolvedDisplayPhone = d.displayPhone || "";
     let resolvedVerifiedName = d.verifiedName || "";
     let resolvedQualityRating: string | undefined;
@@ -1489,39 +1513,36 @@ export async function handleMetaPlatformRoute(
     };
 
     if (token) {
-      // 1. Verify phone number identity & quality rating
-      try {
-        const phoneRes = await fetch(
-          `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(resolvedPhoneNumberId)}?fields=id,display_phone_number,verified_name,quality_rating`,
-          { headers: { Authorization: `Bearer ${token}` } },
+      // 1. Verify phone number identity, WABA cohesion, and quality rating as one credential set
+      const verifyRes = await verifyRemoteWhatsAppCredentialSet({
+        accessToken: token,
+        phoneNumberId: resolvedPhoneNumberId,
+        expectedWabaId: resolvedWabaId,
+        apiVersion: META_GRAPH_API_VERSION,
+      });
+      if (verifyRes.responseHeaders) {
+        await recordMetaResponseRateHeaders(verifyRes.responseHeaders);
+      }
+      if (verifyRes.ok) {
+        phoneCheck = { ok: true };
+        if (verifyRes.displayPhone) resolvedDisplayPhone = verifyRes.displayPhone;
+        if (verifyRes.verifiedName) resolvedVerifiedName = verifyRes.verifiedName;
+        if (verifyRes.qualityRating) resolvedQualityRating = verifyRes.qualityRating;
+      } else if (
+        verifyRes.code === "wa_platform_credential_forbidden" ||
+        verifyRes.code === "wa_credential_set_mismatch"
+      ) {
+        return deps.jsonResponse(
+          {
+            error: verifyRes.error,
+            code: verifyRes.code,
+          },
+          400,
         );
-        await recordMetaResponseRateHeaders(phoneRes.headers);
-        const phoneJson = (await phoneRes.json()) as {
-          id?: string;
-          display_phone_number?: string;
-          verified_name?: string;
-          quality_rating?: string;
-          error?: { message?: string };
-        };
-        if (phoneRes.ok && phoneJson.id) {
-          phoneCheck = { ok: true };
-          if (phoneJson.display_phone_number) resolvedDisplayPhone = phoneJson.display_phone_number;
-          if (phoneJson.verified_name) resolvedVerifiedName = phoneJson.verified_name;
-          if (phoneJson.quality_rating) resolvedQualityRating = phoneJson.quality_rating;
-        } else {
-          phoneCheck = {
-            ok: false,
-            error: redactSensitiveDiagnosticText(
-              phoneJson.error?.message || `Phone verification returned HTTP ${phoneRes.status}`,
-            ),
-          };
-        }
-      } catch (err) {
+      } else {
         phoneCheck = {
           ok: false,
-          error: redactSensitiveDiagnosticText(
-            err instanceof Error ? err.message : "Could not reach WhatsApp phone health endpoint.",
-          ),
+          error: verifyRes.error,
         };
       }
 
@@ -1753,13 +1774,30 @@ export async function handleMetaPlatformRoute(
           : "facebook";
     const customerName = url.searchParams.get("customerName")?.trim() || "Customer";
     const explicitId = url.searchParams.get("scopedUserId")?.trim() || "";
+    const conversationId = url.searchParams.get("conversationId")?.trim() || undefined;
+    const customerIdentityId = url.searchParams.get("customerIdentityId")?.trim() || undefined;
     const channels = await getTenantChannels(user.id);
-    const channelDisplay =
-      provider === "instagram" ? "Instagram" : provider === "whatsapp" ? "WhatsApp" : "Facebook";
-    const storedExternal =
-      explicitId ||
-      (await getTenantExternalContact(user.id, channelDisplay, customerName)) ||
-      `scoped_${crypto.createHash("sha256").update(customerName.toLowerCase()).digest("hex").slice(0, 10)}`;
+    const connectedAssetId = getConnectedChannelAssetId(channels, provider);
+    const resolution = await resolveTenantExternalContact({
+      userId: user.id,
+      channelOrProvider: provider,
+      assetId: connectedAssetId,
+      customerIdentityId,
+      conversationId,
+      explicitRecipientId: explicitId || undefined,
+      customerName,
+    });
+    if (resolution.status === "ambiguous") {
+      return deps.jsonResponse(
+        {
+          error: resolution.reason,
+          code: resolution.code,
+          candidateCount: resolution.candidateCount,
+          candidates: resolution.candidates,
+        },
+        409,
+      );
+    }
 
     const assetId =
       provider === "instagram"
@@ -1767,6 +1805,14 @@ export async function handleMetaPlatformRoute(
         : provider === "whatsapp"
           ? channels?.whatsapp?.phoneNumberId || "wa_unconnected"
           : channels?.facebook?.pageId || "fb_unconnected";
+
+    const fallbackSeed = conversationId
+      ? `${user.id}:${provider}:${assetId}:conv:${conversationId}`
+      : `${user.id}:${provider}:${assetId}:name:${customerName.toLowerCase()}`;
+    const storedExternal =
+      resolution.status === "resolved"
+        ? resolution.recipientId
+        : `scoped_${crypto.createHash("sha256").update(fallbackSeed).digest("hex").slice(0, 10)}`;
 
     let displayName = customerName;
     let username: string | undefined;
@@ -1902,8 +1948,30 @@ export async function handleMetaPlatformRoute(
     }
 
     const channels = await getTenantChannels(user.id);
-    const recipientId =
-      d.recipientId || (await getTenantExternalContact(user.id, d.channel, d.customerName));
+    const haProvider = d.channel === "Instagram" ? "instagram" : "facebook";
+    const haResolution = await resolveTenantExternalContact({
+      userId: user.id,
+      channelOrProvider: haProvider,
+      assetId: getConnectedChannelAssetId(channels, haProvider),
+      customerIdentityId: d.customerIdentityId,
+      conversationId: d.conversationId,
+      explicitRecipientId: d.recipientId,
+      customerName: d.customerName,
+    });
+    if (haResolution.status === "ambiguous") {
+      return deps.jsonResponse(
+        {
+          ok: false,
+          delivered: false,
+          code: haResolution.code,
+          error: haResolution.reason,
+          candidateCount: haResolution.candidateCount,
+          candidates: haResolution.candidates,
+        },
+        409,
+      );
+    }
+    const recipientId = haResolution.status === "resolved" ? haResolution.recipientId : null;
     const token =
       d.channel === "Instagram"
         ? channels?.instagram?.accessToken
@@ -2731,10 +2799,45 @@ export async function handleMetaPlatformRoute(
       return deps.jsonResponse({ error: "Cannot dispatch a rejected Messenger template." }, 400);
     }
 
+    const utilityPageId = (tpl.pageId || channels?.facebook?.pageId || "").trim();
+    const utilResolution = await resolveTenantExternalContact({
+      userId: user.id,
+      channelOrProvider: "facebook",
+      assetId: utilityPageId || getConnectedChannelAssetId(channels, "facebook"),
+      customerIdentityId: d.customerIdentityId,
+      conversationId: d.conversationId,
+      explicitRecipientId: d.recipientId,
+      customerName: d.customerName,
+    });
+    if (utilResolution.status === "ambiguous") {
+      return deps.jsonResponse(
+        {
+          ok: false,
+          delivered: false,
+          code: utilResolution.code,
+          error: utilResolution.reason,
+          candidateCount: utilResolution.candidateCount,
+          candidates: utilResolution.candidates,
+        },
+        409,
+      );
+    }
+    const recipientId = utilResolution.status === "resolved" ? utilResolution.recipientId : null;
+
+    const consentKeys = new Set(
+      [
+        d.customerName.toLowerCase(),
+        recipientId?.toLowerCase(),
+        d.customerIdentityId?.toLowerCase(),
+        utilResolution.status === "resolved"
+          ? utilResolution.identity?.id.toLowerCase()
+          : undefined,
+      ].filter((v): v is string => Boolean(v)),
+    );
     const optedOut = consents.some(
       (c) =>
         c.channel === "messenger" &&
-        c.contactKey.toLowerCase() === d.customerName.toLowerCase() &&
+        consentKeys.has(c.contactKey.toLowerCase()) &&
         Boolean(c.optedOutAt),
     );
     if (optedOut) {
@@ -2746,15 +2849,12 @@ export async function handleMetaPlatformRoute(
       return deps.jsonResponse({ error: err.message, structuredError: err }, 403);
     }
 
-    const recipientId =
-      d.recipientId || (await getTenantExternalContact(user.id, "Facebook", d.customerName));
     const token =
       (await getMetaVaultToken({ userId: user.id, assetId: tpl.pageId })) ||
       channels?.facebook?.accessToken;
 
     let delivered = false;
     let deliveryError: string | undefined;
-    const utilityPageId = (tpl.pageId || channels?.facebook?.pageId || "").trim();
     if (token && recipientId && utilityPageId) {
       try {
         const res = await fetch(
@@ -3541,12 +3641,30 @@ export async function handleMetaPlatformRoute(
       );
     }
 
-    const psidOrIgSid =
-      d.psidOrIgSid ||
-      (d.customerName
-        ? await getTenantExternalContact(user.id, "Instagram", d.customerName)
-        : null) ||
-      undefined;
+    let psidOrIgSid: string | undefined = d.psidOrIgSid || undefined;
+    if (!psidOrIgSid && (d.customerIdentityId || d.conversationId || d.customerName)) {
+      const channels = await getTenantChannels(user.id);
+      const convResolution = await resolveTenantExternalContact({
+        userId: user.id,
+        channelOrProvider: "instagram",
+        assetId: getConnectedChannelAssetId(channels, "instagram"),
+        customerIdentityId: d.customerIdentityId,
+        conversationId: d.conversationId,
+        customerName: d.customerName,
+      });
+      if (convResolution.status === "ambiguous") {
+        return deps.jsonResponse(
+          {
+            error: convResolution.reason,
+            code: convResolution.code,
+            candidateCount: convResolution.candidateCount,
+            candidates: convResolution.candidates,
+          },
+          409,
+        );
+      }
+      psidOrIgSid = convResolution.status === "resolved" ? convResolution.recipientId : undefined;
+    }
 
     const mappedEventName =
       d.eventName === "InitiateCheckout"

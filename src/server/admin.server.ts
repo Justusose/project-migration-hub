@@ -13,8 +13,12 @@ import {
 } from "../lib/storefront-types";
 import { redactWebhookAuditPayload, type WebhookJobStatus } from "../lib/webhook-security";
 import {
+  WebhookDurabilityError,
   drainWebhookQueue,
   getWebhookReliabilityMetrics,
+  getWebhookStorageDiagnostics,
+  listRedactedWebhookDeadLetters,
+  listRedactedWebhookJobAttempts,
   listRedactedWebhookQueueJobs,
   purgeExpiredWebhookPayloads,
   recoverStuckWebhookJobs,
@@ -23,14 +27,11 @@ import {
 import {
   appendEnterpriseAuditDiff,
   appendCreditLedgerEntry,
-  backfillTenantsToPostgres,
   createImpersonationSession,
   createPlatformBroadcast,
-  ENTERPRISE_POSTGRES_SCHEMA_SQL,
   getAllStorefrontGovernance,
   getCreditLedgerForUser,
   getEnterpriseAuditDiffs,
-  getEnterpriseDatabaseStatus,
   getPlatformGlobalSettings,
   getPlatformPlansConfig,
   listMerchantAppeals,
@@ -44,6 +45,11 @@ import {
   updatePlatformGlobalSettings,
   type EnterpriseAuditDiffEntry,
 } from "./enterprise-store.server";
+import { SELLIBOO_FULL_POSTGRES_SCHEMA_SQL } from "./postgres-schema.server";
+import {
+  getFullEnterpriseDatabaseReadiness,
+  migrateLegacyStorageToPostgres,
+} from "./storage-to-postgres-migration.server";
 import {
   adminAdjustMerchantCredits,
   adminDeleteStoreCatalogProduct,
@@ -2576,7 +2582,7 @@ export async function handleAdminRoute(
   if (pathname === "/api/admin/system" && method === "GET") {
     const [globalSettings, dbStatus] = await Promise.all([
       getPlatformGlobalSettings(),
-      getEnterpriseDatabaseStatus(),
+      getFullEnterpriseDatabaseReadiness(),
     ]);
     const diagnostics = {
       supabaseServiceRole: Boolean(process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim()),
@@ -2596,7 +2602,26 @@ export async function handleAdminRoute(
       settings: globalSettings,
       diagnostics,
       databaseStatus: dbStatus,
-      schemaSql: ENTERPRISE_POSTGRES_SCHEMA_SQL,
+      schemaSql: SELLIBOO_FULL_POSTGRES_SCHEMA_SQL,
+    });
+  }
+
+  if (pathname === "/api/admin/database/status" && method === "GET") {
+    const dbStatus = await getFullEnterpriseDatabaseReadiness();
+    return jsonResponse({ ok: true, databaseStatus: dbStatus });
+  }
+
+  if (pathname === "/api/admin/database/schema.sql" && method === "GET") {
+    if (actor.role !== "admin") {
+      return jsonResponse({ error: "Super Admin permission required." }, 403);
+    }
+    return new Response(SELLIBOO_FULL_POSTGRES_SCHEMA_SQL, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/sql; charset=utf-8",
+        "Content-Disposition": 'attachment; filename="selliboo_enterprise_postgres_schema.sql"',
+        "Cache-Control": "no-store",
+      },
     });
   }
 
@@ -2656,19 +2681,33 @@ export async function handleAdminRoute(
     return jsonResponse({ ok: true, settings: after });
   }
 
-  if (pathname === "/api/admin/system/migrate" && method === "POST") {
+  if (
+    (pathname === "/api/admin/system/migrate" || pathname === "/api/admin/database/migrate") &&
+    method === "POST"
+  ) {
     if (actor.role !== "admin") {
       return jsonResponse({ error: "Super Admin permission required." }, 403);
     }
-    const snapshot = await getAllTenantStoreDataSnapshot();
-    const res = await backfillTenantsToPostgres(snapshot);
+    let dryRun = false;
+    try {
+      const text = await request.text();
+      if (text.trim()) {
+        const parsed = JSON.parse(text) as { dryRun?: unknown };
+        dryRun = parsed?.dryRun === true;
+      }
+    } catch {
+      return jsonResponse({ error: "Invalid JSON payload." }, 400);
+    }
+    const res = await migrateLegacyStorageToPostgres({ dryRun });
     await writeAdminAudit(
       actor,
-      "backfill_tenants_to_postgres",
+      dryRun ? "dry_run_storage_to_postgres" : "backfill_tenants_to_postgres",
       "system",
-      "tenant_workspaces",
-      res.available ? `syncedRows=${res.syncedRows}` : res.skippedReason || "skipped",
-      { severity: "high", request },
+      "enterprise_postgres",
+      res.available
+        ? `dryRun=${dryRun} syncedRows=${res.syncedRows} skippedNonUuid=${res.skippedNonUuidRows} errors=${res.errors.length}`
+        : res.skippedReason || "skipped",
+      { severity: dryRun ? "standard" : "high", request },
     );
     return jsonResponse(
       res.available ? res : { ...res, error: res.skippedReason || "PostgreSQL tables not ready." },
@@ -2679,6 +2718,38 @@ export async function handleAdminRoute(
   if (pathname === "/api/admin/webhooks/metrics" && method === "GET") {
     const metrics = await getWebhookReliabilityMetrics();
     return jsonResponse({ ok: true, metrics });
+  }
+
+  if (pathname === "/api/admin/webhooks/storage" && method === "GET") {
+    const storage = await getWebhookStorageDiagnostics(true);
+    return jsonResponse({ ok: true, storage });
+  }
+
+  if (pathname === "/api/admin/webhooks/dlq" && method === "GET") {
+    const rawEp = (reqUrl.searchParams.get("endpoint") || "all").trim();
+    const endpoint =
+      rawEp === "meta" ||
+      rawEp === "instagram" ||
+      rawEp === "whatsapp" ||
+      rawEp === "paystack" ||
+      rawEp === "tiktok"
+        ? rawEp
+        : "all";
+    const includeResolved = reqUrl.searchParams.get("includeResolved") === "true";
+    const items = await listRedactedWebhookDeadLetters({
+      endpoint,
+      includeResolved,
+      limit: 500,
+    });
+    const paged = paginateItems(items, reqUrl);
+    return jsonResponse({ ok: true, items: paged.items, pagination: paged.pagination });
+  }
+
+  const queueAttemptsMatch = /^\/api\/admin\/webhooks\/queue\/([^/]+)\/attempts$/.exec(pathname);
+  if (queueAttemptsMatch?.[1] && method === "GET") {
+    const jobId = decodeURIComponent(queueAttemptsMatch[1]);
+    const attempts = await listRedactedWebhookJobAttempts(jobId);
+    return jsonResponse({ ok: true, jobId, attempts });
   }
 
   if (pathname === "/api/admin/webhooks/queue" && method === "GET") {
@@ -2707,17 +2778,24 @@ export async function handleAdminRoute(
         403,
       );
     }
-    const recovered = await recoverStuckWebhookJobs();
-    const drained = await drainWebhookQueue({ limit: 200 });
-    await writeAdminAudit(
-      actor,
-      "drain_webhook_queue",
-      "webhook_queue",
-      "global",
-      `Recovered=${recovered.recoveredIds.length} processed=${drained.processed} completed=${drained.completed} dlq=${drained.deadLettered}`,
-      { severity: "standard", request },
-    );
-    return jsonResponse({ ok: true, recovered, drained });
+    try {
+      const recovered = await recoverStuckWebhookJobs();
+      const drained = await drainWebhookQueue({ limit: 200 });
+      await writeAdminAudit(
+        actor,
+        "drain_webhook_queue",
+        "webhook_queue",
+        "global",
+        `Recovered=${recovered.recoveredIds.length} processed=${drained.processed} completed=${drained.completed} dlq=${drained.deadLettered}`,
+        { severity: "standard", request },
+      );
+      return jsonResponse({ ok: true, recovered, drained });
+    } catch (err) {
+      if (err instanceof WebhookDurabilityError) {
+        return jsonResponse({ error: err.message, code: err.code, durable: false }, 503);
+      }
+      throw err;
+    }
   }
 
   if (pathname === "/api/admin/webhooks/retention/purge" && method === "POST") {
@@ -2727,16 +2805,23 @@ export async function handleAdminRoute(
         403,
       );
     }
-    const result = await purgeExpiredWebhookPayloads();
-    await writeAdminAudit(
-      actor,
-      "purge_webhook_payloads",
-      "webhook_queue",
-      "retention",
-      `Purged rawPayloads=${result.purgedRawPayloads} idempotencyKeys=${result.prunedIdempotencyKeys}`,
-      { severity: "high", request },
-    );
-    return jsonResponse({ ok: true, ...result });
+    try {
+      const result = await purgeExpiredWebhookPayloads();
+      await writeAdminAudit(
+        actor,
+        "purge_webhook_payloads",
+        "webhook_queue",
+        "retention",
+        `Purged rawPayloads=${result.purgedRawPayloads} idempotencyKeys=${result.prunedIdempotencyKeys}`,
+        { severity: "high", request },
+      );
+      return jsonResponse({ ok: true, ...result });
+    } catch (err) {
+      if (err instanceof WebhookDurabilityError) {
+        return jsonResponse({ error: err.message, code: err.code, durable: false }, 503);
+      }
+      throw err;
+    }
   }
 
   const queueReplayMatch = /^\/api\/admin\/webhooks\/queue\/([^/]+)\/replay$/.exec(pathname);
@@ -2758,11 +2843,19 @@ export async function handleAdminRoute(
     } catch {
       return jsonResponse({ error: "Invalid JSON payload." }, 400);
     }
-    const result = await replayVerifiedWebhookJob({
-      jobId,
-      actorEmail: actor.email,
-      allowCompletedReprocess: force,
-    });
+    let result: Awaited<ReturnType<typeof replayVerifiedWebhookJob>>;
+    try {
+      result = await replayVerifiedWebhookJob({
+        jobId,
+        actorEmail: actor.email,
+        allowCompletedReprocess: force,
+      });
+    } catch (err) {
+      if (err instanceof WebhookDurabilityError) {
+        return jsonResponse({ error: err.message, code: err.code, durable: false }, 503);
+      }
+      throw err;
+    }
     await writeAdminAudit(actor, "replay_webhook_job", "webhook_queue", jobId, result.detail, {
       severity: "high",
       request,

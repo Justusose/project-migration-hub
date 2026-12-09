@@ -350,6 +350,8 @@ export async function fetchConversationPolicy(params: {
 export async function sendHumanAgentReplyClient(payload: {
   channel: "Facebook" | "Instagram";
   customerName: string;
+  conversationId?: string | undefined;
+  customerIdentityId?: string | undefined;
   message: string;
   supportReason: string;
   lastCustomerMessageAt?: string;
@@ -538,6 +540,8 @@ export async function createUtilityTemplateClient(payload: {
 export async function sendUtilityTemplateClient(payload: {
   templateId: string;
   customerName: string;
+  conversationId?: string | undefined;
+  customerIdentityId?: string | undefined;
   variables: string[];
   orderNumber?: number;
 }) {

@@ -303,6 +303,17 @@ export interface AdminSystemResponse {
   databaseStatus: {
     postgresConfigured: boolean;
     supabaseHost?: string;
+    strictMode?: boolean;
+    readyCount?: number;
+    totalCount?: number;
+    allReady?: boolean;
+    domains?: {
+      core: { ready: number; total: number };
+      enterprise: { ready: number; total: number };
+      storefront: { ready: number; total: number };
+      meta: { ready: number; total: number };
+      webhooks: { ready: number; total: number };
+    };
     tables: Record<string, boolean>;
     tableErrors?: Record<string, string>;
   };
@@ -1240,11 +1251,27 @@ export async function adminUpdateSystemSettings(payload: Partial<AdminGlobalSyst
   });
 }
 
-export async function adminBackfillPostgres() {
-  return adminFetch<{ available: boolean; syncedRows: number; skippedReason?: string }>(
-    "/api/admin/system/migrate",
-    { method: "POST" },
-  );
+export interface AdminBackfillPostgresResponse {
+  available: boolean;
+  dryRun?: boolean;
+  syncedRows: number;
+  skippedNonUuidRows?: number;
+  tableCounts?: Record<string, number>;
+  missingTables?: string[];
+  errors?: string[];
+  skippedReason?: string;
+  sourcesFound?: {
+    storefrontsJson: boolean;
+    metaPlatformJson: boolean;
+    enterpriseControlJson: boolean;
+  };
+}
+
+export async function adminBackfillPostgres(options?: { dryRun?: boolean }) {
+  return adminFetch<AdminBackfillPostgresResponse>("/api/admin/system/migrate", {
+    method: "POST",
+    body: JSON.stringify({ dryRun: Boolean(options?.dryRun) }),
+  });
 }
 
 export async function adminReplayWebhook(webhookId: string) {
