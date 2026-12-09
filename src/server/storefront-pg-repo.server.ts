@@ -1760,7 +1760,7 @@ export async function pgSyncCatalogWorkspace(
       name: typeof p["name"] === "string" ? p["name"] : "",
       category: typeof p["category"] === "string" ? p["category"] : "",
       price: typeof p["price"] === "number" ? Math.max(0, Math.round(p["price"])) : 0,
-      stock_qty: typeof p["stock"] === "number" ? Math.round(p["stock"]) : null,
+      stock_qty: typeof p["stockCount"] === "number" ? Math.round(p["stockCount"]) : null,
       visible: p["visible"] !== false,
       payload: prod,
       updated_at: nowIso,

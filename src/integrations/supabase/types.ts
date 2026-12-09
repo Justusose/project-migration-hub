@@ -4993,6 +4993,10 @@ export type Database = {
         }
         Returns: boolean
       }
+      selliboo_abort_checkout: {
+        Args: { p_order_id: string; p_user_id: string }
+        Returns: undefined
+      }
       selliboo_activate_merchant_payout_account: {
         Args: {
           p_account_name: string

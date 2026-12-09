@@ -1781,7 +1781,6 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
   const documentToken = createDocumentToken({
     userId: snapshot.userId,
     key: docKey,
-    orderId,
     orderNumber,
   });
   const invoicePath = `/doc/${encodeURIComponent(documentToken)}?type=invoice`;
@@ -1842,6 +1841,7 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
   // Record in Payments ledger immediately so seller sees fee breakdown & Paystack link
   const initPaymentRecord: PaymentRecord = {
     key: docKey,
+    orderId,
     orderNumber,
     customerName: input.customerName,
     customerPhone: input.customerPhone,
