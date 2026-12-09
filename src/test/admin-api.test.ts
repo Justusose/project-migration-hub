@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   OrderPipelineRecordSchema,
   PaymentRecordSchema,
@@ -9,6 +9,7 @@ import { loadPublicStorefrontPayload } from "../server/storefront-public.server"
 import {
   deleteAllTenantData,
   getTenantChannels,
+  getTenantPaymentsWorkspace,
   getTenantSettingsWorkspace,
   updateTenantOrdersWorkspace,
   updateTenantPaymentsWorkspace,
@@ -19,10 +20,17 @@ import {
 
 const originalFetch = globalThis.fetch;
 const originalSuperAdmins = process.env["SUPER_ADMIN_EMAILS"];
+const originalServiceRoleKey = process.env["SUPABASE_SERVICE_ROLE_KEY"];
+
+beforeEach(() => {
+  delete process.env["SUPABASE_SERVICE_ROLE_KEY"];
+});
 
 afterEach(async () => {
   globalThis.fetch = originalFetch;
   process.env["SUPER_ADMIN_EMAILS"] = originalSuperAdmins;
+  if (originalServiceRoleKey === undefined) delete process.env["SUPABASE_SERVICE_ROLE_KEY"];
+  else process.env["SUPABASE_SERVICE_ROLE_KEY"] = originalServiceRoleKey;
   vi.restoreAllMocks();
 });
 
@@ -659,8 +667,22 @@ describe("Super Admin API, RBAC, Paystack ledger & suspension enforcement", () =
           body: JSON.stringify({ amountNgn: 15000, reason: "Partial item refund" }),
         }),
       );
-      expect(psRefund?.status).toBe(200);
-      expect(await psRefund?.json()).toMatchObject({ ok: true, refundAmount: 15000 });
+      expect(psRefund?.status).toBe(202);
+      expect(await psRefund?.json()).toMatchObject({
+        ok: true,
+        refundAmount: 15000,
+        confirmationStatus: "pending",
+      });
+      const adminRefundRecord = (await getTenantPaymentsWorkspace(merchantId)).transactions[
+        "pay_ent_1"
+      ];
+      expect(adminRefundRecord).toMatchObject({
+        refundStatus: "pending",
+        refundAmount: 0,
+        refundPendingAmount: 15000,
+        refundReference: "PS-RFND-ref_mock_99",
+      });
+      expect(adminRefundRecord?.refundedAt).toBeUndefined();
 
       // 6. Live promo & kill switch enforcement
       const existingPlans = await handleApiRequest(

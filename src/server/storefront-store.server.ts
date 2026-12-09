@@ -2498,7 +2498,10 @@ export function recordPaystackVerificationOutcome(params: {
         match.status === "overpaid" && (!existingRec || existingRec.refundAmount === 0)
           ? match.overpaidBy
           : (existingRec?.refundAmount ?? 0),
+      refundPendingAmount: existingRec?.refundPendingAmount ?? 0,
       refundReference: existingRec?.refundReference || "",
+      refundFailureReason: existingRec?.refundFailureReason || "",
+      refundConfirmationIds: existingRec?.refundConfirmationIds ?? [],
       refundReason:
         match.status === "overpaid" && (!existingRec || !existingRec.refundReason)
           ? `Overpaid by ₦${match.overpaidBy.toLocaleString("en-US")}`
@@ -4831,11 +4834,12 @@ export function adminMarkBillingInvoicePaid(params: {
 export function adminUpdateOrderPaymentStatus(params: {
   userId: string;
   keyOrRef: string;
-  action: "mark_paid" | "mark_refunded";
+  action: "mark_paid" | "mark_refund_requested" | "mark_refund_pending" | "mark_refund_failed";
   amountPaid?: number | undefined;
   refundAmount?: number | undefined;
   refundReference?: string | undefined;
   refundReason?: string | undefined;
+  refundFailureReason?: string | undefined;
 }): Promise<{
   found: boolean;
   before?: PaymentRecord;
@@ -4881,14 +4885,26 @@ export function adminUpdateOrderPaymentStatus(params: {
         updatedAt: nowIso,
       };
     } else {
+      const lifecycleStatus =
+        params.action === "mark_refund_requested"
+          ? "requested"
+          : params.action === "mark_refund_pending"
+            ? "pending"
+            : "failed";
       updated = {
         ...cur,
-        refundStatus: "refunded",
-        refundAmount: params.refundAmount ?? (cur.amountPaid || cur.orderAmount),
-        refundReason: params.refundReason || "Admin processed Paystack refund",
-        refundReference: params.refundReference || cur.refundReference,
-        refundedAt: nowIso,
-        settlementStatus: "pending",
+        refundStatus: lifecycleStatus,
+        refundPendingAmount:
+          lifecycleStatus === "failed" ? 0 : (params.refundAmount ?? 0),
+        // Provider acceptance is not confirmation; preserve the confirmed total.
+        refundAmount: cur.refundAmount,
+        refundReason: params.refundReason || "Admin initiated Paystack refund",
+        refundReference:
+          lifecycleStatus === "pending" && params.refundReference
+            ? `PS-RFND-${params.refundReference}`
+            : params.refundReference || cur.refundReference,
+        refundFailureReason:
+          lifecycleStatus === "failed" ? (params.refundFailureReason || "Paystack refund failed") : "",
         updatedAt: nowIso,
       };
     }

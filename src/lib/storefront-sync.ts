@@ -1541,6 +1541,7 @@ export async function issuePaymentRefund(payload: {
   record?: PaymentRecord | undefined;
   paystackSynced?: boolean | undefined;
   refundReference?: string | undefined;
+  confirmationStatus?: "pending" | undefined;
   error?: string | undefined;
 }> {
   const token = await getAccessToken();
@@ -1557,6 +1558,7 @@ export async function issuePaymentRefund(payload: {
     record?: PaymentRecord;
     paystackSynced?: boolean;
     refundReference?: string;
+    confirmationStatus?: "pending";
     error?: string;
   };
   if (!res.ok) return { error: json.error || "Could not record refund." };

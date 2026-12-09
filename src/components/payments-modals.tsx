@@ -381,14 +381,14 @@ export function PaymentRefundModal({
       setReason(`Overpayment refund (${naira(row.overpaidBy)} excess received)`);
     } else {
       setRefundType("full");
-      setAmount(String(row.amountPaid || row.orderAmount));
+      setAmount(String(Math.max(0, row.amountPaid - row.refundAmount)));
       setReason(row.refundReason || "Customer requested order refund");
     }
   }, [row]);
 
   if (!row) return null;
 
-  const maxRefundable = Math.max(row.amountPaid, row.orderAmount);
+  const maxRefundable = Math.max(0, row.amountPaid - row.refundAmount);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -412,9 +412,7 @@ export function PaymentRefundModal({
         return;
       }
       onToast(
-        res.paystackSynced
-          ? `Refund submitted to Paystack (${res.refundReference}).`
-          : `Refund recorded (${res.refundReference}).`,
+        `Paystack accepted the refund (${res.refundReference}); provider confirmation is pending.`,
       );
       onRefunded();
       onClose();
@@ -535,7 +533,7 @@ export function PaymentRefundModal({
               disabled={submitting}
               className="min-h-[44px] rounded-lg bg-[#6039F5] px-5 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60 whitespace-nowrap"
             >
-              {submitting ? "Submitting…" : "Confirm refund"}
+              {submitting ? "Submitting…" : "Submit refund to Paystack"}
             </button>
           </div>
         </form>

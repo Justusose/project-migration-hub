@@ -1182,7 +1182,7 @@ export function OrderDetailDrawer({
                   <div>
                     <h3 className="text-sm font-bold text-[#16132B]">Refund status flag</h3>
                     <p className="text-xs text-[#524E6E]">
-                      Track refund requests, partial returns, or completed full refunds.
+                      Manually reconcile cash, transfer, or other offline refunds. This does not submit or confirm a Paystack refund.
                     </p>
                   </div>
                 </div>
@@ -1191,9 +1191,9 @@ export function OrderDetailDrawer({
                   {(
                     [
                       ["none", "No refund"],
-                      ["requested", "Requested"],
-                      ["partial", "Partial"],
-                      ["refunded", "Refunded"],
+                      ["requested", "Manual request"],
+                      ["partial", "Manual partial"],
+                      ["refunded", "Manual full"],
                     ] as const
                   ).map(([val, label]) => (
                     <button
@@ -1234,7 +1234,7 @@ export function OrderDetailDrawer({
                       <input
                         value={refundNote}
                         onChange={(e) => setRefundNote(e.target.value)}
-                        placeholder="Bank transfer ref or Paystack note"
+                        placeholder="Cash or bank transfer reference"
                         className="w-full min-h-[38px] rounded-lg border border-[#C6C0DE] px-3 text-sm"
                       />
                     </div>
@@ -1246,7 +1246,7 @@ export function OrderDetailDrawer({
                     type="button"
                     disabled={busyAction !== null}
                     onClick={() =>
-                      void runAction("set_refund", `Refund flag saved (${refundFlag})`, {
+                      void runAction("set_refund", `Manual refund reconciliation saved (${refundFlag})`, {
                         refundFlag,
                         refundAmount: Math.max(0, Math.round(refundAmount || 0)),
                         refundNote: refundNote.trim(),
@@ -1254,7 +1254,7 @@ export function OrderDetailDrawer({
                     }
                     className="min-h-[38px] rounded-lg bg-[#16132B] px-4 text-xs font-semibold text-white hover:bg-[#16132B]"
                   >
-                    Update refund flag
+                    Save manual reconciliation
                   </button>
                 </div>
               </div>

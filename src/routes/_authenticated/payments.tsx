@@ -1448,19 +1448,32 @@ function PaymentsPage() {
                               {naira(row.amountPaid || row.orderAmount)}
                             </td>
                             <td className="text-right font-mono font-bold tabular-nums text-[#B42318]">
-                              {naira(row.refundAmount || row.overpaidBy)}
+                              {naira(row.refundAmount)}
+                              {(row.refundPendingAmount ?? 0) > 0 && (
+                                <div className="text-[11px] font-normal text-[#524E6E]">
+                                  + {naira(row.refundPendingAmount ?? 0)} pending
+                                </div>
+                              )}
                             </td>
                             <td className="text-right">
                               <button
                                 type="button"
+                                disabled={
+                                  row.refundStatus === "refunded" ||
+                                  row.refundStatus === "pending" ||
+                                  row.refundStatus === "requested" ||
+                                  row.amountPaid - row.refundAmount <= 0
+                                }
                                 onClick={() => setRefundTarget(row)}
-                                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
+                                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50"
                               >
                                 <CreditCard size={12} />
                                 <span>
-                                  {row.refundStatus === "refunded"
-                                    ? "Update refund"
-                                    : "Issue refund"}
+                                  {row.refundStatus === "pending" || row.refundStatus === "requested"
+                                    ? "Awaiting Paystack"
+                                    : row.refundStatus === "refunded"
+                                      ? "Fully refunded"
+                                      : "Issue refund"}
                                 </span>
                               </button>
                             </td>

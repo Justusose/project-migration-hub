@@ -1144,7 +1144,14 @@ export type OrderPipelineStage = z.infer<typeof OrderPipelineStageSchema>;
 export const OrderDeliveryMethodSchema = z.enum(["delivery", "pickup"]);
 export type OrderDeliveryMethod = z.infer<typeof OrderDeliveryMethodSchema>;
 
-export const OrderRefundFlagSchema = z.enum(["none", "requested", "partial", "refunded"]);
+export const OrderRefundFlagSchema = z.enum([
+  "none",
+  "requested",
+  "pending",
+  "failed",
+  "partial",
+  "refunded",
+]);
 export type OrderRefundFlag = z.infer<typeof OrderRefundFlagSchema>;
 
 export const OrderLineItemSchema = z.object({
@@ -1282,9 +1289,13 @@ export const PaymentRecordSchema = z.object({
   settlementBatchId: z.string().max(80).default(""),
   settledAt: z.string().optional(),
   refundStatus: OrderRefundFlagSchema.default("none"),
+  // Only provider-confirmed refunds contribute to refundAmount.
   refundAmount: z.number().int().min(0).default(0),
+  refundPendingAmount: z.number().int().min(0).optional(),
   refundReference: z.string().max(120).default(""),
   refundReason: z.string().max(300).default(""),
+  refundFailureReason: z.string().max(300).optional(),
+  refundConfirmationIds: z.array(z.string().max(120)).max(50).optional(),
   refundedAt: z.string().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),

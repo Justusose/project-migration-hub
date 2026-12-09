@@ -12,6 +12,7 @@ import {
   type PaymentRecord,
 } from "../lib/storefront-types";
 import { redactWebhookAuditPayload, type WebhookJobStatus } from "../lib/webhook-security";
+import { remainingRefundableAmount, validateRefundRequest } from "../lib/refunds";
 import {
   WebhookDurabilityError,
   drainWebhookQueue,
@@ -68,6 +69,7 @@ import {
   getAllWorkspaceControlsLocal,
   getSupabaseAdminClient,
   getTenantFullExportData,
+  getTenantPaymentsWorkspace,
   invalidateWorkspaceControlCache,
   isPersistentStorageConfigured,
   isWorkspaceSuspended,
@@ -2301,37 +2303,84 @@ export async function handleAdminRoute(
       body = {};
     }
 
+    const paymentWorkspace = await getTenantPaymentsWorkspace(item.userId);
+    const payment = Object.values(paymentWorkspace.transactions).find(
+      (tx) => tx.key === item.id || tx.reference === item.reference,
+    );
+    if (!payment) return jsonResponse({ error: "Internal payment intent not found." }, 404);
+    const remaining = remainingRefundableAmount(payment);
     const refundNgn =
       typeof body.amountNgn === "number" && body.amountNgn > 0
         ? Math.round(body.amountNgn)
-        : item.amount;
+        : remaining;
+    const validation = validateRefundRequest(payment, {
+      amount: refundNgn,
+      refundType: refundNgn === remaining ? "full" : "partial",
+    });
+    if (!validation.ok) return jsonResponse({ error: validation.error }, 409);
     const reason = (body.reason || "Admin initiated Paystack refund").trim().slice(0, 200);
 
-    const psRes = await fetch("https://api.paystack.co/refund", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${paystackKey}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        transaction: item.reference,
-        amount: refundNgn * 100,
-        merchant_note: reason,
-      }),
+    const internalRefundReference = `RFND-${crypto.randomBytes(8).toString("hex").toUpperCase()}`;
+    await adminUpdateOrderPaymentStatus({
+      userId: item.userId,
+      keyOrRef: item.id,
+      action: "mark_refund_requested",
+      refundAmount: refundNgn,
+      refundReference: internalRefundReference,
+      refundReason: reason,
     });
-    const psJson = (await psRes.json()) as {
+
+    let psJson: {
       status?: boolean;
       message?: string;
       data?: { id?: number | string };
     };
-    if (!psRes.ok || !psJson.status) {
-      return jsonResponse({ error: psJson.message || "Paystack refund call failed." }, 502);
+    try {
+      const psRes = await fetch("https://api.paystack.co/refund", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${paystackKey}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          transaction: item.reference,
+          amount: refundNgn * 100,
+          merchant_note: reason,
+        }),
+      });
+      psJson = (await psRes.json()) as typeof psJson;
+      if (!psRes.ok || !psJson.status || !psJson.data?.id) {
+        const failure = psJson.message || "Paystack did not accept the refund request.";
+        await adminUpdateOrderPaymentStatus({
+          userId: item.userId,
+          keyOrRef: item.id,
+          action: "mark_refund_failed",
+          refundReference: internalRefundReference,
+          refundReason: reason,
+          refundFailureReason: failure,
+        });
+        return jsonResponse({ error: failure, confirmationStatus: "failed" }, 502);
+      }
+    } catch (err) {
+      const failure = err instanceof Error ? err.message : "Paystack could not be reached.";
+      await adminUpdateOrderPaymentStatus({
+        userId: item.userId,
+        keyOrRef: item.id,
+        action: "mark_refund_failed",
+        refundReference: internalRefundReference,
+        refundReason: reason,
+        refundFailureReason: failure,
+      });
+      return jsonResponse(
+        { error: "Paystack refund submission failed; no refund was confirmed.", confirmationStatus: "failed" },
+        502,
+      );
     }
 
     const refundOutcome = await adminUpdateOrderPaymentStatus({
       userId: item.userId,
       keyOrRef: item.id,
-      action: "mark_refunded",
+      action: "mark_refund_pending",
       refundAmount: refundNgn,
       refundReference: psJson.data?.id ? String(psJson.data.id) : undefined,
       refundReason: reason,
@@ -2341,7 +2390,7 @@ export async function handleAdminRoute(
       "admin_paystack_refund",
       "ledger",
       item.reference,
-      `Refunded ₦${refundNgn}: ${reason}`,
+      `Paystack accepted ₦${refundNgn} refund; confirmation pending: ${reason}`,
       {
         beforeState: refundOutcome.before
           ? { refundStatus: refundOutcome.before.refundStatus }
@@ -2353,7 +2402,10 @@ export async function handleAdminRoute(
         request,
       },
     );
-    return jsonResponse({ ok: true, refundAmount: refundNgn });
+    return jsonResponse(
+      { ok: true, refundAmount: refundNgn, confirmationStatus: "pending" },
+      202,
+    );
   }
 
   // GET /api/admin/ledger (paginated + filtered)
