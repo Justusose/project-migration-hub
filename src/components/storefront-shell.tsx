@@ -518,11 +518,11 @@ export function StorefrontShell({
     [deliveryAreas, deliveryAreaId],
   );
   const deliveryFee =
-    deliveryMethod === "pickup" ? 0 : selectedArea ? Math.max(0, selectedArea.fee) : 0;
+    deliveryMethod === "pickup" ? 0 : selectedArea ? Math.max(0, selectedArea.fee) : null;
   const discountAmount = appliedPromo?.valid
     ? Math.min(bagSubtotal, appliedPromo.discountAmount)
     : 0;
-  const orderTotal = Math.max(0, bagSubtotal - discountAmount) + deliveryFee;
+  const orderTotal = deliveryFee === null ? null : Math.max(0, bagSubtotal - discountAmount) + deliveryFee;
 
   const waBaseUrl = store.whatsappPhone
     ? `https://wa.me/${store.whatsappPhone}?text=${encodeURIComponent(
@@ -602,6 +602,10 @@ export function StorefrontShell({
   async function submitCheckout(paymentMethod: "paystack" | "whatsapp") {
     if (cartItems.length === 0) return;
     setCheckoutErr("");
+    if (deliveryMethod === "delivery" && !selectedArea) {
+      setCheckoutErr("Choose a supported delivery area or store pickup.");
+      return;
+    }
 
     if (!customerName.trim()) {
       setCheckoutErr("Enter your full name.");
@@ -1407,14 +1411,14 @@ export function StorefrontShell({
                       <span className="font-semibold text-[#111815]">
                         {deliveryMethod === "pickup"
                           ? "₦0"
-                          : selectedArea
+                          : selectedArea && deliveryFee !== null
                             ? formatNaira(deliveryFee)
-                            : "Confirmed at dispatch"}
+                            : "Choose a delivery area"}
                       </span>
                     </div>
                     <div className="flex items-center justify-between border-t border-[#EBEEEC] pt-2 text-base font-bold text-[#111815] tabular-nums">
                       <span>Total</span>
-                      <span>{formatNaira(orderTotal)}</span>
+                      <span>{orderTotal === null ? "Choose delivery or pickup" : formatNaira(orderTotal)}</span>
                     </div>
 
                     {(paymentTrust ||
@@ -1446,7 +1450,7 @@ export function StorefrontShell({
                       </div>
                     )}
 
-                    {store.paystackConfigured && orderTotal > 0 && (
+                    {store.paystackConfigured && orderTotal !== null && orderTotal > 0 && (
                       <button
                         type="button"
                         disabled={submittingMethod !== null}
@@ -1461,10 +1465,10 @@ export function StorefrontShell({
 
                     <button
                       type="button"
-                      disabled={submittingMethod !== null}
+                      disabled={submittingMethod !== null || orderTotal === null}
                       onClick={() => void submitCheckout("whatsapp")}
                       className={`flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold transition-colors disabled:opacity-60 ${
-                        store.paystackConfigured && orderTotal > 0
+                        store.paystackConfigured && orderTotal !== null && orderTotal > 0
                           ? "border border-[#D8DFDB] bg-white text-[#111815] hover:bg-[#FAFAF9]"
                           : "bg-[var(--sf-cta-bg,#0B5D46)] text-[var(--sf-cta-text,#FFFFFF)] hover:opacity-90"
                       }`}

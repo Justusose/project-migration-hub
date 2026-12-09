@@ -1,9 +1,9 @@
 # Inventory and checkout transactions
 
-- [ ] Add atomic, aggregate stock reservations with expiry and inventory history.
-- [ ] Reconcile reservations on payment confirmation and cancellation; prevent inventory overwrite conflicts.
-- [ ] Reject unsupported delivery areas and remove nontransactional checkout stock deductions.
-- [ ] Run regression and database lifecycle checks; save all changes.
+- [x] Add atomic, aggregate stock reservations with expiry and inventory history.
+- [x] Reconcile reservations on payment confirmation and cancellation; prevent inventory overwrite conflicts.
+- [x] Reject unsupported delivery areas and remove nontransactional checkout stock deductions.
+- [x] Run regression and database lifecycle checks; save all changes.
 
 ## Completed payout account security
 

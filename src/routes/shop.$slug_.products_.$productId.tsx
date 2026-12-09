@@ -295,7 +295,7 @@ function StorefrontProductDetailPage() {
     selectedEstimatorAreaId === "pickup"
       ? null
       : (deliveryAreas.find((a) => a.id === selectedEstimatorAreaId) ?? null);
-  const estimatorDeliveryFee = selectedEstimatorAreaId === "pickup" ? 0 : (estimatorArea?.fee ?? 0);
+  const estimatorDeliveryFee = selectedEstimatorAreaId === "pickup" ? 0 : (estimatorArea?.fee ?? null);
 
   const canonicalProductUrl = buildPublicStoreRouteUrl({
     slug: store.slug,
@@ -696,7 +696,7 @@ function StorefrontProductDetailPage() {
                     <div className="flex items-center justify-between text-xs text-[#53605A] tabular-nums">
                       <span>Estimated item + delivery</span>
                       <span className="font-bold text-[#111815]">
-                        {formatNaira(effectivePrice * quantity + estimatorDeliveryFee)}
+                        {estimatorDeliveryFee === null ? "Choose delivery or pickup" : formatNaira(effectivePrice * quantity + estimatorDeliveryFee)}
                       </span>
                     </div>
                   </>

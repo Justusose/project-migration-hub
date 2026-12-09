@@ -1,6 +1,30 @@
 import { PGlite } from "@electric-sql/pglite";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { INVENTORY_CHECKOUT_UPGRADE_SQL } from "../server/inventory-schema.server";
+import { handleApiRequest } from "../server/api.server";
+
+vi.mock("../server/storefront-public.server", async (original) => ({
+  ...await original<typeof import("../server/storefront-public.server")>(),
+  resolvePublishedStorefront: async () => ({ userId: merchant, slug: "inventory-test", businessName: "Inventory Test", whatsappPhone: "08012345678", products: [], coupons: [] }),
+}));
+vi.mock("../server/enterprise-store.server", async (original) => ({
+  ...await original<typeof import("../server/enterprise-store.server")>(),
+  getEffectiveMerchantFeePolicy: async () => ({ feePercent: 0 }),
+}));
+vi.mock("../server/storefront-store.server", async (original) => ({
+  ...await original<typeof import("../server/storefront-store.server")>(),
+  getSupabaseAdminConfig: () => null,
+  getNextOrderNumberForUser: async () => 1001,
+  getTenantChannels: async () => null,
+  getTenantSettingsWorkspace: async () => ({ businessProfile: { deliveryAreas: [{ id: "lagos", zone: "Lagos", fee: 2500 }] } }),
+  getTenantCatalogWorkspace: async () => ({ products: { last: { id: "last", name: "Last Item", available: true, price: 5000, trackStock: true, stockCount: 1, variants: [] } } }),
+  recordStorefrontCheckoutBundle: async (params: { pendingOrder: { id: string; userId: string }; paymentRecord: { key: string; status: string }; stockDecrements: Array<{ productId: string; qty: number }> }) => {
+    await db.transaction(async (tx) => {
+      await tx.query("INSERT INTO storefront_pending_orders(id,user_id,order_number,payload) VALUES($1,$2,1001,$3)", [params.pendingOrder.id, params.pendingOrder.userId, JSON.stringify({ ...params.pendingOrder, inventoryLines: params.stockDecrements })]);
+      await tx.query("INSERT INTO tenant_payment_transactions VALUES($1,$2,$3,$4,$5,now())", [params.pendingOrder.id, params.pendingOrder.userId, params.paymentRecord.key, params.paymentRecord.status, JSON.stringify(params.paymentRecord)]);
+    });
+  },
+}));
 
 const merchant = "00000000-0000-4000-8000-000000000001";
 let db: PGlite;
@@ -42,6 +66,32 @@ beforeEach(async () => {
 afterAll(async () => { await db?.close(); });
 
 describe("PostgreSQL inventory lifecycle", () => {
+  function checkoutRequest(area = "lagos", items = [{ productId: "last", quantity: 1 }]) {
+    return new Request("http://localhost:8080/api/storefront/inventory-test/order", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ customerName: "Inventory Buyer", customerPhone: "08012345678", deliveryMethod: "delivery", deliveryAreaId: area, deliveryAddress: "10 Test Street", paymentMethod: "whatsapp", items }),
+    });
+  }
+  it("completes checkout through the real endpoint and reads back its stock hold and intent", async () => {
+    const response = await handleApiRequest(checkoutRequest());
+    expect(response?.status).toBe(201);
+    const body = await response?.json() as { order?: { id: string; total: number } };
+    expect(body.order?.total).toBe(7500);
+    const holds = await db.query<{ order_id: string; quantity: number; status: string }>("SELECT order_id,quantity,status FROM inventory_reservations");
+    expect(holds.rows[0]).toEqual({ order_id: body.order?.id, quantity: 1, status: "held" });
+    expect((await db.query<{ tx_key: string }>("SELECT tx_key FROM tenant_payment_transactions")).rows[0]?.tx_key).toBe(`ref:${body.order?.id}`);
+  });
+  it("rejects an unsupported area through checkout without creating an order or payment", async () => {
+    const response = await handleApiRequest(checkoutRequest("unsupported"));
+    expect(response?.status).toBe(400);
+    expect((await db.query("SELECT id FROM storefront_pending_orders")).rows).toHaveLength(0);
+    expect((await db.query("SELECT id FROM tenant_payment_transactions")).rows).toHaveLength(0);
+  });
+  it("rejects repeated cart lines through checkout before creating financial records", async () => {
+    const response = await handleApiRequest(checkoutRequest("lagos", [{ productId: "last", quantity: 1 }, { productId: "last", quantity: 1 }]));
+    expect(response?.status).toBe(409);
+    expect((await db.query("SELECT id FROM tenant_payment_transactions")).rows).toHaveLength(0);
+  });
   it("allows only one checkout to reserve the last item", async () => {
     const outcomes = await Promise.allSettled([reserve("a", [{ productId: "last", qty: 1 }]), reserve("b", [{ productId: "last", qty: 1 }])]);
     expect(outcomes.filter((r) => r.status === "fulfilled")).toHaveLength(1);
