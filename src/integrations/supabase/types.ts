@@ -2833,6 +2833,182 @@ export type Database = {
         }
         Relationships: []
       }
+      scheduler_customer_consents: {
+        Row: {
+          created_at: string
+          customer_id: string
+          evidence: string
+          granted: boolean
+          platform: string
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          customer_id: string
+          evidence: string
+          granted?: boolean
+          platform: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          customer_id?: string
+          evidence?: string
+          granted?: boolean
+          platform?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "scheduler_customer_consents_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      scheduler_heartbeat: {
+        Row: {
+          detail: Json | null
+          id: string
+          last_seen_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          detail?: Json | null
+          id: string
+          last_seen_at?: string
+        }
+        Update: {
+          detail?: Json | null
+          id?: string
+          last_seen_at?: string
+        }
+        Relationships: []
+      }
+      scheduler_job_history: {
+        Row: {
+          created_at: string
+          detail: string | null
+          id: string
+          job_id: string
+          revision: number
+          status: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          detail?: string | null
+          id?: string
+          job_id: string
+          revision: number
+          status: string
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          detail?: string | null
+          id?: string
+          job_id?: string
+          revision?: number
+          status?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "scheduler_job_history_job_id_fkey"
+            columns: ["job_id"]
+            isOneToOne: false
+            referencedRelation: "scheduler_jobs"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scheduler_job_history_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      scheduler_jobs: {
+        Row: {
+          approved_at: string
+          attempts: number
+          created_at: string
+          id: string
+          kind: string
+          last_error: string | null
+          lease_token: string | null
+          lease_until: string | null
+          platform: string
+          provider_id: string | null
+          result: Json | null
+          revision: number
+          run_at: string
+          source_id: string
+          status: string
+          timezone: string
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          approved_at?: string
+          attempts?: number
+          created_at?: string
+          id?: string
+          kind: string
+          last_error?: string | null
+          lease_token?: string | null
+          lease_until?: string | null
+          platform: string
+          provider_id?: string | null
+          result?: Json | null
+          revision?: number
+          run_at: string
+          source_id: string
+          status?: string
+          timezone?: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          approved_at?: string
+          attempts?: number
+          created_at?: string
+          id?: string
+          kind?: string
+          last_error?: string | null
+          lease_token?: string | null
+          lease_until?: string | null
+          platform?: string
+          provider_id?: string | null
+          result?: Json | null
+          revision?: number
+          run_at?: string
+          source_id?: string
+          status?: string
+          timezone?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "scheduler_jobs_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       social_connections: {
         Row: {
           access_token: string | null
@@ -5117,6 +5293,35 @@ export type Database = {
         }
         Returns: Json
       }
+      selliboo_claim_scheduler_job: {
+        Args: { p_id: string; p_revision: number }
+        Returns: {
+          approved_at: string
+          attempts: number
+          created_at: string
+          id: string
+          kind: string
+          last_error: string | null
+          lease_token: string | null
+          lease_until: string | null
+          platform: string
+          provider_id: string | null
+          result: Json | null
+          revision: number
+          run_at: string
+          source_id: string
+          status: string
+          timezone: string
+          updated_at: string
+          user_id: string
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "scheduler_jobs"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
       selliboo_consume_oauth_session: {
         Args: {
           p_channel: string
@@ -5128,6 +5333,41 @@ export type Database = {
           encrypted_pkce_verifier: string
         }[]
       }
+      selliboo_edit_scheduler_job: {
+        Args: {
+          p_action: string
+          p_id: string
+          p_revision: number
+          p_run_at?: string
+          p_user: string
+        }
+        Returns: {
+          approved_at: string
+          attempts: number
+          created_at: string
+          id: string
+          kind: string
+          last_error: string | null
+          lease_token: string | null
+          lease_until: string | null
+          platform: string
+          provider_id: string | null
+          result: Json | null
+          revision: number
+          run_at: string
+          source_id: string
+          status: string
+          timezone: string
+          updated_at: string
+          user_id: string
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "scheduler_jobs"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
       selliboo_expire_inventory_reservations: {
         Args: Record<PropertyKey, never>
         Returns: number
@@ -5135,6 +5375,42 @@ export type Database = {
       selliboo_finish_inventory: {
         Args: { p_order_id: string; p_outcome: string; p_user_id: string }
         Returns: undefined
+      }
+      selliboo_finish_scheduler_job: {
+        Args: {
+          p_error: string
+          p_id: string
+          p_lease: string
+          p_provider_id: string
+          p_result: Json
+          p_status: string
+        }
+        Returns: {
+          approved_at: string
+          attempts: number
+          created_at: string
+          id: string
+          kind: string
+          last_error: string | null
+          lease_token: string | null
+          lease_until: string | null
+          platform: string
+          provider_id: string | null
+          result: Json | null
+          revision: number
+          run_at: string
+          source_id: string
+          status: string
+          timezone: string
+          updated_at: string
+          user_id: string
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "scheduler_jobs"
+          isOneToOne: false
+          isSetofReturn: true
+        }
       }
       selliboo_is_admin: { Args: Record<PropertyKey, never>; Returns: boolean }
       selliboo_record_refund_submission: {
