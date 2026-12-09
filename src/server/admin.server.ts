@@ -2372,7 +2372,10 @@ export async function handleAdminRoute(
         refundFailureReason: failure,
       });
       return jsonResponse(
-        { error: "Paystack refund submission failed; no refund was confirmed.", confirmationStatus: "failed" },
+        {
+          error: "Paystack refund submission failed; no refund was confirmed.",
+          confirmationStatus: "failed",
+        },
         502,
       );
     }
@@ -2402,10 +2405,7 @@ export async function handleAdminRoute(
         request,
       },
     );
-    return jsonResponse(
-      { ok: true, refundAmount: refundNgn, confirmationStatus: "pending" },
-      202,
-    );
+    return jsonResponse({ ok: true, refundAmount: refundNgn, confirmationStatus: "pending" }, 202);
   }
 
   // GET /api/admin/ledger (paginated + filtered)

@@ -726,7 +726,9 @@ export function PaymentsSetupSubPage({
                 : "bg-[#FFF8EA] text-[#8A5300]"
             }`}
           >
-            {draft.verificationStatus === "verified" ? "Paystack verified" : "Verification required"}
+            {draft.verificationStatus === "verified"
+              ? "Paystack verified"
+              : "Verification required"}
           </span>
         </div>
         <p className="mt-1 text-sm text-[#524E6E]">

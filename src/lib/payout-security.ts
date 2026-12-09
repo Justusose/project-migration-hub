@@ -79,7 +79,10 @@ export function maskPayoutAccountNumber(accountNumber: string): string {
 }
 
 function normalizeBusinessName(value: string): string {
-  return value.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
 }
 
 export function validatePaystackSubaccountEvidence(

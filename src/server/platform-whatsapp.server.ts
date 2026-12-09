@@ -29,8 +29,7 @@ export type PlatformWhatsAppOperationalPurpose =
 const ALLOWED_PURPOSE_SET = new Set<string>(PLATFORM_WHATSAPP_ALLOWED_PURPOSES);
 
 export type PlatformWhatsAppCallerAuthorization =
-  | { kind: "super_admin"; email: string }
-  | { kind: "system_job"; jobName: string };
+  { kind: "super_admin"; email: string } | { kind: "system_job"; jobName: string };
 
 interface PlatformWhatsAppCredentialSet {
   accessToken: string;
@@ -124,7 +123,7 @@ export function matchesPlatformWhatsAppCredential(candidate: {
   );
   const matchesPhoneNumberId = Boolean(
     cleanPhoneId &&
-      env.phoneNumberIds.some((platformPhone) => constantTimeEquals(cleanPhoneId, platformPhone)),
+    env.phoneNumberIds.some((platformPhone) => constantTimeEquals(cleanPhoneId, platformPhone)),
   );
 
   return {

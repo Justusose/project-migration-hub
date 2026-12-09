@@ -1182,7 +1182,8 @@ export function OrderDetailDrawer({
                   <div>
                     <h3 className="text-sm font-bold text-[#16132B]">Refund status flag</h3>
                     <p className="text-xs text-[#524E6E]">
-                      Manually reconcile cash, transfer, or other offline refunds. This does not submit or confirm a Paystack refund.
+                      Manually reconcile cash, transfer, or other offline refunds. This does not
+                      submit or confirm a Paystack refund.
                     </p>
                   </div>
                 </div>
@@ -1246,11 +1247,15 @@ export function OrderDetailDrawer({
                     type="button"
                     disabled={busyAction !== null}
                     onClick={() =>
-                      void runAction("set_refund", `Manual refund reconciliation saved (${refundFlag})`, {
-                        refundFlag,
-                        refundAmount: Math.max(0, Math.round(refundAmount || 0)),
-                        refundNote: refundNote.trim(),
-                      })
+                      void runAction(
+                        "set_refund",
+                        `Manual refund reconciliation saved (${refundFlag})`,
+                        {
+                          refundFlag,
+                          refundAmount: Math.max(0, Math.round(refundAmount || 0)),
+                          refundNote: refundNote.trim(),
+                        },
+                      )
                     }
                     className="min-h-[38px] rounded-lg bg-[#16132B] px-4 text-xs font-semibold text-white hover:bg-[#16132B]"
                   >

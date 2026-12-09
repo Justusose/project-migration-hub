@@ -30,10 +30,16 @@ export function validateRefundRequest(
     return { ok: false, error: "Enter a valid refund amount." };
   }
   if (request.amount > remaining) {
-    return { ok: false, error: `Refund amount exceeds the remaining refundable balance of ₦${remaining.toLocaleString("en-US")}.` };
+    return {
+      ok: false,
+      error: `Refund amount exceeds the remaining refundable balance of ₦${remaining.toLocaleString("en-US")}.`,
+    };
   }
   if (request.refundType === "full" && request.amount !== remaining) {
-    return { ok: false, error: `A full refund must equal the remaining balance of ₦${remaining.toLocaleString("en-US")}.` };
+    return {
+      ok: false,
+      error: `A full refund must equal the remaining balance of ₦${remaining.toLocaleString("en-US")}.`,
+    };
   }
   return { ok: true, remaining };
 }
@@ -49,6 +55,7 @@ export function reconcileConfirmedRefund(params: {
   );
   return {
     refundAmount,
-    refundStatus: refundAmount >= params.amountPaid && params.amountPaid > 0 ? "refunded" : "partial",
+    refundStatus:
+      refundAmount >= params.amountPaid && params.amountPaid > 0 ? "refunded" : "partial",
   };
 }

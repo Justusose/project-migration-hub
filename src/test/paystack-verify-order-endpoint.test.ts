@@ -92,10 +92,7 @@ describe("authenticated Paystack verification ownership boundary", () => {
   it("rejects a supplied foreign reference before Paystack or any financial write", async () => {
     const own = paymentRecord("ref:own-intent", "OJA-1042-OWN", 1042);
     const foreign = paymentRecord("ref:foreign-intent", "OJA-2042-FOREIGN", 2042);
-    await Promise.all([
-      seedPayment(merchantId, own),
-      seedPayment(otherMerchantId, foreign),
-    ]);
+    await Promise.all([seedPayment(merchantId, own), seedPayment(otherMerchantId, foreign)]);
 
     const paystackFetch = vi.fn();
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {

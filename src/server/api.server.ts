@@ -874,8 +874,7 @@ function resolvePublicPayerEmail(
 }
 
 type PayoutDestinationCheck =
-  | { ok: true; account: MerchantPayoutAccount }
-  | { ok: false; response: Response };
+  { ok: true; account: MerchantPayoutAccount } | { ok: false; response: Response };
 
 async function requireVerifiedPayoutDestination(userId: string): Promise<PayoutDestinationCheck> {
   try {
@@ -3217,7 +3216,9 @@ async function processPaystackWebhookPayload(rawBody: string): Promise<{
             refundStatus: "failed",
             refundPendingAmount: 0,
             refundFailureReason:
-              payload.data?.reason || payload.data?.message || "Paystack marked the refund as failed.",
+              payload.data?.reason ||
+              payload.data?.message ||
+              "Paystack marked the refund as failed.",
             updatedAt: now,
           };
         } else {
@@ -3228,7 +3229,11 @@ async function processPaystackWebhookPayload(rawBody: string): Promise<{
           if (confirmationId && confirmedIds.includes(confirmationId)) return cur;
           const confirmationAmount = refundNaira || (entry.refundPendingAmount ?? 0);
           if (confirmationAmount <= 0) return cur;
-          if (!providerRefundId && (entry.refundPendingAmount ?? 0) <= 0 && entry.refundAmount > 0) {
+          if (
+            !providerRefundId &&
+            (entry.refundPendingAmount ?? 0) <= 0 &&
+            entry.refundAmount > 0
+          ) {
             return cur;
           }
           const confirmed = reconcileConfirmedRefund({
@@ -3263,7 +3268,8 @@ async function processPaystackWebhookPayload(rawBody: string): Promise<{
           const ordRec = cur.records[finalRefund.key];
           if (!ordRec) return cur;
           const now = new Date().toISOString();
-          const confirmed = finalRefund.refundStatus === "partial" || finalRefund.refundStatus === "refunded";
+          const confirmed =
+            finalRefund.refundStatus === "partial" || finalRefund.refundStatus === "refunded";
           return {
             ...cur,
             records: {
@@ -9885,7 +9891,9 @@ async function runTenantChannelsHealthCheck(
         detail: "Easy Link Mode active · Customers can order & pay via WhatsApp links",
         checkedAt: now,
       };
-    } else if (matchesPlatformWhatsAppCredential({ accessToken: token, phoneNumberId: phoneId }).matchesAny) {
+    } else if (
+      matchesPlatformWhatsAppCredential({ accessToken: token, phoneNumberId: phoneId }).matchesAny
+    ) {
       waHealth = {
         status: "error",
         detail:
@@ -10406,8 +10414,11 @@ async function handleSyncTemplates(request: Request): Promise<Response> {
     });
   }
 
-  const { accessToken: token, phoneNumberId: phoneId, wabaId: expectedWabaId } =
-    credRes.credentials;
+  const {
+    accessToken: token,
+    phoneNumberId: phoneId,
+    wabaId: expectedWabaId,
+  } = credRes.credentials;
 
   try {
     const phoneMetaRes = await fetch(
@@ -12626,6 +12637,7 @@ async function handleGenerateOrderPaymentLink(request: Request): Promise<Respons
     }),
     metadata: {
       slug,
+      userId: user.id,
       orderKey: key,
       orderId: orderId ?? "",
       orderNumber: orderNum,
@@ -12796,18 +12808,12 @@ async function handleVerifyOrderPayment(request: Request): Promise<Response> {
   ]);
   const storedRec = pws.transactions[parsed.data.key];
   if (!storedRec || !storedRec.reference) {
-    return jsonResponse(
-      { error: "Generate a Paystack payment link first before verifying." },
-      409,
-    );
+    return jsonResponse({ error: "Generate a Paystack payment link first before verifying." }, 409);
   }
 
   const ref = storedRec.reference;
   if (parsed.data.reference && parsed.data.reference !== ref) {
-    return jsonResponse(
-      { error: "Payment reference does not match this payment intent." },
-      409,
-    );
+    return jsonResponse({ error: "Payment reference does not match this payment intent." }, 409);
   }
 
   const keyOrderId = parsed.data.key.startsWith("ord:") ? parsed.data.key.slice(4) : "";
@@ -12825,10 +12831,7 @@ async function handleVerifyOrderPayment(request: Request): Promise<Response> {
     if (orderError || !ord) {
       return jsonResponse({ error: "Order not found in your workspace." }, 404);
     }
-    if (
-      storedRec.orderNumber !== undefined &&
-      ord.order_number !== storedRec.orderNumber
-    ) {
+    if (storedRec.orderNumber !== undefined && ord.order_number !== storedRec.orderNumber) {
       return jsonResponse({ error: "Payment intent belongs to a different order." }, 409);
     }
     if (ord.total !== storedRec.orderAmount) {
@@ -13508,10 +13511,7 @@ async function handleIssuePaymentRefund(request: Request): Promise<Response> {
         transactions: { ...cur.transactions, [key]: failedRec },
       }));
       await addOrderEvent("failed", `Paystack refund not accepted: ${failure}`);
-      return jsonResponse(
-        { error: failure, record: failedRec, paystackSynced: false },
-        502,
-      );
+      return jsonResponse({ error: failure, record: failedRec, paystackSynced: false }, 502);
     }
 
     const refundReference = `PS-RFND-${rJson.data.id}`;
@@ -14007,6 +14007,7 @@ async function createPaystackLinkForFollowUp(params: {
   const expiresAt = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
 
   try {
+    const pendingId = `rem_${crypto.randomUUID()}`;
     const psBody: Record<string, unknown> = {
       email: resolvePublicPayerEmail(undefined, slug, orderNum),
       amount: feeSplit.checkoutAmount * 100,
@@ -14015,6 +14016,8 @@ async function createPaystackLinkForFollowUp(params: {
       callback_url: callbackUrl,
       metadata: {
         slug,
+        userId: params.userId,
+        orderKey: `ref:${pendingId}`,
         orderNumber: orderNum,
         customerName: params.customerName,
         customerPhone: params.customerPhone || "",
@@ -14047,7 +14050,6 @@ async function createPaystackLinkForFollowUp(params: {
 
     const paymentUrl = psJson.data.authorization_url;
     const nowIso = new Date().toISOString();
-    const pendingId = `rem_${crypto.randomUUID()}`;
     await addPendingOrder({
       id: pendingId,
       slug,

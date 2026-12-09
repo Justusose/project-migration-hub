@@ -70,7 +70,12 @@ function refundRequest(amount = 2000) {
   return new Request("https://selliboo.com.ng/api/payments/refund", {
     method: "POST",
     headers: { Authorization: "Bearer refund-token", "content-type": "application/json" },
-    body: JSON.stringify({ key: "ref:refund-endpoint", refundType: "partial", amount, reason: "Customer return" }),
+    body: JSON.stringify({
+      key: "ref:refund-endpoint",
+      refundType: "partial",
+      amount,
+      reason: "Customer return",
+    }),
   });
 }
 
@@ -108,7 +113,9 @@ describe("Paystack refund endpoint lifecycle", () => {
   it("does not confirm a refund or change confirmed totals when Paystack rejects it", async () => {
     const before = paidPayment();
     await seed(before);
-    mockAuthAndRefund(() => Response.json({ status: false, message: "Transaction not refundable" }, { status: 400 }));
+    mockAuthAndRefund(() =>
+      Response.json({ status: false, message: "Transaction not refundable" }, { status: 400 }),
+    );
 
     const response = await handleApiRequest(refundRequest());
     expect(response?.status).toBe(502);
@@ -123,7 +130,10 @@ describe("Paystack refund endpoint lifecycle", () => {
     const before = paidPayment();
     await seed(before);
     const providerCall = vi.fn();
-    mockAuthAndRefund(() => Response.json({ status: true, data: { id: "not-used" } }), providerCall);
+    mockAuthAndRefund(
+      () => Response.json({ status: true, data: { id: "not-used" } }),
+      providerCall,
+    );
 
     const response = await handleApiRequest(refundRequest(7001));
     expect(response?.status).toBe(409);
@@ -135,7 +145,10 @@ describe("Paystack refund endpoint lifecycle", () => {
     const before = paidPayment();
     await seed(before);
     const providerCall = vi.fn();
-    mockAuthAndRefund(() => Response.json({ status: true, data: { id: "refund_new_1", status: "pending" } }), providerCall);
+    mockAuthAndRefund(
+      () => Response.json({ status: true, data: { id: "refund_new_1", status: "pending" } }),
+      providerCall,
+    );
 
     const accepted = await handleApiRequest(refundRequest());
     expect(accepted?.status).toBe(202);

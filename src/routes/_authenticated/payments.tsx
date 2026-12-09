@@ -454,7 +454,8 @@ function PaymentsPage() {
                 </p>
                 {verifiedPayoutAccount?.verifiedAt && (
                   <p className="text-[11px] font-medium text-[#267A45]">
-                    Remote verification: {new Date(verifiedPayoutAccount.verifiedAt).toLocaleString()}
+                    Remote verification:{" "}
+                    {new Date(verifiedPayoutAccount.verifiedAt).toLocaleString()}
                   </p>
                 )}
                 {workspace?.payoutNotifications[0] && (
@@ -1486,7 +1487,8 @@ function PaymentsPage() {
                               >
                                 <CreditCard size={12} />
                                 <span>
-                                  {row.refundStatus === "pending" || row.refundStatus === "requested"
+                                  {row.refundStatus === "pending" ||
+                                  row.refundStatus === "requested"
                                     ? "Awaiting Paystack"
                                     : row.refundStatus === "refunded"
                                       ? "Fully refunded"

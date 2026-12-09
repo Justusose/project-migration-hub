@@ -32,10 +32,7 @@ describe("refund lifecycle accounting", () => {
 
   it("requires a full refund to equal the remaining balance", () => {
     expect(
-      validateRefundRequest(
-        { ...paid, refundAmount: 3000 },
-        { amount: 6000, refundType: "full" },
-      ),
+      validateRefundRequest({ ...paid, refundAmount: 3000 }, { amount: 6000, refundType: "full" }),
     ).toEqual({
       ok: false,
       error: "A full refund must equal the remaining balance of ₦7,000.",

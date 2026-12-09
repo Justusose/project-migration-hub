@@ -4897,8 +4897,7 @@ export function adminUpdateOrderPaymentStatus(params: {
       updated = {
         ...cur,
         refundStatus: lifecycleStatus,
-        refundPendingAmount:
-          lifecycleStatus === "failed" ? 0 : (params.refundAmount ?? 0),
+        refundPendingAmount: lifecycleStatus === "failed" ? 0 : (params.refundAmount ?? 0),
         // Provider acceptance is not confirmation; preserve the confirmed total.
         refundAmount: cur.refundAmount,
         refundReason: params.refundReason || "Admin initiated Paystack refund",
@@ -4907,7 +4906,9 @@ export function adminUpdateOrderPaymentStatus(params: {
             ? `PS-RFND-${params.refundReference}`
             : params.refundReference || cur.refundReference,
         refundFailureReason:
-          lifecycleStatus === "failed" ? (params.refundFailureReason || "Paystack refund failed") : "",
+          lifecycleStatus === "failed"
+            ? params.refundFailureReason || "Paystack refund failed"
+            : "",
         updatedAt: nowIso,
       };
     }

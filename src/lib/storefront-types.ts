@@ -1,9 +1,6 @@
 import { z } from "zod";
 import type { MetaChannelCapabilitySnapshot } from "./meta-permissions";
-import {
-  MerchantPayoutChangeSchema,
-  MerchantSecurityNotificationSchema,
-} from "./payout-security";
+import { MerchantPayoutChangeSchema, MerchantSecurityNotificationSchema } from "./payout-security";
 
 export const SectionTypeSchema = z.enum([
   "promo_banner",

@@ -23,8 +23,7 @@ export interface PaystackPaymentIntent {
 }
 
 export type PaystackIntentValidation =
-  | { ok: true }
-  | { ok: false; status: 403 | 409; error: string };
+  { ok: true } | { ok: false; status: 403 | 409; error: string };
 
 function metadataString(metadata: Record<string, unknown>, key: string): string {
   const value = metadata[key];
@@ -64,7 +63,11 @@ export function validatePaystackTransactionForIntent(
 
   const providerKey = metadataString(metadata, "orderKey");
   if (providerKey && providerKey !== intent.key) {
-    return { ok: false, status: 409, error: "Payment reference belongs to a different payment intent." };
+    return {
+      ok: false,
+      status: 409,
+      error: "Payment reference belongs to a different payment intent.",
+    };
   }
   if (intent.key.startsWith("ord:") && providerKey !== intent.key) {
     return { ok: false, status: 409, error: "Paystack transaction is missing its payment intent." };
@@ -91,14 +94,22 @@ export function validatePaystackTransactionForIntent(
     !Number.isInteger(intent.expectedAmount) ||
     data.amount !== intent.expectedAmount * 100
   ) {
-    return { ok: false, status: 409, error: "Paystack amount does not match the expected payment." };
+    return {
+      ok: false,
+      status: 409,
+      error: "Paystack amount does not match the expected payment.",
+    };
   }
 
   if ((data.currency || "").toUpperCase() !== intent.currency.toUpperCase()) {
     return { ok: false, status: 409, error: "Paystack currency does not match this payment." };
   }
 
-  const providerSubaccount = (data.subaccount?.subaccount_code || data.subaccount_code || "").trim();
+  const providerSubaccount = (
+    data.subaccount?.subaccount_code ||
+    data.subaccount_code ||
+    ""
+  ).trim();
   if (providerSubaccount !== intent.subaccountCode.trim()) {
     return {
       ok: false,

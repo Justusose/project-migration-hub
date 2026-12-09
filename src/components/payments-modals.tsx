@@ -293,8 +293,8 @@ export function SubaccountConnectModal({
                 />
               </div>
               <p className="text-xs text-[#524E6E]">
-                Paystack must confirm that this code, business name, and account number belong to the
-                same active subaccount.
+                Paystack must confirm that this code, business name, and account number belong to
+                the same active subaccount.
               </p>
             </div>
           )}
@@ -365,7 +365,8 @@ export function SubaccountConnectModal({
               className="mt-1 w-full min-h-[44px] rounded-lg border border-[#7A7499] px-3.5 text-sm text-[#16132B]"
             />
             <p className="mt-1 text-xs text-[#524E6E]">
-              Required for every payout destination change. Your password is checked but never saved.
+              Required for every payout destination change. Your password is checked but never
+              saved.
             </p>
           </div>
 
