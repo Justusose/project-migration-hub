@@ -13947,9 +13947,17 @@ async function handleReconcilePaymentRefunds(request: Request): Promise<Response
   }
   const parsed = z.object({ key: z.string().trim().min(1).max(140) }).safeParse(body);
   if (!parsed.success) return jsonResponse({ error: "Invalid reconcile request." }, 400);
-  await reconcileOpenRefunds(user.id, parsed.data.key, paystackKey);
   const record = (await getTenantPaymentsWorkspace(user.id)).transactions[parsed.data.key];
-  return jsonResponse({ record: record ?? null });
+  if (!record) return jsonResponse({ error: "Payment record not found." }, 404);
+  try {
+    await reconcileOpenRefunds(user.id, parsed.data.key, paystackKey);
+    const open = await getRefundLedgerStore().listOpen(user.id, parsed.data.key);
+    const after = (await getTenantPaymentsWorkspace(user.id)).transactions[parsed.data.key];
+    return jsonResponse({ record: after ?? null, openRefunds: open.length });
+  } catch (err) {
+    console.error("[payments/refund/reconcile]", err);
+    return jsonResponse({ error: "Could not check this refund with Paystack right now." }, 503);
+  }
 }
 
 async function handleGetPublicDocumentLogo(token: string): Promise<Response> {

@@ -1609,6 +1609,31 @@ export async function issuePaymentRefund(payload: {
   return json;
 }
 
+export async function reconcilePaymentRefund(key: string): Promise<{
+  record?: PaymentRecord | null | undefined;
+  openRefunds?: number | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to check refunds." };
+  try {
+    const res = await withImpersonationFetch("/api/payments/refund/reconcile", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ key }),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      record?: PaymentRecord | null;
+      openRefunds?: number;
+      error?: string;
+    };
+    if (!res.ok) return { error: json.error || "Could not check this refund with Paystack." };
+    return json;
+  } catch {
+    return { error: "Could not reach the server. Try again." };
+  }
+}
+
 // ───────────────────────────── CUSTOMERS CRM SYNC ─────────────────────────────
 
 export interface CustomersWorkspaceResponse {

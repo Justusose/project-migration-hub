@@ -150,3 +150,27 @@ describe("refund ledger: lost provider response", () => {
     expect(await getRefundLedgerStore().listOpen(merchantId, payKey)).toHaveLength(0);
   });
 });
+
+describe("refund check endpoint", () => {
+  it("returns 404 for an unknown payment", async () => {
+    const res = await handleApiRequest(new Request("https://selliboo.com.ng/api/payments/refund/reconcile", {
+      method: "POST", headers: { Authorization: "Bearer t", "content-type": "application/json" },
+      body: JSON.stringify({ key: "ref:nope" }),
+    }));
+    expect(res?.status).toBe(404);
+  });
+
+  it("reports a still-open refund without changing it when Paystack has no match", async () => {
+    onRefundPost = async () => { throw new TypeError("socket hang up"); };
+    await handleApiRequest(refund(3000, "open-check-01"));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 120_000);
+    const res = await handleApiRequest(new Request("https://selliboo.com.ng/api/payments/refund/reconcile", {
+      method: "POST", headers: { Authorization: "Bearer t", "content-type": "application/json" },
+      body: JSON.stringify({ key: payKey }),
+    }));
+    expect(res?.status).toBe(200);
+    expect(((await res?.json()) as { openRefunds?: number }).openRefunds).toBe(1);
+    expect((await payment())?.refundAmount).toBe(0);
+  });
+});

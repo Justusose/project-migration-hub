@@ -38,6 +38,7 @@ import type { PaymentConfirmationStatus, PaymentSettlementStatus } from "@/lib/s
 import {
   fetchPaymentsWorkspace,
   generateOrderPaymentLink,
+  reconcilePaymentRefund,
   reconcilePaystackSettlements,
   sendPaymentNudgeOrReceipt,
   verifyOrderPayment,
@@ -154,6 +155,30 @@ function PaymentsPage() {
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [subaccountInfoOpen]);
+
+  const [checkingRefundKey, setCheckingRefundKey] = useState<string | null>(null);
+
+  async function handleCheckRefund(key: string) {
+    setCheckingRefundKey(key);
+    try {
+      const res = await reconcilePaymentRefund(key);
+      if (res.error) {
+        showToast(res.error);
+        return;
+      }
+      const status = res.record?.refundStatus;
+      showToast(
+        status === "refunded" || status === "partial"
+          ? "Paystack confirmed this refund."
+          : status === "failed"
+            ? "Paystack reports this refund failed. You can try again."
+            : "Paystack hasn't confirmed this refund yet. Check again in a few minutes.",
+      );
+      refreshAll();
+    } finally {
+      setCheckingRefundKey(null);
+    }
+  }
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -1705,12 +1730,29 @@ function PaymentsPage() {
                               )}
                             </td>
                             <td className="text-right">
+                              {row.refundStatus === "pending" ||
+                              row.refundStatus === "requested" ? (
+                                <button
+                                  type="button"
+                                  disabled={checkingRefundKey === row.key}
+                                  onClick={() => void handleCheckRefund(row.key)}
+                                  className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                  <RefreshCw
+                                    size={12}
+                                    className={checkingRefundKey === row.key ? "animate-spin" : ""}
+                                  />
+                                  <span>
+                                    {checkingRefundKey === row.key
+                                      ? "Checking…"
+                                      : "Check with Paystack"}
+                                  </span>
+                                </button>
+                              ) : (
                               <button
                                 type="button"
                                 disabled={
                                   row.refundStatus === "refunded" ||
-                                  row.refundStatus === "pending" ||
-                                  row.refundStatus === "requested" ||
                                   row.amountPaid - row.refundAmount <= 0
                                 }
                                 onClick={() => setRefundTarget(row)}
@@ -1718,14 +1760,12 @@ function PaymentsPage() {
                               >
                                 <CreditCard size={12} />
                                 <span>
-                                  {row.refundStatus === "pending" ||
-                                  row.refundStatus === "requested"
-                                    ? "Awaiting Paystack"
-                                    : row.refundStatus === "refunded"
-                                      ? "Fully refunded"
-                                      : "Issue refund"}
+                                  {row.refundStatus === "refunded"
+                                    ? "Fully refunded"
+                                    : "Issue refund"}
                                 </span>
                               </button>
+                              )}
                             </td>
                           </tr>
                         ))}
