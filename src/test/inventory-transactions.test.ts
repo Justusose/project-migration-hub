@@ -1,5 +1,4 @@
 import { PGlite } from "@electric-sql/pglite";
-import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { INVENTORY_CHECKOUT_UPGRADE_SQL } from "../server/inventory-schema.server";
 
@@ -23,7 +22,7 @@ beforeAll(async () => {
     CREATE SCHEMA auth; CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS 'SELECT NULL::uuid';
     CREATE TABLE profiles(id uuid PRIMARY KEY);
     CREATE FUNCTION update_updated_at_column() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.updated_at=now(); RETURN NEW; END $$;
-    CREATE TABLE tenant_catalog_products(id text PRIMARY KEY,user_id uuid,product_id text,payload jsonb,stock_qty integer,updated_at timestamptz DEFAULT now());
+    CREATE TABLE tenant_catalog_products(id text PRIMARY KEY,user_id uuid,product_id text,payload jsonb,stock_qty integer,updated_at timestamptz DEFAULT now(),version bigint NOT NULL DEFAULT 1);
     CREATE TABLE storefront_pending_orders(id text PRIMARY KEY,user_id uuid,order_number integer,status text DEFAULT 'awaiting',payload jsonb,updated_at timestamptz DEFAULT now(),created_at timestamptz DEFAULT now());
     CREATE TABLE tenant_payment_transactions(id text PRIMARY KEY,user_id uuid,tx_key text,status text,payload jsonb,updated_at timestamptz DEFAULT now());
     CREATE TABLE tenant_order_records(id text PRIMARY KEY,user_id uuid,order_key text,status text,payload jsonb);
@@ -38,7 +37,7 @@ beforeAll(async () => {
 }, 30000);
 beforeEach(async () => {
   await db.exec("TRUNCATE inventory_movements,inventory_reservations,storefront_pending_orders,tenant_payment_transactions,tenant_order_records,orders,tenant_catalog_products CASCADE");
-  await db.query("INSERT INTO tenant_catalog_products VALUES('last',$1,'last',$2,1,now()),('shirt',$1,'shirt',$3,NULL,now())", [merchant, JSON.stringify({ available: true, stockCount: 1, variants: [] }), JSON.stringify({ available: true, variants: [{ id: "M", available: true, stockCount: 2 }] })]);
+  await db.query("INSERT INTO tenant_catalog_products(id,user_id,product_id,payload,stock_qty) VALUES('last',$1,'last',$2,1),('shirt',$1,'shirt',$3,NULL)", [merchant, JSON.stringify({ available: true, stockCount: 1, variants: [], inventoryVersion: 1 }), JSON.stringify({ available: true, variants: [{ id: "M", available: true, stockCount: 2 }], inventoryVersion: 1 })]);
 });
 afterAll(async () => { await db?.close(); });
 
@@ -69,7 +68,7 @@ describe("PostgreSQL inventory lifecycle", () => {
     await finish("a", "confirmed");
     await finish("a", "confirmed");
     expect(await stock()).toBe(0);
-    expect((await db.query("SELECT kind FROM inventory_movements ORDER BY created_at,id")).rows.map((r) => r["kind"]).sort()).toEqual(["confirmed", "reserved"]);
+    expect((await db.query<{ kind: string }>("SELECT kind FROM inventory_movements ORDER BY created_at,id")).rows.map((r) => r.kind).sort()).toEqual(["confirmed", "reserved"]);
   });
   it("releases unpaid inventory on cancellation without increasing physical stock", async () => {
     await reserve("a", [{ productId: "last", qty: 1 }]);

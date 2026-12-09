@@ -86,6 +86,10 @@ export function OrderCreateModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg("");
+    if (deliveryMethod === "delivery" && !deliveryAreas.some((a) => a.zone === deliveryArea)) {
+      setErrorMsg("Select a supported delivery area or choose pickup.");
+      return;
+    }
     if (!customerName.trim()) {
       setErrorMsg("Enter the customer's name.");
       return;
@@ -432,8 +436,8 @@ export function OrderCreateModal({
                   ) : (
                     <input
                       value={deliveryArea}
-                      onChange={(e) => setDeliveryArea(e.target.value)}
-                      placeholder="e.g. Lekki Phase 1"
+                      disabled
+                      placeholder="No delivery areas configured"
                       className="w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-sm"
                     />
                   )}
@@ -447,7 +451,7 @@ export function OrderCreateModal({
                     type="number"
                     min={0}
                     value={deliveryFee}
-                    onChange={(e) => setDeliveryFee(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                    readOnly
                     className="w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-sm font-mono tabular-nums"
                   />
                 </div>

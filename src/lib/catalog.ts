@@ -55,6 +55,7 @@ export const CatalogProductSchema = z.object({
   trackStock: z.boolean().default(true),
   stockCount: z.number().int().min(0).max(1_000_000).nullable().default(null),
   lowStockThreshold: z.number().int().min(0).max(10_000).default(5),
+  inventoryVersion: z.number().int().positive().optional(),
   variantOptions: z.array(CatalogVariantOptionSchema).max(4).default([]),
   variants: z.array(CatalogVariantSchema).max(60).default([]),
   photos: z.array(CatalogMediaItemSchema).max(12).default([]),

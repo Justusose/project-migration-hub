@@ -902,8 +902,8 @@ export function OrderDetailDrawer({
                       ) : (
                         <input
                           value={deliveryArea}
-                          onChange={(e) => setDeliveryArea(e.target.value)}
-                          placeholder="e.g. Lagos Island / Lekki"
+                          disabled
+                          placeholder="No delivery areas configured"
                           className="w-full min-h-[38px] rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-sm"
                         />
                       )}
@@ -917,9 +917,7 @@ export function OrderDetailDrawer({
                         type="number"
                         min={0}
                         value={deliveryFee}
-                        onChange={(e) =>
-                          setDeliveryFee(Math.max(0, parseInt(e.target.value, 10) || 0))
-                        }
+                        readOnly
                         className="w-full min-h-[38px] rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-sm font-mono tabular-nums"
                       />
                     </div>

@@ -741,7 +741,10 @@ export async function handleCatalogRoute(
       nextTrackStock = parsed.data.stockCount !== null;
     } else if (typeof parsed.data.stockDelta === "number" && existing.variants.length === 0) {
       const base = existing.stockCount ?? 0;
-      nextStockCount = Math.max(0, base + parsed.data.stockDelta);
+      nextStockCount = base + parsed.data.stockDelta;
+      if (nextStockCount < 0) {
+        return deps.jsonResponse({ error: "Stock adjustment exceeds available inventory." }, 409);
+      }
       nextTrackStock = true;
     }
 
@@ -854,6 +857,7 @@ export async function handleCatalogRoute(
 
       const updatedProduct: CatalogProduct = {
         id: productId,
+        ...(prev?.inventoryVersion ? { inventoryVersion: prev.inventoryVersion } : {}),
         name: input.name,
         sku: input.sku,
         category: input.category,

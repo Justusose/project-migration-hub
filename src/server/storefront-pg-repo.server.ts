@@ -1711,7 +1711,7 @@ export async function pgGetCatalogWorkspace(
   const [prodRes, metaClient] = await Promise.all([
     client
       .from("tenant_catalog_products")
-      .select("product_id,payload,updated_at")
+      .select("product_id,payload,updated_at,version")
       .eq("user_id", userId),
     pgForTenantTable("tenant_catalog_meta", userId),
   ]);
@@ -1719,7 +1719,10 @@ export async function pgGetCatalogWorkspace(
   const products: TenantCatalogWorkspace["products"] = {};
   let latest = "";
   for (const r of prodRes.data ?? []) {
-    products[String(r.product_id)] = r.payload as TenantCatalogWorkspace["products"][string];
+    products[String(r.product_id)] = {
+      ...(r.payload as TenantCatalogWorkspace["products"][string]),
+      inventoryVersion: Number(r.version),
+    };
     const ts = String(r.updated_at ?? "");
     if (ts > latest) latest = ts;
   }
