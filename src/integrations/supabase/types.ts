@@ -2314,6 +2314,43 @@ export type Database = {
           },
         ]
       }
+      oauth_sessions: {
+        Row: {
+          channel: string
+          consumed_at: string | null
+          created_at: string
+          encrypted_pkce_verifier: string | null
+          expires_at: string
+          nonce: string
+          state_digest: string
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          channel: string
+          consumed_at?: string | null
+          created_at?: string
+          encrypted_pkce_verifier?: string | null
+          expires_at: string
+          nonce: string
+          state_digest: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          channel?: string
+          consumed_at?: string | null
+          created_at?: string
+          encrypted_pkce_verifier?: string | null
+          expires_at?: string
+          nonce?: string
+          state_digest?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       orders: {
         Row: {
           channel: string
@@ -5012,6 +5049,17 @@ export type Database = {
           p_user_id: string
         }
         Returns: Json
+      }
+      selliboo_consume_oauth_session: {
+        Args: {
+          p_channel: string
+          p_nonce: string
+          p_state_digest: string
+          p_user_id: string
+        }
+        Returns: {
+          encrypted_pkce_verifier: string
+        }[]
       }
       selliboo_expire_inventory_reservations: {
         Args: Record<PropertyKey, never>
