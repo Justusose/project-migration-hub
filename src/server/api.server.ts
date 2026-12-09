@@ -785,7 +785,14 @@ function safeTimingEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-const EPHEMERAL_DOC_SECRET = crypto.randomBytes(32).toString("hex");
+let ephemeralDocSecret: string | null = null;
+
+function getEphemeralDocSecret(): string {
+  if (!ephemeralDocSecret) {
+    ephemeralDocSecret = crypto.randomBytes(32).toString("hex");
+  }
+  return ephemeralDocSecret;
+}
 
 function getDocumentSigningKey(): string {
   return (
@@ -793,7 +800,7 @@ function getDocumentSigningKey(): string {
     process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim() ||
     process.env["PAYSTACK_SECRET_KEY"]?.trim() ||
     process.env["SESSION_SECRET"]?.trim() ||
-    EPHEMERAL_DOC_SECRET
+    getEphemeralDocSecret()
   );
 }
 
@@ -7077,7 +7084,14 @@ async function handleGetInboxMedia(request: Request, mediaId: string): Promise<R
   });
 }
 
-const EPHEMERAL_OAUTH_SECRET = crypto.randomBytes(32).toString("hex");
+let ephemeralOAuthSecret: string | null = null;
+
+function getEphemeralOAuthSecret(): string {
+  if (!ephemeralOAuthSecret) {
+    ephemeralOAuthSecret = crypto.randomBytes(32).toString("hex");
+  }
+  return ephemeralOAuthSecret;
+}
 
 function getMetaOAuthSigningKey(): string {
   const ttCfg = getTikTokRuntimeConfig();
@@ -7088,7 +7102,7 @@ function getMetaOAuthSigningKey(): string {
     process.env["INSTAGRAM_APP_SECRET"]?.trim() ||
     ttCfg.businessAppSecret ||
     process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim() ||
-    EPHEMERAL_OAUTH_SECRET
+    getEphemeralOAuthSecret()
   );
 }
 

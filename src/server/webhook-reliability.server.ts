@@ -78,14 +78,22 @@ export class WebhookDurabilityError extends Error {
   }
 }
 
-const INSTANCE_NONCE = crypto.randomBytes(4).toString("hex");
+let instanceNonce: string | null = null;
+
+function getInstanceNonce(): string {
+  if (!instanceNonce) {
+    instanceNonce = crypto.randomBytes(4).toString("hex");
+  }
+  return instanceNonce;
+}
 
 export function getWebhookWorkerId(): string {
   const region = (process.env["VERCEL_REGION"] || "").trim();
+  const nonce = getInstanceNonce();
   if (process.env["VERCEL"]) {
-    return `vercel:${region || "default"}:${process.pid}:${INSTANCE_NONCE}`;
+    return `vercel:${region || "default"}:${process.pid}:${nonce}`;
   }
-  return `node:${process.pid}:${INSTANCE_NONCE}`;
+  return `node:${process.pid}:${nonce}`;
 }
 
 function isVitestEnvironment(): boolean {
