@@ -41,3 +41,10 @@
 - [x] Close direct settings bypasses and block every merchant online-checkout path without a verified payout account.
 - [x] Update payout forms and merchant-facing verification/notification states.
 - [x] Add regression tests, verify the payment flows, and review the final build.
+
+## Reproducible database migrations
+
+- [x] Clean-database replay of all migrations plus the generated one-time baseline; zero drift vs production (100 tables, 47 functions, 134 policies).
+- [x] Schema version tracking, read-only drift check and downloadable schema documentation in Super Admin.
+- [x] Recovery/provisioning runbook and pre-change schema snapshot.
+- [ ] Provision a real hosted staging project and run the drift check there (needs a separate Supabase project from the owner).

@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Copy, Database, Eye, RotateCw, ShieldAlert } from "lucide-react";
+import { Database, Eye, RotateCw, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
 import {
   AdminEmptyState,
@@ -13,6 +13,8 @@ import {
 import {
   adminBackfillPostgres,
   adminVerifyPostgresMigration,
+  adminCheckSchemaDrift,
+  adminDownloadSchemaDoc,
   adminDrainWebhookQueue,
   adminReplayWebhook,
   adminReplayWebhookQueueJob,
@@ -239,11 +241,15 @@ function SystemConsole() {
     },
   ];
 
-  async function copySql() {
-    if (!sys?.schemaSql) return;
-    await navigator.clipboard.writeText(sys.schemaSql);
-    toast.success("Enterprise PostgreSQL SQL copied to clipboard");
-  }
+  const drift = useMutation({
+    mutationFn: () => adminCheckSchemaDrift(),
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Drift check failed"),
+  });
+  const downloadDoc = useMutation({
+    mutationFn: () => adminDownloadSchemaDoc(),
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Download failed"),
+  });
+  const driftResult = drift.data;
 
   return (
     <AdminShell
@@ -1047,20 +1053,62 @@ function SystemConsole() {
           </section>
 
           <section className="rounded-xl border border-[#E5E2F5] bg-white p-5">
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <h2 className="text-base font-bold text-[#16132B]">Supabase PostgreSQL schema DDL</h2>
-              <button
-                type="button"
-                onClick={() => void copySql()}
-                className="btn btn-ghost btn-sm gap-1"
-              >
-                <Copy size={13} aria-hidden="true" />
-                <span>Copy SQL</span>
-              </button>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h2 className="text-base font-bold text-[#16132B]">Schema drift check</h2>
+                <p className="text-xs text-[#6B6880]">
+                  Compares this database with the structure produced by the official migration files.
+                </p>
+              </div>
+              <div className="flex shrink-0 gap-2">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={downloadDoc.isPending}
+                  onClick={() => downloadDoc.mutate()}
+                >
+                  Download schema documentation
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={drift.isPending}
+                  onClick={() => drift.mutate()}
+                >
+                  {drift.isPending ? "Checking…" : "Check for drift"}
+                </button>
+              </div>
             </div>
-            <pre className="max-h-96 overflow-auto rounded-xl bg-[#16132B] p-4 font-mono text-xs leading-relaxed text-[#E5E2F5]">
-              {sys?.schemaSql || ""}
-            </pre>
+            {driftResult && !driftResult.ok && (
+              <p className="text-sm text-red-700">{driftResult.error}</p>
+            )}
+            {driftResult && driftResult.ok && (
+              <div className="space-y-2 text-sm">
+                <AdminStatusBadge
+                  status={driftResult.inSync ? "ok" : "warn"}
+                  label={driftResult.inSync ? "In sync" : "Drift detected"}
+                />
+                <p className="text-xs text-[#6B6880]">
+                  Schema version: live {driftResult.liveVersion ?? "none"}, expected{" "}
+                  {driftResult.expectedVersion ?? "none"}
+                </p>
+                {(["tables", "columns", "functions", "policies"] as const).map((k) =>
+                  driftResult.missing[k].length || driftResult.unexpected[k].length ? (
+                    <div key={k} className="rounded-lg bg-[#F7F6FC] p-3 text-xs">
+                      <p className="font-semibold capitalize">{k}</p>
+                      {driftResult.missing[k].length > 0 && (
+                        <p className="break-words">Missing: {driftResult.missing[k].join(", ")}</p>
+                      )}
+                      {driftResult.unexpected[k].length > 0 && (
+                        <p className="break-words">
+                          Not in migrations: {driftResult.unexpected[k].join(", ")}
+                        </p>
+                      )}
+                    </div>
+                  ) : null,
+                )}
+              </div>
+            )}
           </section>
         </div>
       )}

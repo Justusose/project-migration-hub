@@ -5536,6 +5536,10 @@ export type Database = {
         }
         Returns: Json
       }
+      selliboo_schema_catalog: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
       selliboo_set_staff_status: {
         Args: {
           p_actor: string

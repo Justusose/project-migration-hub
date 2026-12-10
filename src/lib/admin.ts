@@ -342,7 +342,6 @@ export interface AdminSystemResponse {
     tables: Record<string, boolean>;
     tableErrors?: Record<string, string>;
   };
-  schemaSql: string;
 }
 
 export interface AdminStaffMember {
@@ -1369,6 +1368,29 @@ export async function adminVerifyPostgresMigration() {
   return adminFetch<{ ok: boolean; verification: AdminMigrationVerification }>(
     "/api/admin/database/verify-migration",
   );
+}
+
+export type AdminSchemaDrift =
+  | ({ ok: true } & import("./schema-drift").DriftReport)
+  | { ok: false; error: string };
+
+export async function adminCheckSchemaDrift() {
+  return adminFetch<AdminSchemaDrift>("/api/admin/database/drift");
+}
+
+export async function adminDownloadSchemaDoc() {
+  const token = await getAccessToken();
+  if (!token) throw new Error("Authentication required.");
+  const res = await withImpersonationFetch("/api/admin/database/schema-doc.md", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error("Could not download schema documentation.");
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "selliboo-database-schema.md";
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 export async function adminReplayWebhook(webhookId: string) {

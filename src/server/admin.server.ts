@@ -2721,7 +2721,23 @@ export async function handleAdminRoute(
       settings: globalSettings,
       diagnostics,
       databaseStatus: dbStatus,
-      schemaSql: SELLIBOO_FULL_POSTGRES_SCHEMA_SQL,
+    });
+  }
+
+  if (pathname === "/api/admin/database/drift" && method === "GET") {
+    const { checkLiveSchemaDrift } = await import("./schema-drift.server");
+    return jsonResponse(await checkLiveSchemaDrift());
+  }
+
+  if (pathname === "/api/admin/database/schema-doc.md" && method === "GET") {
+    const { SCHEMA_DOC_MARKDOWN } = await import("./schema-drift.server");
+    return new Response(SCHEMA_DOC_MARKDOWN, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/markdown; charset=utf-8",
+        "Content-Disposition": 'attachment; filename="selliboo-database-schema.md"',
+        "Cache-Control": "no-store",
+      },
     });
   }
 
