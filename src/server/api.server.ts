@@ -12,9 +12,15 @@ import crypto from "node:crypto";
 import { aggregateInventoryLines, resolveCheckoutDeliveryFee } from "../lib/checkout-inventory";
 import { pgAbortCheckout } from "./storefront-pg-repo.server";
 import { PostgresRequiredError, getPgAdminClient as getRlAdminClient } from "./postgres-db.server";
-import { checkSharedLimit, enforceRateLimits, installProviderBudgetFetch } from "./rate-limit.server";
+import { checkSharedLimit, enforceRateLimits, installProviderBudgetFetch, setProviderCallObserver } from "./rate-limit.server";
+import { recordProviderCall } from "./health.server";
+import { logEvent, requestIdFor, withRequestId } from "./request-log.server";
 
 installProviderBudgetFetch();
+setProviderCallObserver((provider, ok, status, ms) => {
+  recordProviderCall(provider, ok, status, ms);
+  if (!ok) logEvent("warn", "provider.call_failed", { provider, status, latencyMs: ms });
+});
 import type { MerchantLimit } from "../lib/rate-limit-policy";
 
 const planCache = new Map<string, { plan: string | null; at: number }>();
@@ -15233,9 +15239,22 @@ async function getWebhookPlatformSettings() {
  * crashing the request or falling back to any file-based store.
  */
 export async function handleApiRequest(request: Request): Promise<Response | null> {
+  const requestId = requestIdFor(request);
+  const started = Date.now();
+  const path = new URL(request.url).pathname;
   try {
-    return await handleApiRequestInner(request);
+    const res = await handleApiRequestInner(request);
+    if (res) {
+      if (!path.startsWith("/api/health")) {
+        logEvent(res.status >= 500 ? "error" : "info", "http.request", {
+          requestId, method: request.method, path, status: res.status, durationMs: Date.now() - started,
+        });
+      }
+      return withRequestId(res, requestId);
+    }
+    return res;
   } catch (err) {
+    logEvent("error", "http.unhandled", { requestId, method: request.method, path, error: (err as Error)?.message, durationMs: Date.now() - started });
     if (err instanceof PostgresRequiredError) {
       console.error("[api] PostgreSQL unavailable:", err.table, err.reason);
       return jsonResponse(
@@ -15257,8 +15276,20 @@ async function handleApiRequestInner(request: Request): Promise<Response | null>
 
   const method = request.method.toUpperCase();
 
-  if (pathname === "/api/health" && method === "GET") {
-    return jsonResponse({ ok: true });
+  if ((pathname === "/api/health" || pathname === "/api/health/live") && method === "GET") {
+    return new Response(JSON.stringify({ status: "ok" }), {
+      status: 200,
+      headers: { "content-type": "application/json", "cache-control": "no-store" },
+    });
+  }
+  if (pathname === "/api/health/ready" && method === "GET") {
+    const { runHealthChecks } = await import("./health.server");
+    const { publicReadiness } = await import("../lib/health");
+    const body = publicReadiness(await runHealthChecks());
+    return new Response(JSON.stringify({ status: body.status, checks: body.checks }), {
+      status: body.httpStatus,
+      headers: { "content-type": "application/json", "cache-control": "no-store" },
+    });
   }
 
   const limited = await enforceRateLimits(request, { planForUser, merchantLimitsForUser });

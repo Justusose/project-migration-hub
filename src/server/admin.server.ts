@@ -2747,6 +2747,42 @@ export async function handleAdminRoute(
     });
   }
 
+  if (pathname.startsWith("/api/admin/health")) {
+    const health = await import("./health.server");
+    const ops = await import("./ops-alerts.server");
+    const { overallStatus } = await import("../lib/health");
+    if (pathname === "/api/admin/health" && method === "GET") {
+      const [checks, alerts] = await Promise.all([health.runHealthChecks(), ops.listOpsAlerts(50)]);
+      return jsonResponse({ overall: overallStatus(checks), checks, alerts, checkedAt: new Date().toISOString() });
+    }
+    if (pathname === "/api/admin/health/workers" && method === "GET") {
+      const [workers, providers] = await Promise.all([health.workerDiagnostics(), health.providerHistory(24)]);
+      return jsonResponse({ workers, providers });
+    }
+    if (pathname === "/api/admin/health/run" && method === "POST") {
+      const o = await ops.runMonitor();
+      await writeAdminAudit(actor, "ops_monitor_run", "system", "health", `opened=${o.opened} resolved=${o.resolved}`, { request });
+      return jsonResponse({ opened: o.opened, resolved: o.resolved, notified: o.notified });
+    }
+    const am = /^\/api\/admin\/health\/alerts\/([0-9a-f-]{36})$/i.exec(pathname);
+    if (am?.[1] && method === "POST") {
+      let body: { status?: string } = {};
+      try {
+        body = (await request.json()) as { status?: string };
+      } catch {
+        /* handled below */
+      }
+      if (body.status !== "acknowledged" && body.status !== "resolved") {
+        return jsonResponse({ error: "status must be acknowledged or resolved" }, 400);
+      }
+      const row = await ops.setOpsAlertStatus(am[1], body.status, actor.userId);
+      if (!row) return jsonResponse({ error: "Alert not found or already resolved." }, 404);
+      await writeAdminAudit(actor, `ops_alert_${body.status}`, "ops_alert", am[1], String(row.title ?? ""), { request });
+      return jsonResponse({ ok: true, alert: row });
+    }
+    return jsonResponse({ error: "Not found." }, 404);
+  }
+
   if (pathname === "/api/admin/rate-limits" && method === "GET") {
     const { getRateLimitOverview } = await import("./rate-limit.server");
     try {

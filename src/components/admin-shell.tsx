@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
+  HeartPulse,
   AlertTriangle,
   ArrowLeft,
   Building2,
@@ -28,7 +29,7 @@ import { toast } from "sonner";
 import { appCss } from "@/components/app-shell";
 import { SellibooLogo } from "@/components/selliboo-brand";
 import { supabase } from "@/integrations/supabase/client";
-import { downloadServerAdminCsv, useAdminSession, type AdminPagination } from "@/lib/admin";
+import { downloadServerAdminCsv, useAdminHealth, useAdminSession, type AdminPagination } from "@/lib/admin";
 
 type AdminPath =
   | "/admin"
@@ -42,6 +43,7 @@ type AdminPath =
   | "/admin/system"
   | "/admin/scheduler"
   | "/admin/rate-limits"
+  | "/admin/health"
   | "/admin/team"
   | "/admin/audit";
 
@@ -57,6 +59,7 @@ const NAV: ReadonlyArray<{ to: AdminPath; label: string; icon: LucideIcon }> = [
   { to: "/admin/system", label: "System & webhooks", icon: Settings2 },
   { to: "/admin/scheduler", label: "Scheduler", icon: Settings2 },
   { to: "/admin/rate-limits", label: "Rate limits & abuse", icon: ShieldCheck },
+  { to: "/admin/health", label: "System health", icon: HeartPulse },
   { to: "/admin/team", label: "Admin team", icon: ShieldCheck },
   { to: "/admin/audit", label: "Activity log", icon: ScrollText },
 ];
@@ -180,6 +183,7 @@ export function AdminShell({
             </div>
             {action && <div className="flex flex-wrap items-center gap-2">{action}</div>}
           </div>
+          <CriticalAlertBanner />
           {children}
         </main>
       </div>
@@ -426,6 +430,20 @@ export function ConfirmActionModal({
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+function CriticalAlertBanner() {
+  const { data } = useAdminHealth();
+  const critical = (data?.alerts ?? []).filter((a) => a.severity === "critical" && a.status !== "resolved");
+  if (!critical.length) return null;
+  return (
+    <div role="alert" className="mb-5 rounded-xl border border-[#F2B8B5] bg-[#FDF0EF] px-4 py-3 text-sm text-[#991B1B]">
+      <strong>{critical.length} critical service alert{critical.length > 1 ? "s" : ""}:</strong> {critical[0]?.title}{" "}
+      <Link to="/admin/health" className="underline">
+        Open System health
+      </Link>
     </div>
   );
 }

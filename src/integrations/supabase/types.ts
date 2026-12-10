@@ -2490,6 +2490,67 @@ export type Database = {
         }
         Relationships: []
       }
+      ops_alerts: {
+        Row: {
+          acknowledged_at: string | null
+          acknowledged_by: string | null
+          area: string
+          check_key: string
+          created_at: string
+          detail: string
+          first_seen_at: string
+          id: string
+          last_notified_at: string | null
+          last_seen_at: string
+          notify_count: number
+          notify_last_result: string
+          resolved_at: string | null
+          severity: string
+          status: string
+          title: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          acknowledged_at?: string | null
+          acknowledged_by?: string | null
+          area: string
+          check_key: string
+          created_at?: string
+          detail?: string
+          first_seen_at?: string
+          id?: string
+          last_notified_at?: string | null
+          last_seen_at?: string
+          notify_count?: number
+          notify_last_result?: string
+          resolved_at?: string | null
+          severity?: string
+          status?: string
+          title: string
+          updated_at?: string
+        }
+        Update: {
+          acknowledged_at?: string | null
+          acknowledged_by?: string | null
+          area?: string
+          check_key?: string
+          created_at?: string
+          detail?: string
+          first_seen_at?: string
+          id?: string
+          last_notified_at?: string | null
+          last_seen_at?: string
+          notify_count?: number
+          notify_last_result?: string
+          resolved_at?: string | null
+          severity?: string
+          status?: string
+          title?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       orders: {
         Row: {
           channel: string
@@ -3058,6 +3119,40 @@ export type Database = {
           site_headline?: string
           site_published?: boolean
           updated_at?: string
+        }
+        Relationships: []
+      }
+      provider_call_stats: {
+        Row: {
+          calls: number
+          errors: number
+          hour_start: string
+          last_error_at: string | null
+          last_error_status: number | null
+          max_latency_ms: number
+          provider: string
+          total_latency_ms: number
+        }
+        ComputedFields: never
+        Insert: {
+          calls?: number
+          errors?: number
+          hour_start: string
+          last_error_at?: string | null
+          last_error_status?: number | null
+          max_latency_ms?: number
+          provider: string
+          total_latency_ms?: number
+        }
+        Update: {
+          calls?: number
+          errors?: number
+          hour_start?: string
+          last_error_at?: string | null
+          last_error_status?: number | null
+          max_latency_ms?: number
+          provider?: string
+          total_latency_ms?: number
         }
         Relationships: []
       }
@@ -5724,6 +5819,15 @@ export type Database = {
           hits: number
           reset_at: string
         }[]
+      }
+      selliboo_record_provider_call: {
+        Args: {
+          p_latency_ms: number
+          p_ok: boolean
+          p_provider: string
+          p_status: number
+        }
+        Returns: undefined
       }
       selliboo_record_refund_submission: {
         Args: {

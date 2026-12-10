@@ -1636,3 +1636,46 @@ export async function adminDeleteMerchantLimit(userId: string, id: string) {
     { method: "DELETE" },
   );
 }
+
+// ── Operational health ───────────────────────────────────────────────────────
+export interface AdminHealthCheck {
+  area: string;
+  key: string;
+  status: "ok" | "degraded" | "down";
+  summary: string;
+  latencyMs?: number;
+  metrics?: Record<string, number | string | null>;
+}
+export interface AdminOpsAlert {
+  id: string;
+  area: string;
+  severity: "warning" | "critical";
+  title: string;
+  status: "open" | "acknowledged" | "resolved";
+  first_seen_at: string;
+  last_seen_at: string;
+  resolved_at: string | null;
+  notify_last_result: string;
+}
+export function useAdminHealth() {
+  return useQuery({
+    queryKey: ["admin", "health"],
+    queryFn: () =>
+      adminFetch<{ overall: string; checks: AdminHealthCheck[]; alerts: AdminOpsAlert[]; checkedAt: string }>("/api/admin/health"),
+    refetchInterval: 60_000,
+  });
+}
+export function useAdminWorkerHealth() {
+  return useQuery({
+    queryKey: ["admin", "health", "workers"],
+    queryFn: () =>
+      adminFetch<{
+        workers: { queue: { byStatus: Record<string, number>; retried: number; openDeadLetters: number }; heartbeats: { id: string; last_seen_at: string }[]; openRefunds: Record<string, number> } | null;
+        providers: { provider: string; hour_start: string; calls: number; errors: number; total_latency_ms: number; max_latency_ms: number; last_error_status: number | null }[];
+      }>("/api/admin/health/workers"),
+  });
+}
+export const adminRunHealthMonitor = () =>
+  adminFetch<{ opened: number; resolved: number; notified: number }>("/api/admin/health/run", { method: "POST" });
+export const adminSetOpsAlertStatus = (id: string, status: "acknowledged" | "resolved") =>
+  adminFetch<{ ok: true }>(`/api/admin/health/alerts/${encodeURIComponent(id)}`, { method: "POST", body: JSON.stringify({ status }) });

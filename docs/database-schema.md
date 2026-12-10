@@ -2,7 +2,7 @@
 
 Generated from `supabase/migrations/` by `bun scripts/generate-db-artifacts.ts`. Do not edit by hand.
 
-Schema version: 4
+Schema version: 5
 
 ## Tables
 
@@ -788,6 +788,28 @@ Policies: `meta_webhook_alerts_owner`
 
 Policies: `No direct client access to OAuth sessions`
 
+### ops_alerts
+
+- `acknowledged_at` timestamp with time zone
+- `acknowledged_by` uuid
+- `area` text
+- `check_key` text
+- `created_at` timestamp with time zone
+- `detail` text
+- `first_seen_at` timestamp with time zone
+- `id` uuid
+- `last_notified_at` timestamp with time zone
+- `last_seen_at` timestamp with time zone
+- `notify_count` integer
+- `notify_last_result` text
+- `resolved_at` timestamp with time zone
+- `severity` text
+- `status` text
+- `title` text
+- `updated_at` timestamp with time zone
+
+Policies: `Service role manages ops alerts`
+
 ### orders
 
 - `channel` text
@@ -991,6 +1013,19 @@ Policies: `Owner insert`, `Owner or admin delete`, `Owner or admin read`, `Owner
 - `updated_at` timestamp with time zone
 
 Policies: `Own or admin profile read`, `Own or admin profile update`, `Own profile insert`
+
+### provider_call_stats
+
+- `calls` integer
+- `errors` integer
+- `hour_start` timestamp with time zone
+- `last_error_at` timestamp with time zone
+- `last_error_status` integer
+- `max_latency_ms` integer
+- `provider` text
+- `total_latency_ms` bigint
+
+Policies: `Service role manages provider stats`
 
 ### rate_limit_blocks
 
@@ -1811,6 +1846,7 @@ Policies: `Admins delete controls`, `Admins insert controls`, `Admins update con
 - `public.selliboo_is_admin`
 - `public.selliboo_rate_limit_cleanup`
 - `public.selliboo_rate_limit_hit`
+- `public.selliboo_record_provider_call`
 - `public.selliboo_record_refund_submission`
 - `public.selliboo_reserve_checkout_inventory`
 - `public.selliboo_reserve_refund`

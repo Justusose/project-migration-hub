@@ -80,7 +80,8 @@ export function requiredPermissionFor(method: string, pathname: string): Permiss
     p.startsWith("/api/admin/webhooks") ||
     p.startsWith("/api/admin/broadcasts") ||
     p.startsWith("/api/admin/scheduler") ||
-    p.startsWith("/api/admin/rate-limits")
+    p.startsWith("/api/admin/rate-limits") ||
+    p.startsWith("/api/admin/health")
   ) {
     return isRead ? "platform.read" : "platform.manage";
   }

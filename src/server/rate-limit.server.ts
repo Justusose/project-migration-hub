@@ -269,6 +269,21 @@ export async function consumeProviderBudget(provider: keyof typeof PROVIDER_BUDG
   }
 }
 
+type ProviderCallObserver = (provider: string, ok: boolean, status: number, latencyMs: number) => void;
+let providerObserver: ProviderCallObserver | null = null;
+export function setProviderCallObserver(fn: ProviderCallObserver | null) {
+  providerObserver = fn;
+}
+function observedProvider(href: string): string | null {
+  const p = providerForUrl(href);
+  if (p) return p;
+  try {
+    return new URL(href).hostname === "api.paystack.co" ? "paystack" : null;
+  } catch {
+    return null;
+  }
+}
+
 let fetchPatched = false;
 /** Wraps global fetch so every Meta/TikTok API call counts against its shared budget. */
 export function installProviderBudgetFetch() {
@@ -290,7 +305,17 @@ export function installProviderBudgetFetch() {
         );
       }
     }
-    return original(input as RequestInfo, init);
+    const observed = providerObserver ? observedProvider(href) : null;
+    if (!observed) return original(input as RequestInfo, init);
+    const started = Date.now();
+    try {
+      const res = await original(input as RequestInfo, init);
+      providerObserver?.(observed, res.ok, res.status, Date.now() - started);
+      return res;
+    } catch (err) {
+      providerObserver?.(observed, false, 0, Date.now() - started);
+      throw err;
+    }
   }) as typeof fetch;
 }
 

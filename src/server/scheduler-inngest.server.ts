@@ -14,6 +14,7 @@ export function schedulerServe(request:Request) {
     return step.run('claim-revalidate-and-execute',()=>runSchedulerJob(data.jobId,data.revision));
   });
   const recovery = client.createFunction({id:'scheduler-hourly-recovery',retries:3,triggers:[{cron:'38 * * * *'}]},async ({step})=>step.run('recover-undispatched-jobs',recoverScheduler));
-  const handler = serve({client,functions:[scheduled,recovery]});
+  const monitor = client.createFunction({id:'ops-health-monitor',retries:1,triggers:[{cron:'*/5 * * * *'}]},async ({step})=>step.run('run-health-monitor',async()=>{const {runMonitor}=await import('./ops-alerts.server');const o=await runMonitor();return {opened:o.opened,resolved:o.resolved,notified:o.notified};}));
+  const handler = serve({client,functions:[scheduled,recovery,monitor]});
   return handler(request);
 }
