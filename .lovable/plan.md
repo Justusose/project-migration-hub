@@ -26,7 +26,9 @@ Admins see a failing service (database, webhook queue, scheduler, Paystack, Meta
 ## 4. Alerts and notification
 - A new `ops_alerts` table stores alerts with area, severity, title, detail, first and last seen, status (open/acknowledged/resolved), who acknowledged it, and notification state.
 - A monitor runs every 5 minutes on the existing scheduler cron (Inngest). It runs the checks, opens an alert when an area turns degraded or down, and resolves the alert automatically when the area recovers. The same issue never opens two alerts.
-- Notification goes to the active `super_admin` staff (and `finance` for payment alerts), using the channel the user picks. Each alert sends at most one message per hour.
+- Notification is by email. It goes to the active `super_admin` staff (and `finance` staff for payment alerts) and is sent from your own domain through Lovable's built-in app emails, for example `alerts@notify.selliboo.com.ng`. This needs the email domain set up first (one-time DNS step).
+- There are two email templates: "Service degraded/down", with the area, what failed, when it started and a link to System health, and "Service recovered".
+- Each alert sends at most one email per hour to each admin. Every send is recorded on the alert. If email can't be sent, the alert still shows in the app.
 - Admins also get a red banner in the admin area while any critical alert is open.
 
 ## 5. Super Admin "System health" page
@@ -39,6 +41,7 @@ Admins see a failing service (database, webhook queue, scheduler, Paystack, Meta
 - The alert dedupe and one-per-hour notification limit hold.
 
 ## Technical details
+- Email: set up the sender domain, scaffold the app email templates (`ops-alert`, `ops-recovered`), and send from `ops-alerts.server.ts` with idempotency key `ops-<alertId>-<hour>`.
 - New files: `src/lib/health.ts` (status rules, thresholds, public redaction), `src/server/health.server.ts` (checks with timeouts), `src/server/ops-alerts.server.ts`, `src/server/request-log.server.ts`, the admin page `admin.health.tsx`.
 - Migration: add `ops_alerts` and `provider_call_stats` (service_role only, RLS on), bump schema version 5, then regenerate the database artifacts.
 - `/api/admin/health*` maps to `platform.read`; acknowledge and resolve map to `platform.manage`.
