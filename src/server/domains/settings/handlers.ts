@@ -12,7 +12,14 @@ import { createClient } from "@supabase/supabase-js";
 import { getUserScopedSupabaseClient, verifySupabaseUser } from "../../shared/auth.server";
 import { jsonResponse } from "../../shared/http.server";
 import { TOPUP_CATALOG, buildPublicChannelsStatus, checkRateLimit, isMetaOAuthConfigured, revokeExternalChannelTokensBestEffort } from "../../api.server";
+import { listMessagingConsents } from "../../meta-platform.server";
+import {
+  createMerchantWhatsAppTemplate,
+  recordWhatsAppConsent,
+  syncMerchantWhatsAppTemplates,
+} from "../../whatsapp-templates.server";
 import { SettingsSectionUpdateSchema, BillingCheckoutSchema } from "./schemas";
+import { z } from "zod";
 
 export async function handleGetSettingsWorkspace(request: Request): Promise<Response> {
   const user = await verifySupabaseUser(request);
@@ -110,150 +117,107 @@ export async function handleSyncTemplates(request: Request): Promise<Response> {
   const user = await verifySupabaseUser(request);
   if (!user) return jsonResponse({ error: "Authentication required." }, 401);
 
-  const curCh = await getTenantChannels(user.id);
-  const currentSettings = await getTenantSettingsWorkspace(user.id);
-  const credRes = await resolveAuthorizedMerchantWhatsAppCredentials(user.id, {
-    channels: curCh,
-    requireMessagingCapability: false,
-  });
+  const result = await syncMerchantWhatsAppTemplates(user.id);
+  return jsonResponse(
+    {
+      templates: result.templates,
+      syncedFromMeta: result.syncedFromMeta,
+      ...(result.code ? { code: result.code } : {}),
+      ...(result.error ? { error: result.error } : {}),
+      message: result.message,
+    },
+    result.httpStatus,
+  );
+}
 
-  if (!credRes.ok) {
-    if (credRes.blocked) {
-      return jsonResponse(
-        {
-          templates: currentSettings.templates,
-          syncedFromMeta: false,
-          code: credRes.code,
-          error: credRes.error,
-          message: credRes.error,
-        },
-        403,
-      );
-    }
-    return jsonResponse({
-      templates: currentSettings.templates,
-      syncedFromMeta: false,
-      code: credRes.code,
-      message: credRes.error,
-    });
-  }
+export async function handleCreateWhatsAppTemplate(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
 
-  const {
-    accessToken: token,
-    phoneNumberId: phoneId,
-    wabaId: expectedWabaId,
-  } = credRes.credentials;
-
+  let rawBody: unknown;
   try {
-    const phoneMetaRes = await fetch(
-      `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(phoneId)}?fields=whatsapp_business_account`,
-      { headers: { Authorization: `Bearer ${token}` } },
-    );
-    const phoneMetaJson = (await phoneMetaRes.json()) as {
-      whatsapp_business_account?: { id?: string };
-      error?: { message?: string };
-    };
-    if (!phoneMetaRes.ok || phoneMetaJson.error) {
-      return jsonResponse({
-        templates: currentSettings.templates,
-        syncedFromMeta: false,
-        message: redactSensitiveDiagnosticText(
-          phoneMetaJson.error?.message ||
-            "Meta rejected your WhatsApp credentials during template sync.",
-        ),
-      });
-    }
-    const remoteWabaId = phoneMetaJson.whatsapp_business_account?.id?.trim() ?? "";
-    if (remoteWabaId && remoteWabaId !== expectedWabaId) {
-      return jsonResponse(
-        {
-          templates: currentSettings.templates,
-          syncedFromMeta: false,
-          code: "wa_credential_set_mismatch",
-          error: `Phone Number ID ${phoneId} belongs to WABA ${remoteWabaId}, not ${expectedWabaId}. Reconnect WhatsApp in Settings → Channels.`,
-          message: `Phone Number ID ${phoneId} belongs to WABA ${remoteWabaId}, not ${expectedWabaId}. Reconnect WhatsApp in Settings → Channels.`,
-        },
-        403,
-      );
-    }
-    const wabaId = remoteWabaId || expectedWabaId;
-
-    const tplRes = await fetch(
-      `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(wabaId)}/message_templates?limit=25`,
-      { headers: { Authorization: `Bearer ${token}` } },
-    );
-    if (!tplRes.ok) {
-      return jsonResponse({
-        templates: currentSettings.templates,
-        syncedFromMeta: false,
-        message: "Meta template API returned an authorization notice; kept local templates.",
-      });
-    }
-
-    const tplJson = (await tplRes.json()) as {
-      data?: Array<{
-        id?: string;
-        name?: string;
-        category?: string;
-        language?: string;
-        status?: string;
-        components?: Array<{ type?: string; text?: string }>;
-      }>;
-    };
-
-    const metaList = (tplJson.data ?? []).map((item) => {
-      const bodyText =
-        item.components?.find((c) => c.type === "BODY")?.text ||
-        item.components
-          ?.map((c) => c.text)
-          .filter(Boolean)
-          .join("\n") ||
-        "Template body";
-      const rawStatus = (item.status || "").toUpperCase();
-      const mappedStatus: "approved" | "pending" | "rejected" | "link_mode" =
-        rawStatus === "APPROVED" ? "approved" : rawStatus === "REJECTED" ? "rejected" : "pending";
-      const cat: "UTILITY" | "MARKETING" | "AUTHENTICATION" =
-        item.category === "MARKETING"
-          ? "MARKETING"
-          : item.category === "AUTHENTICATION"
-            ? "AUTHENTICATION"
-            : "UTILITY";
-
-      return {
-        id: item.id || `meta_${item.name || crypto.randomUUID()}`,
-        name: item.name || "whatsapp_template",
-        category: cat,
-        language: item.language || "en",
-        status: mappedStatus,
-        body: bodyText.slice(0, 1024),
-        updatedAt: new Date().toISOString(),
-      };
-    });
-
-    if (metaList.length > 0) {
-      const updated = await updateTenantSettingsWorkspace(user.id, (cur) => ({
-        ...cur,
-        templates: metaList,
-      }));
-      return jsonResponse({
-        templates: updated.templates,
-        syncedFromMeta: true,
-        message: `Synced ${metaList.length} templates from Meta WhatsApp Manager.`,
-      });
-    }
-
-    return jsonResponse({
-      templates: currentSettings.templates,
-      syncedFromMeta: false,
-      message: "No templates returned by Meta yet; kept your Oja templates.",
-    });
+    rawBody = await request.json();
   } catch {
-    return jsonResponse({
-      templates: currentSettings.templates,
-      syncedFromMeta: false,
-      message: "Could not reach Meta template API right now.",
-    });
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
   }
+
+  const result = await createMerchantWhatsAppTemplate(user.id, rawBody);
+  if (!result.ok) {
+    return jsonResponse(
+      {
+        ok: false,
+        code: result.code,
+        error: result.error || "Could not create WhatsApp template.",
+      },
+      result.httpStatus,
+    );
+  }
+
+  return jsonResponse(
+    {
+      ok: true,
+      template: result.template,
+      templates: result.templates,
+    },
+    201,
+  );
+}
+
+const WhatsAppConsentSaveSchema = z.object({
+  contactKey: z.string().trim().min(3).max(160),
+  customerPhone: z.string().trim().max(40).optional(),
+  customerId: z.string().trim().max(120).optional(),
+  purpose: z.enum(["transactional_utility", "marketing"]).default("transactional_utility"),
+  granted: z.boolean(),
+  source: z.string().trim().max(80).default("merchant_settings"),
+  reason: z.string().trim().max(240).optional(),
+});
+
+export async function handleListWhatsAppConsents(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const [allConsents, settings] = await Promise.all([
+    listMessagingConsents(user.id),
+    getTenantSettingsWorkspace(user.id),
+  ]);
+  const consents = allConsents.filter((c) => c.channel === "whatsapp");
+  return jsonResponse({
+    consents,
+    suppressedContacts: settings.privacy.suppressedContacts,
+  });
+}
+
+export async function handleSaveWhatsAppConsent(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const parsed = WhatsAppConsentSaveSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse(
+      { error: parsed.error.issues[0]?.message || "Invalid WhatsApp consent payload." },
+      400,
+    );
+  }
+
+  const record = await recordWhatsAppConsent({
+    userId: user.id,
+    contactKey: parsed.data.contactKey,
+    customerPhone: parsed.data.customerPhone,
+    customerId: parsed.data.customerId,
+    purpose: parsed.data.purpose,
+    granted: parsed.data.granted,
+    source: parsed.data.source,
+    reason: parsed.data.reason,
+  });
+  return jsonResponse({ ok: true, record });
 }
 
 export async function handleBillingCheckout(request: Request): Promise<Response> {

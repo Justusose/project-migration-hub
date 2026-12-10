@@ -35,9 +35,11 @@ export const MerchantPayoutChangeSchema = z.object({
 });
 export type MerchantPayoutChange = z.infer<typeof MerchantPayoutChangeSchema>;
 
+import { SecurityNotificationKindSchema } from "./mfa-security";
+
 export const MerchantSecurityNotificationSchema = z.object({
   id: z.string(),
-  kind: z.literal("payout_account_changed"),
+  kind: SecurityNotificationKindSchema,
   title: z.string(),
   body: z.string(),
   metadata: z.record(z.string(), z.unknown()),

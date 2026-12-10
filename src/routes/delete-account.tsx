@@ -16,6 +16,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { PublicLayout } from "@/components/public-site";
+import { MfaStepUpModal } from "@/components/mfa-step-up-modal";
 import { supabase } from "@/integrations/supabase/client";
 import {
   clearRememberedAuthSession,
@@ -23,6 +24,7 @@ import {
   rememberAuthenticatedSession,
   resolveAuthenticatedSession,
 } from "@/lib/auth-session";
+import type { MfaChallengeDetail } from "@/lib/mfa-security";
 import { deleteMyAccount, downloadBusinessExport } from "@/lib/storefront-sync";
 
 const PAGE_TITLE = "Delete Account · selliboo";
@@ -69,6 +71,7 @@ function DeleteAccountPage() {
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState("");
   const [deletedReceipt, setDeletedReceipt] = useState<DeletedReceipt | null>(null);
+  const [mfaChallenge, setMfaChallenge] = useState<MfaChallengeDetail | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -151,8 +154,7 @@ function DeleteAccountPage() {
     setSignedInEmail(null);
   }
 
-  async function handlePermanentDelete(e: FormEvent) {
-    e.preventDefault();
+  async function executePermanentDelete() {
     setDeleteError("");
     if (!acknowledged) {
       setDeleteError("Please confirm that you understand this deletion is permanent.");
@@ -167,6 +169,10 @@ function DeleteAccountPage() {
     try {
       const emailSnapshot = signedInEmail || "your Selliboo account";
       const res = await deleteMyAccount(confirmText.trim());
+      if (res.mfaDetail) {
+        setMfaChallenge(res.mfaDetail);
+        return;
+      }
       if (res.error || !res.deleted) {
         setDeleteError(res.error || "Could not complete account deletion. Please try again.");
         return;
@@ -187,6 +193,11 @@ function DeleteAccountPage() {
     } finally {
       setDeleteBusy(false);
     }
+  }
+
+  async function handlePermanentDelete(e: FormEvent) {
+    e.preventDefault();
+    await executePermanentDelete();
   }
 
   const readyToDelete = acknowledged && confirmText.trim() === "DELETE MY ACCOUNT" && !deleteBusy;
@@ -578,6 +589,14 @@ function DeleteAccountPage() {
           </div>
         </div>
       </section>
+      <MfaStepUpModal
+        detail={mfaChallenge}
+        onClose={() => setMfaChallenge(null)}
+        onVerified={() => {
+          setMfaChallenge(null);
+          void executePermanentDelete();
+        }}
+      />
     </PublicLayout>
   );
 }

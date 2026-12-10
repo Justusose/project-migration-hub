@@ -11,6 +11,7 @@ import {
   type PlatformWhatsAppOperationalPurpose,
 } from "../server/platform-whatsapp.server";
 import {
+  addPendingInquiry,
   getTenantChannels,
   upsertStorefront,
   upsertTenantChannels,
@@ -794,6 +795,19 @@ describe("WhatsApp merchant credential isolation", () => {
         updatedAt: new Date().toISOString(),
       },
     }));
+
+    await addPendingInquiry({
+      id: `wa_iso_${crypto.randomUUID()}`,
+      slug: `shop-${merchantId}`,
+      userId: merchantId,
+      customerName: "Sade",
+      customerPhone: "2348031234567",
+      channel: "WhatsApp",
+      sectionTitle: "WhatsApp message",
+      body: "Hi, is my order ready?",
+      createdAt: new Date().toISOString(),
+      syncedToSupabase: false,
+    });
 
     const graphCalls: RecordedGraphCall[] = [];
     installMockFetch(merchantId, graphCalls);

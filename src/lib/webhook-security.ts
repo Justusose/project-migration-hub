@@ -380,7 +380,12 @@ export function canonicalizeForHash(value: unknown): string {
 
 export function buildWebhookIdempotencyKey(params: {
   provider:
-    "facebook_page" | "instagram_via_meta" | "instagram_direct" | "whatsapp_waba" | "tiktok";
+    | "facebook_page"
+    | "instagram_via_meta"
+    | "instagram_direct"
+    | "whatsapp_waba"
+    | "tiktok"
+    | "paystack";
   appId: string;
   assetId: string;
   eventKind: string;
@@ -543,8 +548,14 @@ export function redactWebhookAuditPayload(rawPayload: string, maxLen = 4000): st
 export interface RedactedWebhookQueueItem {
   id: string;
   receiptId: string;
-  provider: "facebook_page" | "instagram_via_meta" | "instagram_direct" | "whatsapp_waba";
-  endpoint: "meta" | "instagram" | "whatsapp";
+  provider:
+    | "facebook_page"
+    | "instagram_via_meta"
+    | "instagram_direct"
+    | "whatsapp_waba"
+    | "tiktok"
+    | "paystack";
+  endpoint: WebhookEndpointKind;
   appId: string;
   assetId: string;
   tenantUserId: string;
@@ -555,7 +566,8 @@ export interface RedactedWebhookQueueItem {
   conversationKey: string;
   sequence: number;
   signatureVerified: boolean;
-  verifiedSecretSource: "app_env" | "app_scoped_env" | "tenant_channel";
+  verifiedSecretSource:
+    "app_env" | "app_scoped_env" | "tenant_channel" | "paystack_secret" | "tiktok_app_secret";
   status: WebhookJobStatus;
   attempts: number;
   maxAttempts: number;
@@ -643,6 +655,20 @@ export interface WebhookReliabilityAlert {
   resolvedAt?: string | undefined;
 }
 
+export interface WebhookWorkerExecutionSummary {
+  workerId: string;
+  trigger: "cron" | "manual" | "inline" | "drain";
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  recoveredCount: number;
+  processed: number;
+  completed: number;
+  retried: number;
+  deadLettered: number;
+  ingested: number;
+}
+
 export interface WebhookReliabilityMetricsSnapshot {
   receivedTotal: number;
   verifiedTotal: number;
@@ -662,12 +688,15 @@ export interface WebhookReliabilityMetricsSnapshot {
   processingCount: number;
   retryScheduledCount: number;
   dlqDepth: number;
+  failedJobsCount: number;
   oldestPendingAgeMs: number;
+  oldestPendingAt?: string | undefined;
   avgLatencyMs: number;
   latencyP50Ms: number;
   latencyP95Ms: number;
   latencyP99Ms: number;
   latencySampleCount: number;
+  lastWorkerExecution?: WebhookWorkerExecutionSummary | undefined;
   retention: {
     rawRetentionDays: number;
     dlqRetentionDays: number;

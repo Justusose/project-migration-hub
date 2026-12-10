@@ -457,6 +457,7 @@ function SettingsPage() {
               {activeTab === "templates" && (
                 <TemplatesSubPage
                   initialTemplates={workspace.settings.templates}
+                  initialDispatches={workspace.settings.whatsappDispatches ?? []}
                   onSaved={handleWorkspaceSettingsSaved}
                   onToast={showToast}
                 />

@@ -47,6 +47,7 @@ import {
   type WebhookReliabilityAlert,
   type WebhookReliabilityMetricsSnapshot,
   type WebhookStorageDiagnostics,
+  type WebhookWorkerExecutionSummary,
 } from "../lib/webhook-security";
 import {
   callPgRpc,
@@ -519,8 +520,14 @@ function decryptVerifiedPayload(ciphertext: string): string {
 export interface StoredWebhookQueueJob {
   id: string;
   receiptId: string;
-  provider: "facebook_page" | "instagram_via_meta" | "instagram_direct" | "whatsapp_waba";
-  endpoint: "meta" | "instagram" | "whatsapp";
+  provider:
+    | "facebook_page"
+    | "instagram_via_meta"
+    | "instagram_direct"
+    | "whatsapp_waba"
+    | "tiktok"
+    | "paystack";
+  endpoint: WebhookEndpointKind;
   appId: string;
   assetId: string;
   tenantUserId: string;
@@ -531,7 +538,8 @@ export interface StoredWebhookQueueJob {
   conversationKey: string;
   sequence: number;
   signatureVerified: boolean;
-  verifiedSecretSource: "app_env" | "app_scoped_env" | "tenant_channel";
+  verifiedSecretSource:
+    "app_env" | "app_scoped_env" | "tenant_channel" | "paystack_secret" | "tiktok_app_secret";
   rawPayloadSha256: string;
   encryptedPayload?: string | undefined;
   status: WebhookJobStatus;
@@ -616,6 +624,7 @@ interface WebhookReliabilityStoreState {
   counters: WebhookReliabilityCountersState;
   latencySamplesMs: number[];
   alerts: WebhookReliabilityAlert[];
+  lastWorkerExecution?: WebhookWorkerExecutionSummary | undefined;
 }
 
 function emptyRejectsRecord(): Record<WebhookRejectReason, number> {
@@ -817,25 +826,49 @@ export function resetWebhookReliabilityStoreCache(): void {
 
 function normalizeProvider(
   value: unknown,
-): "facebook_page" | "instagram_via_meta" | "instagram_direct" | "whatsapp_waba" {
+):
+  | "facebook_page"
+  | "instagram_via_meta"
+  | "instagram_direct"
+  | "whatsapp_waba"
+  | "tiktok"
+  | "paystack" {
   if (
     value === "facebook_page" ||
     value === "instagram_via_meta" ||
     value === "instagram_direct" ||
-    value === "whatsapp_waba"
+    value === "whatsapp_waba" ||
+    value === "tiktok" ||
+    value === "paystack"
   ) {
     return value;
   }
   return "facebook_page";
 }
 
-function normalizeQueueEndpoint(value: unknown): "meta" | "instagram" | "whatsapp" {
-  if (value === "meta" || value === "instagram" || value === "whatsapp") return value;
+function normalizeQueueEndpoint(value: unknown): WebhookEndpointKind {
+  if (
+    value === "meta" ||
+    value === "instagram" ||
+    value === "whatsapp" ||
+    value === "tiktok" ||
+    value === "paystack"
+  ) {
+    return value;
+  }
   return "meta";
 }
 
-function normalizeSecretSource(value: unknown): "app_env" | "app_scoped_env" | "tenant_channel" {
-  if (value === "app_env" || value === "app_scoped_env" || value === "tenant_channel") {
+function normalizeSecretSource(
+  value: unknown,
+): "app_env" | "app_scoped_env" | "tenant_channel" | "paystack_secret" | "tiktok_app_secret" {
+  if (
+    value === "app_env" ||
+    value === "app_scoped_env" ||
+    value === "tenant_channel" ||
+    value === "paystack_secret" ||
+    value === "tiktok_app_secret"
+  ) {
     return value;
   }
   return "app_env";
@@ -1156,6 +1189,74 @@ async function bumpPgCountersDirect(
     }
   }
   return null;
+}
+
+function parseWorkerExecutionSummary(
+  row: Record<string, unknown> | null | undefined,
+): WebhookWorkerExecutionSummary | undefined {
+  if (!row) return undefined;
+  const raw =
+    row["rejects_by_reason"] && typeof row["rejects_by_reason"] === "object"
+      ? (row["rejects_by_reason"] as Record<string, unknown>)
+      : null;
+  if (!raw || typeof raw["finishedAt"] !== "string" || typeof raw["workerId"] !== "string") {
+    return undefined;
+  }
+  const triggerRaw = String(raw["trigger"] ?? "drain");
+  const trigger: WebhookWorkerExecutionSummary["trigger"] =
+    triggerRaw === "cron" ||
+    triggerRaw === "manual" ||
+    triggerRaw === "inline" ||
+    triggerRaw === "drain"
+      ? triggerRaw
+      : "drain";
+  return {
+    workerId: String(raw["workerId"]),
+    trigger,
+    startedAt: String(raw["startedAt"] ?? raw["finishedAt"]),
+    finishedAt: String(raw["finishedAt"]),
+    durationMs: Math.max(0, Math.round(Number(raw["durationMs"] ?? 0))),
+    recoveredCount: Math.max(0, Math.round(Number(raw["recoveredCount"] ?? 0))),
+    processed: Math.max(0, Math.round(Number(raw["processed"] ?? 0))),
+    completed: Math.max(0, Math.round(Number(raw["completed"] ?? 0))),
+    retried: Math.max(0, Math.round(Number(raw["retried"] ?? 0))),
+    deadLettered: Math.max(0, Math.round(Number(raw["deadLettered"] ?? 0))),
+    ingested: Math.max(0, Math.round(Number(raw["ingested"] ?? 0))),
+  };
+}
+
+export async function recordSuccessfulWorkerExecution(
+  summary: WebhookWorkerExecutionSummary,
+): Promise<void> {
+  const client = await resolvePgWebhookClient(false);
+  if (client) {
+    if (!(await isPgTableReady("webhook_reliability_counters"))) return;
+    await client.from("webhook_reliability_counters").upsert(
+      {
+        scope: "worker_last_success",
+        received_total: 0,
+        verified_total: 0,
+        enqueued_total: Math.max(0, Math.round(summary.processed)),
+        completed_total: Math.max(0, Math.round(summary.completed)),
+        duplicate_total: 0,
+        retry_total: Math.max(0, Math.round(summary.retried)),
+        dlq_moved_total: Math.max(0, Math.round(summary.deadLettered)),
+        replayed_total: 0,
+        crash_recovered_total: Math.max(0, Math.round(summary.recoveredCount)),
+        unauthorized_ignored_total: 0,
+        purged_payloads_total: 0,
+        rejects_by_reason: summary,
+        latency_samples_ms: [Math.max(0, Math.round(summary.durationMs))],
+        updated_at: summary.finishedAt,
+      },
+      { onConflict: "scope" },
+    );
+    return;
+  }
+  if (isDurableWebhookPostgresRequired()) return;
+  await mutateLocalStore((state) => {
+    state.lastWorkerExecution = summary;
+  });
 }
 
 async function upsertPgAlertDirect(
@@ -1545,8 +1646,14 @@ export async function claimDurableWebhookEventIdempotency(params: {
 // ── Durable Transactional Enqueue with Unique Idempotency Key ────────────────
 
 export interface EnqueueVerifiedWebhookItemInput {
-  provider: "facebook_page" | "instagram_via_meta" | "instagram_direct" | "whatsapp_waba";
-  endpoint: "meta" | "instagram" | "whatsapp";
+  provider:
+    | "facebook_page"
+    | "instagram_via_meta"
+    | "instagram_direct"
+    | "whatsapp_waba"
+    | "tiktok"
+    | "paystack";
+  endpoint: WebhookEndpointKind;
   appId: string;
   assetId: string;
   tenantUserId: string;
@@ -1556,7 +1663,8 @@ export interface EnqueueVerifiedWebhookItemInput {
   remoteEventId?: string | undefined;
   fallbackFingerprintSource: unknown;
   conversationKey: string;
-  verifiedSecretSource: "app_env" | "app_scoped_env" | "tenant_channel";
+  verifiedSecretSource:
+    "app_env" | "app_scoped_env" | "tenant_channel" | "paystack_secret" | "tiktok_app_secret";
   /** Decrypted structured item payload executed by the durable worker (encrypted at rest). */
   itemPayload: Record<string, unknown>;
   /** Strictly redacted non-PII summary for audit drawers. */
@@ -1589,7 +1697,7 @@ export async function enqueueVerifiedWebhookBatch(params: {
   rawBytesSha256: string;
   items: readonly EnqueueVerifiedWebhookItemInput[];
   ignoredCount?: number | undefined;
-  endpoint?: "meta" | "instagram" | "whatsapp" | undefined;
+  endpoint?: WebhookEndpointKind | undefined;
 }): Promise<EnqueueVerifiedBatchResult> {
   if (params.signatureVerified !== true) {
     throw new Error("Refusing to enqueue unverified webhook payload.");
@@ -2996,6 +3104,10 @@ export async function drainWebhookQueue(options?: {
   limit?: number | undefined;
   workerId?: string | undefined;
   nowMs?: number | undefined;
+  maxDurationMs?: number | undefined;
+  recoverStuck?: boolean | undefined;
+  trigger?: WebhookWorkerExecutionSummary["trigger"] | undefined;
+  recoveredCountOverride?: number | undefined;
   ignoreNextAttemptAt?: boolean | undefined;
   retryBaseMs?: number | undefined;
   retryMaxMs?: number | undefined;
@@ -3010,6 +3122,8 @@ export async function drainWebhookQueue(options?: {
   deadLettered: number;
   crashed: number;
   ingested: number;
+  recoveredCount: number;
+  durationMs: number;
   results: ProcessSingleJobResult[];
 }> {
   const executor = options?.executor ?? registeredExecutor;
@@ -3017,11 +3131,25 @@ export async function drainWebhookQueue(options?: {
     throw new Error("Webhook job executor has not been registered.");
   }
 
-  const nowMs = options?.nowMs ?? Date.now();
+  const execStartMs = Date.now();
+  const startedAtIso = new Date(execStartMs).toISOString();
+  const nowMs = options?.nowMs ?? execStartMs;
   const limit = Math.max(1, Math.min(500, options?.limit ?? 100));
   const leaseMs = Math.max(100, options?.leaseMs ?? DEFAULT_WEBHOOK_LEASE_MS);
   const workerId = options?.workerId || getWebhookWorkerId();
   const hasExplicitIds = Boolean(options?.jobIds && options.jobIds.length > 0);
+  const maxDurationMs =
+    options?.maxDurationMs !== undefined
+      ? Math.max(50, Math.floor(options.maxDurationMs))
+      : hasExplicitIds
+        ? 55_000
+        : 45_000;
+
+  let recoveredCount = options?.recoveredCountOverride ?? 0;
+  if (options?.recoverStuck === true || (!hasExplicitIds && options?.recoverStuck !== false)) {
+    const recovered = await recoverStuckWebhookJobs(nowMs);
+    recoveredCount += recovered.recoveredIds.length;
+  }
 
   const client = await resolvePgWebhookClient(true);
   if (client) {
@@ -3029,12 +3157,14 @@ export async function drainWebhookQueue(options?: {
     if (hasExplicitIds) {
       const targetIds = options!.jobIds!.slice(0, limit);
       for (const id of targetIds) {
+        if (results.length > 0 && Date.now() - execStartMs >= maxDurationMs) break;
         const r = await processWebhookQueueJob(id, { ...options, workerId, executor });
         results.push(r);
       }
     } else {
       const attempted = new Set<string>();
       for (let i = 0; i < limit; i++) {
+        if (i > 0 && Date.now() - execStartMs >= maxDurationMs) break;
         const claimed = await claimPgJobWithFallback(client, {
           workerId,
           leaseMs,
@@ -3057,13 +3187,35 @@ export async function drainWebhookQueue(options?: {
       }
     }
 
-    return {
+    const durationMs = Math.max(0, Date.now() - execStartMs);
+    const summaryCounts = {
       processed: results.filter((r) => r.status !== "skipped").length,
       completed: results.filter((r) => r.status === "completed").length,
       retried: results.filter((r) => r.status === "retry_scheduled").length,
       deadLettered: results.filter((r) => r.status === "dead_letter").length,
       crashed: results.filter((r) => r.crashed).length,
       ingested: results.reduce((sum, r) => sum + r.ingested, 0),
+    };
+    if (summaryCounts.crashed === 0) {
+      await recordSuccessfulWorkerExecution({
+        workerId,
+        trigger: options?.trigger ?? (hasExplicitIds ? "inline" : "drain"),
+        startedAt: startedAtIso,
+        finishedAt: new Date().toISOString(),
+        durationMs,
+        recoveredCount,
+        processed: summaryCounts.processed,
+        completed: summaryCounts.completed,
+        retried: summaryCounts.retried,
+        deadLettered: summaryCounts.deadLettered,
+        ingested: summaryCounts.ingested,
+      }).catch(() => undefined);
+    }
+
+    return {
+      ...summaryCounts,
+      recoveredCount,
+      durationMs,
       results,
     };
   }
@@ -3092,17 +3244,40 @@ export async function drainWebhookQueue(options?: {
 
   const results: ProcessSingleJobResult[] = [];
   for (const id of readyIds) {
+    if (results.length > 0 && Date.now() - execStartMs >= maxDurationMs) break;
     const r = await processWebhookQueueJob(id, { ...options, workerId, executor });
     results.push(r);
   }
 
-  return {
+  const durationMs = Math.max(0, Date.now() - execStartMs);
+  const summaryCounts = {
     processed: results.filter((r) => r.status !== "skipped").length,
     completed: results.filter((r) => r.status === "completed").length,
     retried: results.filter((r) => r.status === "retry_scheduled").length,
     deadLettered: results.filter((r) => r.status === "dead_letter").length,
     crashed: results.filter((r) => r.crashed).length,
     ingested: results.reduce((sum, r) => sum + r.ingested, 0),
+  };
+  if (summaryCounts.crashed === 0) {
+    await recordSuccessfulWorkerExecution({
+      workerId,
+      trigger: options?.trigger ?? (hasExplicitIds ? "inline" : "drain"),
+      startedAt: startedAtIso,
+      finishedAt: new Date().toISOString(),
+      durationMs,
+      recoveredCount,
+      processed: summaryCounts.processed,
+      completed: summaryCounts.completed,
+      retried: summaryCounts.retried,
+      deadLettered: summaryCounts.deadLettered,
+      ingested: summaryCounts.ingested,
+    }).catch(() => undefined);
+  }
+
+  return {
+    ...summaryCounts,
+    recoveredCount,
+    durationMs,
     results,
   };
 }
@@ -3470,7 +3645,7 @@ export async function getRedactedWebhookQueueJob(
 
 export async function listRedactedWebhookQueueJobs(params?: {
   status?: WebhookJobStatus | "all" | undefined;
-  endpoint?: "meta" | "instagram" | "whatsapp" | "all" | undefined;
+  endpoint?: WebhookEndpointKind | "all" | undefined;
   tenantUserId?: string | undefined;
   limit?: number | undefined;
 }): Promise<RedactedWebhookQueueItem[]> {
@@ -3663,12 +3838,15 @@ function buildMetricsSnapshot(params: {
   retryScheduledCount: number;
   dlqDepth: number;
   oldestPendingAgeMs: number;
+  oldestPendingAt?: string | undefined;
+  lastWorkerExecution?: WebhookWorkerExecutionSummary | undefined;
   activeAlerts: WebhookReliabilityAlert[];
   storage: WebhookStorageDiagnostics;
   nowMs: number;
 }): WebhookReliabilityMetricsSnapshot {
   const { counters } = params;
   const queueDepth = params.pendingCount + params.processingCount + params.retryScheduledCount;
+  const failedJobsCount = params.retryScheduledCount + params.dlqDepth;
   const totalAttemptedItems = counters.enqueuedTotal + counters.duplicateTotal;
   const duplicateRate =
     totalAttemptedItems > 0
@@ -3711,12 +3889,15 @@ function buildMetricsSnapshot(params: {
     processingCount: params.processingCount,
     retryScheduledCount: params.retryScheduledCount,
     dlqDepth: params.dlqDepth,
+    failedJobsCount,
     oldestPendingAgeMs: params.oldestPendingAgeMs,
+    ...(params.oldestPendingAt ? { oldestPendingAt: params.oldestPendingAt } : {}),
     avgLatencyMs,
     latencyP50Ms,
     latencyP95Ms,
     latencyP99Ms,
     latencySampleCount: sortedLat.length,
+    ...(params.lastWorkerExecution ? { lastWorkerExecution: params.lastWorkerExecution } : {}),
     retention: {
       rawRetentionDays: parseRetentionDays(
         process.env["WEBHOOK_RAW_RETENTION_DAYS"],
@@ -3763,9 +3944,8 @@ export async function getWebhookReliabilityMetrics(
         ? client
             .from("webhook_reliability_counters")
             .select("*")
-            .eq("scope", "global")
-            .maybeSingle()
-        : Promise.resolve({ data: null, error: null }),
+            .in("scope", ["global", "worker_last_success"])
+        : Promise.resolve({ data: [], error: null }),
       (await isPgTableReady("webhook_reliability_alerts"))
         ? client
             .from("webhook_reliability_alerts")
@@ -3783,6 +3963,7 @@ export async function getWebhookReliabilityMetrics(
     let retryScheduledCount = 0;
     let dlqDepth = 0;
     let oldestPendingAgeMs = 0;
+    let oldestPendingAtMs = Infinity;
 
     for (const row of (activeJobsRes.data ?? []) as Record<string, unknown>[]) {
       const st = String(row["status"] ?? "");
@@ -3791,18 +3972,33 @@ export async function getWebhookReliabilityMetrics(
       if (st === "pending") {
         pendingCount++;
         if (age > oldestPendingAgeMs) oldestPendingAgeMs = age;
+        if (Number.isFinite(createdMs) && createdMs < oldestPendingAtMs)
+          oldestPendingAtMs = createdMs;
       } else if (st === "processing") {
         processingCount++;
         if (age > oldestPendingAgeMs) oldestPendingAgeMs = age;
+        if (Number.isFinite(createdMs) && createdMs < oldestPendingAtMs)
+          oldestPendingAtMs = createdMs;
       } else if (st === "retry_scheduled") {
         retryScheduledCount++;
         if (age > oldestPendingAgeMs) oldestPendingAgeMs = age;
+        if (Number.isFinite(createdMs) && createdMs < oldestPendingAtMs)
+          oldestPendingAtMs = createdMs;
       } else if (st === "dead_letter") {
         dlqDepth++;
       }
     }
 
-    const cRow = (countersRes.data ?? null) as Record<string, unknown> | null;
+    const counterRows = Array.isArray(countersRes.data)
+      ? (countersRes.data as Record<string, unknown>[])
+      : countersRes.data
+        ? [countersRes.data as Record<string, unknown>]
+        : [];
+    const cRow = counterRows.find((r) => String(r["scope"] ?? "global") === "global") ?? null;
+    const workerRow =
+      counterRows.find((r) => String(r["scope"] ?? "") === "worker_last_success") ?? null;
+    const lastWorkerExecution = parseWorkerExecutionSummary(workerRow);
+
     const counters: WebhookReliabilityCountersState = {
       receivedTotal: Number(cRow?.["received_total"] ?? 0),
       verifiedTotal: Number(cRow?.["verified_total"] ?? 0),
@@ -3846,6 +4042,10 @@ export async function getWebhookReliabilityMetrics(
       retryScheduledCount,
       dlqDepth,
       oldestPendingAgeMs,
+      ...(Number.isFinite(oldestPendingAtMs)
+        ? { oldestPendingAt: new Date(oldestPendingAtMs).toISOString() }
+        : {}),
+      ...(lastWorkerExecution ? { lastWorkerExecution } : {}),
       activeAlerts,
       storage: {
         backend: "postgres",
@@ -3879,20 +4079,18 @@ export async function getWebhookReliabilityMetrics(
     let retryScheduledCount = 0;
     let dlqDepth = 0;
     let oldestPendingAgeMs = 0;
+    let oldestPendingAtMs = Infinity;
 
     for (const j of jobs) {
-      if (j.status === "pending") {
-        pendingCount++;
-        const age = Math.max(0, nowMs - Date.parse(j.receivedAt));
+      if (j.status === "pending" || j.status === "processing" || j.status === "retry_scheduled") {
+        if (j.status === "pending") pendingCount++;
+        else if (j.status === "processing") processingCount++;
+        else retryScheduledCount++;
+        const createdMs = Date.parse(j.receivedAt);
+        const age = Number.isFinite(createdMs) ? Math.max(0, nowMs - createdMs) : 0;
         if (age > oldestPendingAgeMs) oldestPendingAgeMs = age;
-      } else if (j.status === "processing") {
-        processingCount++;
-        const age = Math.max(0, nowMs - Date.parse(j.receivedAt));
-        if (age > oldestPendingAgeMs) oldestPendingAgeMs = age;
-      } else if (j.status === "retry_scheduled") {
-        retryScheduledCount++;
-        const age = Math.max(0, nowMs - Date.parse(j.receivedAt));
-        if (age > oldestPendingAgeMs) oldestPendingAgeMs = age;
+        if (Number.isFinite(createdMs) && createdMs < oldestPendingAtMs)
+          oldestPendingAtMs = createdMs;
       } else if (j.status === "dead_letter") {
         dlqDepth++;
       }
@@ -3906,6 +4104,10 @@ export async function getWebhookReliabilityMetrics(
       retryScheduledCount,
       dlqDepth,
       oldestPendingAgeMs,
+      ...(Number.isFinite(oldestPendingAtMs)
+        ? { oldestPendingAt: new Date(oldestPendingAtMs).toISOString() }
+        : {}),
+      ...(state.lastWorkerExecution ? { lastWorkerExecution: state.lastWorkerExecution } : {}),
       activeAlerts: state.alerts.filter((a) => !a.resolvedAt),
       storage: {
         backend: "local_test_file",

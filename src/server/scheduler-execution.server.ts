@@ -12,6 +12,7 @@ import { hydrateCustomersForUser } from './customers-followups.server';
 import { createInstagramAdapter, sendFacebookPageMessengerMessage } from './instagram-adapters.server';
 import { resolveAuthorizedMerchantWhatsAppCredentials } from './merchant-whatsapp.server';
 import { claimJob, finishJob, schedulerDb, checked } from './scheduler-store.server';
+import { enforceWhatsApp24hWindowForText, sendMerchantWhatsAppTemplate } from './whatsapp-templates.server';
 
 type Outcome = { status:'succeeded'|'blocked'|'unknown'; result:Record<string,unknown>; id?:string; error?:string };
 const blocked = (error:string):Outcome => ({status:'blocked',result:{},error});
@@ -77,24 +78,55 @@ async function execute(job: SchedulerJob): Promise<Outcome> {
   if (draft.attachPaystackLink && !draft.paymentUrl) return blocked('Create and attach the verified payment link before scheduling');
   if (draft.paymentUrl) text += `\n\n${draft.paymentUrl}`;
   if (job.platform==='whatsapp') {
-    const credentials = await resolveAuthorizedMerchantWhatsAppCredentials(job.user_id);
-    if (!credentials.ok) return blocked(credentials.error);
-    const c = credentials.credentials;
     const recipient = customer.phone.replace(/\D/g,'');
     if (!recipient) return blocked('Customer phone number is missing');
-    let message:Record<string,unknown> = {type:'text',text:{body:text}};
     if (job.kind==='template_notification') {
-      const name = job.payload.templateName; const language = job.payload.templateLanguage || 'en';
+      const name = job.payload.templateName || draft.templateName;
+      const language = job.payload.templateLanguage || draft.templateLanguage;
       if (!name) return blocked('Select an approved WhatsApp template');
-      const response = await fetch(`https://graph.facebook.com/v21.0/${c.wabaId}/message_templates?name=${encodeURIComponent(name)}&fields=name,status,language,components`,{headers:{Authorization:`Bearer ${c.accessToken}`}});
-      if (!response.ok) return blocked('Could not revalidate template approval');
-      const data = await response.json() as {data?:Array<{name:string;status:string;language:string;components?:Array<{text?:string;format?:string}>}>};
-      const template = data.data?.find(t=>t.name===name && t.language===language && t.status==='APPROVED');
-      if (!template) return blocked('Template is not approved for this account and language');
-      if (template.components?.some(c=>/\{\{/.test(c.text || '') || ['IMAGE','VIDEO','DOCUMENT'].includes(c.format || ''))) return blocked('This template needs parameters; scheduled notifications currently support parameter-free templates');
-      message = {type:'template',template:{name,language:{code:language}}};
+      const tplRes = await sendMerchantWhatsAppTemplate(job.user_id, {
+        templateId: draft.templateId,
+        templateName: name,
+        language,
+        recipientPhone: customer.phone,
+        customerName: customer.name,
+        customerId: customer.id,
+        customerIdentityId: draft.customerIdentityId,
+        conversationId,
+        orderNumber: draft.orderNumber,
+        followUpId: draft.id,
+        variables: job.payload.templateVariables ?? draft.templateVariables,
+        contextSource: 'scheduler',
+        contextPurpose: draft.category === 'unpaid_nudge' ? 'payment_nudge' : 'follow_up',
+        idempotencyKey: `sched:${job.id}:${job.revision}`,
+        db: tenantDb,
+      });
+      if (tplRes.ok) {
+        return {
+          status: 'succeeded',
+          ...(tplRes.wabaMessageId ? { id: tplRes.wabaMessageId } : {}),
+          result: { accepted: true, dispatchId: tplRes.dispatch?.id },
+        };
+      }
+      if (tplRes.httpStatus < 500 || tplRes.code === 'WHATSAPP_DUPLICATE_NOTIFICATION') {
+        return blocked(tplRes.error || 'WhatsApp template dispatch blocked');
+      }
+      return unknown(tplRes.error || 'WhatsApp did not return a confirmed message identifier');
     }
-    const response = await fetch(`https://graph.facebook.com/v21.0/${c.phoneNumberId}/messages`,{method:'POST',headers:{Authorization:`Bearer ${c.accessToken}`,'Content-Type':'application/json'},body:JSON.stringify({messaging_product:'whatsapp',to:recipient,...message})});
+
+    const credentials = await resolveAuthorizedMerchantWhatsAppCredentials(job.user_id);
+    if (!credentials.ok) return blocked(credentials.error);
+    const windowCheck = await enforceWhatsApp24hWindowForText({
+      userId: job.user_id,
+      db: tenantDb,
+      conversationId,
+      customerPhone: customer.phone,
+      customerName: customer.name,
+    });
+    if (!windowCheck.ok) return blocked(windowCheck.error);
+
+    const c = credentials.credentials;
+    const response = await fetch(`https://graph.facebook.com/v21.0/${c.phoneNumberId}/messages`,{method:'POST',headers:{Authorization:`Bearer ${c.accessToken}`,'Content-Type':'application/json'},body:JSON.stringify({messaging_product:'whatsapp',to:recipient,type:'text',text:{body:text}})});
     const data = await response.json() as {messages?:Array<{id:string}>};
     const id = data.messages?.[0]?.id;
     return response.ok && id ? {status:'succeeded',id,result:{accepted:true}} : unknown('WhatsApp did not return a confirmed message identifier');

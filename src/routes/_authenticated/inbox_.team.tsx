@@ -1,11 +1,13 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Trash2, UserPlus, Users } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { OptionMenu } from "@/components/inbox-ui";
+import { MfaStepUpModal } from "@/components/mfa-step-up-modal";
 import { supabase } from "@/integrations/supabase/client";
 import { getInitials } from "@/lib/inbox-helpers";
+import type { MfaChallengeDetail } from "@/lib/mfa-security";
 import { fetchInboxWorkspace, saveStaffTeam } from "@/lib/storefront-sync";
 import type { InboxStaffMember } from "@/lib/storefront-types";
 
@@ -28,6 +30,8 @@ function InboxTeamPage() {
   const [staffRole, setStaffRole] = useState("Sales rep");
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
+  const [mfaChallenge, setMfaChallenge] = useState<MfaChallengeDetail | null>(null);
+  const pendingRetryRef = useRef<(() => Promise<void>) | null>(null);
 
   const { data: workspaceData, isLoading } = useQuery({
     queryKey: ["inboxWorkspace"],
@@ -71,34 +75,49 @@ function InboxTeamPage() {
     window.setTimeout(() => setNotice((cur) => (cur === msg ? "" : cur)), 3000);
   };
 
-  async function handleAddStaff(e: FormEvent) {
-    e.preventDefault();
-    const cleanName = staffName.trim();
-    if (!cleanName) return;
+  async function submitTeamChange(
+    next: InboxStaffMember[],
+    successMsg: string,
+    clearInput: boolean,
+  ) {
     setSaving(true);
     try {
-      const next: InboxStaffMember[] = [
-        ...staffList,
-        {
-          id: `st_${Date.now().toString(36)}`,
-          name: cleanName,
-          role: staffRole.trim() || "Staff",
-        },
-      ];
-      await saveStaffTeam(next);
-      setStaffName("");
+      const res = await saveStaffTeam(next);
+      if (res.mfaDetail) {
+        pendingRetryRef.current = () => submitTeamChange(next, successMsg, clearInput);
+        setMfaChallenge(res.mfaDetail);
+        return;
+      }
+      if (res.error) {
+        showNotice(res.error);
+        return;
+      }
+      if (clearInput) setStaffName("");
       await qc.invalidateQueries({ queryKey: ["inboxWorkspace"] });
-      showNotice(`${cleanName} added to team`);
+      showNotice(successMsg);
     } finally {
       setSaving(false);
     }
   }
 
+  async function handleAddStaff(e: FormEvent) {
+    e.preventDefault();
+    const cleanName = staffName.trim();
+    if (!cleanName) return;
+    const next: InboxStaffMember[] = [
+      ...staffList,
+      {
+        id: `st_${Date.now().toString(36)}`,
+        name: cleanName,
+        role: staffRole.trim() || "Staff",
+      },
+    ];
+    await submitTeamChange(next, `${cleanName} added to team`, true);
+  }
+
   async function handleRemoveStaff(member: InboxStaffMember) {
     const next = staffList.filter((s) => s.id !== member.id);
-    await saveStaffTeam(next);
-    await qc.invalidateQueries({ queryKey: ["inboxWorkspace"] });
-    showNotice(`${member.name} removed`);
+    await submitTeamChange(next, `${member.name} removed`, false);
   }
 
   return (
@@ -259,6 +278,19 @@ function InboxTeamPage() {
           )}
         </section>
       </div>
+      <MfaStepUpModal
+        detail={mfaChallenge}
+        onClose={() => {
+          setMfaChallenge(null);
+          pendingRetryRef.current = null;
+        }}
+        onVerified={() => {
+          const next = pendingRetryRef.current;
+          setMfaChallenge(null);
+          pendingRetryRef.current = null;
+          if (next) void next();
+        }}
+      />
     </AppShell>
   );
 }

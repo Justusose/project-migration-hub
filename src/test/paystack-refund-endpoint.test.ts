@@ -83,7 +83,7 @@ function mockAuthAndRefund(refundResponse: () => Response, onProviderCall?: () =
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
     const url = input.toString();
     if (url.includes("/auth/v1/user")) {
-      return Response.json({ id: merchantId, email: "seller@example.com" });
+      return Response.json({ id: merchantId, email: "seller@example.com", aal: "aal2" });
     }
     if (url === "https://api.paystack.co/refund") {
       onProviderCall?.();

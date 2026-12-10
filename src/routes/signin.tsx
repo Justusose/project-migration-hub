@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
+  KeyRound,
   Lock,
   Mail,
   ShieldCheck,
@@ -18,6 +19,7 @@ import {
   rememberAuthenticatedSession,
   resolveAuthenticatedSession,
 } from "@/lib/auth-session";
+import { redeemMfaRecoveryCodeClient } from "@/lib/storefront-sync";
 import { AuthLayout } from "@/components/auth-panel";
 import verifiedPaymentImg from "@/assets/images/06_Verified_Payment.webp";
 
@@ -61,6 +63,9 @@ function SignIn() {
   const [info, setInfo] = useState("");
   const [mfaFactorId, setMfaFactorId] = useState<string | null>(null);
   const [totpCode, setTotpCode] = useState("");
+  const [useRecoveryMode, setUseRecoveryMode] = useState(false);
+  const [recoveryCode, setRecoveryCode] = useState("");
+  const [recoveryPassword, setRecoveryPassword] = useState("");
   const submittingRef = useRef(false);
 
   const checkMfaOrEnterWorkspace = useCallback(async () => {
@@ -206,11 +211,50 @@ function SignIn() {
     }
   }
 
+  async function submitRecoveryCode(ev: FormEvent) {
+    ev.preventDefault();
+    const effectivePw = recoveryPassword || pw;
+    if (!effectivePw) {
+      setErr("Enter your account password to verify your recovery code.");
+      return;
+    }
+    if (recoveryCode.trim().length < 6) {
+      setErr("Enter one of your unused backup recovery codes.");
+      return;
+    }
+    setErr("");
+    setBusy(true);
+    try {
+      const res = await redeemMfaRecoveryCodeClient({
+        password: effectivePw,
+        recoveryCode: recoveryCode.trim(),
+        unenrollLostFactors: true,
+      });
+      if (res.error) {
+        setErr(res.error);
+        return;
+      }
+      await supabase.auth.refreshSession().catch(() => undefined);
+      const { data: refreshed } = await supabase.auth.getSession();
+      if (refreshed.session) rememberAuthenticatedSession(refreshed.session);
+      setMfaFactorId(null);
+      setUseRecoveryMode(false);
+      await router.navigate({ href: "/settings/security", replace: true });
+    } catch {
+      setErr("Could not verify your backup recovery code right now.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function cancelMfa() {
     clearRememberedAuthSession();
     await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
     setMfaFactorId(null);
     setTotpCode("");
+    setUseRecoveryMode(false);
+    setRecoveryCode("");
+    setRecoveryPassword("");
     setErr("");
   }
 
@@ -310,60 +354,142 @@ function SignIn() {
       {mfaFactorId ? (
         <div>
           <div className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-[#F2EEFE] text-[#6039F5]">
-            <ShieldCheck className="h-5 w-5" aria-hidden="true" />
+            {useRecoveryMode ? (
+              <KeyRound className="h-5 w-5" aria-hidden="true" />
+            ) : (
+              <ShieldCheck className="h-5 w-5" aria-hidden="true" />
+            )}
           </div>
           <h2 className="mt-4 text-2xl font-bold tracking-tight text-[#16132B] sm:text-3xl">
-            Two-step verification
+            {useRecoveryMode ? "Recover account access" : "Two-step verification"}
           </h2>
           <p className="mt-1.5 text-sm leading-relaxed text-[#524E6E] sm:text-base">
-            Enter the 6-digit code from your authenticator app to open your workspace.
+            {useRecoveryMode
+              ? "Enter one unused backup recovery code to unlock access and pair a new authenticator."
+              : "Enter the 6-digit code from your authenticator app to open your workspace."}
           </p>
 
-          <form onSubmit={submitMfa} noValidate className="mt-6 flex flex-col gap-4">
-            <div className="flex flex-col gap-1.5">
-              <label className="text-sm font-semibold text-[#16132B]" htmlFor="si-totp">
-                Authenticator code
-              </label>
-              <input
-                id="si-totp"
-                type="text"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                maxLength={6}
-                placeholder="000000"
-                value={totpCode}
-                onChange={(ev) => setTotpCode(ev.target.value.replace(/\D/g, "").slice(0, 6))}
-                className="min-h-[50px] w-full rounded-xl border border-[#C6C0DE] bg-white px-4 text-center font-mono text-xl tracking-[0.35em] text-[#16132B] placeholder:text-[#8E89A8] focus:border-[#6039F5] focus:outline-none focus:ring-3 focus:ring-[#6039F5]/15"
-              />
-            </div>
+          {useRecoveryMode ? (
+            <form onSubmit={submitRecoveryCode} noValidate className="mt-6 flex flex-col gap-4">
+              {!pw && (
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-sm font-semibold text-[#16132B]" htmlFor="si-rec-pw">
+                    Account password
+                  </label>
+                  <input
+                    id="si-rec-pw"
+                    type="password"
+                    autoComplete="current-password"
+                    placeholder="Enter your password"
+                    value={recoveryPassword}
+                    onChange={(ev) => setRecoveryPassword(ev.target.value)}
+                    className="min-h-[48px] w-full rounded-xl border border-[#C6C0DE] bg-white px-4 text-base text-[#16132B] focus:border-[#6039F5] focus:outline-none focus:ring-3 focus:ring-[#6039F5]/15"
+                  />
+                </div>
+              )}
 
-            {err && (
-              <div
-                role="alert"
-                className="flex items-start gap-2.5 rounded-xl border border-[#FECDCA] bg-[#FEF3F2] px-3.5 py-3 text-sm text-[#B42318]"
-              >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>{err}</span>
+              <div className="flex flex-col gap-1.5">
+                <label className="text-sm font-semibold text-[#16132B]" htmlFor="si-rec-code">
+                  One-time recovery code
+                </label>
+                <input
+                  id="si-rec-code"
+                  type="text"
+                  placeholder="XXXX-XXXX"
+                  value={recoveryCode}
+                  onChange={(ev) => setRecoveryCode(ev.target.value.toUpperCase())}
+                  className="min-h-[50px] w-full rounded-xl border border-[#C6C0DE] bg-white px-4 text-center font-mono text-lg uppercase tracking-[0.2em] text-[#16132B] focus:border-[#6039F5] focus:outline-none focus:ring-3 focus:ring-[#6039F5]/15"
+                />
               </div>
-            )}
 
-            <button
-              type="submit"
-              disabled={busy}
-              className="mt-1 inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#6039F5] px-5 text-base font-semibold text-white transition-colors hover:bg-[#4C26DC] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <span>{busy ? "Verifying…" : "Verify & enter workspace"}</span>
-              {!busy && <ArrowRight className="h-4 w-4" aria-hidden="true" />}
-            </button>
+              {err && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 rounded-xl border border-[#FECDCA] bg-[#FEF3F2] px-3.5 py-3 text-sm text-[#B42318]"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{err}</span>
+                </div>
+              )}
 
-            <button
-              type="button"
-              onClick={() => void cancelMfa()}
-              className="min-h-[42px] rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] px-4 text-sm font-semibold text-[#524E6E] hover:text-[#16132B]"
-            >
-              Use a different account
-            </button>
-          </form>
+              <button
+                type="submit"
+                disabled={busy}
+                className="mt-1 inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#6039F5] px-5 text-base font-semibold text-white transition-colors hover:bg-[#4C26DC] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <span>{busy ? "Verifying…" : "Use recovery code & set up new 2FA"}</span>
+                {!busy && <ArrowRight className="h-4 w-4" aria-hidden="true" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setErr("");
+                  setUseRecoveryMode(false);
+                }}
+                className="min-h-[42px] rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] px-4 text-sm font-semibold text-[#524E6E] hover:text-[#16132B]"
+              >
+                Back to authenticator code
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={submitMfa} noValidate className="mt-6 flex flex-col gap-4">
+              <div className="flex flex-col gap-1.5">
+                <label className="text-sm font-semibold text-[#16132B]" htmlFor="si-totp">
+                  Authenticator code
+                </label>
+                <input
+                  id="si-totp"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  placeholder="000000"
+                  value={totpCode}
+                  onChange={(ev) => setTotpCode(ev.target.value.replace(/\D/g, "").slice(0, 6))}
+                  className="min-h-[50px] w-full rounded-xl border border-[#C6C0DE] bg-white px-4 text-center font-mono text-xl tracking-[0.35em] text-[#16132B] placeholder:text-[#8E89A8] focus:border-[#6039F5] focus:outline-none focus:ring-3 focus:ring-[#6039F5]/15"
+                />
+              </div>
+
+              {err && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 rounded-xl border border-[#FECDCA] bg-[#FEF3F2] px-3.5 py-3 text-sm text-[#B42318]"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{err}</span>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={busy}
+                className="mt-1 inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#6039F5] px-5 text-base font-semibold text-white transition-colors hover:bg-[#4C26DC] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <span>{busy ? "Verifying…" : "Verify & enter workspace"}</span>
+                {!busy && <ArrowRight className="h-4 w-4" aria-hidden="true" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setErr("");
+                  setUseRecoveryMode(true);
+                }}
+                className="text-center text-xs font-semibold text-[#6039F5] hover:underline"
+              >
+                Lost your authenticator? Use a backup recovery code
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void cancelMfa()}
+                className="min-h-[42px] rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] px-4 text-sm font-semibold text-[#524E6E] hover:text-[#16132B]"
+              >
+                Use a different account
+              </button>
+            </form>
+          )}
         </div>
       ) : (
         <div>

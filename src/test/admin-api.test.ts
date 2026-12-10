@@ -38,7 +38,9 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-function mockAuthFetch(users: Record<string, { id: string; email: string; isMod?: boolean }>) {
+function mockAuthFetch(
+  users: Record<string, { id: string; email: string; isMod?: boolean; aal?: "aal1" | "aal2" }>,
+) {
   globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const authHeader =
@@ -54,10 +56,13 @@ function mockAuthFetch(users: Record<string, { id: string; email: string; isMod?
       if (!matched) {
         return new Response(JSON.stringify({ error: "Invalid token" }), { status: 401 });
       }
-      return new Response(JSON.stringify({ id: matched.id, email: matched.email }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
+      return new Response(
+        JSON.stringify({ id: matched.id, email: matched.email, aal: matched.aal ?? "aal2" }),
+        {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        },
+      );
     }
 
     if (url.includes("/rest/v1/rpc/has_role")) {
@@ -407,7 +412,7 @@ describe("Super Admin API, RBAC, Paystack ledger & suspension enforcement", () =
         const matched = users[token];
         if (!matched)
           return new Response(JSON.stringify({ error: "Invalid token" }), { status: 401 });
-        return new Response(JSON.stringify({ id: matched.id, email: matched.email }), {
+        return new Response(JSON.stringify({ id: matched.id, email: matched.email, aal: "aal2" }), {
           status: 200,
           headers: { "content-type": "application/json" },
         });

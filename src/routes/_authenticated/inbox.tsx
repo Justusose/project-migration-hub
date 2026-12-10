@@ -51,8 +51,14 @@ import {
 } from "@/lib/meta-sync";
 import { formatIdentityDisambiguationTag } from "@/lib/customer-identity";
 import {
+  WhatsAppDeliveryStatusLabel,
+  WhatsAppTemplateSendModal,
+} from "@/components/whatsapp-template-send-modal";
+import {
+  checkWhatsAppWindowStatus,
   fetchCatalogWorkspace,
   fetchInboxWorkspace,
+  fetchWhatsAppDispatches,
   reconcilePendingStorefrontItems,
   requestSuggestedReply,
   resolveSuggestedReply,
@@ -156,6 +162,7 @@ function InboxPage() {
   const [utilityOrderNum, setUtilityOrderNum] = useState("");
   const [utilityVarNote, setUtilityVarNote] = useState("");
   const [utilitySending, setUtilitySending] = useState(false);
+  const [waTemplateModalOpen, setWaTemplateModalOpen] = useState(false);
 
   const say = (msg: string) => {
     setToast(msg);
@@ -420,6 +427,42 @@ function InboxPage() {
     },
   });
 
+  const { data: waWindowData, refetch: refetchWaWindow } = useQuery({
+    queryKey: [
+      "waInboxWindow",
+      activeConvoId,
+      activePhone,
+      activeConvo?.customer_name,
+      activeThread?.customer?.id,
+    ],
+    enabled: Boolean(activeConvo && activeConvo.channel === "WhatsApp"),
+    refetchInterval: 20000,
+    queryFn: () =>
+      checkWhatsAppWindowStatus({
+        ...(activePhone ? { phone: activePhone } : {}),
+        ...(activeConvo?.id ? { conversationId: activeConvo.id } : {}),
+        ...(activeConvo?.customer_name ? { customerName: activeConvo.customer_name } : {}),
+        ...(activeThread?.customer?.id ? { customerId: activeThread.customer.id } : {}),
+      }),
+  });
+
+  const { data: waDispatchesData, refetch: refetchWaDispatches } = useQuery({
+    queryKey: ["waInboxDispatches", activeConvoId],
+    enabled: Boolean(activeConvo && activeConvo.channel === "WhatsApp"),
+    refetchInterval: 20000,
+    queryFn: () =>
+      fetchWhatsAppDispatches({
+        ...(activeConvo?.id ? { conversationId: activeConvo.id } : {}),
+      }),
+  });
+
+  const latestConvoWaDispatch = waDispatchesData?.dispatches?.[0] ?? null;
+  const isWhatsAppCloudRestricted = Boolean(
+    activeConvo?.channel === "WhatsApp" &&
+    waWindowData?.cloudApiConfigured &&
+    (!waWindowData.window.windowOpen || waWindowData.consent.withdrawn),
+  );
+
   // Reset transient per-thread state & scroll feed to bottom when switching chats or messages arrive
   useEffect(() => {
     setLastWaUrl(null);
@@ -514,8 +557,98 @@ function InboxPage() {
     }
 
     const activeSender = modeOverride ?? composerMode;
+    if (
+      activeSender === "you" &&
+      activeConvo.channel === "WhatsApp" &&
+      waWindowData?.cloudApiConfigured
+    ) {
+      if (waWindowData.consent.withdrawn) {
+        say("Customer opted out of WhatsApp messages (consent withdrawn).");
+        return;
+      }
+      if (!waWindowData.window.windowOpen) {
+        say("Outside 24h customer-service window — choose an approved WhatsApp template.");
+        setWaTemplateModalOpen(true);
+        return;
+      }
+    }
+
     setSending(true);
     try {
+      const textToSend = (plainTextForExternal ?? trimmed).trim();
+      setReplyPermissionError(null);
+
+      if (
+        activeSender === "you" &&
+        activeConvo.channel === "WhatsApp" &&
+        activePhone &&
+        textToSend
+      ) {
+        const waRes = await sendWhatsAppOrBuildLink({
+          customerName: activeConvo.customer_name,
+          customerPhone: activePhone,
+          message: textToSend,
+          conversationId: activeConvo.id,
+          ...(activeThread?.customer?.id ? { customerId: activeThread.customer.id } : {}),
+          ...(activeThread?.meta?.customerIdentityId
+            ? { customerIdentityId: activeThread.meta.customerIdentityId }
+            : {}),
+        });
+        if (waRes.code === "WHATSAPP_24H_WINDOW_CLOSED") {
+          void refetchWaWindow();
+          setLastWaUrl(null);
+          say(waRes.error || "24h window closed — send an approved WhatsApp template.");
+          setWaTemplateModalOpen(true);
+          return;
+        }
+        if (waRes.code === "WHATSAPP_CONSENT_WITHDRAWN") {
+          void refetchWaWindow();
+          setLastWaUrl(null);
+          say(waRes.error || "Customer opted out of WhatsApp messages.");
+          return;
+        }
+        if (waRes.error && waRes.reconnectUrl) {
+          setReplyPermissionError({
+            channel: "whatsapp",
+            error: waRes.error,
+            missingPermissions: waRes.missingPermissions,
+          });
+          setLastWaUrl(null);
+          say(waRes.error);
+          return;
+        }
+
+        const { error: msgInsertErr } = await supabase.from("messages").insert({
+          conversation_id: activeConvo.id,
+          sender: activeSender,
+          body: trimmed,
+        });
+        if (msgInsertErr) {
+          say("Could not save: " + msgInsertErr.message);
+          return;
+        }
+        await supabase
+          .from("conversations")
+          .update({ mode: "oja", updated_at: new Date().toISOString() })
+          .eq("id", activeConvo.id);
+        await saveThreadMeta({ conversationId: activeConvo.id, statusLabel: "waiting_customer" });
+        setDraft("");
+        refreshAll();
+        void refetchWaWindow();
+        if (waRes.data?.sentViaCloudApi) {
+          setLastWaUrl(null);
+          say("Sent on WhatsApp");
+        } else {
+          setLastWaUrl(waRes.data?.whatsappUrl ?? null);
+          say(
+            waRes.data?.cloudApiError
+              ? "Saved. Tap Open WhatsApp to send."
+              : "Saved — tap Open WhatsApp to send.",
+          );
+        }
+        return;
+      }
+
       const { error } = await supabase.from("messages").insert({
         conversation_id: activeConvo.id,
         sender: activeSender,
@@ -536,9 +669,6 @@ function InboxPage() {
         })
         .eq("id", activeConvo.id);
       await saveThreadMeta({ conversationId: activeConvo.id, statusLabel: nextStatus });
-
-      const textToSend = (plainTextForExternal ?? trimmed).trim();
-      setReplyPermissionError(null);
 
       if (
         activeSender === "you" &&
@@ -574,41 +704,10 @@ function InboxPage() {
         return;
       }
 
-      if (activeSender === "you" && activePhone && textToSend) {
-        const waRes = await sendWhatsAppOrBuildLink({
-          customerName: activeConvo.customer_name,
-          customerPhone: activePhone,
-          message: textToSend,
-        });
-        setDraft("");
-        refreshAll();
-        if (waRes.error && waRes.reconnectUrl) {
-          setReplyPermissionError({
-            channel: "whatsapp",
-            error: waRes.error,
-            missingPermissions: waRes.missingPermissions,
-          });
-          setLastWaUrl(null);
-          say(waRes.error);
-          return;
-        }
-        if (waRes.data?.sentViaCloudApi) {
-          setLastWaUrl(null);
-          say("Sent on WhatsApp");
-        } else {
-          setLastWaUrl(waRes.data?.whatsappUrl ?? null);
-          say(
-            waRes.data?.cloudApiError
-              ? "Saved. Tap Open WhatsApp to send."
-              : "Saved — tap Open WhatsApp to send.",
-          );
-        }
-        return;
-      }
-
       setDraft("");
       setLastWaUrl(null);
       refreshAll();
+      void refetchWaWindow();
       say("Message saved");
     } finally {
       setSending(false);
@@ -1342,6 +1441,16 @@ function InboxPage() {
                               },
                             ]
                           : []),
+                        ...(activeConvo.channel === "WhatsApp"
+                          ? [
+                              {
+                                id: "wa-template",
+                                label: "Send WhatsApp template",
+                                icon: <FileText size={15} />,
+                                onSelect: () => setWaTemplateModalOpen(true),
+                              },
+                            ]
+                          : []),
                         ...(activeConvo.channel === "Facebook"
                           ? [
                               {
@@ -1536,6 +1645,53 @@ function InboxPage() {
 
                 {/* WhatsApp-Simple Bottom Composer */}
                 <div className="shrink-0 border-t border-[#E5E2F5] bg-white px-3 py-2.5 sm:px-5 sm:py-3">
+                  {activeConvo.channel === "WhatsApp" &&
+                    (waWindowData || latestConvoWaDispatch) && (
+                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E5E2F5] bg-[#FAF9FE] px-3 py-2 text-xs">
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          {waWindowData?.cloudApiConfigured ? (
+                            waWindowData.consent.withdrawn ? (
+                              <span className="font-semibold text-[#B42318]">
+                                Customer opted out of WhatsApp messages (consent withdrawn)
+                              </span>
+                            ) : waWindowData.window.windowOpen ? (
+                              <span className="font-medium text-[#15803D] tabular-nums">
+                                24h customer-service window open ·{" "}
+                                {waWindowData.window.hoursRemaining}h remaining
+                              </span>
+                            ) : (
+                              <span className="font-semibold text-[#8A5300]">
+                                Outside 24h window — approved WhatsApp template required
+                              </span>
+                            )
+                          ) : null}
+                          {latestConvoWaDispatch && (
+                            <span className="inline-flex items-center gap-1.5 text-[#524E6E]">
+                              {waWindowData?.cloudApiConfigured ? (
+                                <span aria-hidden="true">·</span>
+                              ) : null}
+                              <span>Template {latestConvoWaDispatch.templateName}:</span>
+                              <WhatsAppDeliveryStatusLabel
+                                status={latestConvoWaDispatch.status}
+                                errorMessage={latestConvoWaDispatch.errorMessage}
+                              />
+                            </span>
+                          )}
+                        </div>
+                        {!waWindowData?.consent.withdrawn && (
+                          <button
+                            type="button"
+                            onClick={() => setWaTemplateModalOpen(true)}
+                            className="min-h-[30px] rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-[11px] font-semibold text-[#4C26DC] hover:bg-[#F2EEFE] whitespace-nowrap shrink-0"
+                          >
+                            {isWhatsAppCloudRestricted
+                              ? "Send WhatsApp template"
+                              : "WhatsApp template"}
+                          </button>
+                        )}
+                      </div>
+                    )}
+
                   {replyPermissionError && (
                     <div
                       role="alert"
@@ -1674,6 +1830,24 @@ function InboxPage() {
                         />
                         <span>{suggestingAi ? "Drafting…" : "AI draft"}</span>
                       </button>
+
+                      {activeConvo.channel === "WhatsApp" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setToolsTrayOpen(false);
+                            setWaTemplateModalOpen(true);
+                          }}
+                          className="flex min-h-[54px] items-center gap-2.5 rounded-xl bg-white px-3 py-2 text-left text-xs font-semibold text-[#16132B] border border-[#E5E2F5] hover:border-[#6039F5]"
+                        >
+                          <FileText
+                            size={16}
+                            className="shrink-0 text-[#15803D]"
+                            aria-hidden="true"
+                          />
+                          <span>WhatsApp template</span>
+                        </button>
+                      )}
                     </div>
                   )}
 
@@ -1718,10 +1892,15 @@ function InboxPage() {
                         ref={draftTextareaRef}
                         aria-label="Message"
                         rows={1}
+                        disabled={isWhatsAppCloudRestricted && composerMode === "you"}
                         placeholder={
-                          composerMode === "you"
-                            ? `Message ${activeConvo.customer_name}…`
-                            : `Log what ${activeConvo.customer_name} sent…`
+                          isWhatsAppCloudRestricted && composerMode === "you"
+                            ? waWindowData?.consent.withdrawn
+                              ? "Customer opted out of WhatsApp messages"
+                              : "Outside 24h window — use Send WhatsApp template above"
+                            : composerMode === "you"
+                              ? `Message ${activeConvo.customer_name}…`
+                              : `Log what ${activeConvo.customer_name} sent…`
                         }
                         value={draft}
                         onChange={(e) => setDraft(e.target.value)}
@@ -1731,7 +1910,7 @@ function InboxPage() {
                             void sendMessageBody(draft);
                           }
                         }}
-                        className="min-h-[44px] flex-1 resize-none rounded-2xl border border-[#DCD7F0] bg-[#F7F6FC] px-4 py-2.5 text-sm leading-relaxed text-[#16132B] placeholder:text-[#524E6E] focus:border-[#6039F5] focus:bg-white focus:outline-none"
+                        className="min-h-[44px] flex-1 resize-none rounded-2xl border border-[#DCD7F0] bg-[#F7F6FC] px-4 py-2.5 text-sm leading-relaxed text-[#16132B] placeholder:text-[#524E6E] focus:border-[#6039F5] focus:bg-white focus:outline-none disabled:opacity-60"
                       />
                     )}
 
@@ -1748,7 +1927,11 @@ function InboxPage() {
                       <button
                         type="button"
                         aria-label="Send message"
-                        disabled={sending || uploadingMedia}
+                        disabled={
+                          sending ||
+                          uploadingMedia ||
+                          (isWhatsAppCloudRestricted && composerMode === "you")
+                        }
                         onClick={() => void sendMessageBody(draft)}
                         className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#6039F5] text-white shadow-xs transition-colors hover:bg-[#4C26DC] disabled:opacity-60"
                       >
@@ -1758,8 +1941,9 @@ function InboxPage() {
                       <button
                         type="button"
                         aria-label="Record voice note"
+                        disabled={isWhatsAppCloudRestricted && composerMode === "you"}
                         onClick={() => void toggleVoiceRecording()}
-                        className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#6039F5] text-white shadow-xs transition-colors hover:bg-[#4C26DC]"
+                        className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#6039F5] text-white shadow-xs transition-colors hover:bg-[#4C26DC] disabled:opacity-50"
                       >
                         <Mic size={19} aria-hidden="true" />
                       </button>
@@ -2224,6 +2408,45 @@ function InboxPage() {
             onClick={(e) => e.stopPropagation()}
           />
         </div>
+      )}
+      {activeConvo && (
+        <WhatsAppTemplateSendModal
+          open={waTemplateModalOpen}
+          onClose={() => setWaTemplateModalOpen(false)}
+          contextSource="inbox"
+          contextPurpose="general"
+          customerName={activeConvo.customer_name}
+          recipientPhone={activePhone}
+          customerId={activeThread?.customer?.id}
+          customerIdentityId={activeThread?.meta?.customerIdentityId}
+          conversationId={activeConvo.id}
+          orderNumber={activeOrders[0]?.order_number}
+          suggestedDefaults={{
+            orderNumber: activeOrders[0]?.order_number,
+            amountText: activeOrders[0] ? naira(activeOrders[0].total) : undefined,
+            itemsSummary: activeOrders[0]?.items,
+            shopName: profile?.business_name || undefined,
+          }}
+          onSent={async (res) => {
+            await supabase.from("messages").insert({
+              conversation_id: activeConvo.id,
+              sender: "you",
+              body: res.renderedFullText,
+            });
+            await supabase
+              .from("conversations")
+              .update({ mode: "oja", updated_at: new Date().toISOString() })
+              .eq("id", activeConvo.id);
+            await saveThreadMeta({
+              conversationId: activeConvo.id,
+              statusLabel: "waiting_customer",
+            });
+            void refetchWaDispatches();
+            void refetchWaWindow();
+            refreshAll();
+            say("Approved WhatsApp template sent.");
+          }}
+        />
       )}
     </AppShell>
   );

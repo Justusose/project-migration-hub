@@ -1,15 +1,60 @@
 // Extracted from api.server.ts — behaviour unchanged.
 import { z } from "zod";
 
-export const SendWhatsAppBodySchema = z.object({
-  customerName: z.string().trim().min(1, "Customer name is required").max(120),
-  customerPhone: z.string().trim().max(30).optional(),
-  message: z.string().trim().min(1, "Message is required").max(1600),
-  orderNumber: z.number().int().positive().optional(),
-  itemsSummary: z.string().trim().max(500).optional(),
-  amount: z.number().int().min(0).optional(),
-  attachPaystackLink: z.boolean().default(false),
-});
+export const SendWhatsAppBodySchema = z
+  .object({
+    customerName: z.string().trim().min(1, "Customer name is required").max(120),
+    customerPhone: z.string().trim().max(30).optional(),
+    message: z.string().trim().max(1600).optional(),
+    orderNumber: z.number().int().positive().optional(),
+    orderId: z.string().trim().max(120).optional(),
+    paymentKey: z.string().trim().max(140).optional(),
+    itemsSummary: z.string().trim().max(500).optional(),
+    amount: z.number().int().min(0).optional(),
+    attachPaystackLink: z.boolean().default(false),
+    conversationId: z.string().trim().max(160).optional(),
+    customerId: z.string().trim().max(120).optional(),
+    customerIdentityId: z.string().trim().max(160).optional(),
+    templateId: z.string().trim().max(140).optional(),
+    templateName: z.string().trim().max(512).optional(),
+    templateLanguage: z.string().trim().max(24).optional(),
+    templateVariables: z.record(z.string().max(1000)).optional(),
+    contextPurpose: z
+      .enum(["general", "order_update", "payment_nudge", "payment_receipt", "follow_up"])
+      .optional(),
+    idempotencyKey: z.string().trim().max(200).optional(),
+  })
+  .refine(
+    (d) => Boolean(d.templateId || d.templateName || (d.message && d.message.trim().length > 0)),
+    { message: "Message or WhatsApp template is required." },
+  );
+
+export const SendWhatsAppTemplateBodySchema = z
+  .object({
+    templateId: z.string().trim().min(1).max(140).optional(),
+    templateName: z.string().trim().min(1).max(512).optional(),
+    language: z.string().trim().min(2).max(24).optional(),
+    recipientPhone: z.string().trim().min(5, "Customer WhatsApp phone number is required").max(40),
+    customerName: z.string().trim().min(1, "Customer name is required").max(120),
+    customerId: z.string().trim().max(120).optional(),
+    customerIdentityId: z.string().trim().max(160).optional(),
+    conversationId: z.string().trim().max(160).optional(),
+    orderId: z.string().trim().max(120).optional(),
+    orderNumber: z.number().int().positive().optional(),
+    paymentKey: z.string().trim().max(140).optional(),
+    followUpId: z.string().trim().max(120).optional(),
+    variables: z.record(z.string().max(1000)).optional(),
+    contextSource: z
+      .enum(["settings", "inbox", "orders", "payments", "followups", "auto_receipt", "scheduler"])
+      .default("inbox"),
+    contextPurpose: z
+      .enum(["general", "order_update", "payment_nudge", "payment_receipt", "follow_up"])
+      .optional(),
+    idempotencyKey: z.string().trim().max(200).optional(),
+  })
+  .refine((d) => Boolean(d.templateId || d.templateName), {
+    message: "Select a WhatsApp template ID or template name.",
+  });
 
 export const ThreadMetaSchema = z.object({
   conversationId: z.string().trim().min(1).max(120),

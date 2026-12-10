@@ -20,11 +20,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function mockAuthFetchForUser(userId: string, email: string) {
+function mockAuthFetchForUser(userId: string, email: string, aal: "aal1" | "aal2" = "aal2") {
   globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     if (url.includes("/auth/v1/user")) {
-      return new Response(JSON.stringify({ id: userId, email }), {
+      return new Response(JSON.stringify({ id: userId, email, aal }), {
         status: 200,
         headers: { "content-type": "application/json" },
       });
@@ -50,7 +50,20 @@ describe("Account deletion endpoint (POST /api/settings/account/delete)", () => 
     );
     expect(unauthRes?.status).toBe(401);
 
-    mockAuthFetchForUser("user_delete_guard", "guard@selliboo.test");
+    mockAuthFetchForUser("user_delete_guard", "guard@selliboo.test", "aal1");
+    const aal1Res = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/settings/account/delete", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer valid_token_guard",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ confirmation: "DELETE MY ACCOUNT" }),
+      }),
+    );
+    expect(aal1Res?.status).toBe(403);
+
+    mockAuthFetchForUser("user_delete_guard", "guard@selliboo.test", "aal2");
     const badConfirmRes = await handleApiRequest(
       new Request("https://selliboo.com.ng/api/settings/account/delete", {
         method: "POST",

@@ -317,6 +317,10 @@
 },
 {
 "method": "POST",
+"path": "/api/settings/templates/create"
+},
+{
+"method": "POST",
 "path": "/api/settings/templates/sync"
 },
 {
@@ -472,7 +476,27 @@
 "path": "/api/webhooks/whatsapp/sample-x"
 },
 {
+"method": "GET",
+"path": "/api/whatsapp/consent"
+},
+{
+"method": "POST",
+"path": "/api/whatsapp/consent"
+},
+{
 "method": "POST",
 "path": "/api/whatsapp/send"
+},
+{
+"method": "GET",
+"path": "/api/whatsapp/templates/dispatches"
+},
+{
+"method": "POST",
+"path": "/api/whatsapp/templates/send"
+},
+{
+"method": "GET",
+"path": "/api/whatsapp/window"
 }
 ]

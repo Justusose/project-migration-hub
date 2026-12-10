@@ -37,6 +37,7 @@ import type {
   ConnectionWebhookReadinessReport,
   WebhookCallbackReadinessItem,
 } from "@/lib/meta-webhook-subscriptions";
+import { parseMfaChallengeDetail, type MfaChallengeDetail } from "@/lib/mfa-security";
 
 async function authedJson<T>(
   url: string,
@@ -47,6 +48,7 @@ async function authedJson<T>(
   data?: T;
   error?: string;
   structuredError?: MetaCapabilityStructuredError;
+  mfaDetail?: MfaChallengeDetail;
 }> {
   const token = await getActiveAccessToken();
   if (!token) return { ok: false, status: 401, error: "Sign in to continue." };
@@ -66,11 +68,13 @@ async function authedJson<T>(
   }
   if (!res.ok) {
     const structuredError = parsed["structuredError"] as MetaCapabilityStructuredError | undefined;
+    const mfaDetail = parseMfaChallengeDetail(res.status, parsed);
     return {
       ok: false,
       status: res.status,
       error: (parsed["error"] as string | undefined) || `Request failed (${res.status})`,
       ...(structuredError ? { structuredError } : {}),
+      ...(mfaDetail ? { mfaDetail } : {}),
     };
   }
   return { ok: true, status: res.status, data: parsed as T };

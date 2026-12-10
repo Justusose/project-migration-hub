@@ -63,7 +63,7 @@ beforeEach(async () => {
   refundList = [];
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
     const url = input.toString();
-    if (url.includes("/auth/v1/user")) return Response.json({ id: merchantId, email: "s@example.com" });
+    if (url.includes("/auth/v1/user")) return Response.json({ id: merchantId, email: "s@example.com", aal: "aal2" });
     if (url === "https://api.paystack.co/refund") { providerPosts(); return onRefundPost(); }
     if (url.startsWith("https://api.paystack.co/refund?")) return Response.json({ status: true, data: refundList });
     throw new Error(`Unexpected request: ${url}`);

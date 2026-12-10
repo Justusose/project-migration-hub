@@ -20,7 +20,7 @@ function merchantFor(testId: string): string {
 }
 
 function authUser(merchantId: string) {
-  return Response.json({ id: merchantId, email: "merchant@example.com" });
+  return Response.json({ id: merchantId, email: "merchant@example.com", aal: "aal2" });
 }
 
 function connectRequest(merchantId: string, overrides: Record<string, unknown> = {}) {

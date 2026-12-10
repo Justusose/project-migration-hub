@@ -11,13 +11,29 @@ export const VerifyOrderPaymentSchema = z.object({
   reference: z.string().trim().min(2).max(120).optional(),
 });
 
-export const SendPaymentNudgeSchema = z.object({
-  key: z.string().trim().min(1).max(140),
-  kind: z.enum(["nudge", "receipt"]),
-  message: z.string().trim().min(2).max(2000),
-  conversationId: z.string().trim().max(160).optional(),
-  customerIdentityId: z.string().trim().max(160).optional(),
-});
+export const SendPaymentNudgeSchema = z
+  .object({
+    key: z.string().trim().min(1).max(140),
+    kind: z.enum(["nudge", "receipt"]),
+    message: z.string().trim().max(2000).optional(),
+    conversationId: z.string().trim().max(160).optional(),
+    customerIdentityId: z.string().trim().max(160).optional(),
+    templatePayload: z
+      .object({
+        templateId: z.string().trim().min(1).max(140).optional(),
+        templateName: z.string().trim().min(1).max(512).optional(),
+        language: z.string().trim().min(2).max(24).optional(),
+        variables: z.record(z.string().max(1000)).optional(),
+        idempotencyKey: z.string().trim().max(200).optional(),
+      })
+      .refine((t) => Boolean(t.templateId || t.templateName), {
+        message: "Template ID or name is required.",
+      })
+      .optional(),
+  })
+  .refine((d) => Boolean(d.templatePayload || (d.message && d.message.trim().length >= 2)), {
+    message: "Enter a message or select an approved WhatsApp template.",
+  });
 
 export const ConnectPaystackSubaccountSchema = z.object({
   mode: z.enum(["create", "link"]),

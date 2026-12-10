@@ -3,6 +3,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { withImpersonationFetch } from "@/lib/admin";
 import { supabase } from "@/integrations/supabase/client";
 import { getActiveAccessToken } from "@/lib/auth-session";
+import {
+  parseMfaChallengeDetail,
+  type MfaChallengeDetail,
+  type MfaStatusSnapshot,
+} from "@/lib/mfa-security";
 import type {
   AbandonedBagRecord,
   BillingWorkspaceState,
@@ -31,8 +36,15 @@ import type {
   TenantSettingsWorkspace,
   TenantStorefrontAnalytics,
   ThreadStatusLabel,
+  WhatsAppTemplateDispatchRecord,
   WhatsAppTemplateItem,
 } from "@/lib/storefront-types";
+import type {
+  CreateWhatsAppTemplateInput,
+  WhatsApp24hWindowEvaluation,
+  WhatsAppDeliveryStatus,
+  WhatsAppTemplateContextSource,
+} from "@/lib/whatsapp-templates";
 import type {
   SocialContentItem,
   SocialContentMediaType,
@@ -170,15 +182,30 @@ export async function requestAiSection(payload: {
 export async function sendWhatsAppOrBuildLink(payload: {
   customerName: string;
   customerPhone?: string | undefined;
-  message: string;
+  message?: string | undefined;
   orderNumber?: number | undefined;
+  orderId?: string | undefined;
+  paymentKey?: string | undefined;
   itemsSummary?: string | undefined;
   amount?: number | undefined;
   attachPaystackLink?: boolean | undefined;
+  conversationId?: string | undefined;
+  customerId?: string | undefined;
+  customerIdentityId?: string | undefined;
+  templateId?: string | undefined;
+  templateName?: string | undefined;
+  templateLanguage?: string | undefined;
+  templateVariables?: Record<string, string> | undefined;
+  contextPurpose?: "general" | "order_update" | "payment_nudge" | "payment_receipt" | "follow_up" | undefined;
+  idempotencyKey?: string | undefined;
 }): Promise<{
-  data?: SendWhatsAppResponse | undefined;
+  data?: (SendWhatsAppResponse & {
+    wabaMessageId?: string | undefined;
+    dispatch?: WhatsAppTemplateDispatchRecord | undefined;
+  }) | undefined;
   error?: string | undefined;
   code?: string | undefined;
+  window?: WhatsApp24hWindowEvaluation | undefined;
   missingPermissions?: string[] | undefined;
   reconnectUrl?: string | undefined;
 }> {
@@ -196,6 +223,9 @@ export async function sendWhatsAppOrBuildLink(payload: {
   const json = (await res.json()) as SendWhatsAppResponse & {
     error?: string;
     code?: string;
+    window?: WhatsApp24hWindowEvaluation;
+    wabaMessageId?: string;
+    dispatch?: WhatsAppTemplateDispatchRecord;
     missingPermissions?: string[];
     reconnectUrl?: string;
   };
@@ -203,6 +233,7 @@ export async function sendWhatsAppOrBuildLink(payload: {
     return {
       error: json.error || "Could not prepare WhatsApp message.",
       ...(json.code ? { code: json.code } : {}),
+      ...(json.window ? { window: json.window } : {}),
       ...(Array.isArray(json.missingPermissions)
         ? { missingPermissions: json.missingPermissions }
         : {}),
@@ -403,9 +434,11 @@ export async function saveQuickReplies(
   return { quickReplies: json.quickReplies };
 }
 
-export async function saveStaffTeam(
-  staff: InboxStaffMember[],
-): Promise<{ staff?: InboxStaffMember[] | undefined; error?: string | undefined }> {
+export async function saveStaffTeam(staff: InboxStaffMember[]): Promise<{
+  staff?: InboxStaffMember[] | undefined;
+  error?: string | undefined;
+  mfaDetail?: MfaChallengeDetail | undefined;
+}> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to update team." };
   const res = await withImpersonationFetch("/api/inbox/team", {
@@ -416,8 +449,17 @@ export async function saveStaffTeam(
     },
     body: JSON.stringify({ staff }),
   });
-  const json = (await res.json()) as { staff?: InboxStaffMember[]; error?: string };
-  if (!res.ok) return { error: json.error || "Could not update team." };
+  const json = (await res.json().catch(() => ({}))) as {
+    staff?: InboxStaffMember[];
+    error?: string;
+  };
+  if (!res.ok) {
+    const mfaDetail = parseMfaChallengeDetail(res.status, json);
+    return {
+      error: json.error || "Could not update team.",
+      ...(mfaDetail ? { mfaDetail } : {}),
+    };
+  }
   return { staff: json.staff };
 }
 
@@ -829,6 +871,7 @@ export async function syncWhatsAppTemplates(): Promise<{
   templates?: WhatsAppTemplateItem[] | undefined;
   syncedFromMeta?: boolean | undefined;
   message?: string | undefined;
+  code?: string | undefined;
   error?: string | undefined;
 }> {
   const token = await getAccessToken();
@@ -841,10 +884,235 @@ export async function syncWhatsAppTemplates(): Promise<{
     templates?: WhatsAppTemplateItem[];
     syncedFromMeta?: boolean;
     message?: string;
+    code?: string;
     error?: string;
   };
-  if (!res.ok) return { error: json.error || "Could not sync templates." };
+  if (!res.ok) return { error: json.error || "Could not sync templates.", code: json.code };
   return json;
+}
+
+export async function createMetaWhatsAppTemplate(
+  payload: CreateWhatsAppTemplateInput,
+): Promise<{
+  ok?: boolean | undefined;
+  template?: WhatsAppTemplateItem | undefined;
+  templates?: WhatsAppTemplateItem[] | undefined;
+  code?: string | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to create WhatsApp templates." };
+  const res = await withImpersonationFetch("/api/settings/templates/create", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as {
+    ok?: boolean;
+    template?: WhatsAppTemplateItem;
+    templates?: WhatsAppTemplateItem[];
+    code?: string;
+    error?: string;
+  };
+  if (!res.ok) {
+    return { ok: false, error: json.error || "Could not submit template to Meta.", code: json.code };
+  }
+  return json;
+}
+
+export async function sendWhatsAppTemplateDispatch(payload: {
+  templateId?: string | undefined;
+  templateName?: string | undefined;
+  language?: string | undefined;
+  recipientPhone: string;
+  customerName: string;
+  customerId?: string | undefined;
+  customerIdentityId?: string | undefined;
+  conversationId?: string | undefined;
+  orderId?: string | undefined;
+  orderNumber?: number | undefined;
+  paymentKey?: string | undefined;
+  followUpId?: string | undefined;
+  variables?: Record<string, string> | undefined;
+  contextSource: WhatsAppTemplateContextSource;
+  contextPurpose?: "general" | "order_update" | "payment_nudge" | "payment_receipt" | "follow_up" | undefined;
+  idempotencyKey?: string | undefined;
+}): Promise<{
+  ok?: boolean | undefined;
+  wabaMessageId?: string | undefined;
+  dispatch?: WhatsAppTemplateDispatchRecord | undefined;
+  rendered?: {
+    header?: string | undefined;
+    body: string;
+    footer?: string | undefined;
+    fullText: string;
+  } | undefined;
+  code?: string | undefined;
+  error?: string | undefined;
+  reconnectUrl?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, error: "Sign in to send WhatsApp templates." };
+  const res = await withImpersonationFetch("/api/whatsapp/templates/send", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as {
+    ok?: boolean;
+    wabaMessageId?: string;
+    dispatch?: WhatsAppTemplateDispatchRecord;
+    rendered?: {
+      header?: string;
+      body: string;
+      footer?: string;
+      fullText: string;
+    };
+    code?: string;
+    error?: string;
+    reconnectUrl?: string;
+  };
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: json.error || "Could not send WhatsApp template.",
+      code: json.code,
+      dispatch: json.dispatch,
+      reconnectUrl: json.reconnectUrl,
+    };
+  }
+  return json;
+}
+
+export async function fetchWhatsAppDispatches(filter?: {
+  orderId?: string | undefined;
+  paymentKey?: string | undefined;
+  conversationId?: string | undefined;
+  followUpId?: string | undefined;
+}): Promise<{
+  dispatches: WhatsAppTemplateDispatchRecord[];
+  templates: WhatsAppTemplateItem[];
+} | null> {
+  const token = await getAccessToken();
+  if (!token) return null;
+  const qs = new URLSearchParams();
+  if (filter?.orderId) qs.set("orderId", filter.orderId);
+  if (filter?.paymentKey) qs.set("paymentKey", filter.paymentKey);
+  if (filter?.conversationId) qs.set("conversationId", filter.conversationId);
+  if (filter?.followUpId) qs.set("followUpId", filter.followUpId);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await withImpersonationFetch(`/api/whatsapp/templates/dispatches${suffix}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as {
+    dispatches: WhatsAppTemplateDispatchRecord[];
+    templates: WhatsAppTemplateItem[];
+  };
+}
+
+export interface WhatsAppConsentEntry {
+  id: string;
+  channel: string;
+  contactKey: string;
+  purpose: "transactional_utility" | "marketing";
+  source: string;
+  granted: boolean;
+  grantedAt?: string | undefined;
+  optedOutAt?: string | undefined;
+  updatedAt?: string | undefined;
+}
+
+export async function fetchWhatsAppConsents(): Promise<{
+  consents: WhatsAppConsentEntry[];
+  suppressedContacts: Array<{ id: string; contact: string; reason: string; createdAt: string }>;
+} | null> {
+  const token = await getAccessToken();
+  if (!token) return null;
+  const res = await withImpersonationFetch("/api/whatsapp/consent", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as {
+    consents: WhatsAppConsentEntry[];
+    suppressedContacts: Array<{ id: string; contact: string; reason: string; createdAt: string }>;
+  };
+}
+
+export async function saveWhatsAppConsent(payload: {
+  contactKey: string;
+  customerPhone?: string | undefined;
+  customerId?: string | undefined;
+  purpose: "transactional_utility" | "marketing";
+  granted: boolean;
+  source?: string | undefined;
+  reason?: string | undefined;
+}): Promise<{
+  ok?: boolean | undefined;
+  record?: WhatsAppConsentEntry | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, error: "Sign in to manage customer consent." };
+  const res = await withImpersonationFetch("/api/whatsapp/consent", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json()) as {
+    ok?: boolean;
+    record?: WhatsAppConsentEntry;
+    error?: string;
+  };
+  if (!res.ok) return { ok: false, error: json.error || "Could not save consent status." };
+  return json;
+}
+
+export async function checkWhatsAppWindowStatus(params: {
+  phone?: string | undefined;
+  conversationId?: string | undefined;
+  customerName?: string | undefined;
+  customerId?: string | undefined;
+}): Promise<{
+  cloudApiConfigured: boolean;
+  window: WhatsApp24hWindowEvaluation;
+  consent: {
+    withdrawn: boolean;
+    utilityAllowed: boolean;
+    marketingAllowed: boolean;
+    reason?: string | undefined;
+  };
+} | null> {
+  const token = await getAccessToken();
+  if (!token) return null;
+  const qs = new URLSearchParams();
+  if (params.phone) qs.set("phone", params.phone);
+  if (params.conversationId) qs.set("conversationId", params.conversationId);
+  if (params.customerName) qs.set("customerName", params.customerName);
+  if (params.customerId) qs.set("customerId", params.customerId);
+  const res = await withImpersonationFetch(`/api/whatsapp/window?${qs.toString()}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as {
+    cloudApiConfigured: boolean;
+    window: WhatsApp24hWindowEvaluation;
+    consent: {
+      withdrawn: boolean;
+      utilityAllowed: boolean;
+      marketingAllowed: boolean;
+      reason?: string;
+    };
+  };
 }
 
 export async function startBillingCheckout(
@@ -941,6 +1209,7 @@ export async function deleteMyAccount(confirmation: string): Promise<{
   deletedAt?: string | undefined;
   deletionRef?: string | undefined;
   error?: string | undefined;
+  mfaDetail?: MfaChallengeDetail | undefined;
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to delete account." };
@@ -952,13 +1221,19 @@ export async function deleteMyAccount(confirmation: string): Promise<{
     },
     body: JSON.stringify({ confirmation }),
   });
-  const json = (await res.json()) as {
+  const json = (await res.json().catch(() => ({}))) as {
     deleted?: boolean;
     deletedAt?: string;
     deletionRef?: string;
     error?: string;
   };
-  if (!res.ok) return { error: json.error || "Could not delete account." };
+  if (!res.ok) {
+    const mfaDetail = parseMfaChallengeDetail(res.status, json);
+    return {
+      error: json.error || "Could not delete account.",
+      ...(mfaDetail ? { mfaDetail } : {}),
+    };
+  }
   return json;
 }
 
@@ -1495,14 +1770,27 @@ export async function verifyOrderPayment(payload: {
 export async function sendPaymentNudgeOrReceipt(payload: {
   key: string;
   kind: "nudge" | "receipt";
-  message: string;
+  message?: string | undefined;
+  conversationId?: string | undefined;
+  customerIdentityId?: string | undefined;
+  templatePayload?: {
+    templateId?: string | undefined;
+    templateName?: string | undefined;
+    language?: string | undefined;
+    variables?: Record<string, string> | undefined;
+    idempotencyKey?: string | undefined;
+  } | undefined;
 }): Promise<{
   ok?: boolean | undefined;
   sentViaCloudApi?: boolean | undefined;
   cloudApiConfigured?: boolean | undefined;
   cloudApiError?: string | undefined;
   whatsappUrl?: string | null | undefined;
+  wabaMessageId?: string | undefined;
+  dispatch?: WhatsAppTemplateDispatchRecord | undefined;
   record?: PaymentRecord | null | undefined;
+  code?: string | undefined;
+  window?: WhatsApp24hWindowEvaluation | undefined;
   error?: string | undefined;
 }> {
   const token = await getAccessToken();
@@ -1521,10 +1809,21 @@ export async function sendPaymentNudgeOrReceipt(payload: {
     cloudApiConfigured?: boolean;
     cloudApiError?: string;
     whatsappUrl?: string | null;
+    wabaMessageId?: string;
+    dispatch?: WhatsAppTemplateDispatchRecord;
     record?: PaymentRecord | null;
+    code?: string;
+    window?: WhatsApp24hWindowEvaluation;
     error?: string;
   };
-  if (!res.ok) return { error: json.error || "Could not send message." };
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: json.error || "Could not send message.",
+      ...(json.code ? { code: json.code } : {}),
+      ...(json.window ? { window: json.window } : {}),
+    };
+  }
   return json;
 }
 
@@ -1579,6 +1878,7 @@ export async function connectPaystackSubaccount(payload: {
   verificationStatus?: "verified" | undefined;
   notificationCreated?: boolean | undefined;
   error?: string | undefined;
+  mfaDetail?: MfaChallengeDetail | undefined;
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to connect your subaccount." };
@@ -1590,14 +1890,20 @@ export async function connectPaystackSubaccount(payload: {
     },
     body: JSON.stringify(payload),
   });
-  const json = (await res.json()) as {
+  const json = (await res.json().catch(() => ({}))) as {
     payments?: PaymentsSetupConfig;
     subaccountCode?: string;
     verificationStatus?: "verified";
     notificationCreated?: boolean;
     error?: string;
   };
-  if (!res.ok) return { error: json.error || "Could not connect subaccount." };
+  if (!res.ok) {
+    const mfaDetail = parseMfaChallengeDetail(res.status, json);
+    return {
+      error: json.error || "Could not connect subaccount.",
+      ...(mfaDetail ? { mfaDetail } : {}),
+    };
+  }
   return json;
 }
 
@@ -1614,6 +1920,7 @@ export async function issuePaymentRefund(payload: {
   confirmationStatus?: "pending" | "unknown" | "processed" | undefined;
   error?: string | undefined;
   retrySameRequest?: boolean | undefined;
+  mfaDetail?: MfaChallengeDetail | undefined;
 }> {
   const token = await getAccessToken();
   if (!token) return { error: "Sign in to issue refunds." };
@@ -1625,7 +1932,7 @@ export async function issuePaymentRefund(payload: {
     },
     body: JSON.stringify(payload),
   });
-  const json = (await res.json()) as {
+  const json = (await res.json().catch(() => ({}))) as {
     record?: PaymentRecord;
     paystackSynced?: boolean;
     refundReference?: string;
@@ -1634,9 +1941,11 @@ export async function issuePaymentRefund(payload: {
     retrySameRequest?: boolean;
   };
   if (!res.ok) {
+    const mfaDetail = parseMfaChallengeDetail(res.status, json);
     return {
       error: json.error || "Could not record refund.",
       ...(json.retrySameRequest ? { retrySameRequest: true } : {}),
+      ...(mfaDetail ? { mfaDetail } : {}),
     };
   }
   return json;
@@ -1967,6 +2276,8 @@ export async function saveFollowUpPolicy(
 
 export async function createFollowUpDraft(payload: {
   customerId?: string | undefined;
+  customerIdentityId?: string | undefined;
+  conversationId?: string | undefined;
   customerName: string;
   customerPhone?: string | undefined;
   channel?: "WhatsApp" | "Instagram" | "Facebook" | undefined;
@@ -1976,8 +2287,12 @@ export async function createFollowUpDraft(payload: {
   orderNumber?: number | undefined;
   orderAmount?: number | undefined;
   attachPaystackLink?: boolean | undefined;
-  message: string;
+  message?: string | undefined;
   scheduledFor?: string | undefined;
+  templateId?: string | undefined;
+  templateName?: string | undefined;
+  templateLanguage?: string | undefined;
+  templateVariables?: Record<string, string> | undefined;
 }): Promise<{ draft?: FollowUpDraftItem | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
   if (!token) return { error: "Please sign in again." };
@@ -2024,6 +2339,10 @@ export async function updateFollowUpDraft(
     attachPaystackLink?: boolean | undefined;
     status?: "draft" | "scheduled" | "dismissed" | undefined;
     scheduledFor?: string | null | undefined;
+    templateId?: string | null | undefined;
+    templateName?: string | null | undefined;
+    templateLanguage?: string | null | undefined;
+    templateVariables?: Record<string, string> | null | undefined;
   },
 ): Promise<{ draft?: FollowUpDraftItem | undefined; error?: string | undefined }> {
   const token = await getAccessToken();
@@ -2067,6 +2386,11 @@ export async function sendFollowUpDraft(
     messageOverride?: string | undefined;
     bypassCap?: boolean | undefined;
     confirmLinkSent?: boolean | undefined;
+    templateId?: string | undefined;
+    templateName?: string | undefined;
+    templateLanguage?: string | undefined;
+    templateVariables?: Record<string, string> | undefined;
+    idempotencyKey?: string | undefined;
   } = {},
 ): Promise<{
   ok?: boolean | undefined;
@@ -2077,6 +2401,10 @@ export async function sendFollowUpDraft(
   whatsappUrl?: string | null | undefined;
   paymentUrl?: string | null | undefined;
   finalMessage?: string | undefined;
+  lastTemplateDispatchId?: string | undefined;
+  lastDeliveryStatus?: WhatsAppDeliveryStatus | undefined;
+  wabaMessageId?: string | undefined;
+  code?: string | undefined;
   draft?: FollowUpDraftItem | undefined;
   error?: string | undefined;
 }> {
@@ -2102,6 +2430,10 @@ export async function sendFollowUpDraft(
     whatsappUrl?: string | null;
     paymentUrl?: string | null;
     finalMessage?: string;
+    lastTemplateDispatchId?: string;
+    lastDeliveryStatus?: WhatsAppDeliveryStatus;
+    wabaMessageId?: string;
+    code?: string;
     draft?: FollowUpDraftItem;
     error?: string;
   };
@@ -3093,4 +3425,173 @@ export async function deleteSocialContentItem(
       : {}),
     ...(json.reconnectUrl ? { reconnectUrl: json.reconnectUrl } : {}),
   };
+}
+
+// ── Account Security, MFA Assurance, Recovery & Notifications ────────────────
+
+export async function fetchMfaStatusSnapshot(): Promise<{
+  snapshot?: MfaStatusSnapshot | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to view security status." };
+  const res = await withImpersonationFetch("/api/security/mfa/status", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const json = (await res.json().catch(() => ({}))) as MfaStatusSnapshot & { error?: string };
+  if (!res.ok) return { error: json.error || "Could not load MFA security status." };
+  return { snapshot: json };
+}
+
+export async function generateMfaRecoveryCodesClient(): Promise<{
+  codes?: string[] | undefined;
+  batchId?: string | undefined;
+  generatedAt?: string | undefined;
+  error?: string | undefined;
+  mfaDetail?: MfaChallengeDetail | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to generate recovery codes." };
+  const res = await withImpersonationFetch("/api/security/mfa/recovery-codes", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({}),
+  });
+  const json = (await res.json().catch(() => ({}))) as {
+    codes?: string[];
+    batchId?: string;
+    generatedAt?: string;
+    error?: string;
+  };
+  if (!res.ok) {
+    const mfaDetail = parseMfaChallengeDetail(res.status, json);
+    return {
+      error: json.error || "Could not generate recovery codes.",
+      ...(mfaDetail ? { mfaDetail } : {}),
+    };
+  }
+  return json;
+}
+
+export async function redeemMfaRecoveryCodeClient(payload: {
+  password: string;
+  recoveryCode: string;
+  unenrollLostFactors?: boolean | undefined;
+}): Promise<{
+  ok?: boolean | undefined;
+  remainingCodes?: number | undefined;
+  unenrolledFactors?: string[] | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in first to verify a recovery code." };
+  const res = await withImpersonationFetch("/api/security/mfa/recover", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      password: payload.password,
+      recoveryCode: payload.recoveryCode,
+      unenrollLostFactors: payload.unenrollLostFactors ?? true,
+    }),
+  });
+  const json = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    remainingCodes?: number;
+    unenrolledFactors?: string[];
+    error?: string;
+  };
+  if (!res.ok) return { error: json.error || "Could not verify backup recovery code." };
+  return json;
+}
+
+export async function revokeSecuritySessionsClient(scope: "global" | "others"): Promise<{
+  ok?: boolean | undefined;
+  revokedImpersonations?: number | undefined;
+  error?: string | undefined;
+  mfaDetail?: MfaChallengeDetail | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to manage active sessions." };
+  const res = await withImpersonationFetch("/api/security/sessions/revoke", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ scope }),
+  });
+  const json = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    revokedImpersonations?: number;
+    error?: string;
+  };
+  if (!res.ok) {
+    const mfaDetail = parseMfaChallengeDetail(res.status, json);
+    return {
+      error: json.error || "Could not revoke active sessions.",
+      ...(mfaDetail ? { mfaDetail } : {}),
+    };
+  }
+  return json;
+}
+
+export async function markSecurityNotificationsReadClient(notificationIds?: string[]): Promise<{
+  ok?: boolean | undefined;
+  markedCount?: number | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to update security alerts." };
+  const res = await withImpersonationFetch("/api/security/notifications/read", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ notificationIds }),
+  });
+  const json = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    markedCount?: number;
+    error?: string;
+  };
+  if (!res.ok) return { error: json.error || "Could not mark notifications read." };
+  return json;
+}
+
+export async function recordSecurityEventClient(
+  kind: "mfa_enabled" | "mfa_disabled" | "password_changed",
+): Promise<{
+  ok?: boolean | undefined;
+  error?: string | undefined;
+  mfaDetail?: MfaChallengeDetail | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to record security event." };
+  const res = await withImpersonationFetch("/api/security/events", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ kind }),
+  });
+  const json = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    error?: string;
+  };
+  if (!res.ok) {
+    const mfaDetail = parseMfaChallengeDetail(res.status, json);
+    return {
+      error: json.error || "Could not verify security action.",
+      ...(mfaDetail ? { mfaDetail } : {}),
+    };
+  }
+  return json;
 }

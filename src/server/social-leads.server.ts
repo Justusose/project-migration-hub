@@ -302,7 +302,7 @@ export async function ingestSocialCommentWebhook(params: {
       : undefined;
 
   const lead: SocialLeadRecord = {
-    id: `sl_${crypto.randomUUID().slice(0, 12)}`,
+    id: `sl_${crypto.createHash("sha256").update(`${params.userId}:${params.platform}:${params.commentId.trim()}`).digest("hex").slice(0, 16)}`,
     userId: params.userId,
     platform: params.platform,
     ...(resolvedAssetId && resolvedAssetId !== "default" ? { assetId: resolvedAssetId } : {}),

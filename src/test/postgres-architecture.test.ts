@@ -7,6 +7,7 @@ import {
   CUSTOMER_IDENTITY_UPGRADE_POSTGRES_SCHEMA_SQL,
   ENTERPRISE_POSTGRES_TABLE_NAMES,
   META_POSTGRES_TABLE_NAMES,
+  MFA_ASSURANCE_UPGRADE_POSTGRES_SCHEMA_SQL,
   SELLIBOO_FULL_POSTGRES_SCHEMA_SQL,
   STOREFRONT_POSTGRES_TABLE_NAMES,
   WEBHOOK_DURABILITY_UPGRADE_POSTGRES_SCHEMA_SQL,
@@ -322,11 +323,11 @@ describe("Enterprise PostgreSQL schema & DDL invariants", () => {
     ...WEBHOOK_POSTGRES_TABLE_NAMES,
   ];
 
-  it("declares all 87 tables cleanly without duplicate definitions", () => {
+  it("declares all 88 tables cleanly without duplicate definitions", () => {
     expect(CORE_SHARED_POSTGRES_TABLE_NAMES.length).toBe(5);
-    expect(newNormalizedTables.length).toBe(82);
-    expect(ALL_ENTERPRISE_POSTGRES_TABLE_NAMES.length).toBe(87);
-    expect(new Set(ALL_ENTERPRISE_POSTGRES_TABLE_NAMES).size).toBe(87);
+    expect(newNormalizedTables.length).toBe(83);
+    expect(ALL_ENTERPRISE_POSTGRES_TABLE_NAMES.length).toBe(88);
+    expect(new Set(ALL_ENTERPRISE_POSTGRES_TABLE_NAMES).size).toBe(88);
 
     for (const tbl of newNormalizedTables) {
       const rx = new RegExp(`CREATE TABLE IF NOT EXISTS public\\.${tbl}\\b`, "g");
@@ -456,6 +457,11 @@ describe("Enterprise PostgreSQL schema & DDL invariants", () => {
         label: "customer identity v2->v3 upgrade",
         sql: CUSTOMER_IDENTITY_UPGRADE_POSTGRES_SCHEMA_SQL,
         filePath: "docs/selliboo_customer_identity_upgrade.sql",
+      },
+      {
+        label: "mfa assurance upgrade",
+        sql: MFA_ASSURANCE_UPGRADE_POSTGRES_SCHEMA_SQL,
+        filePath: "docs/selliboo_mfa_assurance_upgrade.sql",
       },
     ];
 
@@ -803,8 +809,8 @@ describe("PostgreSQL-first routing & zero JSON blob writes", () => {
 
     const readiness = await getFullEnterpriseDatabaseReadiness();
     expect(readiness.postgresConfigured).toBe(true);
-    expect(readiness.totalCount).toBe(87);
-    expect(readiness.readyCount).toBe(87);
+    expect(readiness.totalCount).toBe(88);
+    expect(readiness.readyCount).toBe(88);
     expect(readiness.allReady).toBe(true);
     expect(readiness.strictMode).toBe(true);
 

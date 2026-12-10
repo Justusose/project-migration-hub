@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   AlertTriangle,
@@ -27,6 +27,8 @@ import {
   X,
 } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
+import { MfaStepUpModal } from "@/components/mfa-step-up-modal";
+import type { MfaChallengeDetail } from "@/lib/mfa-security";
 import { startMetaOAuth } from "@/lib/storefront-sync";
 import {
   createPausedAdCampaignClient,
@@ -156,6 +158,8 @@ function AdsManagerPage() {
 
   // Creator partnership request form
   const [partnershipModalOpen, setPartnershipModalOpen] = useState(false);
+  const [mfaChallenge, setMfaChallenge] = useState<MfaChallengeDetail | null>(null);
+  const pendingMfaRetryRef = useRef<(() => Promise<void>) | null>(null);
   const [pCreatorHandle, setPCreatorHandle] = useState("");
   const [pContentId, setPContentId] = useState("");
   const [pPlatform, setPPlatform] = useState<"facebook" | "instagram">("facebook");
@@ -445,8 +449,7 @@ function AdsManagerPage() {
     }
   }
 
-  async function handleCreatePausedCampaign(e: React.FormEvent) {
-    e.preventDefault();
+  async function submitPausedCampaign() {
     setBusy(true);
     clearError();
     try {
@@ -465,6 +468,11 @@ function AdsManagerPage() {
         destinationUrl: wDestinationUrl.trim(),
         ...(wPartnershipId ? { partnershipGrantId: wPartnershipId } : {}),
       });
+      if (res.mfaDetail) {
+        pendingMfaRetryRef.current = submitPausedCampaign;
+        setMfaChallenge(res.mfaDetail);
+        return;
+      }
       if (!res.ok) {
         setErrorMsg(res.error || "Could not create PAUSED campaign.");
         return;
@@ -479,6 +487,11 @@ function AdsManagerPage() {
     } finally {
       setBusy(false);
     }
+  }
+
+  async function handleCreatePausedCampaign(e: React.FormEvent) {
+    e.preventDefault();
+    await submitPausedCampaign();
   }
 
   async function handlePauseCampaign(campaignId: string) {
@@ -516,6 +529,11 @@ function AdsManagerPage() {
           : {}),
         confirmedSpendModal: true,
       });
+      if (res.mfaDetail) {
+        pendingMfaRetryRef.current = handleConfirmSpendAction;
+        setMfaChallenge(res.mfaDetail);
+        return;
+      }
       if (!res.ok) {
         setErrorMsg(
           res.structuredError?.message ||
@@ -2466,6 +2484,22 @@ function AdsManagerPage() {
           </div>
         </div>
       )}
+
+      <MfaStepUpModal
+        detail={mfaChallenge}
+        onClose={() => {
+          setMfaChallenge(null);
+          pendingMfaRetryRef.current = null;
+        }}
+        onVerified={() => {
+          const next = pendingMfaRetryRef.current;
+          setMfaChallenge(null);
+          pendingMfaRetryRef.current = null;
+          if (next) {
+            void next();
+          }
+        }}
+      />
     </AppShell>
   );
 }

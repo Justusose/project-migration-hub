@@ -6,10 +6,18 @@ import { getPlatformGlobalSettings } from "../../enterprise-store.server";
 import { addPendingOrder, bindConversationCustomerIdentity, getNextOrderNumberForUser, getPendingOrderByNumber, getStorefrontByUserId, getTenantCatalogWorkspace, getTenantCustomerIdentityById, getTenantInboxWorkspace, getTenantSettingsWorkspace, readTenantInboxMedia, saveTenantInboxMedia, saveTenantQuickReplies, saveTenantStaff, saveTenantSuggestedReply, updateTenantPaymentsWorkspace, updateTenantThreadMeta } from "../../storefront-store.server";
 import crypto from "node:crypto";
 import { GoogleGenAI } from "@google/genai";
-import { verifySupabaseUser } from "../../shared/auth.server";
+import { resolveAuthorizedMerchantWhatsAppCredentials } from "../../merchant-whatsapp.server";
+import { getUserScopedSupabaseClient, verifySupabaseUser } from "../../shared/auth.server";
 import { jsonResponse } from "../../shared/http.server";
 import { ALLOWED_AUDIO_MIMES, ALLOWED_IMAGE_MIMES, MAX_MEDIA_BYTES, buildPaystackSubaccountFields, buildPublicChannelsStatus, checkRateLimit, lookupProfileByUserIdFromSupabasePostgres, normalizeMime, requireVerifiedPayoutDestination, resolvePublicPayerEmail, sendWhatsAppCloudTextForUser } from "../../api.server";
-import { SendWhatsAppBodySchema, ThreadMetaSchema, QuickRepliesSaveSchema, StaffSaveSchema, SuggestReplySchema, ResolveSuggestReplySchema, UploadMediaSchema } from "./schemas";
+import { evaluateWhatsApp24hWindow } from "../../../lib/whatsapp-templates";
+import {
+  checkWhatsAppConsentEligibility,
+  enforceWhatsApp24hWindowForText,
+  resolveLatestWhatsAppInboundAt,
+  sendMerchantWhatsAppTemplate,
+} from "../../whatsapp-templates.server";
+import { SendWhatsAppBodySchema, SendWhatsAppTemplateBodySchema, ThreadMetaSchema, QuickRepliesSaveSchema, StaffSaveSchema, SuggestReplySchema, ResolveSuggestReplySchema, UploadMediaSchema } from "./schemas";
 
 export async function handleSendWhatsApp(request: Request): Promise<Response> {
   const user = await verifySupabaseUser(request);
@@ -31,7 +39,116 @@ export async function handleSendWhatsApp(request: Request): Promise<Response> {
   }
 
   const input = parsed.data;
-  let finalMessage = input.message;
+  const db = getUserScopedSupabaseClient(request);
+
+  if (input.templateId || input.templateName) {
+    const tplRes = await sendMerchantWhatsAppTemplate(user.id, {
+      templateId: input.templateId,
+      templateName: input.templateName,
+      language: input.templateLanguage,
+      recipientPhone: input.customerPhone ?? "",
+      customerName: input.customerName,
+      customerId: input.customerId,
+      customerIdentityId: input.customerIdentityId,
+      conversationId: input.conversationId,
+      orderId: input.orderId,
+      orderNumber: input.orderNumber,
+      paymentKey: input.paymentKey,
+      variables: input.templateVariables,
+      contextSource: "inbox",
+      contextPurpose: input.contextPurpose ?? "general",
+      idempotencyKey: input.idempotencyKey,
+      db,
+    });
+    if (!tplRes.ok) {
+      return jsonResponse(
+        {
+          ok: false,
+          sentViaCloudApi: false,
+          error: tplRes.error,
+          code: tplRes.code,
+          missingPermissions: tplRes.missingPermissions,
+          declinedPermissions: tplRes.declinedPermissions,
+          reconnectUrl: tplRes.reconnectUrl,
+          dispatch: tplRes.dispatch ?? null,
+        },
+        tplRes.httpStatus,
+      );
+    }
+    return jsonResponse({
+      ok: true,
+      sentViaCloudApi: true,
+      cloudApiConfigured: true,
+      wabaMessageId: tplRes.wabaMessageId,
+      dispatch: tplRes.dispatch,
+      rendered: tplRes.rendered,
+      finalMessage: tplRes.rendered?.fullText ?? "",
+      paymentUrl: null,
+    });
+  }
+
+  const credCheck = await resolveAuthorizedMerchantWhatsAppCredentials(user.id, {
+    requireMessagingCapability: true,
+  });
+  if (!credCheck.ok && credCheck.blocked) {
+    return jsonResponse(
+      {
+        ok: false,
+        sentViaCloudApi: false,
+        error: credCheck.error,
+        code: credCheck.code,
+        missingPermissions: credCheck.missingPermissions,
+        declinedPermissions: credCheck.declinedPermissions,
+        reconnectUrl: credCheck.reconnectUrl,
+      },
+      403,
+    );
+  }
+
+  if (credCheck.ok) {
+    const consentCheck = await checkWhatsAppConsentEligibility({
+      userId: user.id,
+      customerPhone: input.customerPhone,
+      customerName: input.customerName,
+      customerId: input.customerId,
+      category: "UTILITY",
+    });
+    if (!consentCheck.allowed && consentCheck.code === "WHATSAPP_CONSENT_WITHDRAWN") {
+      return jsonResponse(
+        {
+          ok: false,
+          sentViaCloudApi: false,
+          cloudApiConfigured: true,
+          code: consentCheck.code,
+          error: consentCheck.error,
+        },
+        403,
+      );
+    }
+
+    const windowCheck = await enforceWhatsApp24hWindowForText({
+      userId: user.id,
+      db,
+      conversationId: input.conversationId,
+      customerPhone: input.customerPhone,
+      customerName: input.customerName,
+    });
+    if (!windowCheck.ok) {
+      return jsonResponse(
+        {
+          ok: false,
+          sentViaCloudApi: false,
+          cloudApiConfigured: true,
+          code: windowCheck.code,
+          error: windowCheck.error,
+          window: windowCheck.window,
+        },
+        409,
+      );
+    }
+  }
+
+  let finalMessage = input.message ?? "";
   let paymentUrl: string | null = null;
 
   if (input.attachPaystackLink && input.amount && input.amount > 0) {
@@ -46,7 +163,7 @@ export async function handleSendWhatsApp(request: Request): Promise<Response> {
     if (existingOrder?.paymentUrl && existingOrder.status === "awaiting") {
       paymentUrl = existingOrder.paymentUrl;
     } else if (paystackKey) {
-      const [storefront, settingsWs] = await Promise.all([
+      const [storefront] = await Promise.all([
         getStorefrontByUserId(user.id),
         getTenantSettingsWorkspace(user.id),
       ]);
@@ -205,6 +322,153 @@ export async function handleSendWhatsApp(request: Request): Promise<Response> {
     whatsappUrl,
     finalMessage,
     paymentUrl,
+  });
+}
+
+export async function handleSendWhatsAppTemplate(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const parsed = SendWhatsAppTemplateBodySchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse(
+      { error: parsed.error.issues[0]?.message || "Invalid WhatsApp template dispatch request." },
+      400,
+    );
+  }
+
+  const d = parsed.data;
+  const db = getUserScopedSupabaseClient(request);
+  const res = await sendMerchantWhatsAppTemplate(user.id, {
+    templateId: d.templateId,
+    templateName: d.templateName,
+    language: d.language,
+    recipientPhone: d.recipientPhone,
+    customerName: d.customerName,
+    customerId: d.customerId,
+    customerIdentityId: d.customerIdentityId,
+    conversationId: d.conversationId,
+    orderId: d.orderId,
+    orderNumber: d.orderNumber,
+    paymentKey: d.paymentKey,
+    followUpId: d.followUpId,
+    variables: d.variables,
+    contextSource: d.contextSource,
+    contextPurpose: d.contextPurpose,
+    idempotencyKey: d.idempotencyKey,
+    db,
+  });
+
+  if (!res.ok) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: res.error,
+        code: res.code,
+        dispatch: res.dispatch ?? null,
+        missingPermissions: res.missingPermissions,
+        declinedPermissions: res.declinedPermissions,
+        reconnectUrl: res.reconnectUrl,
+      },
+      res.httpStatus,
+    );
+  }
+
+  return jsonResponse({
+    ok: true,
+    wabaMessageId: res.wabaMessageId,
+    dispatch: res.dispatch,
+    rendered: res.rendered,
+  });
+}
+
+export async function handleListWhatsAppDispatches(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const url = new URL(request.url);
+  const orderId = url.searchParams.get("orderId")?.trim();
+  const paymentKey = url.searchParams.get("paymentKey")?.trim();
+  const conversationId = url.searchParams.get("conversationId")?.trim();
+  const followUpId = url.searchParams.get("followUpId")?.trim();
+
+  const settings = await getTenantSettingsWorkspace(user.id);
+  const all = settings.whatsappDispatches ?? [];
+  const filtered = all.filter((d) => {
+    if (orderId && d.orderId !== orderId) return false;
+    if (paymentKey && d.paymentKey !== paymentKey) return false;
+    if (conversationId && d.conversationId !== conversationId) return false;
+    if (followUpId && d.followUpId !== followUpId) return false;
+    return true;
+  });
+
+  return jsonResponse({
+    dispatches: filtered,
+    templates: settings.templates,
+  });
+}
+
+export async function handleCheckWhatsAppWindow(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const url = new URL(request.url);
+  const phone = url.searchParams.get("phone")?.trim() || undefined;
+  const conversationId = url.searchParams.get("conversationId")?.trim() || undefined;
+  const customerName = url.searchParams.get("customerName")?.trim() || undefined;
+  const customerId = url.searchParams.get("customerId")?.trim() || undefined;
+
+  const db = getUserScopedSupabaseClient(request);
+  const [credRes, lastInboundAt, utilityConsent, marketingConsent] = await Promise.all([
+    resolveAuthorizedMerchantWhatsAppCredentials(user.id, { requireMessagingCapability: false }),
+    resolveLatestWhatsAppInboundAt({
+      userId: user.id,
+      db,
+      conversationId,
+      customerPhone: phone,
+      customerName,
+    }),
+    checkWhatsAppConsentEligibility({
+      userId: user.id,
+      customerPhone: phone,
+      customerName,
+      customerId,
+      category: "UTILITY",
+    }),
+    checkWhatsAppConsentEligibility({
+      userId: user.id,
+      customerPhone: phone,
+      customerName,
+      customerId,
+      category: "MARKETING",
+    }),
+  ]);
+
+  const window = evaluateWhatsApp24hWindow(lastInboundAt);
+  const withdrawn =
+    (!utilityConsent.allowed && utilityConsent.code === "WHATSAPP_CONSENT_WITHDRAWN") ||
+    (!marketingConsent.allowed && marketingConsent.code === "WHATSAPP_CONSENT_WITHDRAWN");
+
+  return jsonResponse({
+    cloudApiConfigured: credRes.ok,
+    window,
+    consent: {
+      withdrawn,
+      utilityAllowed: utilityConsent.allowed,
+      marketingAllowed: marketingConsent.allowed,
+      reason: !utilityConsent.allowed
+        ? utilityConsent.error
+        : !marketingConsent.allowed
+          ? marketingConsent.error
+          : undefined,
+    },
   });
 }
 

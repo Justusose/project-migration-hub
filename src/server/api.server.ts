@@ -22,6 +22,11 @@ import { checkSharedLimit, enforceRateLimits, installProviderBudgetFetch, setPro
 import { recordProviderCall } from "./health.server";
 import { logEvent, requestIdFor, withRequestId } from "./request-log.server";
 import { dispatch } from "./http/router";
+import {
+  checkWhatsAppConsentEligibility,
+  enforceWhatsApp24hWindowForText,
+  trySendAutoReceiptWhatsAppTemplate,
+} from "./whatsapp-templates.server";
 
 installProviderBudgetFetch();
 setProviderCallObserver((provider, ok, status, ms) => {
@@ -955,6 +960,74 @@ export async function syncPaymentOutcomeToSupabaseAndReceipt(params: {
   }
 
   const now = new Date().toISOString();
+  const [storefront, credRes] = await Promise.all([
+    getStorefrontByUserId(userId).catch(() => null),
+    resolveAuthorizedMerchantWhatsAppCredentials(userId, { requireMessagingCapability: true }),
+  ]);
+
+  const autoTpl = await trySendAutoReceiptWhatsAppTemplate({
+    userId,
+    paymentKey: paymentRecord.key,
+    orderId: paymentRecord.orderId,
+    orderNumber: paymentRecord.orderNumber,
+    customerName: paymentRecord.customerName,
+    customerPhone: paymentRecord.customerPhone,
+    customerIdentityId: paymentRecord.customerIdentityId,
+    conversationId: paymentRecord.conversationId,
+    amount: paymentRecord.amountPaid || paymentRecord.orderAmount,
+    receiptUrl: receiptFullUrl,
+    shopName: storefront?.businessName || "Selliboo Store",
+    db,
+  });
+
+  if (autoTpl.attempted) {
+    if (autoTpl.sent) {
+      if (db) {
+        try {
+          await db.from("follow_ups").insert({
+            user_id: userId,
+            customer_name: paymentRecord.customerName,
+            kind: "Payment receipt",
+            message: autoTpl.dispatch?.renderedBody || outboundReceiptMessage,
+            status: "sent",
+          });
+        } catch {
+          // Non-fatal mirror
+        }
+      }
+      const after = (await getTenantPaymentsWorkspace(userId)).transactions[paymentRecord.key];
+      return after ?? paymentRecord;
+    }
+    // Never silently fall back to ordinary text when a template dispatch fails or consent is missing.
+    return paymentRecord;
+  }
+
+  // No approved receipt/utility template configured: ordinary text is only permitted inside an open 24h window and without withdrawn consent.
+  if (!credRes.ok) {
+    return paymentRecord;
+  }
+
+  const consentCheck = await checkWhatsAppConsentEligibility({
+    userId,
+    customerPhone: paymentRecord.customerPhone,
+    customerName: paymentRecord.customerName,
+    category: "UTILITY",
+  });
+  if (!consentCheck.allowed && consentCheck.code === "WHATSAPP_CONSENT_WITHDRAWN") {
+    return paymentRecord;
+  }
+
+  const windowCheck = await enforceWhatsApp24hWindowForText({
+    userId,
+    db,
+    conversationId: paymentRecord.conversationId,
+    customerPhone: paymentRecord.customerPhone,
+    customerName: paymentRecord.customerName,
+  });
+  if (!windowCheck.ok) {
+    return paymentRecord;
+  }
+
   const waSend = await sendWhatsAppCloudTextForUser(
     userId,
     paymentRecord.customerPhone,
@@ -964,19 +1037,23 @@ export async function syncPaymentOutcomeToSupabaseAndReceipt(params: {
   // Log automatic receipt to Inbox + follow_ups
   if (db) {
     try {
-      const { data: convo } = await db
-        .from("conversations")
-        .select("id")
-        .eq("user_id", userId)
-        .ilike("customer_name", paymentRecord.customerName.trim())
-        .order("updated_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
+      let targetConvoId = paymentRecord.conversationId || "";
+      if (!targetConvoId) {
+        const { data: convo } = await db
+          .from("conversations")
+          .select("id")
+          .eq("user_id", userId)
+          .ilike("customer_name", paymentRecord.customerName.trim())
+          .order("updated_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        targetConvoId = convo?.id ?? "";
+      }
 
-      if (convo) {
+      if (targetConvoId) {
         await db.from("messages").insert({
           user_id: userId,
-          conversation_id: convo.id,
+          conversation_id: targetConvoId,
           sender: "you",
           body: outboundReceiptMessage,
         });

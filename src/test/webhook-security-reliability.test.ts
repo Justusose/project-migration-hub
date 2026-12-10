@@ -12,8 +12,13 @@ import {
 import { handleApiRequest, replayWebhookEventById } from "../server/api.server";
 import { listWebhookEvents, recordWebhookEvent } from "../server/enterprise-store.server";
 import { clearMetaStoreForTests, resetMetaStoreCache } from "../server/meta-platform.server";
+import { computeSharedFeeSplit } from "../lib/payments-ledger";
+import type { PaymentRecord } from "../lib/storefront-types";
 import {
+  deleteAllTenantData,
   getPendingItemsForUser,
+  getTenantPaymentsWorkspace,
+  updateTenantPaymentsWorkspace,
   upsertStorefront,
   upsertTenantChannels,
 } from "../server/storefront-store.server";
@@ -27,6 +32,7 @@ import {
   purgeExpiredWebhookPayloads,
   recoverStuckWebhookJobs,
   replayVerifiedWebhookJob,
+  resetWebhookReliabilityStoreCache,
   setWebhookTestFaultHooks,
 } from "../server/webhook-reliability.server";
 import { grantStaff } from "./staff-mock";
@@ -1522,5 +1528,311 @@ describe("P05.3 — Live & load: multi-channel signed batch load, zero cross-ten
     expect(redactWebhookAuditPayload(JSON.stringify({ text: "My address is 12 Lekki" }))).toContain(
       "[REDACTED len=22]",
     );
+  });
+
+  it("acceptance: webhook survives server termination after acceptance and mid-flight crash with strictly one business effect", async () => {
+    const userId = uniqueId("u-accept");
+    const slug = uniqueId("shop-accept").toLowerCase();
+    await seedTenantWithStorefront({
+      userId,
+      slug,
+      waPhoneId: "wa_accept_1",
+      waWabaId: "waba_accept_1",
+    });
+    process.env["CRON_SECRET"] = "accept-cron-secret";
+
+    try {
+      // 1) Accept WhatsApp webhook asynchronously (HTTP 202) — no detached setImmediate runs
+      const waBody = JSON.stringify({
+        object: "whatsapp_business_account",
+        entry: [
+          {
+            id: "waba_accept_1",
+            changes: [
+              {
+                field: "messages",
+                value: {
+                  metadata: {
+                    phone_number_id: "wa_accept_1",
+                    display_phone_number: "+2348099988877",
+                  },
+                  contacts: [{ wa_id: "2348012340000", profile: { name: "Ada Buyer" } }],
+                  messages: [
+                    {
+                      id: "wamid.accept.001",
+                      from: "2348012340000",
+                      timestamp: "1733500100",
+                      type: "text",
+                      text: { body: "Please send me 2 bags urgently" },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      });
+      const sig = signRaw(waBody, "whatsapp-secret-p05-never-leak");
+      const acceptRes = await callApi(
+        new Request("https://selliboo.com.ng/api/webhooks/whatsapp", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-webhook-mode": "async",
+            "x-hub-signature-256": sig,
+          },
+          body: waBody,
+        }),
+      );
+      expect(acceptRes.status).toBe(202);
+      const acceptJson = (await acceptRes.json()) as { accepted: number; jobIds: string[] };
+      expect(acceptJson.accepted).toBe(1);
+
+      // Even after an event-loop turn, detached execution does NOT run automatically; queue holds authority
+      await new Promise((r) => setTimeout(r, 40));
+      expect((await getPendingItemsForUser(userId)).inquiries).toHaveLength(0);
+
+      // 2) Simulate cold restart (clear all in-memory caches) then simulate worker 1 crashing right after execution attempt 1
+      resetWebhookReliabilityStoreCache();
+      let attemptsSeen = 0;
+      setWebhookTestFaultHooks({
+        onProcess: () => {
+          attemptsSeen++;
+          if (attemptsSeen === 1) return "simulate_crash";
+          return null;
+        },
+      });
+      await drainWebhookQueue({
+        workerId: "vercel-worker-crashed",
+        leaseMs: 100,
+      });
+      // Stranded in processing, zero inquiries committed yet
+      expect((await getPendingItemsForUser(userId)).inquiries).toHaveLength(0);
+
+      // Wait for 100ms lease expiration, then restart processing via authenticated CRON_SECRET worker endpoint
+      await new Promise((r) => setTimeout(r, 130));
+      setWebhookTestFaultHooks({ onProcess: null });
+      resetWebhookReliabilityStoreCache();
+
+      const cronRes = await callApi(
+        new Request("https://selliboo.com.ng/api/internal/webhooks/drain?limit=50", {
+          method: "GET",
+          headers: { Authorization: "Bearer accept-cron-secret" },
+        }),
+      );
+      expect(cronRes.status).toBe(200);
+      const cronJson = (await cronRes.json()) as {
+        ok: boolean;
+        recovered: { recoveredIds: string[] };
+        drained: { processed: number; completed: number; ingested: number };
+      };
+      expect(cronJson.ok).toBe(true);
+      expect(cronJson.recovered.recoveredIds).toEqual(acceptJson.jobIds);
+      expect(cronJson.drained.completed).toBe(1);
+
+      // 4) Re-triggering cron OR replaying duplicate webhook produces ZERO extra inquiries (strictly 1 effect)
+      const secondCron = await callApi(
+        new Request("https://selliboo.com.ng/api/internal/webhooks/drain?limit=50", {
+          method: "GET",
+          headers: { Authorization: "Bearer accept-cron-secret" },
+        }),
+      );
+      expect(secondCron.status).toBe(200);
+      const replayReq = await callApi(
+        new Request("https://selliboo.com.ng/api/webhooks/whatsapp", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-hub-signature-256": sig,
+          },
+          body: waBody,
+        }),
+      );
+      expect(replayReq.status).toBe(200);
+      const replayJson = (await replayReq.json()) as { duplicates: number; ingested: number };
+      expect(replayJson.duplicates).toBe(1);
+      expect(replayJson.ingested).toBe(0);
+
+      const finalInquiries = (await getPendingItemsForUser(userId)).inquiries;
+      expect(finalInquiries).toHaveLength(1);
+      expect(finalInquiries[0]?.body).toBe("Please send me 2 bags urgently");
+
+      // 5) Verify Super Admin diagnostics exposes all required metrics accurately
+      mockAdminAuthFetch({
+        "admin-accept": { id: "u_admin_acc", email: "admin@selliboo.com.ng" },
+      });
+      const metricsRes = await callApi(
+        new Request("https://selliboo.com.ng/api/admin/webhooks/metrics", {
+          headers: { Authorization: "Bearer admin-accept" },
+        }),
+      );
+      expect(metricsRes.status).toBe(200);
+      const { metrics } = (await metricsRes.json()) as {
+        metrics: {
+          queueDepth: number;
+          oldestPendingAgeMs: number;
+          avgLatencyMs: number;
+          latencyP95Ms: number;
+          failedJobsCount: number;
+          lastWorkerExecution?: {
+            trigger: string;
+            finishedAt: string;
+            processed: number;
+          };
+        };
+      };
+      expect(metrics.queueDepth).toBe(0);
+      expect(metrics.oldestPendingAgeMs).toBe(0);
+      expect(metrics.avgLatencyMs).toBeGreaterThanOrEqual(0);
+      expect(metrics.failedJobsCount).toBe(0);
+      expect(metrics.lastWorkerExecution?.trigger).toBe("cron");
+      expect(metrics.lastWorkerExecution?.finishedAt).toBeTruthy();
+    } finally {
+      delete process.env["CRON_SECRET"];
+    }
+  });
+
+  it("acceptance: paystack payment webhook survives async restart and confirms strictly once via cron drain", async () => {
+    const merchantId = uniqueId("u-pay-acc");
+    const slug = uniqueId("shop-pay-acc").toLowerCase();
+    await seedTenantWithStorefront({ userId: merchantId, slug });
+    process.env["CRON_SECRET"] = "pay-accept-cron-secret";
+
+    try {
+      const ref = `OJA-ACC-${Date.now()}`;
+      const fees = computeSharedFeeSplit(18000);
+      const now = new Date().toISOString();
+      const rec: PaymentRecord = {
+        key: `ref:${ref}`,
+        orderNumber: 2044,
+        customerName: "Chidi Pay",
+        customerPhone: "",
+        customerEmail: "",
+        channel: "Website · Paystack",
+        itemsSummary: "1 × Linen Shirt",
+        orderAmount: 18000,
+        platformFee: fees.platformFee,
+        providerFee: fees.providerFee,
+        customerFeeShare: fees.customerFeeShare,
+        sellerFeeShare: fees.sellerFeeShare,
+        checkoutAmount: fees.checkoutAmount,
+        netSettlement: fees.netSettlement,
+        subaccountCode: "",
+        reference: ref,
+        paymentUrl: "",
+        amountPaid: 0,
+        status: "awaiting",
+        paystackStatus: "pending",
+        paystackChannel: "",
+        receiptSent: false,
+        receiptMessage: "",
+        receiptChannel: "",
+        nudgeDraft: "",
+        settlementStatus: "pending",
+        settlementBatchId: "",
+        refundStatus: "none",
+        refundAmount: 0,
+        refundReference: "",
+        refundReason: "",
+        createdAt: now,
+        updatedAt: now,
+      };
+      await updateTenantPaymentsWorkspace(merchantId, (ws) => ({
+        ...ws,
+        transactions: { ...ws.transactions, [rec.key]: rec },
+      }));
+
+      let paystackVerifyCalls = 0;
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = input.toString();
+        if (url.includes(`api.paystack.co/transaction/verify/${ref}`)) {
+          paystackVerifyCalls++;
+          return Response.json({
+            status: true,
+            data: {
+              status: "success",
+              reference: ref,
+              amount: rec.checkoutAmount * 100,
+              currency: "NGN",
+              channel: "card",
+              paid_at: new Date().toISOString(),
+              metadata: {
+                userId: merchantId,
+                orderKey: rec.key,
+                orderNumber: rec.orderNumber,
+                orderAmount: rec.orderAmount,
+              },
+            },
+          });
+        }
+        return Response.json({}, { status: 404 });
+      }) as typeof fetch;
+
+      const payload = JSON.stringify({
+        event: "charge.success",
+        data: { reference: ref, amount: rec.checkoutAmount * 100 },
+      });
+      const sig = crypto
+        .createHmac("sha512", "paystack-secret-p05-never-leak")
+        .update(payload)
+        .digest("hex");
+
+      const acceptRes = await callApi(
+        new Request("https://selliboo.com.ng/api/webhooks/paystack", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-webhook-mode": "async",
+            "x-paystack-signature": sig,
+          },
+          body: payload,
+        }),
+      );
+      expect(acceptRes.status).toBe(202);
+      const acceptJson = (await acceptRes.json()) as { accepted: number; jobIds: string[] };
+      expect(acceptJson.accepted).toBe(1);
+      expect(paystackVerifyCalls).toBe(0);
+      expect((await getTenantPaymentsWorkspace(merchantId)).transactions[rec.key]?.status).toBe(
+        "awaiting",
+      );
+
+      // Simulate server restart and cron worker drain
+      resetWebhookReliabilityStoreCache();
+      const cronRes = await callApi(
+        new Request("https://selliboo.com.ng/api/internal/webhooks/drain?limit=25", {
+          method: "GET",
+          headers: { Authorization: "Bearer pay-accept-cron-secret" },
+        }),
+      );
+      expect(cronRes.status).toBe(200);
+      const cronJson = (await cronRes.json()) as {
+        ok: boolean;
+        drained: { completed: number };
+      };
+      expect(cronJson.ok).toBe(true);
+      expect(cronJson.drained.completed).toBe(1);
+      expect(paystackVerifyCalls).toBe(1);
+
+      const wsAfter = await getTenantPaymentsWorkspace(merchantId);
+      expect(wsAfter.transactions[rec.key]?.status).toBe("confirmed");
+      expect(wsAfter.transactions[rec.key]?.amountPaid).toBe(rec.checkoutAmount);
+
+      // Duplicate Paystack delivery or second cron tick does NOT re-verify or duplicate confirmation
+      const dupRes = await callApi(
+        new Request("https://selliboo.com.ng/api/webhooks/paystack", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-paystack-signature": sig,
+          },
+          body: payload,
+        }),
+      );
+      expect(dupRes.status).toBe(200);
+      expect(paystackVerifyCalls).toBe(1);
+    } finally {
+      delete process.env["CRON_SECRET"];
+      await deleteAllTenantData(merchantId);
+    }
   });
 });

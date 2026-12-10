@@ -22,10 +22,13 @@ import {
   XCircle,
 } from "lucide-react";
 import { AuthenticatedImage } from "@/components/inbox-media";
+import { MfaStepUpModal } from "@/components/mfa-step-up-modal";
 import { ResilientImage } from "@/components/resilient-image";
+import { WhatsAppTemplatesWorkspace } from "@/components/whatsapp-templates-workspace";
 import { supabase } from "@/integrations/supabase/client";
 import { clearRememberedAuthSession } from "@/lib/auth-session";
 import { compressProductPhoto } from "@/lib/media-compression";
+import type { MfaChallengeDetail } from "@/lib/mfa-security";
 import { usePlatformPlans } from "@/lib/admin";
 import { normalizePlanId, UNIFIED_PLAN_SPECS, type UnifiedPlanId } from "@/lib/plans";
 import {
@@ -59,6 +62,7 @@ import {
   type PrivacyGovernanceConfig,
   type RegionPreferences,
   type TenantSettingsWorkspace,
+  type WhatsAppTemplateDispatchRecord,
   type WhatsAppTemplateItem,
 } from "@/lib/storefront-types";
 
@@ -798,19 +802,16 @@ export function PaymentsSetupSubPage({
 /* -------------------------------------------------------------------------- */
 export function TemplatesSubPage({
   initialTemplates,
+  initialDispatches = [],
   onSaved,
   onToast,
 }: {
   initialTemplates: WhatsAppTemplateItem[];
+  initialDispatches?: WhatsAppTemplateDispatchRecord[] | undefined;
   onSaved: (next: TenantSettingsWorkspace) => void;
   onToast: (msg: string) => void;
 }) {
   const qc = useQueryClient();
-  const [templates, setTemplates] = useState<WhatsAppTemplateItem[]>(initialTemplates);
-  const [filterStatus, setFilterStatus] = useState<"all" | WhatsAppTemplateItem["status"]>("all");
-  const [syncing, setSyncing] = useState(false);
-  const [editing, setEditing] = useState<WhatsAppTemplateItem | null>(null);
-  const [saving, setSaving] = useState(false);
 
   // M05 Messenger Utility Templates & Consent Ledger
   const { data: utilityData } = useQuery({
@@ -828,10 +829,6 @@ export function TemplatesSubPage({
     "messenger",
   );
   const [consentGranted, setConsentGranted] = useState(true);
-
-  useEffect(() => {
-    setTemplates(initialTemplates);
-  }, [initialTemplates]);
 
   async function handleCreateUtilityTemplate(sample?: {
     name: string;
@@ -910,188 +907,14 @@ export function TemplatesSubPage({
     onToast("Messaging consent ledger updated.");
   }
 
-  async function handleSyncFromMeta() {
-    setSyncing(true);
-    try {
-      const res = await syncWhatsAppTemplates();
-      if (res.error) {
-        onToast(res.error);
-        return;
-      }
-      if (res.templates) setTemplates(res.templates);
-      onToast(res.message || "Templates refreshed.");
-    } finally {
-      setSyncing(false);
-    }
-  }
-
-  async function handleSaveTemplate() {
-    if (!editing || !editing.name.trim() || !editing.body.trim()) {
-      onToast("Enter a template name and message body.");
-      return;
-    }
-    setSaving(true);
-    try {
-      const exists = templates.some((t) => t.id === editing.id);
-      const cleanItem: WhatsAppTemplateItem = {
-        ...editing,
-        name: editing.name.trim().toLowerCase().replace(/\s+/g, "_"),
-        body: editing.body.trim(),
-        updatedAt: new Date().toISOString(),
-      };
-      const nextList = exists
-        ? templates.map((t) => (t.id === cleanItem.id ? cleanItem : t))
-        : [cleanItem, ...templates];
-      const res = await saveSettingsSection({ section: "templates", data: nextList });
-      if (res.error || !res.settings) {
-        onToast(res.error || "Could not save template.");
-        return;
-      }
-      setTemplates(res.settings.templates);
-      onSaved(res.settings);
-      setEditing(null);
-      onToast("Message template saved.");
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  const visible = templates.filter((t) =>
-    filterStatus === "all" ? true : t.status === filterStatus,
-  );
-
-  function statusBadge(st: WhatsAppTemplateItem["status"]) {
-    if (st === "approved") {
-      return (
-        <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#4C26DC]">
-          <CheckCircle2 size={14} />
-          <span>Approved</span>
-        </span>
-      );
-    }
-    if (st === "pending") {
-      return (
-        <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#8A5300]">
-          <Clock size={14} />
-          <span>Pending Meta review</span>
-        </span>
-      );
-    }
-    if (st === "rejected") {
-      return (
-        <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#B42318]">
-          <XCircle size={14} />
-          <span>Action needed</span>
-        </span>
-      );
-    }
-    return (
-      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#28234A]">
-        <CheckCircle2 size={14} />
-        <span>Ready (Link mode)</span>
-      </span>
-    );
-  }
-
   return (
     <div className="space-y-6">
-      <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h2 className="text-lg font-bold text-[#16132B]">WhatsApp message templates</h2>
-            <p className="mt-1 text-sm text-[#524E6E]">
-              Check approval status of the order, payment, and dispatch templates used across your
-              business.
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2.5 shrink-0">
-            <button
-              type="button"
-              disabled={syncing}
-              onClick={() => void handleSyncFromMeta()}
-              className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60"
-            >
-              <RefreshCw size={14} className={syncing ? "animate-spin" : ""} />
-              <span>{syncing ? "Syncing…" : "Sync from Meta"}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                setEditing({
-                  id: `tpl_${Date.now()}`,
-                  name: "",
-                  category: "UTILITY",
-                  language: "en",
-                  status: "pending",
-                  body: "",
-                  updatedAt: new Date().toISOString(),
-                })
-              }
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC]"
-            >
-              <Plus size={15} />
-              <span>New template</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Filter bar */}
-        <div className="mt-4 flex flex-wrap gap-1.5 border-t border-[#F2EEFE] pt-4">
-          {(
-            [
-              ["all", "All templates"],
-              ["approved", "Approved"],
-              ["pending", "Pending"],
-              ["link_mode", "Link mode"],
-              ["rejected", "Needs edit"],
-            ] as const
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setFilterStatus(key)}
-              className={`min-h-[34px] rounded-lg px-3 text-xs font-semibold transition-colors ${
-                filterStatus === key
-                  ? "bg-[#6039F5] text-white"
-                  : "bg-[#F7F6FC] text-[#28234A] hover:bg-[#E5E2F5]"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        <div className="mt-4 divide-y divide-[#F2EEFE]">
-          {visible.length === 0 && (
-            <p className="py-6 text-sm text-[#524E6E]">No templates match that status filter.</p>
-          )}
-          {visible.map((tpl) => (
-            <div key={tpl.id} className="py-4 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2 text-sm">
-                  <span className="font-mono font-semibold text-[#16132B]">{tpl.name}</span>
-                  <span className="text-[#C6C0DE]">·</span>
-                  <span className="text-xs text-[#524E6E]">{tpl.category}</span>
-                  <span className="text-[#C6C0DE]">·</span>
-                  <span className="text-xs text-[#524E6E] uppercase">{tpl.language}</span>
-                  <span className="text-[#C6C0DE]">·</span>
-                  {statusBadge(tpl.status)}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setEditing(tpl)}
-                  className="min-h-[34px] rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
-                >
-                  Edit
-                </button>
-              </div>
-              <p className="rounded-lg bg-[#F7F6FC] px-3.5 py-2.5 text-sm leading-relaxed text-[#28234A]">
-                {tpl.body}
-              </p>
-            </div>
-          ))}
-        </div>
-      </div>
+      <WhatsAppTemplatesWorkspace
+        initialTemplates={initialTemplates}
+        initialDispatches={initialDispatches}
+        onSaved={onSaved}
+        onToast={onToast}
+      />
 
       {/* M05: Messenger Utility Templates, Lifecycle Triggers & Consent Ledger */}
       <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6 space-y-5">
@@ -1252,106 +1075,6 @@ export function TemplatesSubPage({
           </div>
         </div>
       </div>
-
-      {editing && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
-          onClick={() => setEditing(null)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Edit message template"
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[500px] rounded-2xl border border-[#E5E2F5] bg-white p-6 shadow-xl space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-[#16132B]">Message template</h3>
-              <button
-                type="button"
-                aria-label="Close"
-                onClick={() => setEditing(null)}
-                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E2F5]"
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <div>
-              <label className="block text-sm font-semibold text-[#16132B]">Template key</label>
-              <input
-                type="text"
-                placeholder="e.g. dispatch_rider_update"
-                value={editing.name}
-                onChange={(e) => setEditing({ ...editing, name: e.target.value })}
-                className="mt-1.5 w-full min-h-[42px] rounded-lg border border-[#7A7499] px-3 font-mono text-sm"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-sm font-semibold text-[#16132B]">Category</label>
-                <select
-                  value={editing.category}
-                  onChange={(e) =>
-                    setEditing({
-                      ...editing,
-                      category: e.target.value as WhatsAppTemplateItem["category"],
-                    })
-                  }
-                  className="mt-1.5 w-full min-h-[42px] rounded-lg border border-[#7A7499] bg-white px-3 text-sm"
-                >
-                  <option value="UTILITY">Utility</option>
-                  <option value="MARKETING">Marketing</option>
-                  <option value="AUTHENTICATION">Authentication</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-sm font-semibold text-[#16132B]">Language</label>
-                <select
-                  value={editing.language}
-                  onChange={(e) => setEditing({ ...editing, language: e.target.value })}
-                  className="mt-1.5 w-full min-h-[42px] rounded-lg border border-[#7A7499] bg-white px-3 text-sm"
-                >
-                  <option value="en">English (en)</option>
-                  <option value="en_GB">English UK (en_GB)</option>
-                  <option value="en_US">English US (en_US)</option>
-                </select>
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-sm font-semibold text-[#16132B]">
-                Message body (use {"{{1}}"}, {"{{2}}"} for variables)
-              </label>
-              <textarea
-                rows={4}
-                value={editing.body}
-                onChange={(e) => setEditing({ ...editing, body: e.target.value })}
-                className="mt-1.5 w-full rounded-lg border border-[#7A7499] p-3 text-sm"
-              />
-            </div>
-
-            <div className="flex justify-end gap-2.5 pt-2">
-              <button
-                type="button"
-                onClick={() => setEditing(null)}
-                className="min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-4 text-sm font-semibold"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void handleSaveTemplate()}
-                className="min-h-[40px] rounded-lg bg-[#6039F5] px-5 text-sm font-semibold text-white"
-              >
-                {saving ? "Saving…" : "Save template"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
@@ -2195,6 +1918,7 @@ export function PrivacySubPage({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState("");
   const [deleting, setDeleting] = useState(false);
+  const [mfaChallenge, setMfaChallenge] = useState<MfaChallengeDetail | null>(null);
   const [metaDelBusy, setMetaDelBusy] = useState(false);
   const [metaDelRef, setMetaDelRef] = useState<string | null>(null);
 
@@ -2257,6 +1981,10 @@ export function PrivacySubPage({
     setDeleting(true);
     try {
       const res = await deleteMyAccount(deleteConfirm.trim());
+      if (res.mfaDetail) {
+        setMfaChallenge(res.mfaDetail);
+        return;
+      }
       if (res.error) {
         onToast(res.error);
         return;
@@ -2563,6 +2291,15 @@ export function PrivacySubPage({
           </div>
         </div>
       )}
+
+      <MfaStepUpModal
+        detail={mfaChallenge}
+        onClose={() => setMfaChallenge(null)}
+        onVerified={() => {
+          setMfaChallenge(null);
+          void handleDeleteAccount();
+        }}
+      />
     </div>
   );
 }

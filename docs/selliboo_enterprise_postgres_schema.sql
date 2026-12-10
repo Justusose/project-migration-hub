@@ -1,5 +1,5 @@
 -- Selliboo Complete Enterprise Normalized PostgreSQL Schema
--- Covers 81 normalized tables across Storefronts/CRM (33), Meta Platform (28),
+-- Covers 83 normalized tables across Storefronts/CRM (34), Meta Platform (28),
 -- Enterprise Control Plane (13), and Webhook Reliability (7), plus atomic RPCs,
 -- optimistic concurrency triggers, foreign keys, unique constraints, and RLS.
 -- Fully idempotent: safe to run on a fresh database or re-run over an earlier version.
@@ -41,6 +41,28 @@ AS $$
 $$;
 REVOKE EXECUTE ON FUNCTION public.selliboo_is_admin() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.selliboo_is_admin() TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.selliboo_auth_aal()
+RETURNS text
+LANGUAGE sql
+STABLE
+SET search_path = public
+AS $$
+  SELECT COALESCE(NULLIF((SELECT auth.jwt() ->> 'aal'), ''), 'aal1');
+$$;
+REVOKE EXECUTE ON FUNCTION public.selliboo_auth_aal() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.selliboo_auth_aal() TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.selliboo_is_aal2()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SET search_path = public
+AS $$
+  SELECT (SELECT public.selliboo_auth_aal()) = 'aal2';
+$$;
+REVOKE EXECUTE ON FUNCTION public.selliboo_is_aal2() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.selliboo_is_aal2() TO authenticated, service_role;
 
 -- ============================================================================
 -- 1. Storefronts, Merchant Settings, Channels, Orders, Payments & CRM (28 tables)
@@ -434,7 +456,21 @@ CREATE TRIGGER trg_merchant_payout_history_immutable
 CREATE TABLE IF NOT EXISTS public.merchant_security_notifications (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
-  kind text NOT NULL CHECK (kind = 'payout_account_changed'),
+  kind text NOT NULL CHECK (
+    kind IN (
+      'payout_account_changed',
+      'mfa_enabled',
+      'mfa_disabled',
+      'mfa_recovery_used',
+      'recovery_codes_regenerated',
+      'sessions_revoked',
+      'password_changed',
+      'mfa_step_up_blocked',
+      'refund_issued',
+      'role_changed',
+      'impersonation_started'
+    )
+  ),
   title text NOT NULL,
   body text NOT NULL,
   metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
@@ -444,7 +480,32 @@ CREATE TABLE IF NOT EXISTS public.merchant_security_notifications (
 );
 ALTER TABLE public.merchant_security_notifications
   ADD COLUMN IF NOT EXISTS version bigint NOT NULL DEFAULT 1;
+DO $$
+BEGIN
+  ALTER TABLE public.merchant_security_notifications
+    DROP CONSTRAINT IF EXISTS merchant_security_notifications_kind_check;
+  ALTER TABLE public.merchant_security_notifications
+    ADD CONSTRAINT merchant_security_notifications_kind_check CHECK (
+      kind IN (
+        'payout_account_changed',
+        'mfa_enabled',
+        'mfa_disabled',
+        'mfa_recovery_used',
+        'recovery_codes_regenerated',
+        'sessions_revoked',
+        'password_changed',
+        'mfa_step_up_blocked',
+        'refund_issued',
+        'role_changed',
+        'impersonation_started'
+      )
+    );
+EXCEPTION WHEN undefined_table THEN
+  NULL;
+END
+$$;
 GRANT SELECT ON public.merchant_security_notifications TO authenticated;
+GRANT UPDATE (read_at) ON public.merchant_security_notifications TO authenticated;
 GRANT ALL ON public.merchant_security_notifications TO service_role;
 ALTER TABLE public.merchant_security_notifications ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.merchant_security_notifications FORCE ROW LEVEL SECURITY;
@@ -452,8 +513,39 @@ DROP POLICY IF EXISTS merchant_security_notifications_owner_read ON public.merch
 CREATE POLICY merchant_security_notifications_owner_read ON public.merchant_security_notifications
   FOR SELECT TO authenticated
   USING ((SELECT auth.uid()) = user_id OR (SELECT public.selliboo_is_admin()));
+DROP POLICY IF EXISTS merchant_security_notifications_owner_mark_read ON public.merchant_security_notifications;
+CREATE POLICY merchant_security_notifications_owner_mark_read ON public.merchant_security_notifications
+  FOR UPDATE TO authenticated
+  USING ((SELECT auth.uid()) = user_id)
+  WITH CHECK ((SELECT auth.uid()) = user_id);
 CREATE INDEX IF NOT EXISTS merchant_security_notifications_user_idx
   ON public.merchant_security_notifications (user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.merchant_mfa_recovery_codes (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  batch_id uuid NOT NULL,
+  code_hash text NOT NULL,
+  used_at timestamptz,
+  used_ip text,
+  version bigint NOT NULL DEFAULT 1,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+REVOKE ALL ON public.merchant_mfa_recovery_codes FROM PUBLIC, anon, authenticated;
+GRANT ALL ON public.merchant_mfa_recovery_codes TO service_role;
+ALTER TABLE public.merchant_mfa_recovery_codes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.merchant_mfa_recovery_codes FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS merchant_mfa_recovery_codes_owner_aal2 ON public.merchant_mfa_recovery_codes;
+CREATE POLICY merchant_mfa_recovery_codes_owner_aal2 ON public.merchant_mfa_recovery_codes
+  FOR SELECT TO authenticated
+  USING ((SELECT auth.uid()) = user_id AND (SELECT public.selliboo_is_aal2()));
+DROP TRIGGER IF EXISTS trg_merchant_mfa_recovery_codes_version ON public.merchant_mfa_recovery_codes;
+CREATE TRIGGER trg_merchant_mfa_recovery_codes_version
+  BEFORE UPDATE ON public.merchant_mfa_recovery_codes
+  FOR EACH ROW EXECUTE FUNCTION public.selliboo_bump_version();
+CREATE INDEX IF NOT EXISTS merchant_mfa_recovery_codes_user_idx
+  ON public.merchant_mfa_recovery_codes (user_id, created_at DESC);
 
 CREATE OR REPLACE FUNCTION public.selliboo_activate_merchant_payout_account(
   p_user_id uuid,
@@ -930,10 +1022,21 @@ CREATE TABLE IF NOT EXISTS public.tenant_inbox_staff (
 ALTER TABLE public.tenant_inbox_staff ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.tenant_inbox_staff FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS tenant_inbox_staff_owner ON public.tenant_inbox_staff;
-CREATE POLICY tenant_inbox_staff_owner ON public.tenant_inbox_staff
+DROP POLICY IF EXISTS tenant_inbox_staff_owner_read ON public.tenant_inbox_staff;
+DROP POLICY IF EXISTS tenant_inbox_staff_owner_write_aal2 ON public.tenant_inbox_staff;
+CREATE POLICY tenant_inbox_staff_owner_read ON public.tenant_inbox_staff
+  FOR SELECT TO authenticated
+  USING ((SELECT auth.uid()) = user_id OR (SELECT public.selliboo_is_admin()));
+CREATE POLICY tenant_inbox_staff_owner_write_aal2 ON public.tenant_inbox_staff
   FOR ALL TO authenticated
-  USING ((SELECT auth.uid()) = user_id OR (SELECT public.selliboo_is_admin()))
-  WITH CHECK ((SELECT auth.uid()) = user_id OR (SELECT public.selliboo_is_admin()));
+  USING (
+    ((SELECT auth.uid()) = user_id OR (SELECT public.selliboo_is_admin()))
+    AND (SELECT public.selliboo_is_aal2())
+  )
+  WITH CHECK (
+    ((SELECT auth.uid()) = user_id OR (SELECT public.selliboo_is_admin()))
+    AND (SELECT public.selliboo_is_aal2())
+  );
 DROP TRIGGER IF EXISTS trg_tenant_inbox_staff_version ON public.tenant_inbox_staff;
 CREATE TRIGGER trg_tenant_inbox_staff_version
   BEFORE UPDATE ON public.tenant_inbox_staff
@@ -1783,10 +1886,21 @@ CREATE INDEX IF NOT EXISTS meta_ad_campaigns_user_acct_idx
 ALTER TABLE public.meta_ad_campaigns ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.meta_ad_campaigns FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS meta_ad_campaigns_owner ON public.meta_ad_campaigns;
-CREATE POLICY meta_ad_campaigns_owner ON public.meta_ad_campaigns
+DROP POLICY IF EXISTS meta_ad_campaigns_owner_read ON public.meta_ad_campaigns;
+DROP POLICY IF EXISTS meta_ad_campaigns_owner_write ON public.meta_ad_campaigns;
+CREATE POLICY meta_ad_campaigns_owner_read ON public.meta_ad_campaigns
+  FOR SELECT TO authenticated
+  USING ((SELECT auth.uid()) = user_id OR (SELECT public.selliboo_is_admin()));
+CREATE POLICY meta_ad_campaigns_owner_write ON public.meta_ad_campaigns
   FOR ALL TO authenticated
-  USING ((SELECT auth.uid()) = user_id OR (SELECT public.selliboo_is_admin()))
-  WITH CHECK ((SELECT auth.uid()) = user_id OR (SELECT public.selliboo_is_admin()));
+  USING (
+    ((SELECT auth.uid()) = user_id OR (SELECT public.selliboo_is_admin()))
+    AND ((status <> 'ACTIVE' AND daily_budget_minor < 2500000) OR (SELECT public.selliboo_is_aal2()))
+  )
+  WITH CHECK (
+    ((SELECT auth.uid()) = user_id OR (SELECT public.selliboo_is_admin()))
+    AND ((status <> 'ACTIVE' AND daily_budget_minor < 2500000) OR (SELECT public.selliboo_is_aal2()))
+  );
 DROP TRIGGER IF EXISTS trg_meta_ad_campaigns_version ON public.meta_ad_campaigns;
 CREATE TRIGGER trg_meta_ad_campaigns_version
   BEFORE UPDATE ON public.meta_ad_campaigns
@@ -1814,10 +1928,21 @@ CREATE INDEX IF NOT EXISTS meta_ad_sets_user_campaign_idx
 ALTER TABLE public.meta_ad_sets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.meta_ad_sets FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS meta_ad_sets_owner ON public.meta_ad_sets;
-CREATE POLICY meta_ad_sets_owner ON public.meta_ad_sets
+DROP POLICY IF EXISTS meta_ad_sets_owner_read ON public.meta_ad_sets;
+DROP POLICY IF EXISTS meta_ad_sets_owner_write ON public.meta_ad_sets;
+CREATE POLICY meta_ad_sets_owner_read ON public.meta_ad_sets
+  FOR SELECT TO authenticated
+  USING ((SELECT auth.uid()) = user_id OR (SELECT public.selliboo_is_admin()));
+CREATE POLICY meta_ad_sets_owner_write ON public.meta_ad_sets
   FOR ALL TO authenticated
-  USING ((SELECT auth.uid()) = user_id OR (SELECT public.selliboo_is_admin()))
-  WITH CHECK ((SELECT auth.uid()) = user_id OR (SELECT public.selliboo_is_admin()));
+  USING (
+    ((SELECT auth.uid()) = user_id OR (SELECT public.selliboo_is_admin()))
+    AND ((status <> 'ACTIVE' AND daily_budget_minor < 2500000) OR (SELECT public.selliboo_is_aal2()))
+  )
+  WITH CHECK (
+    ((SELECT auth.uid()) = user_id OR (SELECT public.selliboo_is_admin()))
+    AND ((status <> 'ACTIVE' AND daily_budget_minor < 2500000) OR (SELECT public.selliboo_is_aal2()))
+  );
 DROP TRIGGER IF EXISTS trg_meta_ad_sets_version ON public.meta_ad_sets;
 CREATE TRIGGER trg_meta_ad_sets_version
   BEFORE UPDATE ON public.meta_ad_sets
@@ -1849,10 +1974,21 @@ CREATE INDEX IF NOT EXISTS meta_ads_user_adset_idx
 ALTER TABLE public.meta_ads ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.meta_ads FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS meta_ads_owner ON public.meta_ads;
-CREATE POLICY meta_ads_owner ON public.meta_ads
+DROP POLICY IF EXISTS meta_ads_owner_read ON public.meta_ads;
+DROP POLICY IF EXISTS meta_ads_owner_write ON public.meta_ads;
+CREATE POLICY meta_ads_owner_read ON public.meta_ads
+  FOR SELECT TO authenticated
+  USING ((SELECT auth.uid()) = user_id OR (SELECT public.selliboo_is_admin()));
+CREATE POLICY meta_ads_owner_write ON public.meta_ads
   FOR ALL TO authenticated
-  USING ((SELECT auth.uid()) = user_id OR (SELECT public.selliboo_is_admin()))
-  WITH CHECK ((SELECT auth.uid()) = user_id OR (SELECT public.selliboo_is_admin()));
+  USING (
+    ((SELECT auth.uid()) = user_id OR (SELECT public.selliboo_is_admin()))
+    AND (status <> 'ACTIVE' OR (SELECT public.selliboo_is_aal2()))
+  )
+  WITH CHECK (
+    ((SELECT auth.uid()) = user_id OR (SELECT public.selliboo_is_admin()))
+    AND (status <> 'ACTIVE' OR (SELECT public.selliboo_is_aal2()))
+  );
 DROP TRIGGER IF EXISTS trg_meta_ads_version ON public.meta_ads;
 CREATE TRIGGER trg_meta_ads_version
   BEFORE UPDATE ON public.meta_ads
@@ -2184,10 +2320,15 @@ ALTER TABLE public.platform_settings ADD COLUMN IF NOT EXISTS version bigint NOT
 ALTER TABLE public.platform_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.platform_settings FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS platform_settings_admin ON public.platform_settings;
-CREATE POLICY platform_settings_admin ON public.platform_settings
+DROP POLICY IF EXISTS platform_settings_admin_read ON public.platform_settings;
+DROP POLICY IF EXISTS platform_settings_admin_write_aal2 ON public.platform_settings;
+CREATE POLICY platform_settings_admin_read ON public.platform_settings
+  FOR SELECT TO authenticated
+  USING ((SELECT public.selliboo_is_admin()));
+CREATE POLICY platform_settings_admin_write_aal2 ON public.platform_settings
   FOR ALL TO authenticated
-  USING ((SELECT public.selliboo_is_admin()))
-  WITH CHECK ((SELECT public.selliboo_is_admin()));
+  USING ((SELECT public.selliboo_is_admin()) AND (SELECT public.selliboo_is_aal2()))
+  WITH CHECK ((SELECT public.selliboo_is_admin()) AND (SELECT public.selliboo_is_aal2()));
 DROP TRIGGER IF EXISTS trg_platform_settings_version ON public.platform_settings;
 CREATE TRIGGER trg_platform_settings_version
   BEFORE UPDATE ON public.platform_settings
@@ -2203,10 +2344,15 @@ CREATE TABLE IF NOT EXISTS public.platform_fee_overrides (
 ALTER TABLE public.platform_fee_overrides ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.platform_fee_overrides FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS platform_fee_overrides_admin ON public.platform_fee_overrides;
-CREATE POLICY platform_fee_overrides_admin ON public.platform_fee_overrides
+DROP POLICY IF EXISTS platform_fee_overrides_admin_read ON public.platform_fee_overrides;
+DROP POLICY IF EXISTS platform_fee_overrides_admin_write_aal2 ON public.platform_fee_overrides;
+CREATE POLICY platform_fee_overrides_admin_read ON public.platform_fee_overrides
+  FOR SELECT TO authenticated
+  USING ((SELECT public.selliboo_is_admin()));
+CREATE POLICY platform_fee_overrides_admin_write_aal2 ON public.platform_fee_overrides
   FOR ALL TO authenticated
-  USING ((SELECT public.selliboo_is_admin()))
-  WITH CHECK ((SELECT public.selliboo_is_admin()));
+  USING ((SELECT public.selliboo_is_admin()) AND (SELECT public.selliboo_is_aal2()))
+  WITH CHECK ((SELECT public.selliboo_is_admin()) AND (SELECT public.selliboo_is_aal2()));
 DROP TRIGGER IF EXISTS trg_platform_fee_overrides_version ON public.platform_fee_overrides;
 CREATE TRIGGER trg_platform_fee_overrides_version
   BEFORE UPDATE ON public.platform_fee_overrides
@@ -3093,6 +3239,8 @@ BEGIN
   DELETE FROM public.tenant_inbox_threads WHERE user_id = p_user_id;
   DELETE FROM public.tenant_inbox_quick_replies WHERE user_id = p_user_id;
   DELETE FROM public.tenant_inbox_staff WHERE user_id = p_user_id;
+  DELETE FROM public.merchant_mfa_recovery_codes WHERE user_id = p_user_id;
+  DELETE FROM public.merchant_security_notifications WHERE user_id = p_user_id;
   DELETE FROM public.tenant_inbox_suggested_replies WHERE user_id = p_user_id;
   DELETE FROM public.tenant_social_leads WHERE user_id = p_user_id;
   DELETE FROM public.tenant_social_leads_meta WHERE user_id = p_user_id;
@@ -4158,3 +4306,27 @@ REVOKE ALL ON FUNCTION public.selliboo_apply_refund_provider_event(text,text,int
 GRANT EXECUTE ON FUNCTION public.selliboo_reserve_refund(uuid,text,integer,text,text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.selliboo_record_refund_submission(uuid,text,text,text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.selliboo_apply_refund_provider_event(text,text,integer,text,text) TO service_role;
+
+-- ============================================================================
+-- MFA Assurance Level (AAL2) Enforcement on Role Management & Core Security
+-- ============================================================================
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.tables
+    WHERE table_schema = 'public' AND table_name = 'user_roles'
+  ) THEN
+    ALTER TABLE public.user_roles ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE public.user_roles FORCE ROW LEVEL SECURITY;
+    DROP POLICY IF EXISTS user_roles_self_or_admin_read ON public.user_roles;
+    DROP POLICY IF EXISTS user_roles_admin_write_aal2 ON public.user_roles;
+    CREATE POLICY user_roles_self_or_admin_read ON public.user_roles
+      FOR SELECT TO authenticated
+      USING ((SELECT auth.uid()) = user_id OR (SELECT public.selliboo_is_admin()));
+    CREATE POLICY user_roles_admin_write_aal2 ON public.user_roles
+      FOR ALL TO authenticated
+      USING ((SELECT public.selliboo_is_admin()) AND (SELECT public.selliboo_is_aal2()))
+      WITH CHECK ((SELECT public.selliboo_is_admin()) AND (SELECT public.selliboo_is_aal2()));
+  END IF;
+END
+$$;

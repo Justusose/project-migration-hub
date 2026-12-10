@@ -15,7 +15,11 @@ import {
   resolveValidatedInstagramEnvScopes,
   resolveValidatedMetaEnvScopes,
 } from "../server/meta-permissions.server";
-import { getTenantChannels, upsertTenantChannels } from "../server/storefront-store.server";
+import {
+  addPendingInquiry,
+  getTenantChannels,
+  upsertTenantChannels,
+} from "../server/storefront-store.server";
 
 const originalFetch = globalThis.fetch;
 const ENV_KEYS_TO_RESTORE = [
@@ -914,7 +918,20 @@ describe("Meta OAuth Enterprise Capability & Permission Registry (P01)", () => {
       const replyJson = (await replyRes!.json()) as { delivered: boolean };
       expect(replyJson.delivered).toBe(true);
 
-      // 5. Send WhatsApp Cloud API message with verified wa_messaging capability
+      // 5. Send WhatsApp Cloud API message with verified wa_messaging capability inside 24h window
+      await addPendingInquiry({
+        id: `wa_e2e_${crypto.randomUUID()}`,
+        slug: `shop-${uid}`,
+        userId: uid,
+        customerName: "Kemi Adeyemi",
+        customerPhone: "2348035550199",
+        channel: "WhatsApp",
+        sectionTitle: "WhatsApp message",
+        body: "Hello, please confirm my Aso Oke order",
+        createdAt: new Date().toISOString(),
+        syncedToSupabase: false,
+      });
+
       const waRes = await handleApiRequest(
         new Request("https://selliboo.com.ng/api/whatsapp/send", {
           method: "POST",

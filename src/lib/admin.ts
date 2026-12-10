@@ -14,6 +14,7 @@ import type {
   RedactedWebhookQueueItem,
   WebhookReliabilityMetricsSnapshot,
 } from "@/lib/webhook-security";
+import { MfaRequiredError, parseMfaChallengeDetail } from "@/lib/mfa-security";
 
 export type AdminRole = "admin" | "moderator";
 
@@ -614,6 +615,10 @@ async function adminFetch<T>(path: string, init?: RequestInit): Promise<T> {
     json = null;
   }
   if (!res.ok) {
+    const mfaDetail = parseMfaChallengeDetail(res.status, json);
+    if (mfaDetail) {
+      throw new MfaRequiredError(mfaDetail);
+    }
     const msg =
       json && typeof json === "object" && "error" in json && typeof json.error === "string"
         ? json.error

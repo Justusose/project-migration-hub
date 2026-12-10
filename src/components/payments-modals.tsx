@@ -7,6 +7,8 @@ import {
   type PaystackBankOption,
 } from "@/lib/payments-ledger";
 import type { PaymentsSetupConfig } from "@/lib/storefront-types";
+import { MfaStepUpModal } from "@/components/mfa-step-up-modal";
+import type { MfaChallengeDetail } from "@/lib/mfa-security";
 import {
   connectPaystackSubaccount,
   fetchPaystackBanks,
@@ -49,6 +51,7 @@ export function SubaccountConnectModal({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [currentPassword, setCurrentPassword] = useState("");
+  const [mfaChallenge, setMfaChallenge] = useState<MfaChallengeDetail | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -79,8 +82,7 @@ export function SubaccountConnectModal({
 
   const sampleSplit = computeSharedFeeSplit(25000);
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  async function executeSubaccountConnect() {
     setErrorMsg("");
     setSubmitting(true);
     try {
@@ -97,6 +99,11 @@ export function SubaccountConnectModal({
         currentPassword,
       });
 
+      if (res.mfaDetail) {
+        setMfaChallenge(res.mfaDetail);
+        return;
+      }
+
       if (res.error) {
         setErrorMsg(res.error);
         return;
@@ -111,6 +118,11 @@ export function SubaccountConnectModal({
     } finally {
       setSubmitting(false);
     }
+  }
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    await executeSubaccountConnect();
   }
 
   return (
@@ -404,6 +416,14 @@ export function SubaccountConnectModal({
           </div>
         </form>
       </div>
+      <MfaStepUpModal
+        detail={mfaChallenge}
+        onClose={() => setMfaChallenge(null)}
+        onVerified={() => {
+          setMfaChallenge(null);
+          void executeSubaccountConnect();
+        }}
+      />
     </div>
   );
 }
@@ -426,6 +446,7 @@ export function PaymentRefundModal({
   const [errorMsg, setErrorMsg] = useState("");
   // One key per refund attempt: a retried or double-submitted request maps to the same refund.
   const [requestKey, setRequestKey] = useState(() => crypto.randomUUID());
+  const [mfaChallenge, setMfaChallenge] = useState<MfaChallengeDetail | null>(null);
 
   useEffect(() => {
     if (!row) return;
@@ -446,8 +467,7 @@ export function PaymentRefundModal({
 
   const maxRefundable = Math.max(0, row.amountPaid - row.refundAmount);
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  async function executeRefundSubmit() {
     if (!row) return;
     const numeric = Number(amount);
     if (!Number.isFinite(numeric) || numeric <= 0) {
@@ -464,6 +484,10 @@ export function PaymentRefundModal({
         reason: reason.trim(),
         idempotencyKey: requestKey,
       });
+      if (res.mfaDetail) {
+        setMfaChallenge(res.mfaDetail);
+        return;
+      }
       if (res.error) {
         setErrorMsg(res.error);
         if (!res.retrySameRequest) setRequestKey(crypto.randomUUID());
@@ -481,6 +505,11 @@ export function PaymentRefundModal({
     } finally {
       setSubmitting(false);
     }
+  }
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    await executeRefundSubmit();
   }
 
   return (
@@ -607,6 +636,14 @@ export function PaymentRefundModal({
           </div>
         </form>
       </div>
+      <MfaStepUpModal
+        detail={mfaChallenge}
+        onClose={() => setMfaChallenge(null)}
+        onVerified={() => {
+          setMfaChallenge(null);
+          void executeRefundSubmit();
+        }}
+      />
     </div>
   );
 }

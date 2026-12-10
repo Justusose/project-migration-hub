@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { FileText, Plus, RefreshCw, RotateCcw, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
@@ -12,7 +12,9 @@ import {
   LoadState,
   StatCard,
 } from "@/components/admin-shell";
+import { MfaStepUpModal } from "@/components/mfa-step-up-modal";
 import { naira } from "@/components/app-shell";
+import { isMfaRequiredError, type MfaChallengeDetail } from "@/lib/mfa-security";
 import {
   adminCreatePromo,
   adminDeletePromo,
@@ -72,6 +74,12 @@ function Plans() {
   const [refundOpen, setRefundOpen] = useState(false);
   const [refundAmountStr, setRefundAmountStr] = useState("");
   const [refundReason, setRefundReason] = useState("");
+  const [mfaChallenge, setMfaChallenge] = useState<MfaChallengeDetail | null>(null);
+  const pendingRefundArgsRef = useRef<{
+    ref: string;
+    amountNgn?: number | undefined;
+    reason: string;
+  } | null>(null);
 
   // Paid workspaces page
   const [wsPage, setWsPage] = useState(1);
@@ -124,12 +132,23 @@ function Plans() {
   });
 
   const refundPaystack = useMutation({
-    mutationFn: ({ ref, amountNgn, reason }: { ref: string; amountNgn?: number; reason: string }) =>
-      adminRefundLedgerPaystack(ref, {
+    mutationFn: ({
+      ref,
+      amountNgn,
+      reason,
+    }: {
+      ref: string;
+      amountNgn?: number | undefined;
+      reason: string;
+    }) => {
+      pendingRefundArgsRef.current = { ref, amountNgn, reason };
+      return adminRefundLedgerPaystack(ref, {
         ...(amountNgn ? { amountNgn } : {}),
         ...(reason ? { reason } : {}),
-      }),
+      });
+    },
     onSuccess: (res) => {
+      pendingRefundArgsRef.current = null;
       toast.success(
         res.confirmationStatus === "pending"
           ? `Paystack accepted ${naira(res.refundAmount)} refund; provider confirmation pending.`
@@ -139,7 +158,13 @@ function Plans() {
       setReceipt(null);
       void qc.invalidateQueries({ queryKey: ["admin"] });
     },
-    onError: (e) => toast.error(e instanceof Error ? e.message : "Paystack refund failed"),
+    onError: (e) => {
+      if (isMfaRequiredError(e)) {
+        setMfaChallenge(e.detail);
+        return;
+      }
+      toast.error(e instanceof Error ? e.message : "Paystack refund failed");
+    },
   });
 
   const saveCatalog = useMutation({
@@ -1017,6 +1042,19 @@ function Plans() {
           </div>
         </div>
       )}
+
+      <MfaStepUpModal
+        detail={mfaChallenge}
+        onClose={() => {
+          setMfaChallenge(null);
+          pendingRefundArgsRef.current = null;
+        }}
+        onVerified={() => {
+          const args = pendingRefundArgsRef.current;
+          setMfaChallenge(null);
+          if (args) refundPaystack.mutate(args);
+        }}
+      />
     </AdminShell>
   );
 }

@@ -21,6 +21,10 @@ import {
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { DocumentSharingPanel } from "@/components/document-sharing-panel";
+import {
+  WhatsAppDeliveryStatusLabel,
+  WhatsAppTemplateSendModal,
+} from "@/components/whatsapp-template-send-modal";
 import { supabase } from "@/integrations/supabase/client";
 import {
   formatNaira,
@@ -112,6 +116,7 @@ export function OrderDetailDrawer({
   const [activeTab, setActiveTab] = useState<"details" | "flags" | "timeline">("details");
   const [utilityTemplates, setUtilityTemplates] = useState<MessengerUtilityTemplateRecord[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
+  const [waTemplateModalOpen, setWaTemplateModalOpen] = useState(false);
   const lastSyncedRef = useRef<string>("");
 
   useEffect(() => {
@@ -242,16 +247,36 @@ export function OrderDetailDrawer({
         message = `Hi ${card.customerName}, a friendly reminder for order ${orderTag} (${itemsText}). Delivery fee ${formatNaira(liveTotals.deliveryFee)}, total ${formatNaira(liveTotals.total)}.`;
       }
 
-      const { data, error } = await sendWhatsAppOrBuildLink({
+      const waRes = await sendWhatsAppOrBuildLink({
         customerName: card.customerName,
         customerPhone: customerPhone.trim() || undefined,
         message,
         ...(card.orderNumber ? { orderNumber: card.orderNumber } : {}),
+        orderId: card.key,
+        ...(card.conversationId ? { conversationId: card.conversationId } : {}),
+        contextPurpose: kind === "followup" ? "follow_up" : "order_update",
         itemsSummary: itemsText,
         amount: liveTotals.total,
         attachPaystackLink: kind === "payment" || kind === "quote",
       });
 
+      if (waRes.code === "WHATSAPP_24H_WINDOW_CLOSED") {
+        onToast(
+          waRes.error ||
+            "24h WhatsApp customer-service window is closed. Send an approved template instead.",
+        );
+        setWaTemplateModalOpen(true);
+        setBusyAction(null);
+        return;
+      }
+
+      if (waRes.code === "WHATSAPP_CONSENT_WITHDRAWN") {
+        onToast(waRes.error || "Customer opted out of WhatsApp messages.");
+        setBusyAction(null);
+        return;
+      }
+
+      const { data, error } = waRes;
       if (error || !data) {
         onToast(error || "Could not prepare WhatsApp message.");
         setBusyAction(null);
@@ -366,11 +391,16 @@ export function OrderDetailDrawer({
                 </span>
               )}
             </div>
-            <p className="mt-1 text-sm text-[#524E6E] truncate">
+            <p className="mt-1 flex flex-wrap items-center gap-1.5 text-sm text-[#524E6E] truncate">
               <span className="font-semibold text-[#16132B]">{card.customerName}</span>
-              {" · "}
-              {card.channel}
-              {card.isRepeatBuyer ? ` · Repeat (${card.customerOrderCount} orders)` : ""}
+              <span>· {card.channel}</span>
+              {card.isRepeatBuyer ? <span>· Repeat ({card.customerOrderCount} orders)</span> : null}
+              {card.lastDeliveryStatus ? (
+                <>
+                  <span>·</span>
+                  <WhatsAppDeliveryStatusLabel status={card.lastDeliveryStatus} />
+                </>
+              ) : null}
             </p>
           </div>
 
@@ -576,9 +606,19 @@ export function OrderDetailDrawer({
                   )}
                 </>
               )}
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => setWaTemplateModalOpen(true)}
+                className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-xs font-semibold text-[#4C26DC] hover:bg-[#F2EEFE]"
+              >
+                <Send className="h-3.5 w-3.5" /> WhatsApp template
+              </button>
             </div>
 
-            {card.documentToken && <DocumentSharingPanel documentKey={card.key} orderNumber={card.orderNumber} />}
+            {card.documentToken && (
+              <DocumentSharingPanel documentKey={card.key} orderNumber={card.orderNumber} />
+            )}
 
             {reminderBox && reminderBox.orderKey === card.key && (
               <div className="rounded-lg border border-[#C6C0DE] bg-[#F7F6FC] p-3 space-y-2 text-xs">
@@ -1291,6 +1331,36 @@ export function OrderDetailDrawer({
           )}
         </div>
       </div>
+
+      <WhatsAppTemplateSendModal
+        open={waTemplateModalOpen}
+        onClose={() => setWaTemplateModalOpen(false)}
+        contextSource="orders"
+        contextPurpose="order_update"
+        customerName={card.customerName}
+        recipientPhone={customerPhone.trim()}
+        conversationId={card.conversationId}
+        orderId={card.key}
+        orderNumber={card.orderNumber}
+        suggestedDefaults={{
+          orderNumber: card.orderNumber,
+          amountText: formatNaira(liveTotals.total),
+          itemsSummary: cleanItems.length > 0 ? formatLineItemsSummary(cleanItems) : undefined,
+          shopName: businessName || undefined,
+        }}
+        onSent={async (res) => {
+          await appendMessageToCustomerInbox({
+            customerName: card.customerName,
+            body: res.renderedFullText,
+            sender: "you",
+            channel: "WhatsApp",
+            mode: "oja",
+            ...(card.conversationId ? { conversationId: card.conversationId } : {}),
+          });
+          await refreshAll();
+          onToast("Approved WhatsApp template sent.");
+        }}
+      />
     </div>
   );
 }

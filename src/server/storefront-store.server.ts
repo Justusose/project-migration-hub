@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import type { MetaChannelCapabilitySnapshot } from "../lib/meta-permissions";
+import { clearMfaSecurityForTests } from "./mfa-assurance.server";
 import {
   DEFAULT_CUSTOMER_ASSET_ID,
   buildCustomerIdentityKey,
@@ -1808,6 +1809,7 @@ export async function getTenantExternalContact(
 export async function findTenantByWhatsAppMetadata(params: {
   phoneNumberId?: string | undefined;
   displayPhone?: string | undefined;
+  wabaId?: string | undefined;
 }): Promise<{
   userId: string;
   slug: string;
@@ -1882,6 +1884,35 @@ export async function findTenantByWhatsAppMetadata(params: {
         userId: sf.userId,
         slug: sf.slug,
         channels: data.channels[sf.userId] ?? null,
+      };
+    }
+  }
+
+  const cleanWabaId = params.wabaId?.trim();
+  if (cleanWabaId) {
+    const pgRow = await pgFindActiveChannelRow({ platform: "whatsapp", wabaId: cleanWabaId });
+    if (pgRow.handled) {
+      if (!pgRow.row) return null;
+      const uid = String(pgRow.row["user_id"]);
+      const [sfRes, chRes] = await Promise.all([
+        pgGetStorefrontByUserId(uid),
+        pgGetTenantChannels(uid),
+      ]);
+      return {
+        userId: uid,
+        slug: sfRes.value?.slug || "shop",
+        channels: chRes.value,
+      };
+    }
+    const matchedCh = Object.values(data.channels).find(
+      (ch) => ch.whatsapp?.connected && (ch.whatsapp.wabaId?.trim() || "") === cleanWabaId,
+    );
+    if (matchedCh) {
+      const sf = Object.values(data.storefronts).find((s) => s.userId === matchedCh.userId);
+      return {
+        userId: matchedCh.userId,
+        slug: sf?.slug || "shop",
+        channels: matchedCh,
       };
     }
   }
@@ -2572,7 +2603,19 @@ export function addPendingInquiry(
   return serialized(async () => {
     if (await pgAddPendingInquiry(inquiry)) return inquiry;
     const data = await readStoreFile(true);
-    data.inquiries.unshift(inquiry);
+    const existingIdx = data.inquiries.findIndex(
+      (item) => item.id === inquiry.id && item.userId === inquiry.userId,
+    );
+    if (existingIdx >= 0) {
+      const prev = data.inquiries[existingIdx]!;
+      data.inquiries[existingIdx] = {
+        ...prev,
+        ...inquiry,
+        syncedToSupabase: Boolean(prev.syncedToSupabase) || Boolean(inquiry.syncedToSupabase),
+      };
+    } else {
+      data.inquiries.unshift(inquiry);
+    }
     await writeStoreFile(data);
     return inquiry;
   });
@@ -3189,6 +3232,7 @@ export function createDefaultSettingsWorkspace(): TenantSettingsWorkspace {
       quietHoursEnd: "08:00",
       suppressedContacts: [],
     },
+    whatsappDispatches: [],
     updatedAt: now,
   };
 }
@@ -3210,6 +3254,9 @@ function mergeSettingsWorkspace(raw?: Partial<TenantSettingsWorkspace>): TenantS
     },
     payments: { ...def.payments, ...(raw.payments ?? {}) },
     templates: Array.isArray(raw.templates) ? raw.templates : def.templates,
+    whatsappDispatches: Array.isArray(raw.whatsappDispatches)
+      ? raw.whatsappDispatches.slice(0, 500)
+      : [],
     notifications: { ...def.notifications, ...(raw.notifications ?? {}) },
     billing: (() => {
       const merged = {
@@ -3863,6 +3910,7 @@ export function deleteAllTenantData(userId: string): Promise<void> {
   return serialized(async () => {
     const deletedInPg = await pgDeleteAllTenantDataTx(cleanUserId);
     workspaceStatusCache.delete(cleanUserId);
+    clearMfaSecurityForTests(cleanUserId);
 
     const mediaStorageKeys = new Set<string>();
     if (!deletedInPg) {

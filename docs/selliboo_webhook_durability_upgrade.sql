@@ -40,6 +40,28 @@ $$;
 REVOKE EXECUTE ON FUNCTION public.selliboo_is_admin() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.selliboo_is_admin() TO authenticated, service_role;
 
+CREATE OR REPLACE FUNCTION public.selliboo_auth_aal()
+RETURNS text
+LANGUAGE sql
+STABLE
+SET search_path = public
+AS $$
+  SELECT COALESCE(NULLIF((SELECT auth.jwt() ->> 'aal'), ''), 'aal1');
+$$;
+REVOKE EXECUTE ON FUNCTION public.selliboo_auth_aal() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.selliboo_auth_aal() TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.selliboo_is_aal2()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SET search_path = public
+AS $$
+  SELECT (SELECT public.selliboo_auth_aal()) = 'aal2';
+$$;
+REVOKE EXECUTE ON FUNCTION public.selliboo_is_aal2() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.selliboo_is_aal2() TO authenticated, service_role;
+
 -- ============================================================================
 -- 4. Durable Webhook Inbox, Processing Queue, Deduplication, Leases,
 --    Retry Attempts, Dead-Letter Vault & Operational Telemetry (7 tables)
@@ -376,6 +398,8 @@ BEGIN
   DELETE FROM public.tenant_inbox_threads WHERE user_id = p_user_id;
   DELETE FROM public.tenant_inbox_quick_replies WHERE user_id = p_user_id;
   DELETE FROM public.tenant_inbox_staff WHERE user_id = p_user_id;
+  DELETE FROM public.merchant_mfa_recovery_codes WHERE user_id = p_user_id;
+  DELETE FROM public.merchant_security_notifications WHERE user_id = p_user_id;
   DELETE FROM public.tenant_inbox_suggested_replies WHERE user_id = p_user_id;
   DELETE FROM public.tenant_social_leads WHERE user_id = p_user_id;
   DELETE FROM public.tenant_social_leads_meta WHERE user_id = p_user_id;

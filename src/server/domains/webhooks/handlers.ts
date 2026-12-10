@@ -1,20 +1,84 @@
 // Extracted from api.server.ts — behaviour unchanged.
-import { isSafeHttpOrLocalUrl, normalizeNigerianWhatsApp, serializeMediaToken, type PendingStorefrontInquiry } from "../../../lib/storefront-types";
-import { StrictInstagramDirectWebhookPayloadSchema, StrictMetaWebhookPayloadSchema, StrictWhatsAppWebhookPayloadSchema, redactWebhookAuditPayload } from "../../../lib/webhook-security";
+import {
+  isSafeHttpOrLocalUrl,
+  normalizeNigerianWhatsApp,
+  serializeMediaToken,
+  type PendingStorefrontInquiry,
+} from "../../../lib/storefront-types";
+import {
+  StrictInstagramDirectWebhookPayloadSchema,
+  StrictMetaWebhookPayloadSchema,
+  StrictWhatsAppWebhookPayloadSchema,
+  redactWebhookAuditPayload,
+} from "../../../lib/webhook-security";
 import { recordWebhookEvent } from "../../enterprise-store.server";
 import { resolveAuthorizedMerchantWhatsAppCredentials } from "../../merchant-whatsapp.server";
-import { ingestPaidLeadRecord, recordInboundWebhookAssetEvent, setMessagingConsentRecord, updateMessengerTemplateReviewStatus, upsertIncomingPageMention } from "../../meta-platform.server";
+import {
+  ingestPaidLeadRecord,
+  recordInboundWebhookAssetEvent,
+  setMessagingConsentRecord,
+  updateMessengerTemplateReviewStatus,
+  upsertIncomingPageMention,
+} from "../../meta-platform.server";
 import { ingestSocialCommentWebhook } from "../../social-leads.server";
-import { addPendingInquiry, findTenantByMetaChannelId, findTenantByTikTokOpenId, findTenantByWhatsAppMetadata, getTenantBusinessTikTok, getTenantChannels, isWorkspaceSuspended, saveTenantExternalContactIdentity, type TenantSocialChannels, upsertTenantChannels } from "../../storefront-store.server";
-import { findTikTokCommentFromVideo, getTikTokRuntimeConfig, verifyTikTokBusinessWebhookSignature } from "../../tiktok.server";
+import {
+  addPendingInquiry,
+  findTenantByMetaChannelId,
+  findTenantByTikTokOpenId,
+  findTenantByWhatsAppMetadata,
+  getTenantBusinessTikTok,
+  getTenantChannels,
+  isWorkspaceSuspended,
+  saveTenantExternalContactIdentity,
+  type TenantSocialChannels,
+  upsertTenantChannels,
+} from "../../storefront-store.server";
+import {
+  findTikTokCommentFromVideo,
+  getTikTokRuntimeConfig,
+  verifyTikTokBusinessWebhookSignature,
+} from "../../tiktok.server";
 import { drainLimit } from "./service";
-import { WebhookDurabilityError, claimDurableWebhookEventIdempotency, drainWebhookQueue, enqueueVerifiedWebhookBatch, readBoundedRawBodyBytes, recordWebhookSecurityReject, recoverStuckWebhookJobs, registerWebhookJobExecutor, resolveExpectedWebhookSecrets, sha256Hex, type EnqueueVerifiedWebhookItemInput, validateWebhookContentType, verifyXHubSignature256RawBytes } from "../../webhook-reliability.server";
+import {
+  WebhookDurabilityError,
+  claimDurableWebhookEventIdempotency,
+  drainWebhookQueue,
+  enqueueVerifiedWebhookBatch,
+  readBoundedRawBodyBytes,
+  recordWebhookSecurityReject,
+  recoverStuckWebhookJobs,
+  registerWebhookJobExecutor,
+  resolveExpectedWebhookSecrets,
+  sha256Hex,
+  type EnqueueVerifiedWebhookItemInput,
+  validateWebhookContentType,
+  verifyXHubSignature256RawBytes,
+} from "../../webhook-reliability.server";
 import crypto from "node:crypto";
 import { Type } from "@google/genai";
 import { jsonResponse, safeTimingEqual } from "../../shared/http.server";
-import { WhatsAppWebhookMessage, buildVerifiedWebhookChallengeResponse, getWebhookPlatformSettings, ingestWhatsAppMediaToTenantStore, isAsyncWebhookMode, lookupTenantByPhoneFromSupabasePostgres, normalizeMime, phoneTail10, resolveTenantBySlug, tryMirrorInquiryToSupabaseAdmin } from "../../api.server";
+import {
+  applyWhatsAppTemplateStatusWebhook,
+  applyWhatsAppWebhookDeliveryStatuses,
+  handleWhatsAppInboundConsentKeywords,
+} from "../../whatsapp-templates.server";
+import {
+  WhatsAppWebhookMessage,
+  buildVerifiedWebhookChallengeResponse,
+  getWebhookPlatformSettings,
+  ingestWhatsAppMediaToTenantStore,
+  isAsyncWebhookMode,
+  lookupTenantByPhoneFromSupabasePostgres,
+  normalizeMime,
+  phoneTail10,
+  resolveTenantBySlug,
+  tryMirrorInquiryToSupabaseAdmin,
+} from "../../api.server";
 
-export async function handleWhatsAppWebhookGet(request: Request, tenantSlug?: string): Promise<Response> {
+export async function handleWhatsAppWebhookGet(
+  request: Request,
+  tenantSlug?: string,
+): Promise<Response> {
   const url = new URL(request.url);
   const mode = url.searchParams.get("hub.mode");
   const token = (url.searchParams.get("hub.verify_token") ?? "").trim();
@@ -121,7 +185,13 @@ export async function extractWhatsAppMessageBody(
 
 export async function executeVerifiedWebhookJob(params: {
   job: {
-    provider: "facebook_page" | "instagram_via_meta" | "instagram_direct" | "whatsapp_waba";
+    provider:
+      | "facebook_page"
+      | "instagram_via_meta"
+      | "instagram_direct"
+      | "whatsapp_waba"
+      | "tiktok"
+      | "paystack";
     assetId: string;
     tenantUserId: string;
     tenantSlug: string;
@@ -131,6 +201,9 @@ export async function executeVerifiedWebhookJob(params: {
   payload: Record<string, unknown>;
 }): Promise<{ ingested: number }> {
   const { job, payload } = params;
+  if (job.provider === "tiktok" || job.provider === "paystack") {
+    return { ingested: 0 };
+  }
 
   if (job.eventKind === "wa.message") {
     const msg = payload["msg"] as WhatsAppWebhookMessage;
@@ -163,6 +236,12 @@ export async function executeVerifiedWebhookJob(params: {
             phone: senderPhone || msg.from,
           })
         : null;
+      await handleWhatsAppInboundConsentKeywords({
+        userId: job.tenantUserId,
+        senderPhone: senderPhone || msg.from || "",
+        senderName,
+        body: textBody,
+      }).catch(() => undefined);
       const inquiry: PendingStorefrontInquiry = {
         id: `wa_${crypto.randomUUID()}`,
         slug: job.tenantSlug,
@@ -201,6 +280,34 @@ export async function executeVerifiedWebhookJob(params: {
 
   if (job.eventKind === "wa.change") {
     const wabaId = typeof payload["wabaId"] === "string" ? payload["wabaId"] : undefined;
+    const statuses = Array.isArray(payload["statuses"])
+      ? (payload["statuses"] as Array<Record<string, unknown>>)
+      : [];
+    const rawValue =
+      payload["rawValue"] && typeof payload["rawValue"] === "object"
+        ? (payload["rawValue"] as Record<string, unknown>)
+        : null;
+
+    if (statuses.length > 0) {
+      await applyWhatsAppWebhookDeliveryStatuses({
+        userId: job.tenantUserId,
+        statuses,
+      }).catch(() => undefined);
+    }
+
+    if (
+      rawValue &&
+      (job.field === "message_template_status_update" ||
+        job.field === "message_template_category_update" ||
+        rawValue["message_template_id"] !== undefined ||
+        rawValue["message_template_name"] !== undefined)
+    ) {
+      await applyWhatsAppTemplateStatusWebhook({
+        userId: job.tenantUserId,
+        rawValue,
+      }).catch(() => undefined);
+    }
+
     const tenantChannels = await getTenantChannels(job.tenantUserId);
     await recordInboundWebhookAssetEvent({
       userId: job.tenantUserId,
@@ -214,7 +321,9 @@ export async function executeVerifiedWebhookJob(params: {
     return { ingested: 0 };
   }
 
-  const isInstagram = job.provider === "instagram_via_meta" || job.provider === "instagram_direct";
+  const metaProvider:
+    "facebook_page" | "instagram_via_meta" | "instagram_direct" | "whatsapp_waba" = job.provider;
+  const isInstagram = metaProvider === "instagram_via_meta" || metaProvider === "instagram_direct";
   const channelKind: "Instagram" | "Facebook" = isInstagram ? "Instagram" : "Facebook";
   const storeChannelKey: "instagram" | "facebook" = isInstagram ? "instagram" : "facebook";
 
@@ -223,7 +332,7 @@ export async function executeVerifiedWebhookJob(params: {
       userId: job.tenantUserId,
       assetId: job.assetId,
       assetType: isInstagram ? "instagram_account" : "facebook_page",
-      providerKey: job.provider,
+      providerKey: metaProvider,
       targetId: job.assetId,
       eventType: `${storeChannelKey}.${job.field}`,
       field: job.field,
@@ -418,7 +527,6 @@ export async function executeVerifiedWebhookJob(params: {
   await recordMetaAssetEvent();
   return { ingested: 0 };
 }
-
 
 export async function handleWhatsAppWebhookPost(
   request: Request,
@@ -615,7 +723,9 @@ export async function handleWhatsAppWebhookPost(
         : bizPhone
           ? ((await findTenantByWhatsAppMetadata({ displayPhone: bizPhone })) ??
             (await lookupTenantByPhoneFromSupabasePostgres(bizPhone)))
-          : null;
+          : entryWabaId && changeField !== "messages"
+            ? await findTenantByWhatsAppMetadata({ wabaId: entryWabaId })
+            : null;
 
       let matched: {
         userId: string;
@@ -633,6 +743,11 @@ export async function handleWhatsAppWebhookPost(
           Boolean(bizPhone) &&
           phoneTail10(scopedWa?.displayPhone) !== "" &&
           phoneTail10(scopedWa?.displayPhone) === phoneTail10(bizPhone);
+        const wabaLevelEventMatches =
+          !phoneNumberId &&
+          !bizPhone &&
+          changeField !== "messages" &&
+          Boolean(entryWabaId && scopedWabaId && entryWabaId === scopedWabaId);
         const wabaMismatch = Boolean(entryWabaId && scopedWabaId && entryWabaId !== scopedWabaId);
         const crossTenantOwner = Boolean(assetTenant && assetTenant.userId !== scopedTenant.userId);
 
@@ -640,7 +755,7 @@ export async function handleWhatsAppWebhookPost(
           !scopedWa?.connected ||
           crossTenantOwner ||
           wabaMismatch ||
-          (!phoneIdMatches && !displayPhoneMatches)
+          (!phoneIdMatches && !displayPhoneMatches && !wabaLevelEventMatches)
         ) {
           await recordWebhookSecurityReject({
             endpoint: "whatsapp",
@@ -768,11 +883,17 @@ export async function handleWhatsAppWebhookPost(
             observedAssetId,
             changeField,
             statuses: val?.statuses ?? null,
+            templateEvent: val?.["event"] ?? null,
+            templateId: val?.["message_template_id"] ?? null,
+            templateName: val?.["message_template_name"] ?? null,
+            templateReason: val?.["reason"] ?? null,
           },
           conversationKey: `${matched.userId}:whatsapp:change:${observedAssetId}`,
           verifiedSecretSource: verifiedSecret.source,
           itemPayload: {
             wabaId: entryWabaId || matched.channels?.whatsapp?.wabaId || "",
+            ...(val?.statuses ? { statuses: val.statuses } : {}),
+            ...(val ? { rawValue: val } : {}),
           },
           payloadSummary: `whatsapp.${changeField} asset=${observedAssetId}`,
         });
@@ -874,7 +995,10 @@ export async function handleWhatsAppWebhookPost(
   });
 }
 
-export async function handleMetaWebhookGet(request: Request, tenantSlug?: string): Promise<Response> {
+export async function handleMetaWebhookGet(
+  request: Request,
+  tenantSlug?: string,
+): Promise<Response> {
   const url = new URL(request.url);
   const mode = url.searchParams.get("hub.mode");
   const token = (url.searchParams.get("hub.verify_token") ?? "").trim();
@@ -900,7 +1024,10 @@ export async function handleMetaWebhookGet(request: Request, tenantSlug?: string
   return new Response("Verification failed", { status: 403 });
 }
 
-export async function handleInstagramWebhookGet(request: Request, tenantSlug?: string): Promise<Response> {
+export async function handleInstagramWebhookGet(
+  request: Request,
+  tenantSlug?: string,
+): Promise<Response> {
   const url = new URL(request.url);
   const mode = url.searchParams.get("hub.mode");
   const token = (url.searchParams.get("hub.verify_token") ?? "").trim();

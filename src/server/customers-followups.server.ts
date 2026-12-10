@@ -51,7 +51,16 @@ import {
   createInstagramAdapter,
   sendFacebookPageMessengerMessage,
 } from "./instagram-adapters.server";
-import { hasCompleteMerchantWhatsAppCredentialSet } from "./merchant-whatsapp.server";
+import {
+  hasCompleteMerchantWhatsAppCredentialSet,
+  resolveAuthorizedMerchantWhatsAppCredentials,
+} from "./merchant-whatsapp.server";
+import {
+  checkWhatsAppConsentEligibility,
+  enforceWhatsApp24hWindowForText,
+  sendMerchantWhatsAppTemplate,
+} from "./whatsapp-templates.server";
+import { renderWhatsAppTemplatePreview } from "../lib/whatsapp-templates";
 
 export interface CustomersFollowUpsDeps {
   verifySupabaseUser: (
@@ -167,6 +176,10 @@ const CreateFollowUpDraftSchema = z.object({
   attachPaystackLink: z.boolean().default(false),
   message: z.string().trim().min(1).max(1800).optional(),
   scheduledFor: z.string().optional(),
+  templateId: z.string().trim().max(140).optional(),
+  templateName: z.string().trim().max(512).optional(),
+  templateLanguage: z.string().trim().max(24).optional(),
+  templateVariables: z.record(z.string().max(1000)).optional(),
 });
 
 const UpdateFollowUpDraftSchema = z.object({
@@ -178,12 +191,21 @@ const UpdateFollowUpDraftSchema = z.object({
   scheduledFor: z.string().nullable().optional(),
   status: z.enum(["draft", "scheduled", "sent", "dismissed"]).optional(),
   attachPaystackLink: z.boolean().optional(),
+  templateId: z.string().trim().max(140).nullable().optional(),
+  templateName: z.string().trim().max(512).nullable().optional(),
+  templateLanguage: z.string().trim().max(24).nullable().optional(),
+  templateVariables: z.record(z.string().max(1000)).nullable().optional(),
 });
 
 const SendDraftSchema = z.object({
   confirmLinkSent: z.boolean().optional(),
   bypassCap: z.boolean().optional(),
   messageOverride: z.string().trim().min(1).max(1800).optional(),
+  templateId: z.string().trim().max(140).optional(),
+  templateName: z.string().trim().max(512).optional(),
+  templateLanguage: z.string().trim().max(24).optional(),
+  templateVariables: z.record(z.string().max(1000)).optional(),
+  idempotencyKey: z.string().trim().max(200).optional(),
 });
 
 const BulkSendSchema = z.object({
@@ -735,19 +757,24 @@ async function dispatchDraftThroughProvider(params: {
   messageText: string;
   deps: CustomersFollowUpsDeps;
   confirmLinkSent?: boolean | undefined;
+  idempotencyKey?: string | undefined;
 }): Promise<{
   sent: boolean;
+  httpStatus?: number | undefined;
   requiresLinkOpen?: boolean | undefined;
   providerUsed: FollowUpDraftItem["providerUsed"];
   whatsappUrl?: string | null | undefined;
   paymentUrl?: string | undefined;
   finalMessage: string;
+  lastTemplateDispatchId?: string | undefined;
+  lastDeliveryStatus?: "accepted" | "sent" | "delivered" | "read" | "failed" | undefined;
+  wabaMessageId?: string | undefined;
   error?: string | undefined;
   code?: string | undefined;
   candidateCount?: number | undefined;
   candidates?: RedactedCustomerIdentityCandidate[] | undefined;
 }> {
-  const { userId, origin, db, draft, deps, confirmLinkSent } = params;
+  const { userId, origin, db, draft, deps, confirmLinkSent, idempotencyKey } = params;
   let finalMessage = params.messageText.trim();
   let paymentUrl = draft.paymentUrl || "";
 
@@ -883,7 +910,104 @@ async function dispatchDraftThroughProvider(params: {
     }
   }
 
-  // Default: WhatsApp provider (Cloud API first, wa.me link fallback)
+  // WhatsApp Template Dispatch (no plain-text fallback)
+  if (draft.templateId || draft.templateName) {
+    const tplRes = await sendMerchantWhatsAppTemplate(userId, {
+      templateId: draft.templateId,
+      templateName: draft.templateName,
+      language: draft.templateLanguage,
+      recipientPhone: draft.customerPhone || "",
+      customerName: draft.customerName,
+      customerId: draft.customerId || undefined,
+      customerIdentityId: draft.customerIdentityId,
+      conversationId: draft.conversationId,
+      orderNumber: draft.orderNumber,
+      followUpId: draft.id,
+      variables: draft.templateVariables,
+      contextSource: "followups",
+      contextPurpose: draft.category === "unpaid_nudge" ? "payment_nudge" : "follow_up",
+      idempotencyKey,
+      db,
+    });
+    if (!tplRes.ok) {
+      return {
+        sent: false,
+        httpStatus: tplRes.httpStatus,
+        providerUsed: undefined,
+        ...(paymentUrl ? { paymentUrl } : {}),
+        finalMessage,
+        code: tplRes.code,
+        error: tplRes.error,
+      };
+    }
+    return {
+      sent: true,
+      providerUsed: "whatsapp_cloud_template",
+      whatsappUrl: null,
+      ...(paymentUrl ? { paymentUrl } : {}),
+      finalMessage: tplRes.rendered?.fullText || finalMessage,
+      lastTemplateDispatchId: tplRes.dispatch?.id,
+      lastDeliveryStatus: "accepted",
+      wabaMessageId: tplRes.wabaMessageId,
+    };
+  }
+
+  // Ordinary WhatsApp text: enforce 24h customer-service window and consent when Cloud API is active
+  const credCheck = await resolveAuthorizedMerchantWhatsAppCredentials(userId, {
+    requireMessagingCapability: true,
+  });
+  if (!credCheck.ok && credCheck.blocked) {
+    return {
+      sent: false,
+      httpStatus: 403,
+      providerUsed: undefined,
+      ...(paymentUrl ? { paymentUrl } : {}),
+      finalMessage,
+      code: credCheck.code,
+      error: credCheck.error,
+    };
+  }
+  if (credCheck.ok) {
+    const consentCheck = await checkWhatsAppConsentEligibility({
+      userId,
+      customerPhone: draft.customerPhone,
+      customerName: draft.customerName,
+      customerId: draft.customerId || undefined,
+      category: "UTILITY",
+    });
+    if (!consentCheck.allowed && consentCheck.code === "WHATSAPP_CONSENT_WITHDRAWN") {
+      return {
+        sent: false,
+        httpStatus: 403,
+        providerUsed: undefined,
+        ...(paymentUrl ? { paymentUrl } : {}),
+        finalMessage,
+        code: consentCheck.code,
+        error: consentCheck.error,
+      };
+    }
+
+    const windowCheck = await enforceWhatsApp24hWindowForText({
+      userId,
+      db,
+      conversationId: draft.conversationId,
+      customerPhone: draft.customerPhone,
+      customerName: draft.customerName,
+    });
+    if (!windowCheck.ok) {
+      return {
+        sent: false,
+        httpStatus: 409,
+        providerUsed: undefined,
+        ...(paymentUrl ? { paymentUrl } : {}),
+        finalMessage,
+        code: windowCheck.code,
+        error: windowCheck.error,
+      };
+    }
+  }
+
+  // Default: WhatsApp provider (Cloud API first, wa.me link fallback when Cloud API not configured)
   const waSend = await deps.sendWhatsAppCloudTextForUser(
     userId,
     draft.customerPhone || "",
@@ -1827,8 +1951,8 @@ export async function handleCustomersAndFollowUpsRoute(
       return jsonResponse({ ok: true });
     }
 
-    if (!input.customerName || !input.message) {
-      return jsonResponse({ error: "Choose a customer and enter a message." }, 400);
+    if (!input.customerName || (!input.message && !input.templateId && !input.templateName)) {
+      return jsonResponse({ error: "Choose a customer and enter a message or template." }, 400);
     }
 
     const cust = hydrated.customers.find(
@@ -1844,6 +1968,21 @@ export async function handleCustomersAndFollowUpsRoute(
         },
         409,
       );
+    }
+
+    let resolvedMessage = (input.message ?? "").trim();
+    if (!resolvedMessage && (input.templateId || input.templateName)) {
+      const settingsWs = await getTenantSettingsWorkspace(user.id);
+      const tpl = settingsWs.templates.find(
+        (t) =>
+          (input.templateId && t.id === input.templateId) ||
+          (input.templateName &&
+            t.name === input.templateName &&
+            (!input.templateLanguage || t.language === input.templateLanguage)),
+      );
+      resolvedMessage = tpl
+        ? renderWhatsAppTemplatePreview(tpl, input.templateVariables).fullText
+        : `WhatsApp template: ${input.templateName || input.templateId}`;
     }
 
     let verifiedIdentity = null;
@@ -1882,7 +2021,11 @@ export async function handleCustomersAndFollowUpsRoute(
       ...(input.orderAmount !== undefined ? { orderAmount: input.orderAmount } : {}),
       attachPaystackLink: input.attachPaystackLink,
       paymentUrl: "",
-      message: input.message,
+      message: resolvedMessage,
+      ...(input.templateId ? { templateId: input.templateId } : {}),
+      ...(input.templateName ? { templateName: input.templateName } : {}),
+      ...(input.templateLanguage ? { templateLanguage: input.templateLanguage } : {}),
+      ...(input.templateVariables ? { templateVariables: input.templateVariables } : {}),
       status,
       isSample: false,
       ...(input.scheduledFor ? { scheduledFor: new Date(input.scheduledFor).toISOString() } : {}),
@@ -1942,7 +2085,21 @@ export async function handleCustomersAndFollowUpsRoute(
               : input.scheduledFor !== undefined
                 ? "scheduled"
                 : d.status);
-          const { scheduledFor: _omitSched, ...rest } = d;
+          const {
+            scheduledFor: _omitSched,
+            templateId: prevTplId,
+            templateName: prevTplName,
+            templateLanguage: prevTplLang,
+            templateVariables: prevTplVars,
+            ...rest
+          } = d;
+          const nextTplId = input.templateId === null ? undefined : (input.templateId ?? prevTplId);
+          const nextTplName =
+            input.templateName === null ? undefined : (input.templateName ?? prevTplName);
+          const nextTplLang =
+            input.templateLanguage === null ? undefined : (input.templateLanguage ?? prevTplLang);
+          const nextTplVars =
+            input.templateVariables === null ? undefined : (input.templateVariables ?? prevTplVars);
           updatedDraft = {
             ...rest,
             ...(input.customerName !== undefined ? { customerName: input.customerName } : {}),
@@ -1953,6 +2110,10 @@ export async function handleCustomersAndFollowUpsRoute(
             ...(input.attachPaystackLink !== undefined
               ? { attachPaystackLink: input.attachPaystackLink }
               : {}),
+            ...(nextTplId ? { templateId: nextTplId } : {}),
+            ...(nextTplName ? { templateName: nextTplName } : {}),
+            ...(nextTplLang ? { templateLanguage: nextTplLang } : {}),
+            ...(nextTplVars ? { templateVariables: nextTplVars } : {}),
             status: nextStatus,
             ...(nextScheduled ? { scheduledFor: nextScheduled } : {}),
             updatedAt: new Date().toISOString(),
@@ -2063,6 +2224,10 @@ export async function handleCustomersAndFollowUpsRoute(
     const enrichedDraft: FollowUpDraftItem = {
       ...draft,
       customerPhone: draft.customerPhone || cust?.phone || "",
+      ...(input.templateId ? { templateId: input.templateId } : {}),
+      ...(input.templateName ? { templateName: input.templateName } : {}),
+      ...(input.templateLanguage ? { templateLanguage: input.templateLanguage } : {}),
+      ...(input.templateVariables ? { templateVariables: input.templateVariables } : {}),
     };
 
     const result = await dispatchDraftThroughProvider({
@@ -2073,6 +2238,7 @@ export async function handleCustomersAndFollowUpsRoute(
       messageText,
       deps,
       confirmLinkSent: input.confirmLinkSent,
+      idempotencyKey: input.idempotencyKey,
     });
 
     const now = new Date().toISOString();
@@ -2086,10 +2252,23 @@ export async function handleCustomersAndFollowUpsRoute(
         savedDraft = {
           ...rest,
           customerPhone: enrichedDraft.customerPhone,
+          ...(enrichedDraft.templateId ? { templateId: enrichedDraft.templateId } : {}),
+          ...(enrichedDraft.templateName ? { templateName: enrichedDraft.templateName } : {}),
+          ...(enrichedDraft.templateLanguage
+            ? { templateLanguage: enrichedDraft.templateLanguage }
+            : {}),
+          ...(enrichedDraft.templateVariables
+            ? { templateVariables: enrichedDraft.templateVariables }
+            : {}),
           message: result.finalMessage,
           ...(result.paymentUrl ? { paymentUrl: result.paymentUrl } : {}),
           status: result.sent ? "sent" : d.status,
           ...(result.sent ? { sentAt: now, providerUsed: result.providerUsed } : {}),
+          ...(result.lastTemplateDispatchId
+            ? { lastTemplateDispatchId: result.lastTemplateDispatchId }
+            : {}),
+          ...(result.lastDeliveryStatus ? { lastDeliveryStatus: result.lastDeliveryStatus } : {}),
+          ...(result.wabaMessageId ? { wabaMessageId: result.wabaMessageId } : {}),
           ...(!result.sent && result.error ? { providerError: result.error } : {}),
           updatedAt: now,
         };
@@ -2127,6 +2306,19 @@ export async function handleCustomersAndFollowUpsRoute(
       );
     }
 
+    if (!result.sent && result.httpStatus && result.httpStatus >= 400) {
+      return jsonResponse(
+        {
+          ok: false,
+          sent: false,
+          code: result.code,
+          error: result.error,
+          draft: savedDraft,
+        },
+        result.httpStatus,
+      );
+    }
+
     return jsonResponse({
       ok: true,
       sent: result.sent,
@@ -2135,6 +2327,9 @@ export async function handleCustomersAndFollowUpsRoute(
       whatsappUrl: result.whatsappUrl ?? null,
       paymentUrl: result.paymentUrl ?? null,
       finalMessage: result.finalMessage,
+      lastTemplateDispatchId: result.lastTemplateDispatchId,
+      lastDeliveryStatus: result.lastDeliveryStatus,
+      wabaMessageId: result.wabaMessageId,
       error: result.error,
       draft: savedDraft,
     });
@@ -2235,6 +2430,11 @@ export async function handleCustomersAndFollowUpsRoute(
           status: "sent",
           sentAt: now,
           providerUsed: res.providerUsed,
+          ...(res.lastTemplateDispatchId
+            ? { lastTemplateDispatchId: res.lastTemplateDispatchId }
+            : {}),
+          ...(res.lastDeliveryStatus ? { lastDeliveryStatus: res.lastDeliveryStatus } : {}),
+          ...(res.wabaMessageId ? { wabaMessageId: res.wabaMessageId } : {}),
           updatedAt: now,
         });
       } else {

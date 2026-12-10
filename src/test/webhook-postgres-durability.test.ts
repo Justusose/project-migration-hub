@@ -695,4 +695,103 @@ describe("Durable PostgreSQL Webhook Inbox, Deduplication, Leases & Dead-Letter 
     );
     expect(attemptsRes?.status).toBe(200);
   });
+
+  it("configures Vercel Cron for /api/internal/webhooks/drain, removes setImmediate, enforces bounded batches, and persists worker execution telemetry", async () => {
+    const repoRoot = path.resolve(process.cwd());
+    const vercelCfg = JSON.parse(fs.readFileSync(path.join(repoRoot, "vercel.json"), "utf8")) as {
+      crons?: Array<{ path?: string; schedule?: string }>;
+    };
+    expect(vercelCfg.crons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: "/api/internal/webhooks/drain",
+          schedule: "* * * * *",
+        }),
+      ]),
+    );
+
+    const apiSrc = fs.readFileSync(path.join(repoRoot, "src/server/api.server.ts"), "utf8");
+    expect(apiSrc).not.toMatch(/setImmediate\s*\(/);
+
+    const mock = createWebhookPostgrestMock();
+    globalThis.fetch = mock.mockFetch as unknown as typeof fetch;
+    process.env["CRON_SECRET"] = "cron-bounded-batch-secret";
+
+    const tenantA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+    const batch = await enqueueVerifiedWebhookBatch({
+      signatureVerified: true,
+      endpoint: "meta",
+      rawBytesSha256: "batch-sha-pg",
+      items: [1, 2, 3].map((idx) => ({
+        provider: "facebook_page" as const,
+        endpoint: "meta" as const,
+        appId: "111222333444555",
+        assetId: "pg_batch_1",
+        tenantUserId: tenantA,
+        tenantSlug: "alpha",
+        eventKind: "meta.change_ping",
+        field: "messages",
+        remoteEventId: `mid.bounded.${idx}`,
+        fallbackFingerprintSource: { idx },
+        conversationKey: `conv_bounded_${idx}`,
+        verifiedSecretSource: "app_env" as const,
+        itemPayload: { seq: idx },
+        payloadSummary: `bounded ping ${idx}`,
+      })),
+    });
+    expect(batch.enqueuedJobs).toHaveLength(3);
+
+    const beforeMetrics = await getWebhookReliabilityMetrics();
+    expect(beforeMetrics.queueDepth).toBe(3);
+    expect(beforeMetrics.oldestPendingAt).toBeDefined();
+    expect(beforeMetrics.failedJobsCount).toBe(0);
+
+    // Bounded batch of 2 drains only 2 jobs on the first cron invocation
+    const firstDrain = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/internal/webhooks/drain?limit=2", {
+        method: "GET",
+        headers: { authorization: "Bearer cron-bounded-batch-secret" },
+      }),
+    );
+    expect(firstDrain?.status).toBe(200);
+    const firstJson = (await firstDrain?.json()) as {
+      ok?: boolean;
+      drained?: { processed: number; completed: number };
+    };
+    expect(firstJson.ok).toBe(true);
+    expect(firstJson.drained?.processed).toBe(2);
+    expect(firstJson.drained?.completed).toBe(2);
+
+    const midMetrics = await getWebhookReliabilityMetrics();
+    expect(midMetrics.queueDepth).toBe(1);
+    expect(midMetrics.lastWorkerExecution).toMatchObject({
+      trigger: "cron",
+      processed: 2,
+      completed: 2,
+    });
+
+    // Second cron tick finishes remaining job
+    const secondDrain = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/internal/webhooks/drain?limit=2", {
+        method: "GET",
+        headers: { authorization: "Bearer cron-bounded-batch-secret" },
+      }),
+    );
+    expect(secondDrain?.status).toBe(200);
+    const afterMetricsRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/admin/webhooks/metrics", {
+        headers: { authorization: "Bearer admin-tok" },
+      }),
+    );
+    expect(afterMetricsRes?.status).toBe(200);
+    const { metrics: adminMetrics } = (await afterMetricsRes?.json()) as {
+      metrics: Awaited<ReturnType<typeof getWebhookReliabilityMetrics>>;
+    };
+    expect(adminMetrics.queueDepth).toBe(0);
+    expect(adminMetrics.completedTotal).toBe(3);
+    expect(adminMetrics.avgLatencyMs).toBeGreaterThanOrEqual(0);
+    expect(adminMetrics.failedJobsCount).toBe(0);
+    expect(adminMetrics.lastWorkerExecution?.trigger).toBe("cron");
+    expect(adminMetrics.lastWorkerExecution?.processed).toBe(1);
+  });
 });

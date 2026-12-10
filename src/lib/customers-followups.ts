@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { formatNaira, isPaidRevenueStatus, normalizeNigerianWhatsApp } from "./storefront-types";
+import { WhatsAppDeliveryStatusSchema } from "./whatsapp-templates";
 
 export const CustomerPreferencesSchema = z.object({
   preferredChannel: z.enum(["WhatsApp", "Instagram", "Facebook", "Website"]).default("WhatsApp"),
@@ -398,13 +399,27 @@ export const FollowUpDraftItemSchema = z.object({
   attachPaystackLink: z.boolean().default(false),
   paymentUrl: z.string().max(600).default(""),
   message: z.string().trim().min(1).max(1800),
+  templateId: z.string().max(120).optional(),
+  templateName: z.string().max(512).optional(),
+  templateLanguage: z.string().max(16).optional(),
+  templateVariables: z.record(z.string().max(1000)).optional(),
   status: FollowUpDraftStatusSchema.default("draft"),
   isSample: z.boolean().default(false),
   scheduledFor: z.string().optional(),
   sentAt: z.string().optional(),
   providerUsed: z
-    .enum(["whatsapp_cloud", "whatsapp_link", "instagram_api", "facebook_api", "manual"])
+    .enum([
+      "whatsapp_cloud",
+      "whatsapp_cloud_template",
+      "whatsapp_link",
+      "instagram_api",
+      "facebook_api",
+      "manual",
+    ])
     .optional(),
+  lastTemplateDispatchId: z.string().max(120).optional(),
+  lastDeliveryStatus: WhatsAppDeliveryStatusSchema.optional(),
+  wabaMessageId: z.string().max(180).optional(),
   providerError: z.string().max(300).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),

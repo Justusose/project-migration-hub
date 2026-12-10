@@ -27,6 +27,16 @@ import {
 import { AppShell, Empty, naira } from "@/components/app-shell";
 import { SchedulerPanel } from "@/components/scheduler-panel";
 import {
+  WhatsAppDeliveryStatusLabel,
+  WhatsAppTemplateSendModal,
+} from "@/components/whatsapp-template-send-modal";
+import type { WhatsAppTemplateItem } from "@/lib/storefront-types";
+import {
+  buildTemplateVariableDefaults,
+  extractWhatsAppTemplateVariables,
+  renderWhatsAppTemplatePreview,
+} from "@/lib/whatsapp-templates";
+import {
   FOLLOW_UP_CATEGORY_META,
   type FollowUpRule,
   type FollowUpRuleAttribution,
@@ -156,6 +166,9 @@ function FollowUpsPage() {
   const [bulkWaLinks, setBulkWaLinks] = useState<
     Array<{ id: string; customerName: string; whatsappUrl: string }>
   >([]);
+  const [waTemplateDraftTarget, setWaTemplateDraftTarget] = useState<HydratedFollowUpDraft | null>(
+    null,
+  );
   const [toast, setToast] = useState("");
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -939,6 +952,8 @@ function FollowUpsPage() {
                 <DraftQueueCard
                   key={draft.id}
                   draft={draft}
+                  whatsappTemplates={whatsappTemplates}
+                  shopName={workspace?.shopName || "your shop"}
                   selected={selectedDraftIds.includes(draft.id)}
                   editing={editingDraftId === draft.id}
                   onToggleSelect={() => toggleSelectDraft(draft.id)}
@@ -951,6 +966,7 @@ function FollowUpsPage() {
                     showToast(msg);
                   }}
                   onRequireWhatsAppLink={(payload) => setWaConfirmModal(payload)}
+                  onOpenWhatsAppTemplate={(d) => setWaTemplateDraftTarget(d)}
                 />
               ))}
             </div>
@@ -1337,6 +1353,7 @@ function FollowUpsPage() {
         <NewFollowUpModal
           customers={customers}
           starterTemplates={starterTemplates}
+          whatsappTemplates={whatsappTemplates}
           seedTemplate={newDraftSeedTemplate}
           shopName={workspace?.shopName || "your shop"}
           onClose={() => {
@@ -1353,7 +1370,38 @@ function FollowUpsPage() {
           }}
         />
       )}
-      <div className="mt-8 border-t border-border pt-6"><SchedulerPanel /></div>
+
+      {waTemplateDraftTarget && (
+        <WhatsAppTemplateSendModal
+          open={Boolean(waTemplateDraftTarget)}
+          onClose={() => setWaTemplateDraftTarget(null)}
+          contextSource="followups"
+          contextPurpose="follow_up"
+          customerName={waTemplateDraftTarget.customerName}
+          recipientPhone={waTemplateDraftTarget.customerPhone}
+          customerId={waTemplateDraftTarget.customerId}
+          customerIdentityId={waTemplateDraftTarget.customerIdentityId}
+          conversationId={waTemplateDraftTarget.conversationId}
+          orderNumber={waTemplateDraftTarget.orderNumber}
+          followUpId={waTemplateDraftTarget.id}
+          initialTemplateId={waTemplateDraftTarget.templateId}
+          suggestedDefaults={{
+            orderNumber: waTemplateDraftTarget.orderNumber,
+            amountText: waTemplateDraftTarget.orderAmount
+              ? naira(waTemplateDraftTarget.orderAmount)
+              : undefined,
+            linkUrl: waTemplateDraftTarget.paymentUrl,
+            shopName: workspace?.shopName || undefined,
+          }}
+          onSent={async () => {
+            await refreshWorkspace();
+            showToast("Approved WhatsApp template follow-up sent.");
+          }}
+        />
+      )}
+      <div className="mt-8 border-t border-border pt-6">
+        <SchedulerPanel />
+      </div>
     </AppShell>
   );
 }
@@ -1362,14 +1410,19 @@ function FollowUpsPage() {
 
 function DraftQueueCard({
   draft,
+  whatsappTemplates,
+  shopName,
   selected,
   editing,
   onToggleSelect,
   onStartEdit,
   onChanged,
   onRequireWhatsAppLink,
+  onOpenWhatsAppTemplate,
 }: {
   draft: HydratedFollowUpDraft;
+  whatsappTemplates: WhatsAppTemplateItem[];
+  shopName: string;
   selected: boolean;
   editing: boolean;
   onToggleSelect: () => void;
@@ -1381,12 +1434,17 @@ function DraftQueueCard({
     whatsappUrl: string;
     message: string;
   }) => void;
+  onOpenWhatsAppTemplate: (draft: HydratedFollowUpDraft) => void;
 }) {
   const [message, setMessage] = useState(draft.message);
   const [phone, setPhone] = useState(draft.customerPhone);
   const [channel, setChannel] = useState<"WhatsApp" | "Instagram" | "Facebook">(draft.channel);
   const [attachPaystack, setAttachPaystack] = useState(draft.attachPaystackLink);
   const [scheduledFor, setScheduledFor] = useState(toLocalDateTimeInput(draft.scheduledFor));
+  const [selectedWaTplId, setSelectedWaTplId] = useState(draft.templateId ?? "");
+  const [tplVariables, setTplVariables] = useState<Record<string, string>>(
+    draft.templateVariables ?? {},
+  );
   const [busy, setBusy] = useState(false);
   const [capWarning, setCapWarning] = useState("");
   const [error, setError] = useState("");
@@ -1397,13 +1455,51 @@ function DraftQueueCard({
     setChannel(draft.channel);
     setAttachPaystack(draft.attachPaystackLink);
     setScheduledFor(toLocalDateTimeInput(draft.scheduledFor));
+    setSelectedWaTplId(draft.templateId ?? "");
+    setTplVariables(draft.templateVariables ?? {});
     setCapWarning("");
     setError("");
   }, [draft]);
 
+  const approvedWaTemplates = useMemo(
+    () => whatsappTemplates.filter((t) => t.status === "approved"),
+    [whatsappTemplates],
+  );
+  const pickedWaTemplate = useMemo(
+    () => approvedWaTemplates.find((t) => t.id === selectedWaTplId) ?? null,
+    [approvedWaTemplates, selectedWaTplId],
+  );
+  const pickedWaSlots = useMemo(
+    () => (pickedWaTemplate ? extractWhatsAppTemplateVariables(pickedWaTemplate) : []),
+    [pickedWaTemplate],
+  );
+  const pickedWaPreview = useMemo(
+    () => (pickedWaTemplate ? renderWhatsAppTemplatePreview(pickedWaTemplate, tplVariables) : null),
+    [pickedWaTemplate, tplVariables],
+  );
+
   const catLabel = FOLLOW_UP_CATEGORY_META[draft.category]?.shortLabel || "Follow-up";
   const isActionable = draft.status === "draft" || draft.status === "scheduled";
   const isOptedOut = Boolean(draft.optedOut) || draft.status === "skipped_opt_out";
+
+  const handleSelectWaTemplate = (tplId: string) => {
+    setSelectedWaTplId(tplId);
+    const tpl = approvedWaTemplates.find((t) => t.id === tplId);
+    if (!tpl) {
+      setTplVariables({});
+      return;
+    }
+    const slots = extractWhatsAppTemplateVariables(tpl);
+    const defaults = buildTemplateVariableDefaults(slots, {
+      customerName: draft.customerName,
+      orderNumber: draft.orderNumber,
+      amountText: draft.orderAmount ? naira(draft.orderAmount) : undefined,
+      linkUrl: draft.paymentUrl,
+      shopName,
+    });
+    setTplVariables(defaults);
+    setMessage(renderWhatsAppTemplatePreview(tpl, defaults).fullText);
+  };
 
   const saveEdits = async (quiet = false) => {
     setBusy(true);
@@ -1411,9 +1507,22 @@ function DraftQueueCard({
     const res = await updateFollowUpDraft(draft.id, {
       customerPhone: phone.trim(),
       channel,
-      message: message.trim(),
+      message: (pickedWaPreview?.fullText || message).trim(),
       attachPaystackLink: attachPaystack,
       ...(scheduledFor ? { scheduledFor: new Date(scheduledFor).toISOString() } : {}),
+      ...(pickedWaTemplate
+        ? {
+            templateId: pickedWaTemplate.id,
+            templateName: pickedWaTemplate.name,
+            templateLanguage: pickedWaTemplate.language,
+            templateVariables: tplVariables,
+          }
+        : {
+            templateId: null,
+            templateName: null,
+            templateLanguage: null,
+            templateVariables: null,
+          }),
     });
     setBusy(false);
     if (res.error) {
@@ -1436,7 +1545,8 @@ function DraftQueueCard({
       message.trim() !== draft.message ||
       phone.trim() !== draft.customerPhone ||
       channel !== draft.channel ||
-      attachPaystack !== draft.attachPaystackLink
+      attachPaystack !== draft.attachPaystackLink ||
+      (selectedWaTplId || "") !== (draft.templateId || "")
     ) {
       const saved = await saveEdits(true);
       if (!saved) {
@@ -1446,13 +1556,29 @@ function DraftQueueCard({
     }
 
     const res = await sendFollowUpDraft(draft.id, {
-      messageOverride: message.trim(),
+      messageOverride: (pickedWaPreview?.fullText || message).trim(),
       bypassCap,
+      ...(pickedWaTemplate
+        ? {
+            templateId: pickedWaTemplate.id,
+            templateName: pickedWaTemplate.name,
+            templateLanguage: pickedWaTemplate.language,
+            templateVariables: tplVariables,
+          }
+        : {}),
     });
     setBusy(false);
 
     if (res.capBlocked && res.error) {
       setCapWarning(res.error);
+      return;
+    }
+    if (res.code === "WHATSAPP_24H_WINDOW_CLOSED") {
+      setError(
+        res.error ||
+          "Outside 24h WhatsApp customer-service window. Dispatch an approved WhatsApp template.",
+      );
+      onOpenWhatsAppTemplate(draft);
       return;
     }
     if (res.requiresLinkOpen && res.whatsappUrl) {
@@ -1483,10 +1609,18 @@ function DraftQueueCard({
     const res = await updateFollowUpDraft(draft.id, {
       customerPhone: phone.trim(),
       channel,
-      message: message.trim(),
+      message: (pickedWaPreview?.fullText || message).trim(),
       attachPaystackLink: attachPaystack,
       scheduledFor: new Date(scheduledFor).toISOString(),
       status: "scheduled",
+      ...(pickedWaTemplate
+        ? {
+            templateId: pickedWaTemplate.id,
+            templateName: pickedWaTemplate.name,
+            templateLanguage: pickedWaTemplate.language,
+            templateVariables: tplVariables,
+          }
+        : {}),
     });
     setBusy(false);
     if (res.error) {
@@ -1539,6 +1673,9 @@ function DraftQueueCard({
                   {providerLabel(draft.providerUsed)}
                 </span>
               )}
+              {draft.lastDeliveryStatus && (
+                <WhatsAppDeliveryStatusLabel status={draft.lastDeliveryStatus} />
+              )}
               {draft.status === "scheduled" && (
                 <span className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-semibold text-[#16132B] tabular-nums">
                   <CalendarClock size={11} aria-hidden="true" />
@@ -1548,6 +1685,9 @@ function DraftQueueCard({
             </div>
             <p className="mt-0.5 truncate text-xs text-[#524E6E] tabular-nums">
               {draft.ruleName || catLabel} · {draft.channel}
+              {draft.templateName
+                ? ` · Template ${draft.templateName} (${draft.templateLanguage || "en"})`
+                : ""}
               {draft.orderNumber ? ` · #${draft.orderNumber}` : ""}
               {draft.orderAmount ? ` (${naira(draft.orderAmount)})` : ""}
               {draft.sentAt ? ` · ${formatDateTime(draft.sentAt)}` : ""}
@@ -1555,7 +1695,7 @@ function DraftQueueCard({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {isActionable && (
             <>
               <button
@@ -1566,6 +1706,15 @@ function DraftQueueCard({
                 <Edit3 size={13} aria-hidden="true" />
                 <span>{editing ? "Done" : "Edit"}</span>
               </button>
+              {draft.channel === "WhatsApp" && !isOptedOut && (
+                <button
+                  type="button"
+                  onClick={() => onOpenWhatsAppTemplate(draft)}
+                  className="btn btn-ghost btn-sm text-xs text-[#4C26DC] whitespace-nowrap"
+                >
+                  WhatsApp template
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void handleApproveSend(false)}
@@ -1651,6 +1800,66 @@ function DraftQueueCard({
             </div>
           </div>
 
+          {channel === "WhatsApp" && approvedWaTemplates.length > 0 && (
+            <div className="space-y-2.5 rounded-lg border border-[#E5E2F5] bg-white p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-[#16132B]">
+                  Approved WhatsApp template (recommended for outside 24h)
+                </label>
+                {pickedWaTemplate && (
+                  <span className="text-[11px] font-medium text-[#524E6E]">
+                    Locale locked: {pickedWaTemplate.language} · {pickedWaTemplate.category}
+                  </span>
+                )}
+              </div>
+              <select
+                value={selectedWaTplId}
+                onChange={(e) => handleSelectWaTemplate(e.target.value)}
+                className="field min-h-[38px] text-xs"
+              >
+                <option value="">Free-form reply (only works inside 24h window)</option>
+                {approvedWaTemplates.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name} ({t.language}) · {t.category}
+                  </option>
+                ))}
+              </select>
+
+              {pickedWaSlots.length > 0 && (
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {pickedWaSlots.map((slot) => (
+                    <div key={slot.key}>
+                      <label className="mb-0.5 block text-[11px] font-medium text-[#524E6E]">
+                        {slot.label}
+                      </label>
+                      <input
+                        type="text"
+                        value={tplVariables[slot.key] ?? ""}
+                        onChange={(e) => {
+                          const next = { ...tplVariables, [slot.key]: e.target.value };
+                          setTplVariables(next);
+                          if (pickedWaTemplate) {
+                            setMessage(
+                              renderWhatsAppTemplatePreview(pickedWaTemplate, next).fullText,
+                            );
+                          }
+                        }}
+                        placeholder={slot.example || slot.label}
+                        className="field min-h-[36px] text-xs"
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {pickedWaPreview && (
+                <p className="rounded-md bg-[#F7F6FC] p-2.5 text-xs text-[#16132B] whitespace-pre-wrap">
+                  {pickedWaPreview.fullText}
+                </p>
+              )}
+            </div>
+          )}
+
           <div>
             <label className="mb-1 block text-xs font-semibold text-[#524E6E]">
               Editable message copy
@@ -1658,6 +1867,7 @@ function DraftQueueCard({
             <textarea
               rows={3}
               value={message}
+              readOnly={Boolean(pickedWaTemplate)}
               onChange={(e) => setMessage(e.target.value)}
               className="field text-sm"
             />
@@ -2198,6 +2408,7 @@ function RuleEditorModal({
 function NewFollowUpModal({
   customers,
   starterTemplates,
+  whatsappTemplates,
   seedTemplate,
   shopName,
   onClose,
@@ -2205,6 +2416,7 @@ function NewFollowUpModal({
 }: {
   customers: FollowUpCustomerSummary[];
   starterTemplates: FollowUpTemplateSample[];
+  whatsappTemplates: WhatsAppTemplateItem[];
   seedTemplate: FollowUpTemplateSample | null;
   shopName: string;
   onClose: () => void;
@@ -2223,6 +2435,8 @@ function NewFollowUpModal({
     seedTemplate?.category === "unpaid_nudge",
   );
   const [scheduledFor, setScheduledFor] = useState("");
+  const [selectedWaTemplateId, setSelectedWaTemplateId] = useState("");
+  const [waTemplateVariables, setWaTemplateVariables] = useState<Record<string, string>>({});
   const [message, setMessage] = useState(
     seedTemplate?.body
       ? seedTemplate.body
@@ -2232,6 +2446,19 @@ function NewFollowUpModal({
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  const approvedWaTemplates = useMemo(
+    () => whatsappTemplates.filter((t) => t.status === "approved"),
+    [whatsappTemplates],
+  );
+  const selectedWaTemplate = useMemo(
+    () => approvedWaTemplates.find((t) => t.id === selectedWaTemplateId) ?? null,
+    [approvedWaTemplates, selectedWaTemplateId],
+  );
+  const waSlots = useMemo(
+    () => (selectedWaTemplate ? extractWhatsAppTemplateVariables(selectedWaTemplate) : []),
+    [selectedWaTemplate],
+  );
 
   const matchedCustomer = useMemo(
     () => customers.find((c) => c.name.trim().toLowerCase() === customerName.trim().toLowerCase()),
@@ -2250,6 +2477,7 @@ function NewFollowUpModal({
   };
 
   const applyTemplate = (tpl: FollowUpTemplateSample) => {
+    setSelectedWaTemplateId("");
     setCategory(tpl.category);
     setChannel(tpl.channel);
     setAttachPaystackLink(tpl.category === "unpaid_nudge");
@@ -2266,6 +2494,26 @@ function NewFollowUpModal({
         .replace(/\{\{items\}\}/gi, ord?.items || "your items")
         .replace(/\{\{shop_name\}\}/gi, shopName),
     );
+  };
+
+  const handlePickApprovedWaTemplate = (tplId: string) => {
+    setSelectedWaTemplateId(tplId);
+    const tpl = approvedWaTemplates.find((t) => t.id === tplId);
+    if (!tpl) {
+      setWaTemplateVariables({});
+      return;
+    }
+    const ord = matchedCustomer?.orders[0];
+    const slots = extractWhatsAppTemplateVariables(tpl);
+    const defaults = buildTemplateVariableDefaults(slots, {
+      customerName: customerName.trim() || "Customer",
+      orderNumber: ord?.orderNumber,
+      amountText: matchedCustomer?.owesAmount ? naira(matchedCustomer.owesAmount) : undefined,
+      itemsSummary: ord?.items,
+      shopName,
+    });
+    setWaTemplateVariables(defaults);
+    setMessage(renderWhatsAppTemplatePreview(tpl, defaults).fullText);
   };
 
   const submit = async (e: FormEvent) => {
@@ -2293,6 +2541,14 @@ function NewFollowUpModal({
       attachPaystackLink,
       message: message.trim(),
       ...(scheduledFor ? { scheduledFor: new Date(scheduledFor).toISOString() } : {}),
+      ...(channel === "WhatsApp" && selectedWaTemplate
+        ? {
+            templateId: selectedWaTemplate.id,
+            templateName: selectedWaTemplate.name,
+            templateLanguage: selectedWaTemplate.language,
+            templateVariables: waTemplateVariables,
+          }
+        : {}),
     });
     setBusy(false);
     if (res.error) {
@@ -2413,11 +2669,66 @@ function NewFollowUpModal({
           </div>
         </div>
 
+        {channel === "WhatsApp" && approvedWaTemplates.length > 0 && (
+          <div className="space-y-2.5 rounded-xl border border-[#E5E2F5] bg-[#FAF9FE] p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs font-semibold text-[#16132B]">
+                Approved Meta WhatsApp template
+              </label>
+              {selectedWaTemplate && (
+                <span className="text-[11px] font-medium text-[#524E6E]">
+                  Exact locale: {selectedWaTemplate.language}
+                </span>
+              )}
+            </div>
+            <select
+              value={selectedWaTemplateId}
+              onChange={(e) => handlePickApprovedWaTemplate(e.target.value)}
+              className="field text-xs"
+            >
+              <option value="">Free-form WhatsApp message (within 24h window only)</option>
+              {approvedWaTemplates.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name} ({t.language}) · {t.category}
+                </option>
+              ))}
+            </select>
+
+            {waSlots.length > 0 && (
+              <div className="grid gap-2 sm:grid-cols-2">
+                {waSlots.map((slot) => (
+                  <div key={slot.key}>
+                    <label className="mb-0.5 block text-[11px] font-medium text-[#524E6E]">
+                      {slot.label}
+                    </label>
+                    <input
+                      type="text"
+                      value={waTemplateVariables[slot.key] ?? ""}
+                      onChange={(e) => {
+                        const next = { ...waTemplateVariables, [slot.key]: e.target.value };
+                        setWaTemplateVariables(next);
+                        if (selectedWaTemplate) {
+                          setMessage(
+                            renderWhatsAppTemplatePreview(selectedWaTemplate, next).fullText,
+                          );
+                        }
+                      }}
+                      placeholder={slot.example || slot.label}
+                      className="field min-h-[36px] text-xs"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         <div>
           <label className="mb-1 block text-xs font-semibold text-[#524E6E]">Message *</label>
           <textarea
             rows={4}
             value={message}
+            readOnly={channel === "WhatsApp" && Boolean(selectedWaTemplate)}
             onChange={(e) => setMessage(e.target.value)}
             className="field text-sm"
             required

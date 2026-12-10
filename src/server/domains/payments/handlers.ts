@@ -18,6 +18,12 @@ import { z } from "zod";
 import { getSupabasePublicConfig, getUserScopedSupabaseClient, verifySupabaseUser } from "../../shared/auth.server";
 import { jsonResponse, safeTimingEqual } from "../../shared/http.server";
 import { loadPaystackIntentForReference, verifyPaystackReferenceAgainstIntent } from "../../shared/paystack-intent.server";
+import { resolveAuthorizedMerchantWhatsAppCredentials } from "../../merchant-whatsapp.server";
+import {
+  checkWhatsAppConsentEligibility,
+  enforceWhatsApp24hWindowForText,
+  sendMerchantWhatsAppTemplate,
+} from "../../whatsapp-templates.server";
 import { applyPaystackRefundEvent, buildPaystackSubaccountFields, checkRateLimit, createDocumentToken, markRefundAttemptFailed, parseOrderNumberFromReference, payoutAccountErrorResponse, reconcileOpenRefunds, requireVerifiedPayoutDestination, resolvePublicPayerEmail, sendWhatsAppCloudTextForUser, syncPaymentOutcomeToSupabaseAndReceipt, tryMirrorOrderToSupabaseAdmin, updateRefundAttempt } from "../../api.server";
 import { applyRefundOutcome, duplicateRefundReply, refundIdempotencyKey } from "./service";
 import { GeneratePaymentLinkSchema, VerifyOrderPaymentSchema, SendPaymentNudgeSchema, ConnectPaystackSubaccountSchema, IssuePaymentRefundSchema } from "./schemas";
@@ -1480,9 +1486,10 @@ export async function handleSendPaymentNudgeOrReceipt(request: Request): Promise
   const {
     key,
     kind,
-    message,
+    message: rawMessage,
     conversationId: reqConvoId,
     customerIdentityId: reqIdentityId,
+    templatePayload,
   } = parsed.data;
   const pws = await getTenantPaymentsWorkspace(user.id);
   let rec = pws.transactions[key];
@@ -1530,6 +1537,144 @@ export async function handleSendPaymentNudgeOrReceipt(request: Request): Promise
     return jsonResponse({ error: "Payment record not found." }, 404);
   }
 
+  let targetConvoId =
+    reqConvoId ||
+    rec?.conversationId ||
+    (effectiveIdentityId
+      ? await findConversationIdForCustomerIdentity(user.id, effectiveIdentityId)
+      : null) ||
+    "";
+  if (!targetConvoId) {
+    const { data: convoMatches } = await db
+      .from("conversations")
+      .select("id")
+      .ilike("customer_name", customerName.trim())
+      .order("updated_at", { ascending: false })
+      .limit(2);
+    if ((convoMatches ?? []).length === 1) {
+      targetConvoId = convoMatches![0]!.id;
+    }
+  }
+
+  if (templatePayload) {
+    const tplRes = await sendMerchantWhatsAppTemplate(user.id, {
+      templateId: templatePayload.templateId,
+      templateName: templatePayload.templateName,
+      language: templatePayload.language,
+      recipientPhone: customerPhone,
+      customerName,
+      customerIdentityId: effectiveIdentityId,
+      conversationId: targetConvoId || undefined,
+      orderId: rec?.orderId ?? (key.startsWith("ord:") ? key.slice(4) : undefined),
+      orderNumber,
+      paymentKey: key,
+      variables: templatePayload.variables,
+      contextSource: "payments",
+      contextPurpose: kind === "receipt" ? "payment_receipt" : "payment_nudge",
+      idempotencyKey: templatePayload.idempotencyKey,
+      db,
+    });
+    if (!tplRes.ok) {
+      return jsonResponse(
+        {
+          ok: false,
+          sentViaCloudApi: false,
+          error: tplRes.error,
+          code: tplRes.code,
+          missingPermissions: tplRes.missingPermissions,
+          declinedPermissions: tplRes.declinedPermissions,
+          reconnectUrl: tplRes.reconnectUrl,
+          dispatch: tplRes.dispatch ?? null,
+        },
+        tplRes.httpStatus,
+      );
+    }
+
+    const renderedMsg = tplRes.rendered?.fullText || rawMessage || templatePayload.templateName || "WhatsApp template";
+    try {
+      await db.from("follow_ups").insert({
+        user_id: user.id,
+        customer_name: customerName,
+        kind: kind === "receipt" ? "Payment receipt" : "Payment nudge",
+        message: renderedMsg,
+        status: "sent",
+      });
+    } catch {
+      // Non-fatal mirror
+    }
+    const latestPws = await getTenantPaymentsWorkspace(user.id);
+    return jsonResponse({
+      ok: true,
+      sentViaCloudApi: true,
+      cloudApiConfigured: true,
+      wabaMessageId: tplRes.wabaMessageId,
+      dispatch: tplRes.dispatch,
+      rendered: tplRes.rendered,
+      whatsappUrl: null,
+      record: latestPws.transactions[key] ?? rec ?? null,
+    });
+  }
+
+  const message = (rawMessage ?? "").trim();
+  const credCheck = await resolveAuthorizedMerchantWhatsAppCredentials(user.id, {
+    requireMessagingCapability: true,
+  });
+  if (!credCheck.ok && credCheck.blocked) {
+    return jsonResponse(
+      {
+        ok: false,
+        sentViaCloudApi: false,
+        error: credCheck.error,
+        code: credCheck.code,
+        missingPermissions: credCheck.missingPermissions,
+        declinedPermissions: credCheck.declinedPermissions,
+        reconnectUrl: credCheck.reconnectUrl,
+      },
+      403,
+    );
+  }
+  if (credCheck.ok) {
+    const consentCheck = await checkWhatsAppConsentEligibility({
+      userId: user.id,
+      customerPhone,
+      customerName,
+      category: "UTILITY",
+    });
+    if (!consentCheck.allowed && consentCheck.code === "WHATSAPP_CONSENT_WITHDRAWN") {
+      return jsonResponse(
+        {
+          ok: false,
+          sentViaCloudApi: false,
+          cloudApiConfigured: true,
+          code: consentCheck.code,
+          error: consentCheck.error,
+        },
+        403,
+      );
+    }
+
+    const windowCheck = await enforceWhatsApp24hWindowForText({
+      userId: user.id,
+      db,
+      conversationId: targetConvoId || undefined,
+      customerPhone,
+      customerName,
+    });
+    if (!windowCheck.ok) {
+      return jsonResponse(
+        {
+          ok: false,
+          sentViaCloudApi: false,
+          cloudApiConfigured: true,
+          code: windowCheck.code,
+          error: windowCheck.error,
+          window: windowCheck.window,
+        },
+        409,
+      );
+    }
+  }
+
   const waSend = await sendWhatsAppCloudTextForUser(user.id, customerPhone, message);
   const whatsappUrl = waSend.waDigits
     ? `https://wa.me/${waSend.waDigits}?text=${encodeURIComponent(message)}`
@@ -1539,25 +1684,6 @@ export async function handleSendPaymentNudgeOrReceipt(request: Request): Promise
 
   // Log in Inbox & follow_ups (prefer bound conversationId/customerIdentityId; never guess among same-name threads)
   try {
-    let targetConvoId =
-      reqConvoId ||
-      rec?.conversationId ||
-      (effectiveIdentityId
-        ? await findConversationIdForCustomerIdentity(user.id, effectiveIdentityId)
-        : null) ||
-      "";
-    if (!targetConvoId) {
-      const { data: convoMatches } = await db
-        .from("conversations")
-        .select("id")
-        .ilike("customer_name", customerName.trim())
-        .order("updated_at", { ascending: false })
-        .limit(2);
-      if ((convoMatches ?? []).length === 1) {
-        targetConvoId = convoMatches![0]!.id;
-      }
-    }
-
     if (targetConvoId) {
       await db.from("messages").insert({
         user_id: user.id,

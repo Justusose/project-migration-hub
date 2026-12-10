@@ -29,6 +29,10 @@ import {
 import { AppShell, Empty, naira } from "@/components/app-shell";
 import { PaymentRefundModal, SubaccountConnectModal } from "@/components/payments-modals";
 import {
+  WhatsAppDeliveryStatusLabel,
+  WhatsAppTemplateSendModal,
+} from "@/components/whatsapp-template-send-modal";
+import {
   buildReconciliationCsv,
   isPaymentCompletedStatus,
   mapPaystackSettlementStatus,
@@ -133,6 +137,10 @@ function PaymentsPage() {
   const [subaccountModalOpen, setSubaccountModalOpen] = useState(false);
   const [subaccountInfoOpen, setSubaccountInfoOpen] = useState(false);
   const [refundTarget, setRefundTarget] = useState<HydratedPaymentRow | null>(null);
+  const [waTemplateTarget, setWaTemplateTarget] = useState<{
+    row: HydratedPaymentRow;
+    purpose: "payment_nudge" | "payment_receipt";
+  } | null>(null);
   const [nudgeEdits, setNudgeEdits] = useState<Record<string, string>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [toast, setToast] = useState("");
@@ -364,9 +372,26 @@ function PaymentsPage() {
     }
     setBusyKey(row.key);
     try {
-      const res = await sendPaymentNudgeOrReceipt({ key: row.key, kind, message });
-      if (res.error) {
-        showToast(res.error);
+      const res = await sendPaymentNudgeOrReceipt({
+        key: row.key,
+        kind,
+        message,
+        ...(row.conversationId ? { conversationId: row.conversationId } : {}),
+        ...(row.customerIdentityId ? { customerIdentityId: row.customerIdentityId } : {}),
+      });
+      if (res.code === "WHATSAPP_24H_WINDOW_CLOSED") {
+        showToast(
+          res.error ||
+            "24h WhatsApp customer-service window is closed. Choose an approved WhatsApp template.",
+        );
+        setWaTemplateTarget({
+          row,
+          purpose: kind === "receipt" ? "payment_receipt" : "payment_nudge",
+        });
+        return;
+      }
+      if (res.error || res.ok === false) {
+        showToast(res.error || "Could not send message.");
         return;
       }
       if (res.sentViaCloudApi) {
@@ -1141,6 +1166,14 @@ function PaymentsPage() {
                               ·
                             </span>
                             <StatusLabel status={row.status} />
+                            {row.lastDeliveryStatus && (
+                              <>
+                                <span aria-hidden="true" className="text-[#C6C0DE]">
+                                  ·
+                                </span>
+                                <WhatsAppDeliveryStatusLabel status={row.lastDeliveryStatus} />
+                              </>
+                            )}
                           </div>
                           <p className="mt-1 text-xs text-[#524E6E]">
                             {row.itemsSummary} · {row.customerPhone || "No phone saved"}
@@ -1245,6 +1278,14 @@ function PaymentsPage() {
                           </button>
                           <button
                             type="button"
+                            onClick={() => setWaTemplateTarget({ row, purpose: "payment_nudge" })}
+                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-xs font-semibold text-[#4C26DC] hover:bg-[#F2EEFE] whitespace-nowrap"
+                          >
+                            <Send size={13} />
+                            <span>WhatsApp template</span>
+                          </button>
+                          <button
+                            type="button"
                             disabled={isBusy}
                             onClick={() => void handleSendNudgeOrReceipt(row, "nudge", draftMsg)}
                             className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-4 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60 whitespace-nowrap"
@@ -1291,11 +1332,16 @@ function PaymentsPage() {
                                 : "Confirmed · ready to share with customer"}
                             </p>
                           </div>
-                          <span
-                            className={`text-xs font-semibold ${row.receiptSent ? "text-[#16A34A]" : "text-[#D97706]"}`}
-                          >
-                            {row.receiptSent ? "Receipt sent" : "Ready"}
-                          </span>
+                          <div className="flex flex-col items-end gap-1">
+                            <span
+                              className={`text-xs font-semibold ${row.receiptSent ? "text-[#16A34A]" : "text-[#D97706]"}`}
+                            >
+                              {row.receiptSent ? "Receipt sent" : "Ready"}
+                            </span>
+                            {row.lastDeliveryStatus && (
+                              <WhatsAppDeliveryStatusLabel status={row.lastDeliveryStatus} />
+                            )}
+                          </div>
                         </div>
 
                         <pre className="mt-3 whitespace-pre-wrap rounded-lg border border-[#F2EEFE] bg-[#F7F6FC] p-3.5 font-mono text-xs leading-relaxed text-[#16132B]">
@@ -1335,17 +1381,27 @@ function PaymentsPage() {
                           </button>
                         </div>
 
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() =>
-                            void handleSendNudgeOrReceipt(row, "receipt", row.receiptMessage)
-                          }
-                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60 whitespace-nowrap"
-                        >
-                          <MessageSquare size={13} />
-                          <span>{row.receiptSent ? "Resend receipt" : "Send on WhatsApp"}</span>
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setWaTemplateTarget({ row, purpose: "payment_receipt" })}
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#4C26DC] hover:bg-[#F2EEFE] whitespace-nowrap"
+                          >
+                            <Send size={13} />
+                            <span>WhatsApp template</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() =>
+                              void handleSendNudgeOrReceipt(row, "receipt", row.receiptMessage)
+                            }
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60 whitespace-nowrap"
+                          >
+                            <MessageSquare size={13} />
+                            <span>{row.receiptSent ? "Resend receipt" : "Send on WhatsApp"}</span>
+                          </button>
+                        </div>
                       </div>
                     </article>
                   );
@@ -1749,22 +1805,22 @@ function PaymentsPage() {
                                   </span>
                                 </button>
                               ) : (
-                              <button
-                                type="button"
-                                disabled={
-                                  row.refundStatus === "refunded" ||
-                                  row.amountPaid - row.refundAmount <= 0
-                                }
-                                onClick={() => setRefundTarget(row)}
-                                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50"
-                              >
-                                <CreditCard size={12} />
-                                <span>
-                                  {row.refundStatus === "refunded"
-                                    ? "Fully refunded"
-                                    : "Issue refund"}
-                                </span>
-                              </button>
+                                <button
+                                  type="button"
+                                  disabled={
+                                    row.refundStatus === "refunded" ||
+                                    row.amountPaid - row.refundAmount <= 0
+                                  }
+                                  onClick={() => setRefundTarget(row)}
+                                  className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                  <CreditCard size={12} />
+                                  <span>
+                                    {row.refundStatus === "refunded"
+                                      ? "Fully refunded"
+                                      : "Issue refund"}
+                                  </span>
+                                </button>
                               )}
                             </td>
                           </tr>
@@ -1809,6 +1865,43 @@ function PaymentsPage() {
         onRefunded={refreshAll}
         onToast={showToast}
       />
+
+      {waTemplateTarget && (
+        <WhatsAppTemplateSendModal
+          open={Boolean(waTemplateTarget)}
+          onClose={() => setWaTemplateTarget(null)}
+          contextSource="payments"
+          contextPurpose={waTemplateTarget.purpose}
+          customerName={waTemplateTarget.row.customerName}
+          recipientPhone={waTemplateTarget.row.customerPhone}
+          customerIdentityId={waTemplateTarget.row.customerIdentityId}
+          conversationId={waTemplateTarget.row.conversationId}
+          orderId={waTemplateTarget.row.orderId}
+          orderNumber={waTemplateTarget.row.orderNumber}
+          paymentKey={waTemplateTarget.row.key}
+          suggestedDefaults={{
+            orderNumber: waTemplateTarget.row.orderNumber,
+            amountText: naira(
+              waTemplateTarget.purpose === "payment_receipt"
+                ? waTemplateTarget.row.amountPaid || waTemplateTarget.row.checkoutAmount
+                : waTemplateTarget.row.status === "part-paid"
+                  ? waTemplateTarget.row.balanceDue
+                  : waTemplateTarget.row.checkoutAmount,
+            ),
+            itemsSummary: waTemplateTarget.row.itemsSummary,
+            linkUrl:
+              waTemplateTarget.purpose === "payment_receipt"
+                ? `${window.location.origin}${waTemplateTarget.row.receiptPath}`
+                : waTemplateTarget.row.paymentUrl ||
+                  `${window.location.origin}${waTemplateTarget.row.invoicePath}`,
+            shopName: workspace?.businessName || undefined,
+          }}
+          onSent={() => {
+            refreshAll();
+            showToast("Approved WhatsApp template dispatched.");
+          }}
+        />
+      )}
     </AppShell>
   );
 }

@@ -5,7 +5,7 @@ import { z } from "zod";
 export const SettingsSectionUpdateSchema = z.discriminatedUnion("section", [
   z.object({ section: z.literal("businessProfile"), data: BusinessProfileSettingsSchema }),
   z.object({ section: z.literal("payments"), data: PaymentsSetupSchema }),
-  z.object({ section: z.literal("templates"), data: z.array(WhatsAppTemplateItemSchema).max(40) }),
+  z.object({ section: z.literal("templates"), data: z.array(WhatsAppTemplateItemSchema).max(250) }),
   z.object({ section: z.literal("notifications"), data: NotificationPreferencesSchema }),
   z.object({ section: z.literal("region"), data: RegionPreferencesSchema }),
   z.object({ section: z.literal("privacy"), data: PrivacyGovernanceSchema }),

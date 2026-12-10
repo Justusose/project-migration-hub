@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Database, Eye, RotateCw, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
@@ -10,6 +10,8 @@ import {
   AdminStatusBadge,
   LoadState,
 } from "@/components/admin-shell";
+import { MfaStepUpModal } from "@/components/mfa-step-up-modal";
+import { isMfaRequiredError, type MfaChallengeDetail } from "@/lib/mfa-security";
 import {
   adminBackfillPostgres,
   adminVerifyPostgresMigration,
@@ -45,6 +47,19 @@ export const Route = createFileRoute("/_authenticated/admin/system")({
   component: SystemConsole,
 });
 
+function formatDurationCompact(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "0s";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const totalSec = Math.floor(ms / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const mins = Math.floor(totalSec / 60);
+  const remSec = totalSec % 60;
+  if (mins < 60) return remSec > 0 ? `${mins}m ${remSec}s` : `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const remMin = mins % 60;
+  return remMin > 0 ? `${hrs}h ${remMin}m` : `${hrs}h`;
+}
+
 function SystemConsole() {
   const qc = useQueryClient();
   const { data: session } = useAdminSession();
@@ -53,6 +68,8 @@ function SystemConsole() {
 
   const [tab, setTab] = useState<"switches" | "webhooks" | "database">("switches");
   const [draft, setDraft] = useState<AdminGlobalSystemSettings | null>(null);
+  const [mfaChallenge, setMfaChallenge] = useState<MfaChallengeDetail | null>(null);
+  const pendingSwitchesRef = useRef<Partial<AdminGlobalSystemSettings> | null>(null);
 
   // Webhooks filter & drawer
   const [whSubTab, setWhSubTab] = useState<"log" | "queue" | "dlq">("log");
@@ -98,13 +115,23 @@ function SystemConsole() {
   }, [systemQuery.data?.settings]);
 
   const saveSwitches = useMutation({
-    mutationFn: (next: Partial<AdminGlobalSystemSettings>) => adminUpdateSystemSettings(next),
+    mutationFn: (next: Partial<AdminGlobalSystemSettings>) => {
+      pendingSwitchesRef.current = next;
+      return adminUpdateSystemSettings(next);
+    },
     onSuccess: () => {
+      pendingSwitchesRef.current = null;
       toast.success("Platform system flags updated");
       void qc.invalidateQueries({ queryKey: ["admin", "system"] });
       void qc.invalidateQueries({ queryKey: ["platform", "status"] });
     },
-    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not save system settings"),
+    onError: (e) => {
+      if (isMfaRequiredError(e)) {
+        setMfaChallenge(e.detail);
+        return;
+      }
+      toast.error(e instanceof Error ? e.message : "Could not save system settings");
+    },
   });
 
   const backfillPg = useMutation({
@@ -440,38 +467,104 @@ function SystemConsole() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-                <div className="rounded-lg border border-[#F1EFF9] bg-[#FAF9FE] p-2.5">
-                  <p className="text-[11px] text-[#524E6E]">Queue depth</p>
-                  <p className="font-mono text-base font-bold text-[#16132B] tabular-nums">
-                    {webhookMetricsQuery.data.metrics.queueDepth}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-[#F1EFF9] bg-[#FAF9FE] p-2.5">
-                  <p className="text-[11px] text-[#524E6E]">Retry scheduled</p>
-                  <p className="font-mono text-base font-bold text-[#D97706] tabular-nums">
-                    {webhookMetricsQuery.data.metrics.retryScheduledCount}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-[#F1EFF9] bg-[#FAF9FE] p-2.5">
-                  <p className="text-[11px] text-[#524E6E]">Dead-letter vault</p>
-                  <p className="font-mono text-base font-bold text-[#B42318] tabular-nums">
-                    {webhookMetricsQuery.data.metrics.dlqDepth}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-[#F1EFF9] bg-[#FAF9FE] p-2.5">
-                  <p className="text-[11px] text-[#524E6E]">Completed</p>
-                  <p className="font-mono text-base font-bold text-[#16A34A] tabular-nums">
-                    {webhookMetricsQuery.data.metrics.completedTotal}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-[#F1EFF9] bg-[#FAF9FE] p-2.5">
-                  <p className="text-[11px] text-[#524E6E]">Deduped</p>
-                  <p className="font-mono text-base font-bold text-[#6039F5] tabular-nums">
-                    {webhookMetricsQuery.data.metrics.duplicateTotal}
-                  </p>
-                </div>
-              </div>
+              {(() => {
+                const m = webhookMetricsQuery.data.metrics;
+                const failedTotal = m.failedJobsCount ?? m.retryScheduledCount + m.dlqDepth;
+                const lastRun = m.lastWorkerExecution;
+                return (
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    <div className="rounded-lg border border-[#F1EFF9] bg-[#FAF9FE] p-2.5">
+                      <p className="text-[11px] text-[#524E6E]">Queue depth</p>
+                      <p className="font-mono text-base font-bold text-[#16132B] tabular-nums">
+                        {m.queueDepth}
+                      </p>
+                      <p className="mt-0.5 text-[10px] text-[#524E6E] tabular-nums">
+                        {m.pendingCount} pending · {m.processingCount} active
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-[#F1EFF9] bg-[#FAF9FE] p-2.5">
+                      <p className="text-[11px] text-[#524E6E]">Oldest pending job</p>
+                      <p
+                        className={`font-mono text-base font-bold tabular-nums ${
+                          !m.slo.queueAgeHealthy ? "text-[#B42318]" : "text-[#16132B]"
+                        }`}
+                      >
+                        {m.queueDepth > 0 || m.oldestPendingAgeMs > 0
+                          ? formatDurationCompact(m.oldestPendingAgeMs)
+                          : "None"}
+                      </p>
+                      <p className="mt-0.5 truncate text-[10px] text-[#524E6E] tabular-nums">
+                        {m.oldestPendingAt ? formatDateTime(m.oldestPendingAt) : "Queue idle"}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-[#F1EFF9] bg-[#FAF9FE] p-2.5">
+                      <p className="text-[11px] text-[#524E6E]">Processing latency</p>
+                      <p
+                        className={`font-mono text-base font-bold tabular-nums ${
+                          !m.slo.latencyHealthy ? "text-[#D97706]" : "text-[#16132B]"
+                        }`}
+                      >
+                        {m.avgLatencyMs} ms
+                      </p>
+                      <p className="mt-0.5 text-[10px] text-[#524E6E] tabular-nums">
+                        P95 {m.latencyP95Ms} ms · {m.latencySampleCount} samples
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-[#F1EFF9] bg-[#FAF9FE] p-2.5">
+                      <p className="text-[11px] text-[#524E6E]">Failed jobs</p>
+                      <p
+                        className={`font-mono text-base font-bold tabular-nums ${
+                          failedTotal > 0 ? "text-[#B42318]" : "text-[#16132B]"
+                        }`}
+                      >
+                        {failedTotal}
+                      </p>
+                      <p className="mt-0.5 text-[10px] text-[#524E6E] tabular-nums">
+                        {m.retryScheduledCount} retrying · {m.dlqDepth} DLQ
+                      </p>
+                    </div>
+
+                    <div className="rounded-lg border border-[#F1EFF9] bg-[#FAF9FE] p-2.5">
+                      <p className="text-[11px] text-[#524E6E]">Last successful worker</p>
+                      <p className="truncate font-mono text-xs font-bold text-[#16132B] tabular-nums pt-0.5">
+                        {lastRun ? formatDateTime(lastRun.finishedAt) : "Not yet run"}
+                      </p>
+                      <p className="mt-1 truncate text-[10px] text-[#524E6E] tabular-nums">
+                        {lastRun
+                          ? `${lastRun.trigger} · ${lastRun.durationMs}ms · ${lastRun.processed} jobs · ${lastRun.recoveredCount} recovered`
+                          : "Scheduled every 1m via CRON_SECRET"}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-[#F1EFF9] bg-[#FAF9FE] p-2.5">
+                      <p className="text-[11px] text-[#524E6E]">Completed</p>
+                      <p className="font-mono text-base font-bold text-[#16A34A] tabular-nums">
+                        {m.completedTotal}
+                      </p>
+                      <p className="mt-0.5 text-[10px] text-[#524E6E] tabular-nums">
+                        {m.crashRecoveredTotal} lease recovered
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-[#F1EFF9] bg-[#FAF9FE] p-2.5">
+                      <p className="text-[11px] text-[#524E6E]">Dead-letter vault</p>
+                      <p className="font-mono text-base font-bold text-[#B42318] tabular-nums">
+                        {m.dlqDepth}
+                      </p>
+                      <p className="mt-0.5 text-[10px] text-[#524E6E] tabular-nums">
+                        {m.dlqMovedTotal} lifetime moved
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-[#F1EFF9] bg-[#FAF9FE] p-2.5">
+                      <p className="text-[11px] text-[#524E6E]">Deduped</p>
+                      <p className="font-mono text-base font-bold text-[#6039F5] tabular-nums">
+                        {m.duplicateTotal}
+                      </p>
+                      <p className="mt-0.5 text-[10px] text-[#524E6E] tabular-nums">
+                        {Math.round(m.duplicateRate * 100)}% dedupe rate
+                      </p>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {webhookMetricsQuery.data.metrics.activeAlerts.length > 0 && (
                 <div className="space-y-1.5">
@@ -668,6 +761,8 @@ function SystemConsole() {
                   <option value="whatsapp">WhatsApp</option>
                   <option value="meta">Meta</option>
                   <option value="instagram">Instagram</option>
+                  <option value="tiktok">TikTok</option>
+                  <option value="paystack">Paystack</option>
                 </select>
               </div>
 
@@ -778,6 +873,8 @@ function SystemConsole() {
                   <option value="whatsapp">WhatsApp</option>
                   <option value="meta">Meta</option>
                   <option value="instagram">Instagram</option>
+                  <option value="tiktok">TikTok</option>
+                  <option value="paystack">Paystack</option>
                 </select>
                 <label className="flex items-center gap-2 text-xs font-medium text-[#16132B]">
                   <input
@@ -1167,6 +1264,19 @@ function SystemConsole() {
           </div>
         </div>
       )}
+
+      <MfaStepUpModal
+        detail={mfaChallenge}
+        onClose={() => {
+          setMfaChallenge(null);
+          pendingSwitchesRef.current = null;
+        }}
+        onVerified={() => {
+          const next = pendingSwitchesRef.current;
+          setMfaChallenge(null);
+          if (next) saveSwitches.mutate(next);
+        }}
+      />
     </AdminShell>
   );
 }

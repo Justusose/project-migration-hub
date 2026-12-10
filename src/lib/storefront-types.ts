@@ -1,4 +1,10 @@
 import { z } from "zod";
+import {
+  WhatsAppDeliveryStatusSchema,
+  WhatsAppTemplateComponentsSchema,
+  WhatsAppTemplateContextSourceSchema,
+  WhatsAppTemplateStatusSchema,
+} from "./whatsapp-templates";
 import type { MetaChannelCapabilitySnapshot } from "./meta-permissions";
 import { MerchantPayoutChangeSchema, MerchantSecurityNotificationSchema } from "./payout-security";
 
@@ -706,14 +712,49 @@ export const PaymentsSetupSchema = z.object({
 });
 
 export const WhatsAppTemplateItemSchema = z.object({
-  id: z.string().min(1).max(80),
-  name: z.string().min(1).max(100),
+  id: z.string().min(1).max(120),
+  name: z.string().min(1).max(512),
   category: z.enum(["UTILITY", "MARKETING", "AUTHENTICATION"]),
   language: z.string().min(2).max(16).default("en"),
-  status: z.enum(["approved", "pending", "rejected", "link_mode"]),
+  status: WhatsAppTemplateStatusSchema,
   body: z.string().min(1).max(1024),
+  metaTemplateId: z.string().max(120).optional(),
+  rejectionReason: z.string().max(500).optional(),
+  qualityScore: z.string().max(40).optional(),
+  wabaId: z.string().max(120).optional(),
+  lastSyncedAt: z.string().max(60).optional(),
+  components: WhatsAppTemplateComponentsSchema.optional(),
   updatedAt: z.string(),
 });
+
+export const WhatsAppTemplateDispatchRecordSchema = z.object({
+  id: z.string().min(1).max(120),
+  idempotencyKey: z.string().min(1).max(200),
+  wabaMessageId: z.string().max(180).optional(),
+  recipientPhone: z.string().max(40),
+  waDigits: z.string().max(40),
+  customerName: z.string().max(160),
+  customerIdentityId: z.string().max(120).optional(),
+  conversationId: z.string().max(120).optional(),
+  orderId: z.string().max(120).optional(),
+  orderNumber: z.number().int().positive().optional(),
+  paymentKey: z.string().max(140).optional(),
+  followUpId: z.string().max(120).optional(),
+  templateId: z.string().max(120),
+  templateName: z.string().max(512),
+  language: z.string().max(16),
+  category: z.enum(["UTILITY", "MARKETING", "AUTHENTICATION"]),
+  renderedHeader: z.string().max(200).optional(),
+  renderedBody: z.string().max(2000),
+  renderedFooter: z.string().max(200).optional(),
+  contextSource: WhatsAppTemplateContextSourceSchema,
+  status: WhatsAppDeliveryStatusSchema,
+  statusUpdatedAt: z.string(),
+  errorCode: z.string().max(60).optional(),
+  errorMessage: z.string().max(400).optional(),
+  createdAt: z.string(),
+});
+export type WhatsAppTemplateDispatchRecord = z.infer<typeof WhatsAppTemplateDispatchRecordSchema>;
 
 export const NotificationPreferencesSchema = z.object({
   pushEnabled: z.boolean().default(false),
@@ -798,6 +839,7 @@ export interface TenantSettingsWorkspace {
   businessProfile: BusinessProfileSettings;
   payments: PaymentsSetupConfig;
   templates: WhatsAppTemplateItem[];
+  whatsappDispatches?: WhatsAppTemplateDispatchRecord[] | undefined;
   notifications: NotificationPreferences;
   billing: BillingWorkspaceState;
   region: RegionPreferences;
@@ -1228,6 +1270,8 @@ export const OrderPipelineRecordSchema = z.object({
   paidAt: z.string().optional(),
   deliveredAt: z.string().optional(),
   lastReminderAt: z.string().optional(),
+  lastTemplateDispatchId: z.string().max(120).optional(),
+  lastDeliveryStatus: WhatsAppDeliveryStatusSchema.optional(),
   timeline: z.array(OrderTimelineEventSchema).max(120).default([]),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -1298,6 +1342,8 @@ export const PaymentRecordSchema = z.object({
   receiptSentAt: z.string().optional(),
   receiptMessage: z.string().max(2000).default(""),
   receiptChannel: z.string().max(40).default(""),
+  lastTemplateDispatchId: z.string().max(120).optional(),
+  lastDeliveryStatus: WhatsAppDeliveryStatusSchema.optional(),
   nudgeDraft: z.string().max(1500).default(""),
   lastNudgeAt: z.string().optional(),
   settlementStatus: PaymentSettlementStatusSchema.default("pending"),

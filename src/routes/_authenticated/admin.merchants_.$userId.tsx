@@ -2,7 +2,7 @@ import { AdminMerchantLimits } from "@/components/admin-merchant-limits";
 import { AdminWorkspaceRecords } from "@/components/admin-workspace-records";
 import type { ImpersonationPurpose, ImpersonationScope } from "@/lib/admin-permissions";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
@@ -23,7 +23,9 @@ import {
   LoadState,
   StatCard,
 } from "@/components/admin-shell";
+import { MfaStepUpModal } from "@/components/mfa-step-up-modal";
 import { naira } from "@/components/app-shell";
+import { isMfaRequiredError, type MfaChallengeDetail } from "@/lib/mfa-security";
 import {
   adminAdjustMerchantCredits,
   adminCheckChannelHealth,
@@ -99,6 +101,8 @@ function MerchantCommandCenter() {
   const [purgeOpen, setPurgeOpen] = useState(false);
   const [purgeConfirm, setPurgeConfirm] = useState("");
   const [gdprBusy, setGdprBusy] = useState(false);
+  const [mfaChallenge, setMfaChallenge] = useState<MfaChallengeDetail | null>(null);
+  const pendingMfaRetryRef = useRef<(() => void) | null>(null);
 
   const detail = detailQuery.data;
   const merchant = detail?.merchant;
@@ -184,8 +188,14 @@ function MerchantCommandCenter() {
       await qc.invalidateQueries();
       void navigate({ to: "/dashboard" });
     },
-    onError: (e) =>
-      toast.error(e instanceof Error ? e.message : "Could not start impersonation session"),
+    onError: (e) => {
+      if (isMfaRequiredError(e)) {
+        pendingMfaRetryRef.current = () => impersonate.mutate();
+        setMfaChallenge(e.detail);
+        return;
+      }
+      toast.error(e instanceof Error ? e.message : "Could not start impersonation session");
+    },
   });
 
   const revokeSessions = useMutation({
@@ -199,7 +209,14 @@ function MerchantCommandCenter() {
       setRevokeOpen(false);
       void qc.invalidateQueries({ queryKey: ["admin", "merchant", userId] });
     },
-    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not revoke sessions"),
+    onError: (e) => {
+      if (isMfaRequiredError(e)) {
+        pendingMfaRetryRef.current = () => revokeSessions.mutate();
+        setMfaChallenge(e.detail);
+        return;
+      }
+      toast.error(e instanceof Error ? e.message : "Could not revoke sessions");
+    },
   });
 
   const purgeWorkspace = useMutation({
@@ -210,7 +227,14 @@ function MerchantCommandCenter() {
       void qc.invalidateQueries({ queryKey: ["admin"] });
       void navigate({ to: "/admin/merchants", replace: true });
     },
-    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not purge workspace"),
+    onError: (e) => {
+      if (isMfaRequiredError(e)) {
+        pendingMfaRetryRef.current = () => purgeWorkspace.mutate();
+        setMfaChallenge(e.detail);
+        return;
+      }
+      toast.error(e instanceof Error ? e.message : "Could not purge workspace");
+    },
   });
 
   const orderStatusPatch = useMutation({
@@ -1096,6 +1120,20 @@ function MerchantCommandCenter() {
           </div>
         </div>
       )}
+
+      <MfaStepUpModal
+        detail={mfaChallenge}
+        onClose={() => {
+          setMfaChallenge(null);
+          pendingMfaRetryRef.current = null;
+        }}
+        onVerified={() => {
+          const next = pendingMfaRetryRef.current;
+          setMfaChallenge(null);
+          pendingMfaRetryRef.current = null;
+          if (next) next();
+        }}
+      />
     </AdminShell>
   );
 }

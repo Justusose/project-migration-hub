@@ -1,8 +1,11 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  Bell,
+  Check,
   CheckCircle2,
+  Copy,
   Eye,
   EyeOff,
   KeyRound,
@@ -14,6 +17,15 @@ import {
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { clearRememberedAuthSession } from "@/lib/auth-session";
+import type { MfaChallengeDetail, MfaStatusSnapshot } from "@/lib/mfa-security";
+import {
+  fetchMfaStatusSnapshot,
+  generateMfaRecoveryCodesClient,
+  markSecurityNotificationsReadClient,
+  recordSecurityEventClient,
+  revokeSecuritySessionsClient,
+} from "@/lib/storefront-sync";
+import { MfaStepUpModal } from "@/components/mfa-step-up-modal";
 
 interface SecuritySubPageProps {
   sessionContext?:
@@ -68,8 +80,9 @@ export function SecuritySubPage({ sessionContext, onToast }: SecuritySubPageProp
   const [sessionBusy, setSessionBusy] = useState(false);
   const [sessionExpiresAt, setSessionExpiresAt] = useState<string>("");
 
-  // 2FA (TOTP MFA) state
+  // 2FA (TOTP MFA) & assurance snapshot state
   const [mfaLoading, setMfaLoading] = useState(true);
+  const [mfaSnapshot, setMfaSnapshot] = useState<MfaStatusSnapshot | null>(null);
   const [verifiedFactors, setVerifiedFactors] = useState<
     Array<{ id: string; friendly_name?: string | undefined; created_at: string }>
   >([]);
@@ -81,12 +94,23 @@ export function SecuritySubPage({ sessionContext, onToast }: SecuritySubPageProp
   const [totpCode, setTotpCode] = useState("");
   const [mfaBusy, setMfaBusy] = useState(false);
 
+  // Recovery codes & alerts
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const [freshRecoveryCodes, setFreshRecoveryCodes] = useState<string[]>([]);
+  const [copiedCodes, setCopiedCodes] = useState(false);
+  const [alertsBusy, setAlertsBusy] = useState(false);
+
+  // Step-up modal state
+  const [mfaChallenge, setMfaChallenge] = useState<MfaChallengeDetail | null>(null);
+  const pendingActionRef = useRef<(() => Promise<void>) | null>(null);
+
   async function loadSecurityState() {
     setMfaLoading(true);
     try {
-      const [{ data: sess }, { data: factors }] = await Promise.all([
+      const [{ data: sess }, { data: factors }, snapshotRes] = await Promise.all([
         supabase.auth.getSession(),
         supabase.auth.mfa.listFactors(),
+        fetchMfaStatusSnapshot().catch(() => ({ snapshot: undefined })),
       ]);
       if (sess.session?.expires_at) {
         setSessionExpiresAt(new Date(sess.session.expires_at * 1000).toLocaleString());
@@ -99,6 +123,9 @@ export function SecuritySubPage({ sessionContext, onToast }: SecuritySubPageProp
           created_at: f.created_at,
         }));
       setVerifiedFactors(verified);
+      if (snapshotRes.snapshot) {
+        setMfaSnapshot(snapshotRes.snapshot);
+      }
     } finally {
       setMfaLoading(false);
     }
@@ -108,21 +135,12 @@ export function SecuritySubPage({ sessionContext, onToast }: SecuritySubPageProp
     void loadSecurityState();
   }, []);
 
-  async function handleChangePassword(e: FormEvent) {
-    e.preventDefault();
-    if (!currentPassword) {
-      onToast("Enter your current password to verify it is you.");
-      return;
-    }
-    if (newPassword.length < 8) {
-      onToast("New password must be at least 8 characters.");
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      onToast("New password and confirmation do not match.");
-      return;
-    }
+  function openStepUp(detail: MfaChallengeDetail, retryFn: () => Promise<void>) {
+    pendingActionRef.current = retryFn;
+    setMfaChallenge(detail);
+  }
 
+  async function executePasswordUpdate() {
     setPwBusy(true);
     try {
       const email = sessionContext?.email;
@@ -142,23 +160,64 @@ export function SecuritySubPage({ sessionContext, onToast }: SecuritySubPageProp
         onToast(error.message);
         return;
       }
+      await recordSecurityEventClient("password_changed").catch(() => undefined);
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
-      onToast("Password updated.");
+      await loadSecurityState();
+      onToast("Password updated and other browser sessions signed out.");
     } finally {
       setPwBusy(false);
     }
   }
 
+  async function handleChangePassword(e: FormEvent) {
+    e.preventDefault();
+    if (!currentPassword) {
+      onToast("Enter your current password to verify it is you.");
+      return;
+    }
+    if (newPassword.length < 8) {
+      onToast("New password must be at least 8 characters.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      onToast("New password and confirmation do not match.");
+      return;
+    }
+
+    if (verifiedFactors.length > 0 && mfaSnapshot?.currentAal !== "aal2") {
+      openStepUp(
+        {
+          error: "Confirm with two-step verification before updating your password.",
+          code: "MFA_ASSURANCE_REQUIRED",
+          requiredAal: "aal2",
+          currentAal: "aal1",
+          action: "credential_change",
+          hasEnrolledFactor: true,
+        },
+        executePasswordUpdate,
+      );
+      return;
+    }
+
+    await executePasswordUpdate();
+  }
+
   async function handleSignOutOtherDevices() {
     setSessionBusy(true);
     try {
-      const { error } = await supabase.auth.signOut({ scope: "others" });
-      if (error) {
-        onToast(error.message);
+      const res = await revokeSecuritySessionsClient("others");
+      if (res.mfaDetail) {
+        openStepUp(res.mfaDetail, handleSignOutOtherDevices);
         return;
       }
+      if (res.error) {
+        onToast(res.error);
+        return;
+      }
+      await supabase.auth.signOut({ scope: "others" }).catch(() => undefined);
+      await loadSecurityState();
       onToast("Signed out all other devices.");
     } finally {
       setSessionBusy(false);
@@ -168,6 +227,15 @@ export function SecuritySubPage({ sessionContext, onToast }: SecuritySubPageProp
   async function handleSignOutAllDevices() {
     setSessionBusy(true);
     try {
+      const res = await revokeSecuritySessionsClient("global");
+      if (res.mfaDetail) {
+        openStepUp(res.mfaDetail, handleSignOutAllDevices);
+        return;
+      }
+      if (res.error) {
+        onToast(res.error);
+        return;
+      }
       await qc.cancelQueries();
       qc.clear();
       clearRememberedAuthSession();
@@ -181,7 +249,6 @@ export function SecuritySubPage({ sessionContext, onToast }: SecuritySubPageProp
   async function handleStartMfaEnroll() {
     setMfaBusy(true);
     try {
-      // Clean up any stale unverified factor first
       const { data: existing } = await supabase.auth.mfa.listFactors();
       for (const f of existing?.all ?? []) {
         if (f.factor_type === "totp" && (f.status as string) === "unverified") {
@@ -228,25 +295,103 @@ export function SecuritySubPage({ sessionContext, onToast }: SecuritySubPageProp
       }
       setEnrollData(null);
       setTotpCode("");
+      await recordSecurityEventClient("mfa_enabled").catch(() => undefined);
+      const codesRes = await generateMfaRecoveryCodesClient().catch(() => null);
+      if (codesRes?.codes && codesRes.codes.length > 0) {
+        setFreshRecoveryCodes(codesRes.codes);
+      }
       await loadSecurityState();
-      onToast("Two-step login enabled on your account.");
+      onToast("Two-step login enabled. Save your backup recovery codes below.");
+    } finally {
+      setMfaBusy(false);
+    }
+  }
+
+  async function executeDisableMfa(factorId: string) {
+    setMfaBusy(true);
+    try {
+      const ev = await recordSecurityEventClient("mfa_disabled");
+      if (ev.mfaDetail) {
+        openStepUp(ev.mfaDetail, () => executeDisableMfa(factorId));
+        return;
+      }
+      if (ev.error) {
+        onToast(ev.error);
+        return;
+      }
+      const { error } = await supabase.auth.mfa.unenroll({ factorId });
+      if (error) {
+        onToast(error.message);
+        return;
+      }
+      setFreshRecoveryCodes([]);
+      await loadSecurityState();
+      onToast("Two-step login disabled.");
     } finally {
       setMfaBusy(false);
     }
   }
 
   async function handleDisableMfa(factorId: string) {
-    setMfaBusy(true);
+    if (mfaSnapshot?.currentAal !== "aal2") {
+      openStepUp(
+        {
+          error: "Verify with your authenticator app before turning off two-step login.",
+          code: "MFA_ASSURANCE_REQUIRED",
+          requiredAal: "aal2",
+          currentAal: "aal1",
+          action: "credential_change",
+          hasEnrolledFactor: true,
+        },
+        () => executeDisableMfa(factorId),
+      );
+      return;
+    }
+    await executeDisableMfa(factorId);
+  }
+
+  async function handleGenerateRecoveryCodes() {
+    setRecoveryBusy(true);
     try {
-      const { error } = await supabase.auth.mfa.unenroll({ factorId });
-      if (error) {
-        onToast(error.message);
+      const res = await generateMfaRecoveryCodesClient();
+      if (res.mfaDetail) {
+        openStepUp(res.mfaDetail, handleGenerateRecoveryCodes);
+        return;
+      }
+      if (res.error || !res.codes) {
+        onToast(res.error || "Could not generate backup codes.");
+        return;
+      }
+      setFreshRecoveryCodes(res.codes);
+      await loadSecurityState();
+      onToast("New one-time recovery codes generated. Previous codes are invalidated.");
+    } finally {
+      setRecoveryBusy(false);
+    }
+  }
+
+  async function handleCopyRecoveryCodes() {
+    if (freshRecoveryCodes.length === 0) return;
+    try {
+      await navigator.clipboard.writeText(freshRecoveryCodes.join("\n"));
+      setCopiedCodes(true);
+      setTimeout(() => setCopiedCodes(false), 2000);
+    } catch {
+      onToast("Copy failed. Select and copy the codes manually.");
+    }
+  }
+
+  async function handleMarkNotificationsRead() {
+    setAlertsBusy(true);
+    try {
+      const res = await markSecurityNotificationsReadClient();
+      if (res.error) {
+        onToast(res.error);
         return;
       }
       await loadSecurityState();
-      onToast("Two-step login disabled.");
     } finally {
-      setMfaBusy(false);
+      setAlertsBusy(false);
     }
   }
 
@@ -335,7 +480,7 @@ export function SecuritySubPage({ sessionContext, onToast }: SecuritySubPageProp
         </div>
       </form>
 
-      {/* Two-step login (P2) */}
+      {/* Two-step login (AAL2 required for sensitive changes) */}
       <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex items-start gap-3">
@@ -351,15 +496,20 @@ export function SecuritySubPage({ sessionContext, onToast }: SecuritySubPageProp
                 {verifiedFactors.length > 0 ? (
                   <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#4C26DC]">
                     <ShieldCheck size={14} aria-hidden="true" />
-                    <span>Active</span>
+                    <span>
+                      Active (
+                      {mfaSnapshot?.currentAal === "aal2" ? "AAL2 verified" : "Step-up ready"})
+                    </span>
                   </span>
                 ) : (
-                  <span className="text-xs font-medium text-[#524E6E]">Optional · Not enabled</span>
+                  <span className="text-xs font-medium text-[#B42318]">
+                    Required for refunds, payouts, roles &amp; live ads
+                  </span>
                 )}
               </div>
               <p className="mt-1 text-sm text-[#524E6E]">
-                Require a 6-digit code from Google Authenticator, 1Password, or Authy when signing
-                in.
+                Protects sign-in and sensitive actions like refunds, payout changes, team role
+                edits, and high-budget ads with a 6-digit authenticator code.
               </p>
             </div>
           </div>
@@ -390,7 +540,7 @@ export function SecuritySubPage({ sessionContext, onToast }: SecuritySubPageProp
               <p className="mt-2.5 text-center text-xs text-[#524E6E]">
                 Scan with your authenticator app, or enter this key manually:
               </p>
-              <code className="mt-1 select-all rounded bg-white px-2.5 py-1 font-mono text-xs text-[#16132B] border border-[#E5E2F5]">
+              <code className="mt-1 select-all rounded border border-[#E5E2F5] bg-white px-2.5 py-1 font-mono text-xs text-[#16132B]">
                 {enrollData.secret}
               </code>
             </div>
@@ -460,6 +610,60 @@ export function SecuritySubPage({ sessionContext, onToast }: SecuritySubPageProp
             ))}
           </div>
         )}
+
+        {/* Backup recovery codes sub-panel */}
+        <div className="mt-5 border-t border-[#F2EEFE] pt-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-[#16132B]">Backup recovery codes</h3>
+              <p className="mt-0.5 text-xs text-[#524E6E]">
+                {mfaSnapshot && mfaSnapshot.recoveryCodesTotal > 0
+                  ? `${mfaSnapshot.recoveryCodesRemaining} of ${mfaSnapshot.recoveryCodesTotal} unused one-time codes available.`
+                  : "Generate single-use recovery codes in case you lose access to your authenticator device."}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={recoveryBusy || verifiedFactors.length === 0}
+              onClick={() => void handleGenerateRecoveryCodes()}
+              className="min-h-[38px] rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-50"
+            >
+              {recoveryBusy
+                ? "Generating…"
+                : mfaSnapshot && mfaSnapshot.recoveryCodesTotal > 0
+                  ? "Rotate recovery codes"
+                  : "Generate recovery codes"}
+            </button>
+          </div>
+
+          {freshRecoveryCodes.length > 0 && (
+            <div className="mt-4 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-[#16132B]">
+                  Shown once only — copy and store these recovery codes securely:
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyRecoveryCodes()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 py-1.5 text-xs font-semibold text-[#16132B]"
+                >
+                  {copiedCodes ? <Check size={13} /> : <Copy size={13} />}
+                  <span>{copiedCodes ? "Copied" : "Copy all"}</span>
+                </button>
+              </div>
+              <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-xs text-[#16132B] sm:grid-cols-5">
+                {freshRecoveryCodes.map((code) => (
+                  <div
+                    key={code}
+                    className="rounded border border-[#E5E2F5] bg-white px-2 py-1.5 text-center"
+                  >
+                    {code}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Active Sessions */}
@@ -472,13 +676,13 @@ export function SecuritySubPage({ sessionContext, onToast }: SecuritySubPageProp
             <div>
               <h2 className="text-lg font-bold text-[#16132B]">Active sessions</h2>
               <p className="mt-0.5 text-sm text-[#524E6E]">
-                Review your current signed-in browser session and sign out other devices anytime.
+                Review your current browser session and revoke access on lost or shared devices.
               </p>
             </div>
           </div>
         </div>
 
-        <div className="mt-4 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="mt-4 flex flex-col gap-2 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <p className="text-sm font-semibold text-[#16132B]">
               {summarizeUserAgent(sessionContext?.userAgent || navigator.userAgent)} · This device
@@ -489,7 +693,11 @@ export function SecuritySubPage({ sessionContext, onToast }: SecuritySubPageProp
               {sessionExpiresAt ? ` · Token refreshes before ${sessionExpiresAt}` : ""}
             </p>
           </div>
-          <span className="text-xs font-semibold text-[#4C26DC]">Current session</span>
+          <span className="text-xs font-semibold text-[#4C26DC]">
+            {mfaSnapshot?.currentAal === "aal2"
+              ? "AAL2 verified session"
+              : "Current session (AAL1)"}
+          </span>
         </div>
 
         <div className="mt-4 flex flex-wrap gap-2.5">
@@ -513,6 +721,86 @@ export function SecuritySubPage({ sessionContext, onToast }: SecuritySubPageProp
           </button>
         </div>
       </div>
+
+      {/* Security Notifications */}
+      <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#F2EEFE] text-[#6039F5]">
+              <Bell size={18} aria-hidden="true" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-lg font-bold text-[#16132B]">Security activity &amp; alerts</h2>
+                {mfaSnapshot && mfaSnapshot.unreadNotificationsCount > 0 && (
+                  <span className="rounded-full bg-[#FEF3F2] px-2.5 py-0.5 text-xs font-semibold text-[#B42318]">
+                    {mfaSnapshot.unreadNotificationsCount} unread
+                  </span>
+                )}
+              </div>
+              <p className="mt-0.5 text-sm text-[#524E6E]">
+                Audit trail of 2FA changes, blocked step-up checks, refunds, role updates, and
+                session revocations.
+              </p>
+            </div>
+          </div>
+
+          {mfaSnapshot && mfaSnapshot.unreadNotificationsCount > 0 && (
+            <button
+              type="button"
+              disabled={alertsBusy}
+              onClick={() => void handleMarkNotificationsRead()}
+              className="min-h-[38px] rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
+            >
+              Mark all read
+            </button>
+          )}
+        </div>
+
+        <div className="mt-4 space-y-2.5">
+          {!mfaSnapshot || mfaSnapshot.notifications.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-[#E5E2F5] px-4 py-6 text-center text-xs text-[#524E6E]">
+              No security notifications recorded yet.
+            </p>
+          ) : (
+            mfaSnapshot.notifications.slice(0, 12).map((item) => (
+              <div
+                key={item.id}
+                className={`rounded-xl border px-4 py-3 text-sm ${
+                  item.readAt === null
+                    ? "border-[#DFD8FC] bg-[#F7F6FC]"
+                    : "border-[#E5E2F5] bg-white"
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-[#16132B]">{item.title}</span>
+                  <span className="text-xs text-[#524E6E] tabular-nums">
+                    {new Date(item.createdAt).toLocaleString()}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-[#524E6E]">{item.body}</p>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+
+      <MfaStepUpModal
+        detail={mfaChallenge}
+        onClose={() => {
+          setMfaChallenge(null);
+          pendingActionRef.current = null;
+        }}
+        onVerified={() => {
+          const next = pendingActionRef.current;
+          setMfaChallenge(null);
+          pendingActionRef.current = null;
+          void loadSecurityState();
+          if (next) {
+            void next();
+          }
+        }}
+      />
     </div>
   );
 }

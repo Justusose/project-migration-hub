@@ -28,7 +28,9 @@ import {
   type MetaCapabilityId,
 } from "../lib/meta-permissions";
 import { buildWebhookCallbackRegistry } from "../lib/meta-webhook-subscriptions";
+import { HIGH_RISK_AD_DAILY_BUDGET_NGN } from "../lib/mfa-security";
 import { introspectMetaAccessToken } from "./meta-permissions.server";
+import { requireMfaAssurance, type ResolvedSupabaseSessionAuth } from "./mfa-assurance.server";
 import { verifyRemoteWhatsAppCredentialSet } from "./merchant-whatsapp.server";
 import { matchesPlatformWhatsAppCredential } from "./platform-whatsapp.server";
 import { resolveAdminActor } from "./admin.server";
@@ -129,9 +131,32 @@ import {
 export interface MetaPlatformRouteDeps {
   verifySupabaseUser: (
     request: Request,
-  ) => Promise<{ id: string; email?: string | undefined } | null>;
+  ) => Promise<
+    | ({
+        id: string;
+        email?: string | undefined;
+        impersonatedBy?: unknown;
+      } & Partial<ResolvedSupabaseSessionAuth>)
+    | null
+  >;
   getUserScopedSupabaseClient: (request: Request) => SupabaseClient<Database> | null;
   jsonResponse: (data: unknown, status?: number) => Response;
+}
+
+function toResolvedMetaAuth(
+  user: { id: string; email?: string | undefined } & Partial<ResolvedSupabaseSessionAuth>,
+): ResolvedSupabaseSessionAuth | undefined {
+  if (!user.aal) return undefined;
+  return {
+    id: user.id,
+    email: user.email,
+    accessToken: user.accessToken ?? "",
+    aal: user.aal,
+    amr: user.amr ?? [],
+    sessionId: user.sessionId,
+    factors: user.factors ?? [],
+    hasEnrolledFactor: Boolean(user.hasEnrolledFactor),
+  };
 }
 
 const ConfirmAssetsSchema = z.object({
@@ -3384,6 +3409,16 @@ export async function handleMetaPlatformRoute(
     }
     const d = parsed.data;
 
+    if (d.dailyBudgetNaira >= HIGH_RISK_AD_DAILY_BUDGET_NGN) {
+      const mfaCheck = await requireMfaAssurance(request, {
+        action: "high_risk_ad_spend",
+        resolvedAuth: toResolvedMetaAuth(user),
+        isImpersonated: Boolean(user.impersonatedBy),
+        metadata: { adAccountId: d.adAccountId, dailyBudgetNaira: d.dailyBudgetNaira },
+      });
+      if (!mfaCheck.ok) return mfaCheck.response;
+    }
+
     const gate = await checkUserMetaCapabilityGate({
       userId: user.id,
       assetType: "ad_account",
@@ -3490,6 +3525,25 @@ export async function handleMetaPlatformRoute(
       return deps.jsonResponse({ error: "Invalid ad mutation request." }, 400);
     }
     const d = parsed.data;
+
+    if (
+      d.action === "activate" ||
+      (typeof d.dailyBudgetNaira === "number" &&
+        d.dailyBudgetNaira >= HIGH_RISK_AD_DAILY_BUDGET_NGN)
+    ) {
+      const mfaCheck = await requireMfaAssurance(request, {
+        action: "high_risk_ad_spend",
+        resolvedAuth: toResolvedMetaAuth(user),
+        isImpersonated: Boolean(user.impersonatedBy),
+        metadata: {
+          entityType: d.entityType,
+          entityId: d.entityId,
+          action: d.action,
+          dailyBudgetNaira: d.dailyBudgetNaira,
+        },
+      });
+      if (!mfaCheck.ok) return mfaCheck.response;
+    }
 
     const tierGate = await checkUserMetaCapabilityGate({
       userId: user.id,

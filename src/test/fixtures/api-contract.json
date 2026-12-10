@@ -633,6 +633,14 @@
   ],
   "type": "application/json"
  },
+ "POST /api/settings/templates/create": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
  "POST /api/settings/templates/sync": {
   "status": 401,
   "code": null,
@@ -875,7 +883,7 @@
   "type": "application/json"
  },
  "POST /api/webhooks/tiktok": {
-  "status": 401,
+  "status": 503,
   "code": null,
   "keys": [
    "error"
@@ -926,7 +934,47 @@
   ],
   "type": "application/json"
  },
+ "GET /api/whatsapp/consent": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/whatsapp/consent": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
  "POST /api/whatsapp/send": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/whatsapp/templates/dispatches": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/whatsapp/templates/send": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/whatsapp/window": {
   "status": 401,
   "code": null,
   "keys": [
