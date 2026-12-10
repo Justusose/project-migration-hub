@@ -455,6 +455,51 @@ export type Database = {
         }
         Relationships: []
       }
+      merchant_mfa_recovery_codes: {
+        Row: {
+          batch_id: string
+          code_hash: string
+          created_at: string
+          id: string
+          updated_at: string
+          used_at: string | null
+          used_ip: string | null
+          user_id: string
+          version: number
+        }
+        ComputedFields: never
+        Insert: {
+          batch_id: string
+          code_hash: string
+          created_at?: string
+          id?: string
+          updated_at?: string
+          used_at?: string | null
+          used_ip?: string | null
+          user_id: string
+          version?: number
+        }
+        Update: {
+          batch_id?: string
+          code_hash?: string
+          created_at?: string
+          id?: string
+          updated_at?: string
+          used_at?: string | null
+          used_ip?: string | null
+          user_id?: string
+          version?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "merchant_mfa_recovery_codes_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       merchant_payout_account_history: {
         Row: {
           action: string
@@ -5490,6 +5535,7 @@ export type Database = {
         }
         Returns: Json
       }
+      selliboo_auth_aal: { Args: Record<PropertyKey, never>; Returns: string }
       selliboo_claim_scheduler_job: {
         Args: { p_id: string; p_revision: number }
         Returns: {
@@ -5612,6 +5658,7 @@ export type Database = {
           isSetofReturn: true
         }
       }
+      selliboo_is_aal2: { Args: Record<PropertyKey, never>; Returns: boolean }
       selliboo_is_admin: { Args: Record<PropertyKey, never>; Returns: boolean }
       selliboo_rate_limit_cleanup: {
         Args: Record<PropertyKey, never>
