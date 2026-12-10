@@ -54,3 +54,27 @@ export function applyRefundOutcome(
     updatedAt: now,
   };
 }
+
+/** Client key wins; otherwise identical submissions within one minute share a key. */
+export function refundIdempotencyKey(p: {
+  clientKey?: string | undefined;
+  paymentKey: string;
+  amount: number;
+  alreadyRefunded: number;
+  nowMs: number;
+}): string {
+  return p.clientKey || `auto:${p.paymentKey}:${p.amount}:${p.alreadyRefunded}:${Math.floor(p.nowMs / 60_000)}`;
+}
+
+/** Reply for a refund the ledger already holds (status processed, pending or unknown). */
+export function duplicateRefundReply(r: { id: string; status: string; providerRefundId?: string | null | undefined }) {
+  return {
+    status: r.status === "processed" ? 200 : 202,
+    body: {
+      paystackSynced: r.status !== "unknown",
+      refundReference: r.providerRefundId ? `PS-RFND-${r.providerRefundId}` : `RFND-${r.id}`,
+      confirmationStatus: r.status === "processed" ? "processed" : r.status === "unknown" ? "unknown" : "pending",
+      duplicate: true,
+    },
+  } as const;
+}

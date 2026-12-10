@@ -9,6 +9,12 @@ import {
 } from "./document-links.server";
 import type { DocumentType } from "@/lib/document-token";
 import crypto from "node:crypto";
+import { loadPaystackIntentForReference, verifyPaystackReferenceAgainstIntent } from "./shared/paystack-intent.server";
+export { loadPaystackIntentForReference, verifyPaystackReferenceAgainstIntent } from "./shared/paystack-intent.server";
+import { getSupabasePublicConfig, verifyRawSupabaseUser, verifySupabaseUser, getUserScopedSupabaseClient } from "./shared/auth.server";
+export { getSupabasePublicConfig, verifyRawSupabaseUser, verifySupabaseUser, getUserScopedSupabaseClient } from "./shared/auth.server";
+import { jsonResponse, safeTimingEqual } from "./shared/http.server";
+export { jsonResponse, safeTimingEqual } from "./shared/http.server";
 import { aggregateInventoryLines, resolveCheckoutDeliveryFee } from "../lib/checkout-inventory";
 import { pgAbortCheckout } from "./storefront-pg-repo.server";
 import { PostgresRequiredError, getPgAdminClient as getRlAdminClient } from "./postgres-db.server";
@@ -396,8 +402,6 @@ import {
   type TikTokAccountType,
 } from "./tiktok.server";
 
-const DEFAULT_SUPABASE_URL = "https://vjmftozvmglitnkeikiz.supabase.co";
-const DEFAULT_SUPABASE_KEY = "sb_publishable_m0T17Vd-N3l67Yb3LUwGWQ_6xbkOZcl";
 
 export const ALLOWED_IMAGE_MIMES = new Set([
   "image/jpeg",
@@ -432,122 +436,6 @@ export function getClientIp(request: Request): string {
     if (first) return first;
   }
   return request.headers.get("x-real-ip")?.trim() || "unknown";
-}
-
-export function getSupabasePublicConfig() {
-  return {
-    url: process.env["SUPABASE_URL"] || process.env["VITE_SUPABASE_URL"] || DEFAULT_SUPABASE_URL,
-    key:
-      process.env["SUPABASE_PUBLISHABLE_KEY"] ||
-      process.env["VITE_SUPABASE_PUBLISHABLE_KEY"] ||
-      DEFAULT_SUPABASE_KEY,
-  };
-}
-
-export function jsonResponse(
-  data: unknown,
-  status = 200,
-  extraHeaders?: Record<string, string>,
-): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store",
-      "x-content-type-options": "nosniff",
-      "referrer-policy": "same-origin",
-      ...(extraHeaders ?? {}),
-    },
-  });
-}
-
-export async function verifyRawSupabaseUser(
-  request: Request,
-): Promise<{ id: string; email?: string | undefined } | null> {
-  const authHeader = request.headers.get("authorization") ?? "";
-  if (!authHeader.toLowerCase().startsWith("bearer ")) return null;
-  const token = authHeader.slice(7).trim();
-  if (!token) return null;
-
-  const { url, key } = getSupabasePublicConfig();
-  try {
-    const res = await fetch(`${url}/auth/v1/user`, {
-      headers: {
-        apikey: key,
-        Authorization: `Bearer ${token}`,
-      },
-    });
-    if (!res.ok) return null;
-    const user = (await res.json()) as { id?: string; email?: string };
-    if (!user.id) return null;
-    return { id: user.id, email: user.email };
-  } catch {
-    return null;
-  }
-}
-
-export async function verifySupabaseUser(request: Request): Promise<{
-  id: string;
-  email?: string | undefined;
-  impersonatedBy?:
-    | {
-        adminId: string;
-        adminEmail: string;
-        sessionId: string;
-        expiresAt: string;
-        reason: string;
-        scope: ImpersonationScope;
-        ticketRef: string;
-      }
-    | undefined;
-} | null> {
-  const raw = await verifyRawSupabaseUser(request);
-  if (!raw) return null;
-  const impToken = request.headers.get("x-impersonation-token")?.trim();
-  if (!impToken) return raw;
-  try {
-    const pathname = new URL(request.url).pathname;
-    if (pathname.startsWith("/api/admin/")) return raw;
-  } catch {
-    // Ignore URL parse error
-  }
-  // Fail closed: a presented impersonation token that cannot be fully verified
-  // never falls back to the admin's own identity.
-  const session = await verifyImpersonationToken(impToken, raw.id).catch(() => null);
-  if (!session) return null;
-  try {
-    const staff = await getActiveStaffRecord(raw.id);
-    if (!staff || !hasPermission(staff.role, "merchants.impersonate")) return null;
-    if (readTokenAssurance(request).aal !== "aal2") return null;
-  } catch {
-    return null;
-  }
-  return {
-    id: session.targetUserId,
-    email: session.targetEmail || raw.email,
-    impersonatedBy: {
-      adminId: session.adminId,
-      adminEmail: session.adminEmail,
-      sessionId: session.id,
-      expiresAt: session.expiresAt,
-      reason: session.reason,
-      scope: session.scope === "support_edit" ? "support_edit" : "read_only",
-      ticketRef: session.ticketRef,
-    },
-  };
-}
-
-export function getUserScopedSupabaseClient(request: Request): SupabaseClient<Database> | null {
-  const authHeader = request.headers.get("authorization") ?? "";
-  if (!authHeader.toLowerCase().startsWith("bearer ")) return null;
-  const { url, key } = getSupabasePublicConfig();
-  return createClient<Database>(url, key, {
-    auth: { persistSession: false, autoRefreshToken: false },
-    global: {
-      headers: { Authorization: authHeader },
-      fetch: (input, init) => fetch(input, { ...init, cache: "no-store" }),
-    },
-  });
 }
 
 async function ensureCustomerInSupabaseAdmin(
@@ -866,14 +754,6 @@ export async function lookupTenantByPhoneFromSupabasePostgres(phoneDigits: strin
   }
 }
 
-export function safeTimingEqual(a: string, b: string): boolean {
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
-}
-
-
 export function getPlatformSupportInfo() {
   return {
     name: "selliboo",
@@ -1145,101 +1025,7 @@ export function parseOrderNumberFromReference(reference: string): number | undef
   return Number.isFinite(num) && num > 0 ? num : undefined;
 }
 
-type PaystackIntentCheck =
-  | { ok: true; userId: string; record: PaymentRecord; data: PaystackVerificationData }
-  | { ok: false; status: 403 | 404 | 409 | 502; error: string };
-
-/** Stored intent lookup shared by every Paystack entry point; never creates records. */
-export async function loadPaystackIntentForReference(params: {
-  reference: string;
-  expectedUserId?: string | undefined;
-  expectedKey?: string | undefined;
-}): Promise<
-  | { ok: true; userId: string; record: PaymentRecord; expectedAmount: number; currency: string }
-  | { ok: false; status: 403 | 404 | 409; error: string }
-> {
-  const ref = params.reference.trim();
-  const bound = await getPendingOrderByReference(ref);
-  if (!bound) return { ok: false, status: 404, error: "Order reference not found." };
-  if (params.expectedUserId && bound.userId !== params.expectedUserId) {
-    return { ok: false, status: 403, error: "Transaction does not belong to your workspace." };
-  }
-  const [pws, settingsWs] = await Promise.all([
-    getTenantPaymentsWorkspace(bound.userId),
-    getTenantSettingsWorkspace(bound.userId),
-  ]);
-  const record = Object.values(pws.transactions).find(
-    (t) => t.reference?.trim().toLowerCase() === ref.toLowerCase(),
-  );
-  if (!record) {
-    return { ok: false, status: 409, error: "No payment intent exists for this reference." };
-  }
-  if (params.expectedKey && record.key !== params.expectedKey) {
-    return { ok: false, status: 409, error: "Payment reference belongs to a different payment intent." };
-  }
-  if (
-    record.orderNumber !== undefined &&
-    bound.orderNumber > 0 &&
-    bound.orderNumber !== record.orderNumber
-  ) {
-    return { ok: false, status: 409, error: "Payment reference belongs to a different order." };
-  }
-  const expectedAmount =
-    record.status === "part-paid"
-      ? Math.max(0, record.checkoutAmount - record.amountPaid)
-      : record.checkoutAmount;
-  if (!Number.isInteger(expectedAmount) || expectedAmount <= 0) {
-    return { ok: false, status: 409, error: "Payment intent has an invalid expected amount." };
-  }
-  return {
-    ok: true,
-    userId: bound.userId,
-    record,
-    expectedAmount,
-    currency: settingsWs.payments.checkoutCurrency || "NGN",
-  };
-}
-
-/**
- * The single financial-integrity gate for authenticated verification, public checkout
- * callbacks and webhooks: stored intent + live Paystack evidence + full intent validation.
- */
-export async function verifyPaystackReferenceAgainstIntent(params: {
-  reference: string;
-  paystackKey: string;
-  expectedUserId?: string | undefined;
-  expectedKey?: string | undefined;
-}): Promise<PaystackIntentCheck> {
-  const intent = await loadPaystackIntentForReference(params);
-  if (!intent.ok) return intent;
-  const res = await fetch(
-    `https://api.paystack.co/transaction/verify/${encodeURIComponent(intent.record.reference)}`,
-    { headers: { Authorization: `Bearer ${params.paystackKey}` } },
-  );
-  const json = (await res.json().catch(() => null)) as {
-    status?: boolean;
-    message?: string;
-    data?: PaystackVerificationData;
-  } | null;
-  if (!res.ok || !json?.status || !json.data) {
-    return { ok: false, status: 502, error: json?.message || "Paystack verification failed." };
-  }
-  const rec = intent.record;
-  const keyOrderId = rec.key.startsWith("ord:") ? rec.key.slice(4) : "";
-  const validation = validatePaystackTransactionForIntent(json.data, {
-    merchantId: intent.userId,
-    key: rec.key,
-    orderId: rec.orderId || keyOrderId || undefined,
-    orderNumber: rec.orderNumber,
-    orderAmount: rec.orderAmount,
-    expectedAmount: intent.expectedAmount,
-    currency: intent.currency,
-    subaccountCode: rec.subaccountCode,
-    reference: rec.reference,
-  });
-  if (!validation.ok) return validation;
-  return { ok: true, userId: intent.userId, record: rec, data: json.data };
-}
+export type { PaystackIntentCheck } from "./shared/paystack-intent.server";
 
 /** Ledger gate for any refund event, from a webhook or a reconciliation read. */
 export async function applyPaystackRefundEvent(p: {
@@ -2956,12 +2742,9 @@ async function handleApiRequestInner(request: Request): Promise<Response | null>
     if (res) return res;
   }
 
-  if (pathname === "/api/channels/tiktok" && method === "POST") {
-    return (await channelsDomain()).handleConnectChannel(request, "tiktok");
-  }
-
-  if (pathname === "/api/channels/tiktok" && method === "DELETE") {
-    return (await channelsDomain()).handleDisconnectChannel(request, "tiktok");
+  {
+    const res = await dispatch((await import("./domains/channels/routes")).channelsRoutes[4]!, request);
+    if (res) return res;
   }
 
   {
@@ -2979,11 +2762,9 @@ async function handleApiRequestInner(request: Request): Promise<Response | null>
     if (res) return res;
   }
 
-  const channelMatch = /^\/api\/channels\/(whatsapp|instagram|facebook)$/.exec(pathname);
-  if (channelMatch?.[1]) {
-    const ch = channelMatch[1] as "whatsapp" | "instagram" | "facebook";
-    if (method === "POST") return (await channelsDomain()).handleConnectChannel(request, ch);
-    if (method === "DELETE") return (await channelsDomain()).handleDisconnectChannel(request, ch);
+  {
+    const res = await dispatch((await import("./domains/channels/routes")).channelsRoutes[5]!, request);
+    if (res) return res;
   }
 
   {
@@ -3007,36 +2788,9 @@ async function handleApiRequestInner(request: Request): Promise<Response | null>
     if (res) return res;
   }
 
-  if (pathname === "/api/internal/webhooks/drain" && (method === "POST" || method === "GET")) {
-    const cronSecret = process.env["CRON_SECRET"]?.trim();
-    if (!cronSecret) {
-      return jsonResponse({ error: "CRON_SECRET is not configured." }, 503);
-    }
-    const authHeader = (request.headers.get("authorization") ?? "").trim();
-    const provided = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-    if (!provided || !safeTimingEqual(provided, cronSecret)) {
-      return jsonResponse({ error: "Unauthorized worker drain request." }, 401);
-    }
-    const url = new URL(request.url);
-    const rawLimit = Number(url.searchParams.get("limit") ?? "100");
-    const limit = Number.isFinite(rawLimit)
-      ? Math.max(1, Math.min(200, Math.floor(rawLimit)))
-      : 100;
-    try {
-      const recovered = await recoverStuckWebhookJobs();
-      const drained = await drainWebhookQueue({ limit });
-      return jsonResponse({ ok: true, recovered, drained });
-    } catch (err) {
-      if (err instanceof WebhookDurabilityError) {
-        return jsonResponse({ error: err.message, code: err.code, durable: false }, 503, {
-          "Retry-After": "30",
-        });
-      }
-      return jsonResponse(
-        { error: err instanceof Error ? err.message : "Failed to drain webhook queue." },
-        500,
-      );
-    }
+  {
+    const res = await dispatch((await import("./domains/webhooks/routes")).webhooksRoutes[1]!, request);
+    if (res) return res;
   }
 
   {

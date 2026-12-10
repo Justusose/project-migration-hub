@@ -7,10 +7,12 @@ import { ingestPaidLeadRecord, recordInboundWebhookAssetEvent, setMessagingConse
 import { ingestSocialCommentWebhook } from "../../social-leads.server";
 import { addPendingInquiry, findTenantByMetaChannelId, findTenantByTikTokOpenId, findTenantByWhatsAppMetadata, getTenantBusinessTikTok, getTenantChannels, isWorkspaceSuspended, saveTenantExternalContactIdentity, type TenantSocialChannels, upsertTenantChannels } from "../../storefront-store.server";
 import { findTikTokCommentFromVideo, getTikTokRuntimeConfig, verifyTikTokBusinessWebhookSignature } from "../../tiktok.server";
-import { WebhookDurabilityError, claimDurableWebhookEventIdempotency, drainWebhookQueue, enqueueVerifiedWebhookBatch, readBoundedRawBodyBytes, recordWebhookSecurityReject, registerWebhookJobExecutor, resolveExpectedWebhookSecrets, sha256Hex, type EnqueueVerifiedWebhookItemInput, validateWebhookContentType, verifyXHubSignature256RawBytes } from "../../webhook-reliability.server";
+import { drainLimit } from "./service";
+import { WebhookDurabilityError, claimDurableWebhookEventIdempotency, drainWebhookQueue, enqueueVerifiedWebhookBatch, readBoundedRawBodyBytes, recordWebhookSecurityReject, recoverStuckWebhookJobs, registerWebhookJobExecutor, resolveExpectedWebhookSecrets, sha256Hex, type EnqueueVerifiedWebhookItemInput, validateWebhookContentType, verifyXHubSignature256RawBytes } from "../../webhook-reliability.server";
 import crypto from "node:crypto";
 import { Type } from "@google/genai";
-import { WhatsAppWebhookMessage, buildVerifiedWebhookChallengeResponse, getWebhookPlatformSettings, ingestWhatsAppMediaToTenantStore, isAsyncWebhookMode, jsonResponse, lookupTenantByPhoneFromSupabasePostgres, normalizeMime, phoneTail10, resolveTenantBySlug, safeTimingEqual, tryMirrorInquiryToSupabaseAdmin } from "../../api.server";
+import { jsonResponse, safeTimingEqual } from "../../shared/http.server";
+import { WhatsAppWebhookMessage, buildVerifiedWebhookChallengeResponse, getWebhookPlatformSettings, ingestWhatsAppMediaToTenantStore, isAsyncWebhookMode, lookupTenantByPhoneFromSupabasePostgres, normalizeMime, phoneTail10, resolveTenantBySlug, tryMirrorInquiryToSupabaseAdmin } from "../../api.server";
 
 export async function handleWhatsAppWebhookGet(request: Request, tenantSlug?: string): Promise<Response> {
   const url = new URL(request.url);
@@ -1899,4 +1901,34 @@ export async function handleTikTokWebhookPost(request: Request): Promise<Respons
   inquiry.syncedToSupabase = await tryMirrorInquiryToSupabaseAdmin(inquiry);
   await addPendingInquiry(inquiry);
   return jsonResponse({ ok: true, ingested: 1 });
+}
+
+/** Cron-only queue drain; the caller proves itself with CRON_SECRET. */
+export async function handleWebhookDrain(request: Request): Promise<Response> {
+  const cronSecret = process.env["CRON_SECRET"]?.trim();
+  if (!cronSecret) {
+    return jsonResponse({ error: "CRON_SECRET is not configured." }, 503);
+  }
+  const authHeader = (request.headers.get("authorization") ?? "").trim();
+  const provided = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  if (!provided || !safeTimingEqual(provided, cronSecret)) {
+    return jsonResponse({ error: "Unauthorized worker drain request." }, 401);
+  }
+  const url = new URL(request.url);
+  const limit = drainLimit(url.searchParams.get("limit"));
+  try {
+    const recovered = await recoverStuckWebhookJobs();
+    const drained = await drainWebhookQueue({ limit });
+    return jsonResponse({ ok: true, recovered, drained });
+  } catch (err) {
+    if (err instanceof WebhookDurabilityError) {
+      return jsonResponse({ error: err.message, code: err.code, durable: false }, 503, {
+        "Retry-After": "30",
+      });
+    }
+    return jsonResponse(
+      { error: err instanceof Error ? err.message : "Failed to drain webhook queue." },
+      500,
+    );
+  }
 }

@@ -16,7 +16,8 @@ import {
 } from "../../storefront-store.server";
 import { normalizePlanId } from "../../../lib/plans";
 import { parseAppealMessage } from "./service";
-import { jsonResponse, verifyRawSupabaseUser, verifySupabaseUser } from "../../api.server";
+import { verifyRawSupabaseUser, verifySupabaseUser } from "../../shared/auth.server";
+import { jsonResponse } from "../../shared/http.server";
 
 /** Returns a response when the request is a platform route, otherwise null. */
 export async function handlePlatformRoutes(

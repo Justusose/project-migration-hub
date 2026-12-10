@@ -8,7 +8,9 @@ import { getPendingOrderByNumber, getStorefrontByUserId, getSupabaseAdminConfig,
 import { type DocumentType } from "@/lib/document-token";
 import { createClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import { getPlatformSupportInfo, jsonResponse, maskEmail, maskPhone, verifySupabaseUser } from "../../api.server";
+import { verifySupabaseUser } from "../../shared/auth.server";
+import { jsonResponse } from "../../shared/http.server";
+import { getPlatformSupportInfo, maskEmail, maskPhone } from "../../api.server";
 
 export type DocumentAccessGrant = {
   verified: { u: string; k: string; n?: number | undefined };

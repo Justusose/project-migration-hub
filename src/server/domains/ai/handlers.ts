@@ -2,7 +2,8 @@
 import { StoreSectionSchema, type StoreSection } from "../../../lib/storefront-types";
 import crypto from "node:crypto";
 import { GoogleGenAI, Type } from "@google/genai";
-import { jsonResponse, verifySupabaseUser } from "../../api.server";
+import { verifySupabaseUser } from "../../shared/auth.server";
+import { jsonResponse } from "../../shared/http.server";
 import { GenerateSectionBodySchema } from "./schemas";
 
 export async function handleGenerateSection(request: Request): Promise<Response> {

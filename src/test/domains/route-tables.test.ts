@@ -9,7 +9,7 @@ async function tableFor(domain: (typeof DOMAINS)[number]): Promise<RouteDef[]> {
   return (value as unknown[]).flat() as RouteDef[];
 }
 
-const sample = (p: string | RegExp) => (typeof p === "string" ? p : p.source.replace(/^\^/, "").replace(/\$$/, "").replace(/\\\//g, "/").replace(/\(\[\^\/\]\+\)/g, "x"));
+const sample = (p: string | RegExp) => (typeof p === "string" ? p : p.source.replace(/^\^/, "").replace(/\$$/, "").replace(/\\\//g, "/").replace(/\(\[\^\/\]\+\)/g, "x").replace(/\(([\w-]+)(?:\|[\w-]+)*\)/g, "$1"));
 const first = (m: RouteDef["method"]) => (Array.isArray(m) ? m[0] : m) as string;
 
 describe("router", () => {

@@ -39,3 +39,28 @@ describe("platform service: parseAppealMessage", () => {
     expect(parseAppealMessage({ message: "  Please review my store  " })).toEqual({ message: "Please review my store" });
   });
 });
+
+import { duplicateRefundReply, refundIdempotencyKey } from "../../server/domains/payments/service";
+import { drainLimit } from "../../server/domains/webhooks/service";
+
+describe("payments service: refund duplicates", () => {
+  it("uses the client key when given, otherwise one key per minute", () => {
+    expect(refundIdempotencyKey({ clientKey: "c1", paymentKey: "k", amount: 5, alreadyRefunded: 0, nowMs: 0 })).toBe("c1");
+    const a = refundIdempotencyKey({ paymentKey: "k", amount: 5, alreadyRefunded: 0, nowMs: 60_000 });
+    expect(refundIdempotencyKey({ paymentKey: "k", amount: 5, alreadyRefunded: 0, nowMs: 119_999 })).toBe(a);
+    expect(refundIdempotencyKey({ paymentKey: "k", amount: 5, alreadyRefunded: 0, nowMs: 120_000 })).not.toBe(a);
+  });
+  it("answers 200 for processed and 202 for pending or unknown", () => {
+    expect(duplicateRefundReply({ id: "1", status: "processed", providerRefundId: "9" })).toMatchObject({ status: 200, body: { refundReference: "PS-RFND-9" } });
+    expect(duplicateRefundReply({ id: "1", status: "unknown" })).toMatchObject({ status: 202, body: { paystackSynced: false, refundReference: "RFND-1" } });
+  });
+});
+
+describe("webhooks service: drainLimit", () => {
+  it("clamps to 1..200 with a default of 100", () => {
+    expect(drainLimit(null)).toBe(100);
+    expect(drainLimit("500")).toBe(200);
+    expect(drainLimit("0")).toBe(1);
+    expect(drainLimit("abc")).toBe(100);
+  });
+});

@@ -15,8 +15,11 @@ import { ackPendingItemsForUser, addPendingOrder, findConversationIdForCustomerI
 import { WebhookDurabilityError, claimDurableWebhookEventIdempotency, readBoundedRawBodyBytes, recordWebhookSecurityReject, sha256Hex } from "../../webhook-reliability.server";
 import crypto from "node:crypto";
 import { z } from "zod";
-import { applyPaystackRefundEvent, buildPaystackSubaccountFields, checkRateLimit, createDocumentToken, getSupabasePublicConfig, getUserScopedSupabaseClient, jsonResponse, loadPaystackIntentForReference, markRefundAttemptFailed, parseOrderNumberFromReference, payoutAccountErrorResponse, reconcileOpenRefunds, requireVerifiedPayoutDestination, resolvePublicPayerEmail, safeTimingEqual, sendWhatsAppCloudTextForUser, syncPaymentOutcomeToSupabaseAndReceipt, tryMirrorOrderToSupabaseAdmin, updateRefundAttempt, verifyPaystackReferenceAgainstIntent, verifySupabaseUser } from "../../api.server";
-import { applyRefundOutcome } from "./service";
+import { getSupabasePublicConfig, getUserScopedSupabaseClient, verifySupabaseUser } from "../../shared/auth.server";
+import { jsonResponse, safeTimingEqual } from "../../shared/http.server";
+import { loadPaystackIntentForReference, verifyPaystackReferenceAgainstIntent } from "../../shared/paystack-intent.server";
+import { applyPaystackRefundEvent, buildPaystackSubaccountFields, checkRateLimit, createDocumentToken, markRefundAttemptFailed, parseOrderNumberFromReference, payoutAccountErrorResponse, reconcileOpenRefunds, requireVerifiedPayoutDestination, resolvePublicPayerEmail, sendWhatsAppCloudTextForUser, syncPaymentOutcomeToSupabaseAndReceipt, tryMirrorOrderToSupabaseAdmin, updateRefundAttempt } from "../../api.server";
+import { applyRefundOutcome, duplicateRefundReply, refundIdempotencyKey } from "./service";
 import { GeneratePaymentLinkSchema, VerifyOrderPaymentSchema, SendPaymentNudgeSchema, ConnectPaystackSubaccountSchema, IssuePaymentRefundSchema } from "./schemas";
 
 export async function handleVerifyPayment(request: Request): Promise<Response> {
@@ -1955,9 +1958,13 @@ export async function handleIssuePaymentRefund(request: Request): Promise<Respon
   }
 
   // Without a client key, identical submissions within the same minute are one request.
-  const idempotencyKey =
-    parsed.data.idempotencyKey ||
-    `auto:${key}:${amount}:${existing.refundAmount}:${Math.floor(Date.now() / 60_000)}`;
+  const idempotencyKey = refundIdempotencyKey({
+    clientKey: parsed.data.idempotencyKey,
+    paymentKey: key,
+    amount,
+    alreadyRefunded: existing.refundAmount,
+    nowMs: Date.now(),
+  });
 
   let reservation: ReserveRefundResult;
   try {
@@ -1990,16 +1997,8 @@ export async function handleIssuePaymentRefund(request: Request): Promise<Respon
         409,
       );
     }
-    return jsonResponse(
-      {
-        record: current,
-        paystackSynced: r.status !== "unknown",
-        refundReference: r.providerRefundId ? `PS-RFND-${r.providerRefundId}` : `RFND-${r.id}`,
-        confirmationStatus: r.status === "processed" ? "processed" : r.status === "unknown" ? "unknown" : "pending",
-        duplicate: true,
-      },
-      r.status === "processed" ? 200 : 202,
-    );
+    const reply = duplicateRefundReply(r);
+    return jsonResponse({ record: current, ...reply.body }, reply.status);
   }
 
   if (reservation.outcome === "rejected") {
