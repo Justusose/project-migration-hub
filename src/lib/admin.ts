@@ -1602,3 +1602,37 @@ export async function adminCreateMerchant(payload: import("@/lib/admin-records")
     body: JSON.stringify(payload),
   });
 }
+
+// ── Per-merchant custom rate limits ──────────────────────────────────────────
+export type AdminMerchantLimit = import("@/lib/rate-limit-policy").MerchantLimit & {
+  note: string;
+  used: number;
+  updated_at: string;
+};
+
+export function useAdminMerchantLimits(userId: string) {
+  return useQuery({
+    queryKey: ["admin", "merchant-limits", userId],
+    queryFn: () =>
+      adminFetch<{ limits: AdminMerchantLimit[] }>(`/api/admin/merchants/${encodeURIComponent(userId)}/rate-limits`),
+  });
+}
+
+export async function adminSaveMerchantLimit(
+  userId: string,
+  id: string | null,
+  data: Partial<import("@/lib/admin-records").MerchantLimitInput>,
+) {
+  const base = `/api/admin/merchants/${encodeURIComponent(userId)}/rate-limits`;
+  return adminFetch<{ ok: true }>(id ? `${base}/${encodeURIComponent(id)}` : base, {
+    method: id ? "PATCH" : "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function adminDeleteMerchantLimit(userId: string, id: string) {
+  return adminFetch<{ ok: true }>(
+    `/api/admin/merchants/${encodeURIComponent(userId)}/rate-limits/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+}

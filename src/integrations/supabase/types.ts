@@ -643,6 +643,54 @@ export type Database = {
           },
         ]
       }
+      merchant_rate_limits: {
+        Row: {
+          active: boolean
+          created_at: string
+          created_by: string | null
+          id: string
+          max_requests: number
+          note: string
+          period: string
+          policy: string
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          active?: boolean
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          max_requests: number
+          note?: string
+          period: string
+          policy?: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          active?: boolean
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          max_requests?: number
+          note?: string
+          period?: string
+          policy?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "merchant_rate_limits_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       merchant_security_notifications: {
         Row: {
           body: string

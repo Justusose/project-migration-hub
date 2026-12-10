@@ -15,6 +15,7 @@ import { PostgresRequiredError, getPgAdminClient as getRlAdminClient } from "./p
 import { checkSharedLimit, enforceRateLimits, installProviderBudgetFetch } from "./rate-limit.server";
 
 installProviderBudgetFetch();
+import type { MerchantLimit } from "../lib/rate-limit-policy";
 
 const planCache = new Map<string, { plan: string | null; at: number }>();
 async function planForUser(userId: string): Promise<string | null> {
@@ -27,6 +28,26 @@ async function planForUser(userId: string): Promise<string | null> {
   const plan = (data as { plan?: string | null } | null)?.plan ?? null;
   planCache.set(userId, { plan, at: Date.now() });
   return plan;
+}
+
+const merchantLimitCache = new Map<string, { limits: MerchantLimit[]; at: number }>();
+export function invalidateMerchantLimitCache(userId: string) {
+  merchantLimitCache.delete(userId);
+}
+async function merchantLimitsForUser(userId: string): Promise<MerchantLimit[]> {
+  const hit = merchantLimitCache.get(userId);
+  if (hit && Date.now() - hit.at < 30_000) return hit.limits;
+  const admin = getRlAdminClient();
+  if (!admin) return [];
+  const { data, error } = await admin
+    .from("merchant_rate_limits" as "orders")
+    .select("id, policy, period, max_requests, active")
+    .eq("user_id", userId)
+    .eq("active", true);
+  if (error) throw new Error(error.message);
+  const limits = (data ?? []) as unknown as MerchantLimit[];
+  merchantLimitCache.set(userId, { limits, at: Date.now() });
+  return limits;
 }
 import {
   getRefundLedgerStore,
@@ -15240,7 +15261,7 @@ async function handleApiRequestInner(request: Request): Promise<Response | null>
     return jsonResponse({ ok: true });
   }
 
-  const limited = await enforceRateLimits(request, { planForUser });
+  const limited = await enforceRateLimits(request, { planForUser, merchantLimitsForUser });
   if (limited) return limited;
 
   // External durable execution is served by its signed TanStack endpoint.

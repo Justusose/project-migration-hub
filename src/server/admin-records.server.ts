@@ -4,6 +4,8 @@ import {
   parseRecordInput,
   WORKSPACE_RESOURCES,
 } from "../lib/admin-records";
+import { MerchantLimitInputSchema } from "../lib/admin-records";
+import { merchantLimitKey, type MerchantLimit } from "../lib/rate-limit-policy";
 import { getSupabaseAdminClient } from "./storefront-store.server";
 
 type Json = (data: unknown, status?: number) => Response;
@@ -15,6 +17,7 @@ type Audit = (
 ) => Promise<void>;
 
 const RECORDS_RE = /^\/api\/admin\/merchants\/([^/]+)\/records\/([a-z_]+)(?:\/([^/]+))?$/;
+const LIMITS_RE = /^\/api\/admin\/merchants\/([^/]+)\/rate-limits(?:\/([^/]+))?$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 async function readJson(request: Request): Promise<unknown> {
@@ -68,6 +71,9 @@ export async function handleAdminWorkspaceRecords(args: {
     });
     return json({ ok: true, userId: id }, 201);
   }
+
+  const lm = LIMITS_RE.exec(pathname);
+  if (lm) return handleMerchantLimits(args, decodeURIComponent(lm[1] ?? ""), lm[2] ? decodeURIComponent(lm[2]) : null);
 
   const m = RECORDS_RE.exec(pathname);
   if (!m) return null;
@@ -154,4 +160,69 @@ function friendly(msg: string): string {
   if (/Invalid order status/i.test(msg)) return "Invalid order status.";
   if (/duplicate key/i.test(msg)) return "A record with these details already exists.";
   return "Could not save the record.";
+}
+
+async function handleMerchantLimits(
+  args: { request: Request; method: string; json: Json; audit: Audit },
+  userId: string,
+  limitId: string | null,
+): Promise<Response> {
+  const { request, method, json, audit } = args;
+  if (!UUID_RE.test(userId) || (limitId !== null && !UUID_RE.test(limitId))) return json({ error: "Not found." }, 404);
+  const db = getSupabaseAdminClient();
+  if (!db) return json({ error: "Database unavailable." }, 503);
+  const t = () => db.from("merchant_rate_limits" as "orders");
+  const { data: owner } = await db.from("profiles").select("id").eq("id", userId).maybeSingle();
+  if (!owner) return json({ error: "Merchant workspace not found." }, 404);
+
+  if (!limitId && method === "GET") {
+    const { data, error } = await t().select("*").eq("user_id", userId).order("created_at", { ascending: true });
+    if (error) return json({ error: "Could not load limits." }, 500);
+    const rows = (data ?? []) as unknown as (MerchantLimit & Record<string, unknown>)[];
+    const keys = rows.map((r) => merchantLimitKey(r, userId));
+    const used: Record<string, number> = {};
+    if (keys.length) {
+      const { data: counters } = await db
+        .from("rate_limit_counters" as "orders")
+        .select("bucket_key, hits, expires_at")
+        .in("bucket_key" as "id", keys)
+        .gt("expires_at" as "id", new Date().toISOString());
+      for (const c of (counters ?? []) as unknown as { bucket_key: string; hits: number }[]) {
+        used[c.bucket_key] = Math.max(used[c.bucket_key] ?? 0, c.hits);
+      }
+    }
+    return json({ limits: rows.map((r) => ({ ...r, used: used[merchantLimitKey(r, userId)] ?? 0 })) });
+  }
+
+  if (!limitId && method === "POST") {
+    const parsed = MerchantLimitInputSchema.safeParse(await readJson(request));
+    if (!parsed.success) return json({ error: parsed.error.issues[0]?.message ?? "Invalid input" }, 400);
+    const { data, error } = await t().insert({ ...parsed.data, user_id: userId } as never).select("*").single();
+    if (error) {
+      return json({ error: /duplicate|unique/i.test(error.message) ? "A limit for this category and period already exists. Edit it instead." : "Could not save the limit." }, 400);
+    }
+    await audit("create_merchant_rate_limit", userId, `${parsed.data.policy} ${parsed.data.period} = ${parsed.data.max_requests}`, { afterState: data as Record<string, unknown> });
+    return json({ ok: true, limit: data }, 201);
+  }
+
+  if (limitId) {
+    const { data: before } = await t().select("*").eq("id", limitId).eq("user_id", userId).maybeSingle();
+    if (!before) return json({ error: "Limit not found." }, 404);
+    if (method === "PATCH") {
+      const parsed = MerchantLimitInputSchema.partial().safeParse(await readJson(request));
+      if (!parsed.success) return json({ error: parsed.error.issues[0]?.message ?? "Invalid input" }, 400);
+      const body = Object.fromEntries(Object.entries(parsed.data).filter(([, v]) => v !== undefined));
+      const { data, error } = await t().update(body as never).eq("id", limitId).eq("user_id", userId).select("*").single();
+      if (error) return json({ error: /duplicate|unique/i.test(error.message) ? "A limit for this category and period already exists." : "Could not save the limit." }, 400);
+      await audit("update_merchant_rate_limit", userId, limitId, { beforeState: before as Record<string, unknown>, afterState: data as Record<string, unknown> });
+      return json({ ok: true, limit: data });
+    }
+    if (method === "DELETE") {
+      const { error } = await t().delete().eq("id", limitId).eq("user_id", userId);
+      if (error) return json({ error: "Could not delete the limit." }, 400);
+      await audit("delete_merchant_rate_limit", userId, limitId, { beforeState: before as Record<string, unknown>, afterState: null, severity: "high" });
+      return json({ ok: true });
+    }
+  }
+  return json({ error: "Method not allowed." }, 405);
 }

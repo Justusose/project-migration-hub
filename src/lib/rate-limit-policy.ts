@@ -132,3 +132,35 @@ export function rateLimitPolicyFor(method: string, pathname: string): PolicyMatc
 export function retryAfterSeconds(resetAtMs: number, nowMs: number): number {
   return Math.max(1, Math.ceil((resetAtMs - nowMs) / 1000));
 }
+
+// ── Per-merchant custom limits (set by Super Admin) ──────────────────────────
+export const MERCHANT_LIMIT_PERIODS = { daily: DAY, weekly: 7 * DAY, monthly: 30 * DAY } as const;
+export type MerchantLimitPeriod = keyof typeof MERCHANT_LIMIT_PERIODS;
+export const MERCHANT_LIMIT_POLICIES = ["all", "ai", "payments", "documents", "merchant_api", "oauth", "auth"] as const;
+export type MerchantLimitPolicy = (typeof MERCHANT_LIMIT_POLICIES)[number];
+export const MERCHANT_LIMIT_POLICY_LABELS: Record<MerchantLimitPolicy, string> = {
+  all: "All requests",
+  ai: "AI generation",
+  payments: "Payments",
+  documents: "Invoice & receipt links",
+  merchant_api: "Dashboard actions",
+  oauth: "Social connections",
+  auth: "Sign-in & security",
+};
+
+export interface MerchantLimit {
+  id: string;
+  policy: MerchantLimitPolicy;
+  period: MerchantLimitPeriod;
+  max_requests: number;
+  active: boolean;
+}
+
+/** Active custom limits that apply to a request in the given category. */
+export function merchantLimitsFor(limits: readonly MerchantLimit[], policyId: string): MerchantLimit[] {
+  return limits.filter((l) => l.active && (l.policy === "all" || l.policy === policyId));
+}
+
+export function merchantLimitKey(l: Pick<MerchantLimit, "policy" | "period">, userId: string): string {
+  return `merchant_limit:${l.policy}:${l.period}:${userId}`;
+}

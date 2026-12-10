@@ -1361,7 +1361,7 @@ export async function handleAdminRoute(
   {
     const isRecordsPath =
       (pathname === "/api/admin/merchants" && method === "POST") ||
-      /^\/api\/admin\/merchants\/[^/]+\/records\//.test(pathname);
+      /^\/api\/admin\/merchants\/[^/]+\/(records\/|rate-limits)/.test(pathname);
     if (isRecordsPath) {
       if (method !== "GET" && actor.role !== "admin") {
         return jsonResponse({ error: "Super Admin permission required." }, 403);

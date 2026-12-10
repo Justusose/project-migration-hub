@@ -79,3 +79,36 @@ describe("distributed rate limiting", () => {
     expect(providerForUrl("https://api.paystack.co/x")).toBeNull();
   });
 });
+
+describe("per-merchant custom limits", () => {
+  it("applies 'all' and matching-category limits, skips paused ones", async () => {
+    const { merchantLimitsFor } = await import("@/lib/rate-limit-policy");
+    const limits = [
+      { id: "1", policy: "all", period: "daily", max_requests: 5, active: true },
+      { id: "2", policy: "ai", period: "weekly", max_requests: 5, active: true },
+      { id: "3", policy: "payments", period: "monthly", max_requests: 5, active: true },
+      { id: "4", policy: "ai", period: "monthly", max_requests: 5, active: false },
+    ] as const;
+    expect(merchantLimitsFor([...limits], "ai").map((l) => l.id)).toEqual(["1", "2"]);
+  });
+});
+
+describe("per-merchant daily limit enforcement", () => {
+  it("blocks the merchant after their daily cap, from any IP", async () => {
+    setRateLimitStoreForTests(createMemoryRateLimitStore());
+    const deps = {
+      merchantLimitsForUser: async () => [
+        { id: "x", policy: "all" as const, period: "daily" as const, max_requests: 3, active: true },
+      ],
+    };
+    const statuses: (number | null)[] = [];
+    for (let i = 0; i < 4; i++) {
+      const r = await enforceRateLimits(
+        req("/api/orders", "GET", `10.0.0.${i}`, { authorization: token("11111111-1111-4111-8111-111111111111") }),
+        deps,
+      );
+      statuses.push(r ? r.status : null);
+    }
+    expect(statuses).toEqual([null, null, null, 429]);
+  });
+});

@@ -4,6 +4,10 @@
  */
 import { getPgAdminClient } from "./postgres-db.server";
 import {
+  MERCHANT_LIMIT_PERIODS,
+  merchantLimitKey,
+  merchantLimitsFor,
+  type MerchantLimit,
   PROVIDER_BUDGETS,
   aiDailyQuotaFor,
   providerForUrl,
@@ -173,6 +177,7 @@ async function applyRule(
 
 export interface EnforceDeps {
   planForUser?: (userId: string) => Promise<string | null>;
+  merchantLimitsForUser?: (userId: string) => Promise<MerchantLimit[]>;
 }
 
 /** Central gate run before every API handler. Returns a response to send, or null to continue. */
@@ -191,6 +196,27 @@ export async function enforceRateLimits(request: Request, deps: EnforceDeps = {}
       if (!subject) continue;
       const blocked = await applyRule(policy.id, rule, subject, ctx);
       if (blocked) return blocked;
+    }
+    if (user && deps.merchantLimitsForUser) {
+      const custom = merchantLimitsFor(await deps.merchantLimitsForUser(user), policy.id);
+      for (const l of custom) {
+        const windowSeconds = MERCHANT_LIMIT_PERIODS[l.period];
+        const res = await store.hit(merchantLimitKey(l, user), l.max_requests, windowSeconds);
+        if (!res.allowed) {
+          if (res.hits === l.max_requests + 1) {
+            await store.recordBlock?.({
+              policy: `merchant_${l.period}`, scope: "user", subject: user, path: url.pathname, ip_address: ip,
+              hits: res.hits, limit_value: l.max_requests,
+            }).catch(() => undefined);
+          }
+          return rateLimitedResponse({
+            policy: `merchant_${l.period}`,
+            limit: l.max_requests,
+            resetAt: res.resetAt,
+            message: `This workspace has reached its ${l.period} limit of ${l.max_requests.toLocaleString()} requests. Try again later or contact support.`,
+          });
+        }
+      }
     }
     if (match.aiQuota && user) {
       const plan = deps.planForUser ? await deps.planForUser(user) : null;

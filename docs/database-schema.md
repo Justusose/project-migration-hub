@@ -2,7 +2,7 @@
 
 Generated from `supabase/migrations/` by `bun scripts/generate-db-artifacts.ts`. Do not edit by hand.
 
-Schema version: 3
+Schema version: 4
 
 ## Tables
 
@@ -202,6 +202,21 @@ Policies: `merchant_payout_account_history_owner_read`
 - `version` bigint
 
 Policies: `merchant_payout_accounts_owner_read`
+
+### merchant_rate_limits
+
+- `active` boolean
+- `created_at` timestamp with time zone
+- `created_by` uuid
+- `id` uuid
+- `max_requests` integer
+- `note` text
+- `period` text
+- `policy` text
+- `updated_at` timestamp with time zone
+- `user_id` uuid
+
+Policies: `Service role manages merchant rate limits`
 
 ### merchant_security_notifications
 

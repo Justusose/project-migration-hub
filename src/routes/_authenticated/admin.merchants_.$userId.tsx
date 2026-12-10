@@ -1,3 +1,4 @@
+import { AdminMerchantLimits } from "@/components/admin-merchant-limits";
 import { AdminWorkspaceRecords } from "@/components/admin-workspace-records";
 import type { ImpersonationPurpose, ImpersonationScope } from "@/lib/admin-permissions";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
@@ -55,7 +56,7 @@ export const Route = createFileRoute("/_authenticated/admin/merchants_/$userId")
   component: MerchantCommandCenter,
 });
 
-type TabKey = "overview" | "records" | "credits" | "storefront" | "orders" | "channels" | "audit";
+type TabKey = "overview" | "records" | "limits" | "credits" | "storefront" | "orders" | "channels" | "audit";
 
 function MerchantCommandCenter() {
   const { userId } = Route.useParams();
@@ -348,6 +349,7 @@ function MerchantCommandCenter() {
               [
                 ["overview", "Overview & Plan"],
                 ["records", "Workspace data"],
+                ["limits", "Rate limits"],
                 ["credits", "Billing & Credits"],
                 ["storefront", "Storefront & Analytics"],
                 ["orders", `Orders (${detail.orders.length})`],
@@ -848,6 +850,7 @@ function MerchantCommandCenter() {
             </section>
           )}
 
+          {tab === "limits" && <AdminMerchantLimits userId={userId} canEdit={isSuperAdmin} />}
           {tab === "records" && <AdminWorkspaceRecords userId={userId} canEdit={isSuperAdmin} />}
 
           {tab === "audit" && (

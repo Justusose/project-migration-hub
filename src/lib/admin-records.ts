@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MERCHANT_LIMIT_POLICIES } from "./rate-limit-policy";
 
 /** Workspace data a Super Admin can manage per merchant, without code. */
 export type RecordFieldType = "text" | "longtext" | "number" | "boolean" | "select" | "datetime" | "tags";
@@ -147,3 +148,12 @@ export const CreateMerchantSchema = z.object({
   reason: text(500).min(5, "Give a reason of at least 5 characters"),
 });
 export type CreateMerchantInput = z.input<typeof CreateMerchantSchema>;
+
+export const MerchantLimitInputSchema = z.object({
+  policy: z.enum(MERCHANT_LIMIT_POLICIES).default("all"),
+  period: z.enum(["daily", "weekly", "monthly"]),
+  max_requests: z.coerce.number().int("Use a whole number").min(1, "Limit must be at least 1").max(100_000_000),
+  active: z.boolean().default(true),
+  note: z.string().trim().max(500).default(""),
+});
+export type MerchantLimitInput = z.input<typeof MerchantLimitInputSchema>;
