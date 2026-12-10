@@ -1,0 +1,937 @@
+{
+ "POST /api/ai/generate-section": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/appeals/mine": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/appeals/mine": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/channels": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/channels/health": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/channels/instagram/insights": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/channels/instagram/refresh": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/channels/permissions": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/channels/reply": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "DELETE /api/channels/tiktok": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/channels/tiktok": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/channels/whatsapp": {
+  "status": 404,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/channels/whatsapp": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/documents/links": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/documents/sample-x": {
+  "status": 404,
+  "code": "LINK_INVALID",
+  "keys": [
+   "code",
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/documents/sample-x/logo": {
+  "status": 404,
+  "code": "LINK_INVALID",
+  "keys": [
+   "code",
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/health": {
+  "status": 200,
+  "code": null,
+  "keys": [
+   "status"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/health/ready": {
+  "status": 503,
+  "code": null,
+  "keys": [
+   "checks",
+   "status"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/impersonation/profile": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/inbox/media": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/inbox/media/sample-x": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/inbox/quick-replies": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/inbox/suggest-reply": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/inbox/suggest-reply/resolve": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/inbox/team": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/inbox/thread-meta": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/inbox/workspace": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/internal/webhooks/drain": {
+  "status": 503,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/meta/scheduled-posts/run-due": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/oauth/instagram/callback": {
+  "status": 400,
+  "code": null,
+  "keys": [],
+  "type": "text/html"
+ },
+ "POST /api/oauth/instagram/callback": {
+  "status": 404,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/oauth/instagram/callback/": {
+  "status": 400,
+  "code": null,
+  "keys": [],
+  "type": "text/html"
+ },
+ "POST /api/oauth/instagram/callback/": {
+  "status": 404,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/oauth/instagram/deauthorize": {
+  "status": 200,
+  "code": null,
+  "keys": [
+   "endpoint",
+   "ok"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/oauth/instagram/deauthorize": {
+  "status": 503,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/oauth/instagram/deauthorize/": {
+  "status": 200,
+  "code": null,
+  "keys": [
+   "endpoint",
+   "ok"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/oauth/instagram/deauthorize/": {
+  "status": 503,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/oauth/instagram/start": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/oauth/meta/callback": {
+  "status": 400,
+  "code": null,
+  "keys": [],
+  "type": "text/html"
+ },
+ "POST /api/oauth/meta/callback": {
+  "status": 404,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/oauth/meta/callback/": {
+  "status": 400,
+  "code": null,
+  "keys": [],
+  "type": "text/html"
+ },
+ "POST /api/oauth/meta/callback/": {
+  "status": 404,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/oauth/meta/data-deletion": {
+  "status": 200,
+  "code": null,
+  "keys": [
+   "ok",
+   "url"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/oauth/meta/data-deletion": {
+  "status": 503,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/oauth/meta/data-deletion/": {
+  "status": 200,
+  "code": null,
+  "keys": [
+   "ok",
+   "url"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/oauth/meta/data-deletion/": {
+  "status": 503,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/oauth/meta/deauthorize": {
+  "status": 200,
+  "code": null,
+  "keys": [
+   "endpoint",
+   "ok"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/oauth/meta/deauthorize": {
+  "status": 503,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/oauth/meta/deauthorize/": {
+  "status": 200,
+  "code": null,
+  "keys": [
+   "endpoint",
+   "ok"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/oauth/meta/deauthorize/": {
+  "status": 503,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/oauth/meta/start": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/oauth/tiktok/callback": {
+  "status": 400,
+  "code": null,
+  "keys": [],
+  "type": "text/html"
+ },
+ "POST /api/oauth/tiktok/callback": {
+  "status": 404,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/oauth/tiktok/callback/": {
+  "status": 400,
+  "code": null,
+  "keys": [],
+  "type": "text/html"
+ },
+ "POST /api/oauth/tiktok/callback/": {
+  "status": 404,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/oauth/tiktok/start": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/orders/create": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "PUT /api/orders/pipeline": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/orders/workspace": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/payments/banks": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/payments/link": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/payments/refund": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/payments/refund/reconcile": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/payments/send-nudge": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/payments/settlements/reconcile": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/payments/subaccount": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/payments/verify": {
+  "status": 400,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/payments/verify-order": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/payments/workspace": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/platform/broadcasts/sample-x/dismiss": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/platform/plans": {
+  "status": 200,
+  "code": null,
+  "keys": [
+   "activePromoCount",
+   "plans",
+   "topupPacks",
+   "updatedAt"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/platform/status": {
+  "status": 200,
+  "code": null,
+  "keys": [
+   "broadcasts",
+   "disableNewSignups",
+   "maintenanceMessage",
+   "maintenanceMode",
+   "pauseAiAutoReplies",
+   "pausePaystackCheckouts",
+   "pauseSocialPublishing"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/public/scheduler": {
+  "status": null,
+  "code": null,
+  "keys": [],
+  "type": "unhandled"
+ },
+ "POST /api/public/scheduler": {
+  "status": null,
+  "code": null,
+  "keys": [],
+  "type": "unhandled"
+ },
+ "POST /api/settings/account/delete": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/settings/billing/checkout": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/settings/billing/verify": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/settings/export": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "PUT /api/settings/section": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/settings/templates/sync": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/settings/workspace": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/storefront/abandoned-bag/status": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/storefront/ack-pending": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/storefront/analytics": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/storefront/mine": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/storefront/sample-x": {
+  "status": 404,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/storefront/sample-x": {
+  "status": 404,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/storefront/sample-x/abandoned-bag": {
+  "status": 404,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/storefront/sample-x/inquiry": {
+  "status": 404,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/storefront/sample-x/logo": {
+  "status": 404,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/storefront/sample-x/order": {
+  "status": 404,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/storefront/sample-x/reviews": {
+  "status": 404,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/storefront/sample-x/track-event": {
+  "status": 200,
+  "code": null,
+  "keys": [
+   "ok"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/storefront/sample-x/track-order": {
+  "status": 404,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/storefront/sample-x/validate-coupon": {
+  "status": 404,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/storefront/sync": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/webhooks/instagram": {
+  "status": 503,
+  "code": null,
+  "keys": [],
+  "type": "text/plain"
+ },
+ "POST /api/webhooks/instagram": {
+  "status": 503,
+  "code": "webhook_secret_missing",
+  "keys": [
+   "code",
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/webhooks/instagram/app/sample-x": {
+  "status": 503,
+  "code": null,
+  "keys": [],
+  "type": "text/plain"
+ },
+ "POST /api/webhooks/instagram/app/sample-x": {
+  "status": 400,
+  "code": "webhook_invalid_app_id",
+  "keys": [
+   "code",
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/webhooks/instagram/sample-x": {
+  "status": 404,
+  "code": null,
+  "keys": [],
+  "type": "text/plain"
+ },
+ "POST /api/webhooks/instagram/sample-x": {
+  "status": 404,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/webhooks/meta": {
+  "status": 503,
+  "code": null,
+  "keys": [],
+  "type": "text/plain"
+ },
+ "POST /api/webhooks/meta": {
+  "status": 503,
+  "code": "webhook_secret_missing",
+  "keys": [
+   "code",
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/webhooks/meta/app/sample-x": {
+  "status": 503,
+  "code": null,
+  "keys": [],
+  "type": "text/plain"
+ },
+ "POST /api/webhooks/meta/app/sample-x": {
+  "status": 400,
+  "code": "webhook_invalid_app_id",
+  "keys": [
+   "code",
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/webhooks/meta/sample-x": {
+  "status": 404,
+  "code": null,
+  "keys": [],
+  "type": "text/plain"
+ },
+ "POST /api/webhooks/meta/sample-x": {
+  "status": 404,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/webhooks/paystack": {
+  "status": 503,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/webhooks/tiktok": {
+  "status": 200,
+  "code": null,
+  "keys": [
+   "ok",
+   "webhook"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/webhooks/tiktok": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/webhooks/whatsapp": {
+  "status": 503,
+  "code": null,
+  "keys": [],
+  "type": "text/plain"
+ },
+ "POST /api/webhooks/whatsapp": {
+  "status": 503,
+  "code": "webhook_secret_missing",
+  "keys": [
+   "code",
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/webhooks/whatsapp/app/sample-x": {
+  "status": 503,
+  "code": null,
+  "keys": [],
+  "type": "text/plain"
+ },
+ "POST /api/webhooks/whatsapp/app/sample-x": {
+  "status": 400,
+  "code": "webhook_invalid_app_id",
+  "keys": [
+   "code",
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/webhooks/whatsapp/sample-x": {
+  "status": 404,
+  "code": null,
+  "keys": [],
+  "type": "text/plain"
+ },
+ "POST /api/webhooks/whatsapp/sample-x": {
+  "status": 404,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/whatsapp/send": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ }
+}

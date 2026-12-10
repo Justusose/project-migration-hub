@@ -1,0 +1,478 @@
+[
+{
+"method": "POST",
+"path": "/api/ai/generate-section"
+},
+{
+"method": "GET",
+"path": "/api/appeals/mine"
+},
+{
+"method": "POST",
+"path": "/api/appeals/mine"
+},
+{
+"method": "GET",
+"path": "/api/channels"
+},
+{
+"method": "POST",
+"path": "/api/channels/health"
+},
+{
+"method": "GET",
+"path": "/api/channels/instagram/insights"
+},
+{
+"method": "POST",
+"path": "/api/channels/instagram/refresh"
+},
+{
+"method": "GET",
+"path": "/api/channels/permissions"
+},
+{
+"method": "POST",
+"path": "/api/channels/reply"
+},
+{
+"method": "DELETE",
+"path": "/api/channels/tiktok"
+},
+{
+"method": "POST",
+"path": "/api/channels/tiktok"
+},
+{
+"method": "GET",
+"path": "/api/channels/whatsapp"
+},
+{
+"method": "POST",
+"path": "/api/channels/whatsapp"
+},
+{
+"method": "POST",
+"path": "/api/documents/links"
+},
+{
+"method": "GET",
+"path": "/api/documents/sample-x"
+},
+{
+"method": "GET",
+"path": "/api/documents/sample-x/logo"
+},
+{
+"method": "GET",
+"path": "/api/health"
+},
+{
+"method": "GET",
+"path": "/api/health/ready"
+},
+{
+"method": "GET",
+"path": "/api/impersonation/profile"
+},
+{
+"method": "POST",
+"path": "/api/inbox/media"
+},
+{
+"method": "GET",
+"path": "/api/inbox/media/sample-x"
+},
+{
+"method": "POST",
+"path": "/api/inbox/quick-replies"
+},
+{
+"method": "POST",
+"path": "/api/inbox/suggest-reply"
+},
+{
+"method": "POST",
+"path": "/api/inbox/suggest-reply/resolve"
+},
+{
+"method": "POST",
+"path": "/api/inbox/team"
+},
+{
+"method": "POST",
+"path": "/api/inbox/thread-meta"
+},
+{
+"method": "GET",
+"path": "/api/inbox/workspace"
+},
+{
+"method": "POST",
+"path": "/api/internal/webhooks/drain"
+},
+{
+"method": "POST",
+"path": "/api/meta/scheduled-posts/run-due"
+},
+{
+"method": "GET",
+"path": "/api/oauth/instagram/callback"
+},
+{
+"method": "POST",
+"path": "/api/oauth/instagram/callback"
+},
+{
+"method": "GET",
+"path": "/api/oauth/instagram/callback/"
+},
+{
+"method": "POST",
+"path": "/api/oauth/instagram/callback/"
+},
+{
+"method": "GET",
+"path": "/api/oauth/instagram/deauthorize"
+},
+{
+"method": "POST",
+"path": "/api/oauth/instagram/deauthorize"
+},
+{
+"method": "GET",
+"path": "/api/oauth/instagram/deauthorize/"
+},
+{
+"method": "POST",
+"path": "/api/oauth/instagram/deauthorize/"
+},
+{
+"method": "GET",
+"path": "/api/oauth/instagram/start"
+},
+{
+"method": "GET",
+"path": "/api/oauth/meta/callback"
+},
+{
+"method": "POST",
+"path": "/api/oauth/meta/callback"
+},
+{
+"method": "GET",
+"path": "/api/oauth/meta/callback/"
+},
+{
+"method": "POST",
+"path": "/api/oauth/meta/callback/"
+},
+{
+"method": "GET",
+"path": "/api/oauth/meta/data-deletion"
+},
+{
+"method": "POST",
+"path": "/api/oauth/meta/data-deletion"
+},
+{
+"method": "GET",
+"path": "/api/oauth/meta/data-deletion/"
+},
+{
+"method": "POST",
+"path": "/api/oauth/meta/data-deletion/"
+},
+{
+"method": "GET",
+"path": "/api/oauth/meta/deauthorize"
+},
+{
+"method": "POST",
+"path": "/api/oauth/meta/deauthorize"
+},
+{
+"method": "GET",
+"path": "/api/oauth/meta/deauthorize/"
+},
+{
+"method": "POST",
+"path": "/api/oauth/meta/deauthorize/"
+},
+{
+"method": "GET",
+"path": "/api/oauth/meta/start"
+},
+{
+"method": "GET",
+"path": "/api/oauth/tiktok/callback"
+},
+{
+"method": "POST",
+"path": "/api/oauth/tiktok/callback"
+},
+{
+"method": "GET",
+"path": "/api/oauth/tiktok/callback/"
+},
+{
+"method": "POST",
+"path": "/api/oauth/tiktok/callback/"
+},
+{
+"method": "GET",
+"path": "/api/oauth/tiktok/start"
+},
+{
+"method": "POST",
+"path": "/api/orders/create"
+},
+{
+"method": "PUT",
+"path": "/api/orders/pipeline"
+},
+{
+"method": "GET",
+"path": "/api/orders/workspace"
+},
+{
+"method": "GET",
+"path": "/api/payments/banks"
+},
+{
+"method": "POST",
+"path": "/api/payments/link"
+},
+{
+"method": "POST",
+"path": "/api/payments/refund"
+},
+{
+"method": "POST",
+"path": "/api/payments/refund/reconcile"
+},
+{
+"method": "POST",
+"path": "/api/payments/send-nudge"
+},
+{
+"method": "POST",
+"path": "/api/payments/settlements/reconcile"
+},
+{
+"method": "POST",
+"path": "/api/payments/subaccount"
+},
+{
+"method": "GET",
+"path": "/api/payments/verify"
+},
+{
+"method": "POST",
+"path": "/api/payments/verify-order"
+},
+{
+"method": "GET",
+"path": "/api/payments/workspace"
+},
+{
+"method": "POST",
+"path": "/api/platform/broadcasts/sample-x/dismiss"
+},
+{
+"method": "GET",
+"path": "/api/platform/plans"
+},
+{
+"method": "GET",
+"path": "/api/platform/status"
+},
+{
+"method": "GET",
+"path": "/api/public/scheduler"
+},
+{
+"method": "POST",
+"path": "/api/public/scheduler"
+},
+{
+"method": "POST",
+"path": "/api/settings/account/delete"
+},
+{
+"method": "POST",
+"path": "/api/settings/billing/checkout"
+},
+{
+"method": "POST",
+"path": "/api/settings/billing/verify"
+},
+{
+"method": "GET",
+"path": "/api/settings/export"
+},
+{
+"method": "PUT",
+"path": "/api/settings/section"
+},
+{
+"method": "POST",
+"path": "/api/settings/templates/sync"
+},
+{
+"method": "GET",
+"path": "/api/settings/workspace"
+},
+{
+"method": "POST",
+"path": "/api/storefront/abandoned-bag/status"
+},
+{
+"method": "POST",
+"path": "/api/storefront/ack-pending"
+},
+{
+"method": "GET",
+"path": "/api/storefront/analytics"
+},
+{
+"method": "GET",
+"path": "/api/storefront/mine"
+},
+{
+"method": "GET",
+"path": "/api/storefront/sample-x"
+},
+{
+"method": "POST",
+"path": "/api/storefront/sample-x"
+},
+{
+"method": "GET",
+"path": "/api/storefront/sample-x"
+},
+{
+"method": "POST",
+"path": "/api/storefront/sample-x/abandoned-bag"
+},
+{
+"method": "POST",
+"path": "/api/storefront/sample-x/inquiry"
+},
+{
+"method": "GET",
+"path": "/api/storefront/sample-x/logo"
+},
+{
+"method": "POST",
+"path": "/api/storefront/sample-x/order"
+},
+{
+"method": "POST",
+"path": "/api/storefront/sample-x/reviews"
+},
+{
+"method": "POST",
+"path": "/api/storefront/sample-x/track-event"
+},
+{
+"method": "POST",
+"path": "/api/storefront/sample-x/track-order"
+},
+{
+"method": "POST",
+"path": "/api/storefront/sample-x/validate-coupon"
+},
+{
+"method": "POST",
+"path": "/api/storefront/sync"
+},
+{
+"method": "GET",
+"path": "/api/webhooks/instagram"
+},
+{
+"method": "POST",
+"path": "/api/webhooks/instagram"
+},
+{
+"method": "GET",
+"path": "/api/webhooks/instagram/app/sample-x"
+},
+{
+"method": "POST",
+"path": "/api/webhooks/instagram/app/sample-x"
+},
+{
+"method": "GET",
+"path": "/api/webhooks/instagram/sample-x"
+},
+{
+"method": "POST",
+"path": "/api/webhooks/instagram/sample-x"
+},
+{
+"method": "GET",
+"path": "/api/webhooks/meta"
+},
+{
+"method": "POST",
+"path": "/api/webhooks/meta"
+},
+{
+"method": "GET",
+"path": "/api/webhooks/meta/app/sample-x"
+},
+{
+"method": "POST",
+"path": "/api/webhooks/meta/app/sample-x"
+},
+{
+"method": "GET",
+"path": "/api/webhooks/meta/sample-x"
+},
+{
+"method": "POST",
+"path": "/api/webhooks/meta/sample-x"
+},
+{
+"method": "POST",
+"path": "/api/webhooks/paystack"
+},
+{
+"method": "GET",
+"path": "/api/webhooks/tiktok"
+},
+{
+"method": "POST",
+"path": "/api/webhooks/tiktok"
+},
+{
+"method": "GET",
+"path": "/api/webhooks/whatsapp"
+},
+{
+"method": "POST",
+"path": "/api/webhooks/whatsapp"
+},
+{
+"method": "GET",
+"path": "/api/webhooks/whatsapp/app/sample-x"
+},
+{
+"method": "POST",
+"path": "/api/webhooks/whatsapp/app/sample-x"
+},
+{
+"method": "GET",
+"path": "/api/webhooks/whatsapp/sample-x"
+},
+{
+"method": "POST",
+"path": "/api/webhooks/whatsapp/sample-x"
+},
+{
+"method": "POST",
+"path": "/api/whatsapp/send"
+}
+]
