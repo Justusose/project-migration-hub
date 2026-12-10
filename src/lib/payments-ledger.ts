@@ -400,6 +400,9 @@ export interface PublicDocumentLineItem {
 
 export interface PublicOrderDocument {
   token: string;
+  /** Types this link may show; owners see both. */
+  allowedTypes?: Array<"invoice" | "receipt"> | undefined;
+  ownerView?: boolean | undefined;
   orderNumber?: number | undefined;
   reference: string;
   status: PaymentConfirmationStatus;

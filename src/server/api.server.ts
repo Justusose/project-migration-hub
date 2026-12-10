@@ -1,3 +1,13 @@
+import {
+  checkDocumentAccess,
+  DOCUMENT_PRIVATE_HEADERS,
+  DocumentLinksUnavailableError,
+  issueDocumentToken,
+  peekDocumentToken,
+  retypeDocumentToken,
+  revokeDocumentLinks,
+} from "./document-links.server";
+import type { DocumentType } from "@/lib/document-token";
 import crypto from "node:crypto";
 import { aggregateInventoryLines, resolveCheckoutDeliveryFee } from "../lib/checkout-inventory";
 import { pgAbortCheckout } from "./storefront-pg-repo.server";
@@ -827,24 +837,6 @@ function safeTimingEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-let ephemeralDocSecret: string | null = null;
-
-function getEphemeralDocSecret(): string {
-  if (!ephemeralDocSecret) {
-    ephemeralDocSecret = crypto.randomBytes(32).toString("hex");
-  }
-  return ephemeralDocSecret;
-}
-
-function getDocumentSigningKey(): string {
-  return (
-    process.env["DOCUMENT_SIGNING_SECRET"]?.trim() ||
-    process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim() ||
-    process.env["PAYSTACK_SECRET_KEY"]?.trim() ||
-    process.env["SESSION_SECRET"]?.trim() ||
-    getEphemeralDocSecret()
-  );
-}
 
 function getPlatformSupportInfo() {
   return {
@@ -858,50 +850,25 @@ function createDocumentToken(params: {
   userId: string;
   key: string;
   orderNumber?: number | undefined;
+  type?: DocumentType | undefined;
 }): string {
-  const payload = {
-    u: params.userId,
-    k: params.key,
-    ...(params.orderNumber !== undefined ? { n: params.orderNumber } : {}),
-  };
-  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const sig = crypto
-    .createHmac("sha256", getDocumentSigningKey())
-    .update(encoded)
-    .digest("base64url");
-  return `${encoded}.${sig}`;
+  return issueDocumentToken({
+    userId: params.userId,
+    key: params.key,
+    type: params.type ?? "invoice",
+    ...(params.orderNumber !== undefined ? { orderNumber: params.orderNumber } : {}),
+  });
 }
 
-function verifyDocumentToken(
-  token: string,
-): { u: string; k: string; n?: number | undefined } | null {
-  const clean = token.trim();
-  const dot = clean.indexOf(".");
-  if (dot <= 0 || dot >= clean.length - 1) return null;
-  const encoded = clean.slice(0, dot);
-  const sig = clean.slice(dot + 1);
-  const expected = crypto
-    .createHmac("sha256", getDocumentSigningKey())
-    .update(encoded)
-    .digest("base64url");
-  if (!safeTimingEqual(sig, expected)) return null;
-  try {
-    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as {
-      u?: unknown;
-      k?: unknown;
-      n?: unknown;
-    };
-    if (typeof parsed.u !== "string" || !parsed.u || typeof parsed.k !== "string" || !parsed.k) {
-      return null;
-    }
-    return {
-      u: parsed.u,
-      k: parsed.k,
-      ...(typeof parsed.n === "number" && Number.isFinite(parsed.n) ? { n: parsed.n } : {}),
-    };
-  } catch {
-    return null;
-  }
+function maskPhone(v: string): string {
+  const d = v.replace(/\s+/g, "");
+  return d.length <= 6 ? d.replace(/.(?=.{2})/g, "•") : `${d.slice(0, 4)}•••${d.slice(-3)}`;
+}
+
+function maskEmail(v: string): string {
+  const [name, domain] = v.split("@");
+  if (!name || !domain) return v ? "•••" : "";
+  return `${name.slice(0, 2)}•••@${domain}`;
 }
 
 function resolvePublicPayerEmail(
@@ -1819,7 +1786,7 @@ async function handlePublicCreateOrder(request: Request, slug: string): Promise<
     orderNumber,
   });
   const invoicePath = `/doc/${encodeURIComponent(documentToken)}?type=invoice`;
-  const receiptPath = `/doc/${encodeURIComponent(documentToken)}?type=receipt`;
+  const receiptPath = `/doc/${encodeURIComponent(retypeDocumentToken(documentToken, "receipt"))}?type=receipt`;
   const invoiceFullUrl = `${publicOrigin}${invoicePath}`;
   let effectiveReference = reference;
   let paymentUrl: string | undefined;
@@ -2396,7 +2363,7 @@ async function handlePublicTrackOrder(request: Request, slug: string): Promise<R
           ? matchedPayment?.paymentUrl || matchedPending?.paymentUrl || ""
           : "",
       invoicePath: `/doc/${encodeURIComponent(documentToken)}?type=invoice`,
-      receiptPath: paymentConfirmed ? `/doc/${encodeURIComponent(documentToken)}?type=receipt` : "",
+      receiptPath: paymentConfirmed ? `/doc/${encodeURIComponent(retypeDocumentToken(documentToken, "receipt"))}?type=receipt` : "",
       whatsappUrl,
       createdAt:
         matchedPending?.createdAt ||
@@ -2877,7 +2844,7 @@ async function syncPaymentOutcomeToSupabaseAndReceipt(params: {
     key: paymentRecord.orderId ? `ord:${paymentRecord.orderId}` : paymentRecord.key,
     orderNumber: paymentRecord.orderNumber,
   });
-  const receiptPath = `/doc/${encodeURIComponent(docToken)}?type=receipt`;
+  const receiptPath = `/doc/${encodeURIComponent(retypeDocumentToken(docToken, "receipt"))}?type=receipt`;
   const receiptFullUrl = params.origin ? `${params.origin}${receiptPath}` : receiptPath;
   const outboundReceiptMessage =
     paymentRecord.receiptMessage && !paymentRecord.receiptMessage.includes("/doc/")
@@ -3082,7 +3049,7 @@ async function handleVerifyPayment(request: Request): Promise<Response> {
       paymentStatus: "confirmed",
       documentToken: docToken,
       invoicePath: `/doc/${encodeURIComponent(docToken)}?type=invoice`,
-      receiptPath: `/doc/${encodeURIComponent(docToken)}?type=receipt`,
+      receiptPath: `/doc/${encodeURIComponent(retypeDocumentToken(docToken, "receipt"))}?type=receipt`,
       order: {
         orderNumber: existing.orderNumber,
         customerName: existing.customerName,
@@ -3164,7 +3131,7 @@ async function handleVerifyPayment(request: Request): Promise<Response> {
           receiptSent: finalRec.receiptSent,
           documentToken: finalToken,
           invoicePath: `/doc/${encodeURIComponent(finalToken)}?type=invoice`,
-          receiptPath: `/doc/${encodeURIComponent(finalToken)}?type=receipt`,
+          receiptPath: `/doc/${encodeURIComponent(retypeDocumentToken(finalToken, "receipt"))}?type=receipt`,
           order: {
             orderNumber,
             customerName:
@@ -3188,7 +3155,7 @@ async function handleVerifyPayment(request: Request): Promise<Response> {
       paymentStatus: "awaiting",
       documentToken: docToken,
       invoicePath: `/doc/${encodeURIComponent(docToken)}?type=invoice`,
-      receiptPath: `/doc/${encodeURIComponent(docToken)}?type=receipt`,
+      receiptPath: `/doc/${encodeURIComponent(retypeDocumentToken(docToken, "receipt"))}?type=receipt`,
       order: {
         orderNumber: existing.orderNumber,
         customerName: existing.customerName,
@@ -12346,7 +12313,7 @@ async function handleGetPaymentsWorkspace(request: Request): Promise<Response> {
       orderNumber: ord.order_number,
     });
     const invoicePath = `/doc/${encodeURIComponent(documentToken)}?type=invoice`;
-    const receiptPath = `/doc/${encodeURIComponent(documentToken)}?type=receipt`;
+    const receiptPath = `/doc/${encodeURIComponent(retypeDocumentToken(documentToken, "receipt"))}?type=receipt`;
     const invoiceUrl = `${reqOrigin}${invoicePath}`;
     const receiptUrl = `${reqOrigin}${receiptPath}`;
 
@@ -12530,7 +12497,7 @@ async function handleGetPaymentsWorkspace(request: Request): Promise<Response> {
       orderNumber: tx.orderNumber,
     });
     const invoicePath = `/doc/${encodeURIComponent(documentToken)}?type=invoice`;
-    const receiptPath = `/doc/${encodeURIComponent(documentToken)}?type=receipt`;
+    const receiptPath = `/doc/${encodeURIComponent(retypeDocumentToken(documentToken, "receipt"))}?type=receipt`;
     const invoiceUrl = `${reqOrigin}${invoicePath}`;
     const receiptUrl = `${reqOrigin}${receiptPath}`;
 
@@ -12931,7 +12898,7 @@ async function handleGenerateOrderPaymentLink(request: Request): Promise<Respons
       orderNumber: orderNum,
     });
     const invoicePath = `/doc/${encodeURIComponent(documentToken)}?type=invoice`;
-    const receiptPath = `/doc/${encodeURIComponent(documentToken)}?type=receipt`;
+    const receiptPath = `/doc/${encodeURIComponent(retypeDocumentToken(documentToken, "receipt"))}?type=receipt`;
     const invoiceUrl = `${reqUrl.origin}${invoicePath}`;
 
     // Store fresh reference on pendingOrders so public callback & webhook resolve immediately
@@ -13985,9 +13952,64 @@ async function handleReconcilePaymentRefunds(request: Request): Promise<Response
   }
 }
 
-async function handleGetPublicDocumentLogo(token: string): Promise<Response> {
-  const verified = verifyDocumentToken(token);
-  if (!verified) return jsonResponse({ error: "Document link is invalid." }, 404);
+type DocumentAccessGrant = {
+  verified: { u: string; k: string; n?: number | undefined };
+  owner: boolean;
+  allowedTypes: DocumentType[];
+};
+
+/** Owner session sees every type; everyone else needs a valid, unrevoked, type-bound link. */
+async function resolveDocumentAccess(
+  request: Request,
+  token: string,
+  requestedType: DocumentType | null,
+): Promise<DocumentAccessGrant | Response> {
+  if (request.headers.get("authorization")) {
+    const peek = peekDocumentToken(token);
+    const user = peek ? await verifySupabaseUser(request) : null;
+    if (peek && user && user.id === peek.u) {
+      return {
+        verified: { u: peek.u, k: peek.k, ...(peek.n !== undefined ? { n: peek.n } : {}) },
+        owner: true,
+        allowedTypes: ["invoice", "receipt"],
+      };
+    }
+  }
+  let res;
+  try {
+    res = await checkDocumentAccess(token, requestedType);
+  } catch (err) {
+    if (err instanceof DocumentLinksUnavailableError) {
+      console.error("[documents] access check unavailable");
+      return jsonResponse({ error: "Documents are temporarily unavailable. Please try again shortly." }, 503, DOCUMENT_PRIVATE_HEADERS);
+    }
+    throw err;
+  }
+  if (!res.ok) {
+    const code =
+      res.reason === "expired" || res.reason === "legacy_retired"
+        ? "LINK_EXPIRED"
+        : res.reason === "revoked"
+          ? "LINK_REVOKED"
+          : "LINK_INVALID";
+    return jsonResponse(
+      { error: "This link is no longer valid. Please ask the seller for a new one.", code },
+      code === "LINK_INVALID" ? 404 : 410,
+      DOCUMENT_PRIVATE_HEADERS,
+    );
+  }
+  const t = res.token;
+  return {
+    verified: { u: t.u, k: t.k, ...(t.n !== undefined ? { n: t.n } : {}) },
+    owner: false,
+    allowedTypes: res.allowedTypes,
+  };
+}
+
+async function handleGetPublicDocumentLogo(request: Request, token: string): Promise<Response> {
+  const grant = await resolveDocumentAccess(request, token, null);
+  if (grant instanceof Response) return grant;
+  const verified = grant.verified;
 
   const settingsWs = await getTenantSettingsWorkspace(verified.u);
   const rawLogo = (settingsWs.businessProfile.logoUrl || "").trim();
@@ -14002,7 +14024,7 @@ async function handleGetPublicDocumentLogo(token: string): Promise<Response> {
       headers: {
         "content-type": found.meta.mimeType,
         "content-length": String(found.bytes.byteLength),
-        "cache-control": "public, max-age=300",
+        "cache-control": "private, max-age=300",
         "x-content-type-options": "nosniff",
       },
     });
@@ -14019,7 +14041,7 @@ async function handleGetPublicDocumentLogo(token: string): Promise<Response> {
       headers: {
         "content-type": found.meta.mimeType,
         "content-length": String(found.bytes.byteLength),
-        "cache-control": "public, max-age=300",
+        "cache-control": "private, max-age=300",
         "x-content-type-options": "nosniff",
       },
     });
@@ -14060,7 +14082,7 @@ async function handlePublicStorefrontLogo(slug: string, method: string): Promise
         headers: {
           "content-type": found.meta.mimeType,
           "content-length": String(found.bytes.byteLength),
-          "cache-control": "public, max-age=300",
+          "cache-control": "private, max-age=300",
           "x-content-type-options": "nosniff",
         },
       });
@@ -14070,7 +14092,7 @@ async function handlePublicStorefrontLogo(slug: string, method: string): Promise
       headers: {
         "content-type": found.meta.mimeType,
         "content-length": String(found.bytes.byteLength),
-        "cache-control": "public, max-age=300",
+        "cache-control": "private, max-age=300",
         "x-content-type-options": "nosniff",
       },
     });
@@ -14094,7 +14116,7 @@ async function handlePublicStorefrontLogo(slug: string, method: string): Promise
         headers: {
           "content-type": found.meta.mimeType,
           "content-length": String(found.bytes.byteLength),
-          "cache-control": "public, max-age=300",
+          "cache-control": "private, max-age=300",
           "x-content-type-options": "nosniff",
         },
       });
@@ -14104,7 +14126,7 @@ async function handlePublicStorefrontLogo(slug: string, method: string): Promise
       headers: {
         "content-type": found.meta.mimeType,
         "content-length": String(found.bytes.byteLength),
-        "cache-control": "public, max-age=300",
+        "cache-control": "private, max-age=300",
         "x-content-type-options": "nosniff",
       },
     });
@@ -14119,11 +14141,103 @@ async function handlePublicStorefrontLogo(slug: string, method: string): Promise
   });
 }
 
-async function handleGetPublicDocument(token: string): Promise<Response> {
-  const verified = verifyDocumentToken(token);
-  if (!verified) {
-    return jsonResponse({ error: "Invoice or receipt link is invalid or expired." }, 404);
+const DocumentLinkManageSchema = z.object({
+  action: z.enum(["revoke", "regenerate"]),
+  key: z.string().trim().min(1).max(300),
+  type: z.enum(["all", "invoice", "receipt"]).default("all"),
+  reason: z.string().trim().max(500).default(""),
+  orderNumber: z.number().int().positive().optional(),
+});
+
+/** Merchant-only: cancel shared links for one of their documents, optionally issuing fresh ones. */
+async function handleManageDocumentLinks(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Sign in required." }, 401);
+  const parsed = DocumentLinkManageSchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) return jsonResponse({ error: "Invalid request." }, 400);
+  const { action, key, type, reason } = parsed.data;
+  const hintedOrderNumber = parsed.data.orderNumber;
+
+  // Ownership: the document must belong to the signed-in merchant.
+  const [paymentWs, ordersWs] = await Promise.all([
+    getTenantPaymentsWorkspace(user.id),
+    getTenantOrdersWorkspace(user.id),
+  ]);
+  const tx = paymentWs.transactions[key];
+  const rec = ordersWs.records[key];
+  let orderNumber: number | undefined = tx?.orderNumber ?? rec?.orderNumber;
+  let owned = Boolean(tx || rec);
+  if (!owned && key.startsWith("ord:")) {
+    const cfg = getSupabaseAdminConfig();
+    if (cfg) {
+      const admin = createClient<Database>(cfg.url, cfg.serviceKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      const { data } = await admin
+        .from("orders")
+        .select("id,order_number")
+        .eq("id", key.slice(4))
+        .eq("user_id", user.id)
+        .maybeSingle();
+      if (data) {
+        owned = true;
+        orderNumber = orderNumber ?? (data as { order_number?: number }).order_number ?? undefined;
+      }
+    }
   }
+  if (!owned && key.startsWith("ref:") && hintedOrderNumber !== undefined) {
+    const pending = await getPendingOrderByNumber(user.id, hintedOrderNumber);
+    if (pending && `ref:${pending.id}` === key) {
+      owned = true;
+      orderNumber = hintedOrderNumber;
+    }
+  }
+  if (!owned) return jsonResponse({ error: "Document not found." }, 404);
+
+  try {
+    const revokedAt = await revokeDocumentLinks({
+      userId: user.id,
+      documentKey: key,
+      documentType: type,
+      reason: reason || (action === "regenerate" ? "regenerated" : "revoked by merchant"),
+      revokedBy: user.impersonatedBy?.adminId ?? user.id,
+    });
+    if (action === "revoke") return jsonResponse({ ok: true });
+    const paid = tx ? isPaymentCompletedStatus(tx.status) : false;
+    const issue = (t: DocumentType) =>
+      issueDocumentToken({
+        userId: user.id,
+        key,
+        type: t,
+        nowMs: revokedAt + 1000,
+        ...(orderNumber !== undefined ? { orderNumber } : {}),
+      });
+    const invoiceToken = issue("invoice");
+    const receiptToken = paid ? issue("receipt") : null;
+    const origin = new URL(request.url).origin;
+    return jsonResponse({
+      ok: true,
+      invoiceToken,
+      invoiceUrl: `${origin}/doc/${encodeURIComponent(invoiceToken)}?type=invoice`,
+      receiptUrl: receiptToken
+        ? `${origin}/doc/${encodeURIComponent(receiptToken)}?type=receipt`
+        : null,
+    });
+  } catch (err) {
+    if (err instanceof DocumentLinksUnavailableError) {
+      return jsonResponse({ error: "Could not update document links right now." }, 503);
+    }
+    throw err;
+  }
+}
+
+async function handleGetPublicDocument(request: Request, token: string): Promise<Response> {
+  const rawType = new URL(request.url).searchParams.get("type");
+  const requestedType: DocumentType | null =
+    rawType === "invoice" || rawType === "receipt" ? rawType : null;
+  const grant = await resolveDocumentAccess(request, token, requestedType);
+  if (grant instanceof Response) return grant;
+  const verified = grant.verified;
 
   const [paymentWs, ordersWs, settingsWs, storefront, pendingByNum] = await Promise.all([
     getTenantPaymentsWorkspace(verified.u),
@@ -14385,7 +14499,13 @@ async function handleGetPublicDocument(token: string): Promise<Response> {
     platform: getPlatformSupportInfo(),
   };
 
-  return jsonResponse(doc);
+  doc.allowedTypes = grant.allowedTypes;
+  doc.ownerView = grant.owner;
+  if (!grant.owner) {
+    doc.customer.phone = maskPhone(doc.customer.phone);
+    doc.customer.email = maskEmail(doc.customer.email);
+  }
+  return jsonResponse(doc, 200, DOCUMENT_PRIVATE_HEADERS);
 }
 
 async function createPaystackLinkForFollowUp(params: {
@@ -15625,14 +15745,18 @@ async function handleApiRequestInner(request: Request): Promise<Response | null>
     return handleVerifyPayment(request);
   }
 
+  if (pathname === "/api/documents/links" && method === "POST") {
+    return handleManageDocumentLinks(request);
+  }
+
   const documentLogoMatch = /^\/api\/documents\/([^/]+)\/logo$/.exec(pathname);
   if (documentLogoMatch?.[1] && method === "GET") {
-    return handleGetPublicDocumentLogo(decodeURIComponent(documentLogoMatch[1]));
+    return handleGetPublicDocumentLogo(request, decodeURIComponent(documentLogoMatch[1]));
   }
 
   const documentMatch = /^\/api\/documents\/([^/]+)$/.exec(pathname);
   if (documentMatch?.[1] && method === "GET") {
-    return handleGetPublicDocument(decodeURIComponent(documentMatch[1]));
+    return handleGetPublicDocument(request, decodeURIComponent(documentMatch[1]));
   }
 
   if (pathname === "/api/internal/webhooks/drain" && (method === "POST" || method === "GET")) {

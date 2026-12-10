@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
+import { DocumentSharingPanel } from "@/components/document-sharing-panel";
 import { supabase } from "@/integrations/supabase/client";
 import {
   formatNaira,
@@ -576,6 +577,8 @@ export function OrderDetailDrawer({
                 </>
               )}
             </div>
+
+            {card.documentToken && <DocumentSharingPanel documentKey={card.key} orderNumber={card.orderNumber} />}
 
             {reminderBox && reminderBox.orderKey === card.key && (
               <div className="rounded-lg border border-[#C6C0DE] bg-[#F7F6FC] p-3 space-y-2 text-xs">

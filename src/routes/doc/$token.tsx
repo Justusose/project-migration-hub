@@ -41,6 +41,8 @@ export const Route = createFileRoute("/doc/$token")({
         name: "description",
         content: "Official merchant invoice and Paystack-verified payment receipt.",
       },
+      { name: "robots", content: "noindex, nofollow, noarchive" },
+      { name: "referrer", content: "no-referrer" },
     ],
   }),
   component: PublicOrderDocumentPage,
@@ -120,8 +122,8 @@ function PublicOrderDocumentPage() {
     isLoading,
     error,
   } = useQuery({
-    queryKey: ["publicOrderDocument", token],
-    queryFn: () => fetchPublicOrderDocument(token),
+    queryKey: ["publicOrderDocument", token, search.type ?? null],
+    queryFn: () => fetchPublicOrderDocument(token, search.type),
     retry: false,
   });
 
@@ -134,8 +136,13 @@ function PublicOrderDocumentPage() {
     staleTime: 60_000,
   });
 
-  const activeType: DocViewType =
+  const allowedTypes: DocViewType[] = doc?.allowedTypes ?? ["invoice", "receipt"];
+  const preferredType: DocViewType =
     viewOverride ?? search.type ?? (doc?.isPaid ? "receipt" : "invoice");
+  const activeType: DocViewType = allowedTypes.includes(preferredType)
+    ? preferredType
+    : (allowedTypes[0] ?? "invoice");
+  const canSwitch = allowedTypes.length > 1;
 
   async function handleCopyLink() {
     try {
@@ -167,7 +174,7 @@ function PublicOrderDocumentPage() {
           <p className="mt-2 text-sm leading-relaxed text-[#524E6E]">
             {error instanceof Error
               ? error.message
-              : "This document link may have changed or could not be verified."}
+              : "This link is no longer valid. Please ask the seller for a new one."}
           </p>
           <div className="mt-6 flex justify-center gap-3">
             <Link
@@ -224,6 +231,7 @@ function PublicOrderDocumentPage() {
             <div
               role="group"
               aria-label="Document mode"
+              hidden={!canSwitch}
               className="inline-flex rounded-lg border border-[#E5E2F5] bg-white p-0.5"
             >
               <button

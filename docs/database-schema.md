@@ -2,7 +2,7 @@
 
 Generated from `supabase/migrations/` by `bun scripts/generate-db-artifacts.ts`. Do not edit by hand.
 
-Schema version: 1
+Schema version: 2
 
 ## Tables
 
@@ -64,6 +64,20 @@ Policies: `credit_ledger_owner_read`
 - `user_id` uuid
 
 Policies: `Owner insert`, `Owner or admin delete`, `Owner or admin read`, `Owner or admin update`
+
+### document_link_revocations
+
+- `created_at` timestamp with time zone
+- `document_key` text
+- `document_type` text
+- `id` uuid
+- `link_id` text
+- `reason` text
+- `revoked_before` timestamp with time zone
+- `revoked_by` uuid
+- `user_id` uuid
+
+Policies: `Merchants read own document revocations`
 
 ### follow_ups
 

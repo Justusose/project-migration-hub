@@ -1,0 +1,1 @@
+ALTER POLICY "Merchants read own document revocations" ON public.document_link_revocations USING (user_id = (select auth.uid()));

@@ -1423,12 +1423,45 @@ export async function generateOrderPaymentLink(payload: {
   return json;
 }
 
-export async function fetchPublicOrderDocument(token: string): Promise<PublicOrderDocument> {
-  const res = await withImpersonationFetch(`/api/documents/${encodeURIComponent(token)}`);
+export async function fetchPublicOrderDocument(
+  token: string,
+  type?: "invoice" | "receipt" | undefined,
+): Promise<PublicOrderDocument> {
+  const access = await getAccessToken().catch(() => null);
+  const qs = type ? `?type=${type}` : "";
+  const res = await withImpersonationFetch(`/api/documents/${encodeURIComponent(token)}${qs}`, {
+    ...(access ? { headers: { Authorization: `Bearer ${access}` } } : {}),
+    cache: "no-store",
+    referrerPolicy: "no-referrer",
+  });
   const json = (await res.json()) as PublicOrderDocument & { error?: string };
   if (!res.ok) {
     throw new Error(json.error || "Invoice or receipt link is invalid or unavailable.");
   }
+  return json;
+}
+
+export async function manageDocumentLinks(payload: {
+  action: "revoke" | "regenerate";
+  key: string;
+  type?: "all" | "invoice" | "receipt";
+  reason?: string;
+  orderNumber?: number | undefined;
+}): Promise<{ ok?: boolean; invoiceUrl?: string; receiptUrl?: string | null; error?: string }> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Please sign in again." };
+  const res = await withImpersonationFetch("/api/documents/links", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    invoiceUrl?: string;
+    receiptUrl?: string | null;
+    error?: string;
+  };
+  if (!res.ok) return { error: json.error || "Could not update the document links." };
   return json;
 }
 
