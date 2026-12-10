@@ -1374,6 +1374,27 @@ export type AdminSchemaDrift =
   | ({ ok: true } & import("./schema-drift").DriftReport)
   | { ok: false; error: string };
 
+export interface AdminRateLimitOverview {
+  windowHours: number;
+  blocks: Array<{ policy: string; scope: string; subject: string; path: string; ip_address: string; hits: number; limit_value: number; created_at: string }>;
+  topSubjects: Array<{ subject: string; scope: string; policy: string; count: number }>;
+  byPolicy: Record<string, number>;
+  providers: Array<{ provider: string; used: number; limit: number; windowSeconds: number }>;
+  activeCounters: number;
+}
+
+export async function adminGetRateLimits() {
+  return adminFetch<AdminRateLimitOverview>("/api/admin/rate-limits");
+}
+
+export async function adminResetRateLimit(subject: string, reason: string) {
+  return adminFetch<{ ok: true; cleared: number }>("/api/admin/rate-limits/reset", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ subject, reason }),
+  });
+}
+
 export async function adminCheckSchemaDrift() {
   return adminFetch<AdminSchemaDrift>("/api/admin/database/drift");
 }

@@ -2,7 +2,7 @@
 
 Generated from `supabase/migrations/` by `bun scripts/generate-db-artifacts.ts`. Do not edit by hand.
 
-Schema version: 2
+Schema version: 3
 
 ## Tables
 
@@ -977,6 +977,25 @@ Policies: `Owner insert`, `Owner or admin delete`, `Owner or admin read`, `Owner
 
 Policies: `Own or admin profile read`, `Own or admin profile update`, `Own profile insert`
 
+### rate_limit_blocks
+
+- `created_at` timestamp with time zone
+- `hits` integer
+- `id` bigint
+- `ip_address` text
+- `limit_value` integer
+- `path` text
+- `policy` text
+- `scope` text
+- `subject` text
+
+### rate_limit_counters
+
+- `bucket_key` text
+- `expires_at` timestamp with time zone
+- `hits` integer
+- `window_start` timestamp with time zone
+
 ### scheduler_customer_consents
 
 - `created_at` timestamp with time zone
@@ -1775,6 +1794,8 @@ Policies: `Admins delete controls`, `Admins insert controls`, `Admins update con
 - `public.selliboo_inventory_order_transition`
 - `public.selliboo_inventory_payment_transition`
 - `public.selliboo_is_admin`
+- `public.selliboo_rate_limit_cleanup`
+- `public.selliboo_rate_limit_hit`
 - `public.selliboo_record_refund_submission`
 - `public.selliboo_reserve_checkout_inventory`
 - `public.selliboo_reserve_refund`

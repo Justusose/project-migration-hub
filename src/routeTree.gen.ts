@@ -49,6 +49,7 @@ import { Route as AuthenticatedAdminMerchantsRouteImport } from './routes/_authe
 import { Route as AuthenticatedAdminOrdersRouteImport } from './routes/_authenticated/admin.orders'
 import { Route as AuthenticatedAdminPlansRouteImport } from './routes/_authenticated/admin.plans'
 import { Route as AuthenticatedAdminProductsRouteImport } from './routes/_authenticated/admin.products'
+import { Route as AuthenticatedAdminRateLimitsRouteImport } from './routes/_authenticated/admin.rate-limits'
 import { Route as AuthenticatedAdminSchedulerRouteImport } from './routes/_authenticated/admin.scheduler'
 import { Route as AuthenticatedAdminStorefrontsRouteImport } from './routes/_authenticated/admin.storefronts'
 import { Route as AuthenticatedAdminSystemRouteImport } from './routes/_authenticated/admin.system'
@@ -272,6 +273,12 @@ const AuthenticatedAdminProductsRoute =
     path: '/products',
     getParentRoute: () => AuthenticatedAdminRoute,
   } as any)
+const AuthenticatedAdminRateLimitsRoute =
+  AuthenticatedAdminRateLimitsRouteImport.update({
+    id: '/rate-limits',
+    path: '/rate-limits',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
 const AuthenticatedAdminSchedulerRoute =
   AuthenticatedAdminSchedulerRouteImport.update({
     id: '/scheduler',
@@ -390,6 +397,7 @@ export interface FileRoutesByFullPath {
   '/admin/orders': typeof AuthenticatedAdminOrdersRoute
   '/admin/plans': typeof AuthenticatedAdminPlansRoute
   '/admin/products': typeof AuthenticatedAdminProductsRoute
+  '/admin/rate-limits': typeof AuthenticatedAdminRateLimitsRoute
   '/admin/scheduler': typeof AuthenticatedAdminSchedulerRoute
   '/admin/storefronts': typeof AuthenticatedAdminStorefrontsRoute
   '/admin/system': typeof AuthenticatedAdminSystemRoute
@@ -444,6 +452,7 @@ export interface FileRoutesByTo {
   '/admin/orders': typeof AuthenticatedAdminOrdersRoute
   '/admin/plans': typeof AuthenticatedAdminPlansRoute
   '/admin/products': typeof AuthenticatedAdminProductsRoute
+  '/admin/rate-limits': typeof AuthenticatedAdminRateLimitsRoute
   '/admin/scheduler': typeof AuthenticatedAdminSchedulerRoute
   '/admin/storefronts': typeof AuthenticatedAdminStorefrontsRoute
   '/admin/system': typeof AuthenticatedAdminSystemRoute
@@ -501,6 +510,7 @@ export interface FileRoutesById {
   '/_authenticated/admin/orders': typeof AuthenticatedAdminOrdersRoute
   '/_authenticated/admin/plans': typeof AuthenticatedAdminPlansRoute
   '/_authenticated/admin/products': typeof AuthenticatedAdminProductsRoute
+  '/_authenticated/admin/rate-limits': typeof AuthenticatedAdminRateLimitsRoute
   '/_authenticated/admin/scheduler': typeof AuthenticatedAdminSchedulerRoute
   '/_authenticated/admin/storefronts': typeof AuthenticatedAdminStorefrontsRoute
   '/_authenticated/admin/system': typeof AuthenticatedAdminSystemRoute
@@ -558,6 +568,7 @@ export interface FileRouteTypes {
     | '/admin/orders'
     | '/admin/plans'
     | '/admin/products'
+    | '/admin/rate-limits'
     | '/admin/scheduler'
     | '/admin/storefronts'
     | '/admin/system'
@@ -612,6 +623,7 @@ export interface FileRouteTypes {
     | '/admin/orders'
     | '/admin/plans'
     | '/admin/products'
+    | '/admin/rate-limits'
     | '/admin/scheduler'
     | '/admin/storefronts'
     | '/admin/system'
@@ -668,6 +680,7 @@ export interface FileRouteTypes {
     | '/_authenticated/admin/orders'
     | '/_authenticated/admin/plans'
     | '/_authenticated/admin/products'
+    | '/_authenticated/admin/rate-limits'
     | '/_authenticated/admin/scheduler'
     | '/_authenticated/admin/storefronts'
     | '/_authenticated/admin/system'
@@ -989,6 +1002,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdminProductsRouteImport
       parentRoute: typeof AuthenticatedAdminRoute
     }
+    '/_authenticated/admin/rate-limits': {
+      id: '/_authenticated/admin/rate-limits'
+      path: '/rate-limits'
+      fullPath: '/admin/rate-limits'
+      preLoaderRoute: typeof AuthenticatedAdminRateLimitsRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
     '/_authenticated/admin/scheduler': {
       id: '/_authenticated/admin/scheduler'
       path: '/scheduler'
@@ -1098,6 +1118,7 @@ interface AuthenticatedAdminRouteChildren {
   AuthenticatedAdminOrdersRoute: typeof AuthenticatedAdminOrdersRoute
   AuthenticatedAdminPlansRoute: typeof AuthenticatedAdminPlansRoute
   AuthenticatedAdminProductsRoute: typeof AuthenticatedAdminProductsRoute
+  AuthenticatedAdminRateLimitsRoute: typeof AuthenticatedAdminRateLimitsRoute
   AuthenticatedAdminSchedulerRoute: typeof AuthenticatedAdminSchedulerRoute
   AuthenticatedAdminStorefrontsRoute: typeof AuthenticatedAdminStorefrontsRoute
   AuthenticatedAdminSystemRoute: typeof AuthenticatedAdminSystemRoute
@@ -1114,6 +1135,7 @@ const AuthenticatedAdminRouteChildren: AuthenticatedAdminRouteChildren = {
   AuthenticatedAdminOrdersRoute: AuthenticatedAdminOrdersRoute,
   AuthenticatedAdminPlansRoute: AuthenticatedAdminPlansRoute,
   AuthenticatedAdminProductsRoute: AuthenticatedAdminProductsRoute,
+  AuthenticatedAdminRateLimitsRoute: AuthenticatedAdminRateLimitsRoute,
   AuthenticatedAdminSchedulerRoute: AuthenticatedAdminSchedulerRoute,
   AuthenticatedAdminStorefrontsRoute: AuthenticatedAdminStorefrontsRoute,
   AuthenticatedAdminSystemRoute: AuthenticatedAdminSystemRoute,

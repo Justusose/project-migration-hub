@@ -11,7 +11,23 @@ import type { DocumentType } from "@/lib/document-token";
 import crypto from "node:crypto";
 import { aggregateInventoryLines, resolveCheckoutDeliveryFee } from "../lib/checkout-inventory";
 import { pgAbortCheckout } from "./storefront-pg-repo.server";
-import { PostgresRequiredError } from "./postgres-db.server";
+import { PostgresRequiredError, getPgAdminClient as getRlAdminClient } from "./postgres-db.server";
+import { checkSharedLimit, enforceRateLimits, installProviderBudgetFetch } from "./rate-limit.server";
+
+installProviderBudgetFetch();
+
+const planCache = new Map<string, { plan: string | null; at: number }>();
+async function planForUser(userId: string): Promise<string | null> {
+  const hit = planCache.get(userId);
+  if (hit && Date.now() - hit.at < 60_000) return hit.plan;
+  const admin = getRlAdminClient();
+  const { data } = admin
+    ? await admin.from("workspace_controls").select("plan").eq("user_id", userId).maybeSingle()
+    : { data: null };
+  const plan = (data as { plan?: string | null } | null)?.plan ?? null;
+  planCache.set(userId, { plan, at: Date.now() });
+  return plan;
+}
 import {
   getRefundLedgerStore,
   type ProviderEventResult,
@@ -374,19 +390,11 @@ const ALLOWED_AUDIO_MIMES = new Set([
 ]);
 const MAX_MEDIA_BYTES = 6 * 1024 * 1024;
 
-const rateBuckets = new Map<string, number[]>();
-
-function checkRateLimit(bucketKey: string, maxRequests: number, windowMs: number): boolean {
-  const now = Date.now();
-  const cutoff = now - windowMs;
-  const recent = (rateBuckets.get(bucketKey) ?? []).filter((ts) => ts > cutoff);
-  if (recent.length >= maxRequests) {
-    rateBuckets.set(bucketKey, recent);
-    return false;
-  }
-  recent.push(now);
-  rateBuckets.set(bucketKey, recent);
-  return true;
+/** Shared across all instances via PostgreSQL (see rate-limit.server.ts). */
+async function checkRateLimit(bucketKey: string, maxRequests: number, windowMs: number): Promise<boolean> {
+  return checkSharedLimit(bucketKey, maxRequests, windowMs, {
+    failClosed: bucketKey.startsWith("payout-step-up:") || bucketKey.startsWith("delete:"),
+  });
 }
 
 function getClientIp(request: Request): string {
@@ -2111,7 +2119,7 @@ async function handlePublicTrackOrder(request: Request, slug: string): Promise<R
   if (!SLUG_REGEX.test(cleanSlug)) {
     return jsonResponse({ error: "Shop not found." }, 404);
   }
-  if (!checkRateLimit(`track:${cleanSlug}:${getClientIp(request)}`, 20, 60_000)) {
+  if (!(await checkRateLimit(`track:${cleanSlug}:${getClientIp(request)}`, 20, 60_000))) {
     return jsonResponse({ error: "Too many tracking attempts. Please wait a minute." }, 429);
   }
 
@@ -2393,7 +2401,7 @@ async function handlePublicCaptureAbandonedBag(request: Request, slug: string): 
   if (!SLUG_REGEX.test(cleanSlug)) {
     return jsonResponse({ error: "Shop not found." }, 404);
   }
-  if (!checkRateLimit(`bag:${cleanSlug}:${getClientIp(request)}`, 25, 60_000)) {
+  if (!(await checkRateLimit(`bag:${cleanSlug}:${getClientIp(request)}`, 25, 60_000))) {
     return jsonResponse({ error: "Too many requests." }, 429);
   }
   const snapshot = await resolvePublishedStorefront(cleanSlug);
@@ -2488,7 +2496,7 @@ async function handlePublicSubmitReview(request: Request, slug: string): Promise
   if (!SLUG_REGEX.test(cleanSlug)) {
     return jsonResponse({ error: "Shop not found." }, 404);
   }
-  if (!checkRateLimit(`rev:${cleanSlug}:${getClientIp(request)}`, 10, 60_000)) {
+  if (!(await checkRateLimit(`rev:${cleanSlug}:${getClientIp(request)}`, 10, 60_000))) {
     return jsonResponse({ error: "Too many review attempts. Please try again shortly." }, 429);
   }
   const snapshot = await resolvePublishedStorefront(cleanSlug);
@@ -2680,7 +2688,7 @@ async function handlePublicTrackEvent(request: Request, slug: string): Promise<R
   if (!SLUG_REGEX.test(cleanSlug)) {
     return jsonResponse({ error: "Shop not found." }, 404);
   }
-  if (!checkRateLimit(`evt:${cleanSlug}:${getClientIp(request)}`, 90, 60_000)) {
+  if (!(await checkRateLimit(`evt:${cleanSlug}:${getClientIp(request)}`, 90, 60_000))) {
     return jsonResponse({ ok: true });
   }
   const snapshot = await resolvePublishedStorefront(cleanSlug);
@@ -7025,7 +7033,7 @@ async function handleSuggestReply(request: Request): Promise<Response> {
     );
   }
 
-  if (!checkRateLimit(`suggest:${user.id}`, 15, 60_000)) {
+  if (!(await checkRateLimit(`suggest:${user.id}`, 15, 60_000))) {
     return jsonResponse({ error: "Too many AI draft requests. Wait a moment and try again." }, 429);
   }
 
@@ -7166,7 +7174,7 @@ async function handleUploadInboxMedia(request: Request): Promise<Response> {
   const user = await verifySupabaseUser(request);
   if (!user) return jsonResponse({ error: "Authentication required." }, 401);
 
-  if (!checkRateLimit(`upload:${user.id}`, 20, 60_000)) {
+  if (!(await checkRateLimit(`upload:${user.id}`, 20, 60_000))) {
     return jsonResponse({ error: "Upload limit reached. Please wait a moment." }, 429);
   }
 
@@ -10386,7 +10394,7 @@ async function handleCheckChannelsHealth(request: Request): Promise<Response> {
   const user = await verifySupabaseUser(request);
   if (!user) return jsonResponse({ error: "Authentication required." }, 401);
 
-  if (!checkRateLimit(`health:${user.id}`, 12, 60_000)) {
+  if (!(await checkRateLimit(`health:${user.id}`, 12, 60_000))) {
     return jsonResponse({ error: "Please wait a moment before running health checks again." }, 429);
   }
 
@@ -10961,7 +10969,7 @@ async function handleExportAccountData(request: Request): Promise<Response> {
   const user = await verifySupabaseUser(request);
   if (!user) return jsonResponse({ error: "Authentication required." }, 401);
 
-  if (!checkRateLimit(`export:${user.id}`, 5, 60_000)) {
+  if (!(await checkRateLimit(`export:${user.id}`, 5, 60_000))) {
     return jsonResponse({ error: "Too many export requests. Please wait a minute." }, 429);
   }
 
@@ -11089,7 +11097,7 @@ async function handleDeleteAccount(request: Request): Promise<Response> {
   const user = await verifySupabaseUser(request);
   if (!user) return jsonResponse({ error: "Authentication required." }, 401);
 
-  if (!checkRateLimit(`delete:${user.id}`, 3, 3600_000)) {
+  if (!(await checkRateLimit(`delete:${user.id}`, 3, 3600_000))) {
     return jsonResponse({ error: "Too many deletion attempts." }, 429);
   }
 
@@ -13370,7 +13378,7 @@ async function handleConnectPaystackSubaccount(request: Request): Promise<Respon
       503,
     );
   }
-  if (!checkRateLimit(`payout-step-up:${user.id}`, 5, 15 * 60_000)) {
+  if (!(await checkRateLimit(`payout-step-up:${user.id}`, 5, 15 * 60_000))) {
     return jsonResponse(
       { error: "Too many payout change attempts. Wait 15 minutes and try again." },
       429,
@@ -15231,6 +15239,9 @@ async function handleApiRequestInner(request: Request): Promise<Response | null>
   if (pathname === "/api/health" && method === "GET") {
     return jsonResponse({ ok: true });
   }
+
+  const limited = await enforceRateLimits(request, { planForUser });
+  if (limited) return limited;
 
   // External durable execution is served by its signed TanStack endpoint.
   // Impersonation sessions are limited by scope and can never perform financial or security actions.

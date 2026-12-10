@@ -2968,6 +2968,65 @@ export type Database = {
         }
         Relationships: []
       }
+      rate_limit_blocks: {
+        Row: {
+          created_at: string
+          hits: number
+          id: number
+          ip_address: string | null
+          limit_value: number
+          path: string | null
+          policy: string
+          scope: string
+          subject: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          hits: number
+          id?: never
+          ip_address?: string | null
+          limit_value: number
+          path?: string | null
+          policy: string
+          scope: string
+          subject: string
+        }
+        Update: {
+          created_at?: string
+          hits?: number
+          id?: never
+          ip_address?: string | null
+          limit_value?: number
+          path?: string | null
+          policy?: string
+          scope?: string
+          subject?: string
+        }
+        Relationships: []
+      }
+      rate_limit_counters: {
+        Row: {
+          bucket_key: string
+          expires_at: string
+          hits: number
+          window_start: string
+        }
+        ComputedFields: never
+        Insert: {
+          bucket_key: string
+          expires_at: string
+          hits?: number
+          window_start: string
+        }
+        Update: {
+          bucket_key?: string
+          expires_at?: string
+          hits?: number
+          window_start?: string
+        }
+        Relationships: []
+      }
       scheduler_customer_consents: {
         Row: {
           created_at: string
@@ -5554,6 +5613,23 @@ export type Database = {
         }
       }
       selliboo_is_admin: { Args: Record<PropertyKey, never>; Returns: boolean }
+      selliboo_rate_limit_cleanup: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
+      selliboo_rate_limit_hit: {
+        Args: {
+          p_cost?: number
+          p_key: string
+          p_limit: number
+          p_window_seconds: number
+        }
+        Returns: {
+          allowed: boolean
+          hits: number
+          reset_at: string
+        }[]
+      }
       selliboo_record_refund_submission: {
         Args: {
           p_failure: string

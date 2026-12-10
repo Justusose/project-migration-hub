@@ -2724,6 +2724,37 @@ export async function handleAdminRoute(
     });
   }
 
+  if (pathname === "/api/admin/rate-limits" && method === "GET") {
+    const { getRateLimitOverview } = await import("./rate-limit.server");
+    try {
+      return jsonResponse(await getRateLimitOverview());
+    } catch {
+      return jsonResponse({ error: "Rate-limit data is unavailable right now." }, 503);
+    }
+  }
+
+  if (pathname === "/api/admin/rate-limits/reset" && method === "POST") {
+    const body = (await request.json().catch(() => null)) as { subject?: unknown; reason?: unknown } | null;
+    const subject = typeof body?.subject === "string" ? body.subject.trim() : "";
+    const reason = typeof body?.reason === "string" ? body.reason.trim() : "";
+    if (subject.length < 3 || subject.length > 200 || reason.length < 5) {
+      return jsonResponse({ error: "Give the IP, user or shop to unblock and a short reason." }, 400);
+    }
+    const { resetRateLimitSubject } = await import("./rate-limit.server");
+    const cleared = await resetRateLimitSubject(subject);
+    await appendEnterpriseAuditDiff({
+      admin_id: actor.userId,
+      admin_email: actor.email || undefined,
+      action: "rate_limit_reset",
+      target_type: "rate_limit_subject",
+      target_id: subject,
+      details: `${reason} (cleared ${cleared} counters)`,
+      severity: "high",
+      ip_address: getRequestIp(request),
+    });
+    return jsonResponse({ ok: true, cleared });
+  }
+
   if (pathname === "/api/admin/database/drift" && method === "GET") {
     const { checkLiveSchemaDrift } = await import("./schema-drift.server");
     return jsonResponse(await checkLiveSchemaDrift());

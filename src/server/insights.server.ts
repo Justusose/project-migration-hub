@@ -35,19 +35,9 @@ export interface InsightsRouteDeps {
   jsonResponse: (data: unknown, status?: number) => Response;
 }
 
-const aiAdvisorRateBuckets = new Map<string, number[]>();
-
-function checkAiAdvisorRateLimit(userId: string): boolean {
-  const now = Date.now();
-  const cutoff = now - 60_000;
-  const recent = (aiAdvisorRateBuckets.get(userId) ?? []).filter((ts) => ts > cutoff);
-  if (recent.length >= 10) {
-    aiAdvisorRateBuckets.set(userId, recent);
-    return false;
-  }
-  recent.push(now);
-  aiAdvisorRateBuckets.set(userId, recent);
-  return true;
+async function checkAiAdvisorRateLimit(userId: string): Promise<boolean> {
+  const { checkSharedLimit } = await import("./rate-limit.server");
+  return checkSharedLimit(`ai-advisor:${userId}`, 10, 60_000, { failClosed: true });
 }
 
 function parseRangeDays(raw: string | number | null | undefined): InsightsRangeDays {
@@ -231,7 +221,7 @@ export async function handleInsightsRoute(
     const db = deps.getUserScopedSupabaseClient(request);
     if (!user || !db) return deps.jsonResponse({ error: "Authentication required." }, 401);
 
-    if (!checkAiAdvisorRateLimit(user.id)) {
+    if (!(await checkAiAdvisorRateLimit(user.id))) {
       return deps.jsonResponse(
         { error: "Too many advisor requests. Please wait a minute and try again." },
         429,

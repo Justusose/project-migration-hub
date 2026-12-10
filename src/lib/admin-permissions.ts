@@ -77,7 +77,8 @@ export function requiredPermissionFor(method: string, pathname: string): Permiss
     p.startsWith("/api/admin/database") ||
     p.startsWith("/api/admin/webhooks") ||
     p.startsWith("/api/admin/broadcasts") ||
-    p.startsWith("/api/admin/scheduler")
+    p.startsWith("/api/admin/scheduler") ||
+    p.startsWith("/api/admin/rate-limits")
   ) {
     return isRead ? "platform.read" : "platform.manage";
   }
