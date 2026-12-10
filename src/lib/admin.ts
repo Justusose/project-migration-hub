@@ -1554,3 +1554,51 @@ export function formatDateTime(iso: string | null | undefined): string {
     minute: "2-digit",
   });
 }
+
+// ── Workspace records CRUD (Super Admin) ─────────────────────────────────────
+
+export type WorkspaceRecord = Record<string, unknown> & { id: string; created_at: string };
+
+export function useAdminWorkspaceRecords(userId: string, resource: string, q: string, page: number) {
+  const qs = new URLSearchParams({ q, page: String(page) }).toString();
+  return useQuery({
+    queryKey: ["admin", "records", userId, resource, q, page],
+    queryFn: () =>
+      adminFetch<{ records: WorkspaceRecord[]; total: number; page: number; pageSize: number }>(
+        `/api/admin/merchants/${encodeURIComponent(userId)}/records/${resource}?${qs}`,
+      ),
+  });
+}
+
+export async function adminCreateWorkspaceRecord(userId: string, resource: string, data: Record<string, unknown>) {
+  return adminFetch<{ ok: true; record: WorkspaceRecord }>(
+    `/api/admin/merchants/${encodeURIComponent(userId)}/records/${resource}`,
+    { method: "POST", body: JSON.stringify(data) },
+  );
+}
+
+export async function adminUpdateWorkspaceRecord(
+  userId: string,
+  resource: string,
+  id: string,
+  data: Record<string, unknown>,
+) {
+  return adminFetch<{ ok: true; record: WorkspaceRecord }>(
+    `/api/admin/merchants/${encodeURIComponent(userId)}/records/${resource}/${encodeURIComponent(id)}`,
+    { method: "PATCH", body: JSON.stringify(data) },
+  );
+}
+
+export async function adminDeleteWorkspaceRecord(userId: string, resource: string, id: string) {
+  return adminFetch<{ ok: true }>(
+    `/api/admin/merchants/${encodeURIComponent(userId)}/records/${resource}/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function adminCreateMerchant(payload: import("@/lib/admin-records").CreateMerchantInput) {
+  return adminFetch<{ ok: true; userId: string }>(`/api/admin/merchants`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}

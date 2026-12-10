@@ -1,3 +1,4 @@
+import { AdminCreateMerchantButton } from "@/components/admin-create-merchant";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -184,7 +185,12 @@ function Merchants() {
     <AdminShell
       title="Merchants"
       intro="Every seller workspace on selliboo. Open any Merchant Command Center for deep editing, credit grants, impersonation, or workspace governance."
-      action={<AdminCsvButton resource="merchants" />}
+      action={
+        <div className="flex gap-2">
+          {isSuperAdmin && <AdminCreateMerchantButton />}
+          <AdminCsvButton resource="merchants" />
+        </div>
+      }
     >
       {!isSuperAdmin && (
         <div className="mb-4 rounded-xl border border-[#E5E2F5] bg-white px-4 py-3 text-xs text-[#524E6E]">

@@ -1,3 +1,4 @@
+import { AdminWorkspaceRecords } from "@/components/admin-workspace-records";
 import type { ImpersonationPurpose, ImpersonationScope } from "@/lib/admin-permissions";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState, type FormEvent } from "react";
@@ -54,7 +55,7 @@ export const Route = createFileRoute("/_authenticated/admin/merchants_/$userId")
   component: MerchantCommandCenter,
 });
 
-type TabKey = "overview" | "credits" | "storefront" | "orders" | "channels" | "audit";
+type TabKey = "overview" | "records" | "credits" | "storefront" | "orders" | "channels" | "audit";
 
 function MerchantCommandCenter() {
   const { userId } = Route.useParams();
@@ -346,6 +347,7 @@ function MerchantCommandCenter() {
             {(
               [
                 ["overview", "Overview & Plan"],
+                ["records", "Workspace data"],
                 ["credits", "Billing & Credits"],
                 ["storefront", "Storefront & Analytics"],
                 ["orders", `Orders (${detail.orders.length})`],
@@ -845,6 +847,8 @@ function MerchantCommandCenter() {
               )}
             </section>
           )}
+
+          {tab === "records" && <AdminWorkspaceRecords userId={userId} canEdit={isSuperAdmin} />}
 
           {tab === "audit" && (
             <div className="space-y-6">

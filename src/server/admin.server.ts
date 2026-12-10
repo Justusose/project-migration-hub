@@ -81,6 +81,7 @@ import {
   type StoredWorkspaceControlSnapshot,
 } from "./storefront-store.server";
 import { isTikTokOAuthConfigured } from "./tiktok.server";
+import { handleAdminWorkspaceRecords } from "./admin-records.server";
 import {
   hasPermission,
   IMPERSONATION_MAX_MINUTES,
@@ -1354,6 +1355,28 @@ export async function handleAdminRoute(
       recentOrders: dataset.orders.slice(0, 8),
       recentLedger: dataset.ledger.slice(0, 8),
     });
+  }
+
+  // Merchant creation + per-workspace record CRUD (Super Admin writes)
+  {
+    const isRecordsPath =
+      (pathname === "/api/admin/merchants" && method === "POST") ||
+      /^\/api\/admin\/merchants\/[^/]+\/records\//.test(pathname);
+    if (isRecordsPath) {
+      if (method !== "GET" && actor.role !== "admin") {
+        return jsonResponse({ error: "Super Admin permission required." }, 403);
+      }
+      const res = await handleAdminWorkspaceRecords({
+        request,
+        method,
+        pathname,
+        searchParams: reqUrl.searchParams,
+        json: jsonResponse,
+        audit: (action, targetId, details, opts) =>
+          writeAdminAudit(actor, action, "workspace", targetId, details, { ...opts, request }),
+      });
+      if (res) return res;
+    }
   }
 
   // GET /api/admin/merchants (paginated + filtered)

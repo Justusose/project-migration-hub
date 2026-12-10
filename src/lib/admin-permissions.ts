@@ -68,6 +68,8 @@ export function requiredPermissionFor(method: string, pathname: string): Permiss
   if (/^\/api\/admin\/merchants\/[^/]+\/impersonate$/.test(p)) return "merchants.impersonate";
   if (/^\/api\/admin\/merchants\/[^/]+\/(export|revoke-sessions)$/.test(p)) return "platform.manage";
   if (p === "/api/admin/merchants/bulk") return "platform.manage";
+  if (p === "/api/admin/merchants" && m === "POST") return "platform.manage";
+  if (/^\/api\/admin\/merchants\/[^/]+\/records\//.test(p)) return isRead ? "platform.read" : "platform.manage";
   if (p.startsWith("/api/admin/ledger") || p.startsWith("/api/admin/payments") || p.startsWith("/api/admin/refunds")) {
     return isRead ? "finance.read" : "finance.manage";
   }
