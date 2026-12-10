@@ -6,7 +6,8 @@ import { getPlatformGlobalSettings } from "../../enterprise-store.server";
 import { addPendingOrder, bindConversationCustomerIdentity, getNextOrderNumberForUser, getPendingOrderByNumber, getStorefrontByUserId, getTenantCatalogWorkspace, getTenantCustomerIdentityById, getTenantInboxWorkspace, getTenantSettingsWorkspace, readTenantInboxMedia, saveTenantInboxMedia, saveTenantQuickReplies, saveTenantStaff, saveTenantSuggestedReply, updateTenantPaymentsWorkspace, updateTenantThreadMeta } from "../../storefront-store.server";
 import crypto from "node:crypto";
 import { GoogleGenAI } from "@google/genai";
-import { ALLOWED_AUDIO_MIMES, ALLOWED_IMAGE_MIMES, MAX_MEDIA_BYTES, QuickRepliesSaveSchema, ResolveSuggestReplySchema, SendWhatsAppBodySchema, StaffSaveSchema, SuggestReplySchema, ThreadMetaSchema, UploadMediaSchema, buildPaystackSubaccountFields, buildPublicChannelsStatus, checkRateLimit, jsonResponse, lookupProfileByUserIdFromSupabasePostgres, normalizeMime, requireVerifiedPayoutDestination, resolvePublicPayerEmail, sendWhatsAppCloudTextForUser, verifySupabaseUser } from "../../api.server";
+import { ALLOWED_AUDIO_MIMES, ALLOWED_IMAGE_MIMES, MAX_MEDIA_BYTES, buildPaystackSubaccountFields, buildPublicChannelsStatus, checkRateLimit, jsonResponse, lookupProfileByUserIdFromSupabasePostgres, normalizeMime, requireVerifiedPayoutDestination, resolvePublicPayerEmail, sendWhatsAppCloudTextForUser, verifySupabaseUser } from "../../api.server";
+import { SendWhatsAppBodySchema, ThreadMetaSchema, QuickRepliesSaveSchema, StaffSaveSchema, SuggestReplySchema, ResolveSuggestReplySchema, UploadMediaSchema } from "./schemas";
 
 export async function handleSendWhatsApp(request: Request): Promise<Response> {
   const user = await verifySupabaseUser(request);

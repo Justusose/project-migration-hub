@@ -48,3 +48,8 @@
 - [x] Schema version tracking, read-only drift check and downloadable schema documentation in Super Admin.
 - [x] Recovery/provisioning runbook and pre-change schema snapshot.
 - [ ] Provision a real hosted staging project and run the drift check there (needs a separate Supabase project from the owner).
+
+## Backend modularization (continuing)
+- [ ] Move shared gateway helpers (auth verification, Supabase clients, Paystack intent checks, OAuth signing, mirrors) into `src/server/shared/`
+- [ ] Move platform, appeals, impersonation, per-channel connect and internal drain routes into domains
+- [ ] Split business rules from each domain handlers.ts into service.ts with unit tests (payments first)
