@@ -51,5 +51,8 @@
 
 ## Backend modularization (continuing)
 - [ ] Move shared gateway helpers (auth verification, Supabase clients, Paystack intent checks, OAuth signing, mirrors) into `src/server/shared/`
-- [ ] Move platform, appeals, impersonation, per-channel connect and internal drain routes into domains
-- [ ] Split business rules from each domain handlers.ts into service.ts with unit tests (payments first)
+- [x] Move platform status/plans, broadcasts, appeals and impersonation routes into `domains/platform`
+- [ ] Move per-channel connect (TikTok) and internal drain routes into domains
+- [x] Started `service.ts` split: payments refund-outcome rule and platform appeal rule, with unit tests
+- [ ] Continue the `service.ts` split for the remaining payment handlers and other domains
+- [x] Fix the 39 previously failing tests (all 410 pass)

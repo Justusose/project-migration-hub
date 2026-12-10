@@ -3,7 +3,7 @@ import { createTimelineEvent } from "../../../lib/orders-pipeline";
 import { DEFAULT_PLATFORM_FEE_PERCENT, NIGERIAN_BANK_DIRECTORY, buildAutomaticReceiptMessage, buildPaymentNudgeMessage, computeSettlementStatus, computeSharedFeeSplit, isConfirmedSettlementStatus, isPaymentCompletedStatus, matchPaymentStatus, type HydratedPaymentRow, type PaymentsWorkspaceSummary, type PaystackBankOption } from "../../../lib/payments-ledger";
 import { type PaystackSubaccountEvidence, validatePaystackSubaccountEvidence } from "../../../lib/payout-security";
 import { type PaystackSettlementApiRecord } from "../../../lib/paystack-settlements";
-import { reconcileConfirmedRefund, validateRefundRequest } from "../../../lib/refunds";
+import { validateRefundRequest } from "../../../lib/refunds";
 import { extractStoreSlugFromHost, formatNaira, normalizeNigerianWhatsApp, type PaymentRecord, type PendingStorefrontOrder } from "../../../lib/storefront-types";
 import { retypeDocumentToken } from "../../document-links.server";
 import { getEffectiveMerchantFeePolicy, recordWebhookEvent } from "../../enterprise-store.server";
@@ -16,6 +16,7 @@ import { WebhookDurabilityError, claimDurableWebhookEventIdempotency, readBounde
 import crypto from "node:crypto";
 import { z } from "zod";
 import { applyPaystackRefundEvent, buildPaystackSubaccountFields, checkRateLimit, createDocumentToken, getSupabasePublicConfig, getUserScopedSupabaseClient, jsonResponse, loadPaystackIntentForReference, markRefundAttemptFailed, parseOrderNumberFromReference, payoutAccountErrorResponse, reconcileOpenRefunds, requireVerifiedPayoutDestination, resolvePublicPayerEmail, safeTimingEqual, sendWhatsAppCloudTextForUser, syncPaymentOutcomeToSupabaseAndReceipt, tryMirrorOrderToSupabaseAdmin, updateRefundAttempt, verifyPaystackReferenceAgainstIntent, verifySupabaseUser } from "../../api.server";
+import { applyRefundOutcome } from "./service";
 import { GeneratePaymentLinkSchema, VerifyOrderPaymentSchema, SendPaymentNudgeSchema, ConnectPaystackSubaccountSchema, IssuePaymentRefundSchema } from "./schemas";
 
 export async function handleVerifyPayment(request: Request): Promise<Response> {
@@ -187,56 +188,13 @@ export async function applyRefundOutcomeToPayment(p: {
           (t) => t.reference.trim().toLowerCase() === p.reference.trim().toLowerCase(),
         );
         if (!entry) return cur;
-        const now = new Date().toISOString();
-
-        if (p.kind === "failed") {
-          reconciled = {
-            ...entry,
-            refundStatus: "failed",
-            refundPendingAmount: 0,
-            refundFailureReason:
-              p.failure ||
-              "Paystack marked the refund as failed.",
-            updatedAt: now,
-          };
-        } else {
-          const confirmationId = p.providerRefundId
-            ? `PS-RFND-${p.providerRefundId}`
-            : entry.refundReference;
-          const confirmedIds = entry.refundConfirmationIds ?? [];
-          if (confirmationId && confirmedIds.includes(confirmationId)) return cur;
-          const confirmationAmount = p.amount || (entry.refundPendingAmount ?? 0);
-          if (confirmationAmount <= 0) return cur;
-          if (
-            !p.providerRefundId &&
-            (entry.refundPendingAmount ?? 0) <= 0 &&
-            entry.refundAmount > 0
-          ) {
-            return cur;
-          }
-          const confirmed = reconcileConfirmedRefund({
-            amountPaid: entry.amountPaid,
-            confirmedRefundAmount: entry.refundAmount,
-            providerConfirmationAmount: confirmationAmount,
-          });
-          reconciled = {
-            ...entry,
-            refundStatus: confirmed.refundStatus,
-            refundAmount: confirmed.refundAmount,
-            refundPendingAmount: 0,
-            refundReference: confirmationId || entry.refundReference,
-            refundConfirmationIds: confirmationId
-              ? [...confirmedIds, confirmationId].slice(-50)
-              : confirmedIds,
-            refundFailureReason: "",
-            refundedAt: now,
-            updatedAt: now,
-          };
-        }
+        const next = applyRefundOutcome(entry, p, new Date().toISOString());
+        if (!next) return cur;
+        reconciled = next;
 
         return {
           ...cur,
-          transactions: { ...cur.transactions, [entry.key]: reconciled },
+          transactions: { ...cur.transactions, [entry.key]: next },
         };
       });
 

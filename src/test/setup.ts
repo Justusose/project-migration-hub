@@ -37,3 +37,7 @@ import {
 const refundLedgerForTests = createMemoryRefundLedgerStore();
 setRefundLedgerStoreForTests(refundLedgerForTests);
 beforeEach(() => refundLedgerForTests.clear());
+
+// The sandbox shell carries the real project's service key. Tests must never
+// reach the live database; tests that model PostgreSQL set their own key.
+delete process.env["SUPABASE_SERVICE_ROLE_KEY"];

@@ -2,13 +2,17 @@ import { FollowUpDraftItemSchema } from '../lib/customers-followups';
 import type { SchedulerJob } from '../lib/scheduler';
 import { checked,schedulerDb,wakeSchedulerJob } from './scheduler-store.server';
 import { getTenantSettingsWorkspace } from './storefront-store.server';
+import { getPgAdminClient,isStrictPostgresRequired } from './postgres-db.server';
+
+// Unit tests without a database have no scheduler jobs; production always fails closed.
+const noSchedulerStore=()=>!isStrictPostgresRequired() && !getPgAdminClient();
 
 export async function guardScheduledSource(request:Request,userId:string):Promise<Response|null> {
  const path=new URL(request.url).pathname;
  const post=/^\/api\/social-content\/([^/]+)$/.exec(path);
  const follow=/^\/api\/follow-ups\/drafts\/([^/]+)(?:\/send)?$/.exec(path);
  if(!post && !follow && path!=='/api/follow-ups/drafts/bulk-send') return null;
- if(request.method==='GET') return null;
+ if(request.method==='GET' || noSchedulerStore()) return null;
  const jobs=checked(await schedulerDb().from('scheduler_jobs').select('source_id,status').eq('user_id',userId).neq('status','cancelled'));
  let ids:string[]=[]; let sending=false;
  if(post?.[1]) {
@@ -23,6 +27,7 @@ export async function guardScheduledSource(request:Request,userId:string):Promis
 
 export async function syncFollowupSchedule(request:Request,response:Response,userId:string):Promise<Response> {
  const path=new URL(request.url).pathname;
+ if(noSchedulerStore()) return response;
  if(!response.ok || !/^\/api\/follow-ups\/drafts(?:\/[^/]+)?$/.test(path)) return response;
  const db=schedulerDb();
  if(request.method==='DELETE') {

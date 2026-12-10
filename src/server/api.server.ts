@@ -461,7 +461,7 @@ export function jsonResponse(
   });
 }
 
-async function verifyRawSupabaseUser(
+export async function verifyRawSupabaseUser(
   request: Request,
 ): Promise<{ id: string; email?: string | undefined } | null> {
   const authHeader = request.headers.get("authorization") ?? "";
@@ -2798,122 +2798,9 @@ async function handleApiRequestInner(request: Request): Promise<Response | null>
   const isWebhookPath = pathname.startsWith("/api/webhooks/");
   const globalSettings = isWebhookPath ? null : await getPlatformGlobalSettings();
 
-  // Public & authenticated platform endpoints (live plans, status, broadcasts, appeals, impersonation banner)
-  if (pathname === "/api/platform/plans" && method === "GET") {
-    const cfg = await getPlatformPlansConfig();
-    return jsonResponse({
-      plans: cfg.plans,
-      topupPacks: cfg.topupPacks,
-      activePromoCount: cfg.promos.filter((p) => p.active).length,
-      updatedAt: cfg.updatedAt,
-    });
-  }
-
-  if (pathname === "/api/platform/status" && method === "GET") {
-    const authUser = request.headers.get("authorization")
-      ? await verifySupabaseUser(request)
-      : null;
-    let broadcasts: Awaited<ReturnType<typeof getActiveBroadcastsForMerchant>> = [];
-    if (authUser) {
-      const [settingsWs, localCtrls] = await Promise.all([
-        getTenantSettingsWorkspace(authUser.id),
-        getAllWorkspaceControlsLocal(),
-      ]);
-      const ctrl = localCtrls[authUser.id];
-      const plan = normalizePlanId(ctrl?.plan ?? settingsWs.billing.planId ?? "free");
-      const status: "active" | "suspended" = ctrl?.status === "suspended" ? "suspended" : "active";
-      broadcasts = await getActiveBroadcastsForMerchant({
-        userId: authUser.id,
-        plan,
-        status,
-      });
-    }
-    return jsonResponse({
-      maintenanceMode: globalSettings?.maintenanceMode ?? false,
-      maintenanceMessage: globalSettings?.maintenanceMessage ?? "",
-      disableNewSignups: globalSettings?.disableNewSignups ?? false,
-      pauseAiAutoReplies: globalSettings?.pauseAiAutoReplies ?? false,
-      pauseSocialPublishing: globalSettings?.pauseSocialPublishing ?? false,
-      pausePaystackCheckouts: globalSettings?.pausePaystackCheckouts ?? false,
-      broadcasts,
-    });
-  }
-
-  const dismissBroadcastMatch = /^\/api\/platform\/broadcasts\/([^/]+)\/dismiss$/.exec(pathname);
-  if (dismissBroadcastMatch?.[1] && method === "POST") {
-    const user = await verifySupabaseUser(request);
-    if (!user) return jsonResponse({ error: "Authentication required." }, 401);
-    await dismissBroadcastForUser(decodeURIComponent(dismissBroadcastMatch[1]), user.id);
-    return jsonResponse({ ok: true });
-  }
-
-  if (pathname === "/api/impersonation/profile" && method === "GET") {
-    const user = await verifySupabaseUser(request);
-    if (!user) return jsonResponse({ error: "Authentication required." }, 401);
-    if (!user.impersonatedBy) {
-      return jsonResponse({ impersonating: false });
-    }
-    const sf = await getStorefrontByUserId(user.id);
-    return jsonResponse({
-      impersonating: true,
-      targetUserId: user.id,
-      targetEmail: user.email || "",
-      businessName: sf?.businessName || user.email || "Merchant workspace",
-      slug: sf?.slug || null,
-      ...user.impersonatedBy,
-    });
-  }
-
-  if (pathname === "/api/appeals/mine") {
-    const rawUser = await verifyRawSupabaseUser(request);
-    if (!rawUser) return jsonResponse({ error: "Authentication required." }, 401);
-    if (method === "GET") {
-      const [appeals, suspended, localCtrls] = await Promise.all([
-        listMerchantAppeals(rawUser.id),
-        isWorkspaceSuspended(rawUser.id),
-        getAllWorkspaceControlsLocal(),
-      ]);
-      const ctrl = localCtrls[rawUser.id];
-      return jsonResponse({
-        suspended,
-        suspensionReason: ctrl?.admin_notes || "",
-        appeals,
-      });
-    }
-    if (method === "POST") {
-      let body: unknown;
-      try {
-        body = await request.json();
-      } catch {
-        return jsonResponse({ error: "Invalid JSON payload." }, 400);
-      }
-      const message =
-        body &&
-        typeof body === "object" &&
-        typeof (body as { message?: unknown }).message === "string"
-          ? (body as { message: string }).message.trim()
-          : "";
-      if (message.length < 10) {
-        return jsonResponse(
-          { error: "Please write at least 10 characters explaining your appeal." },
-          400,
-        );
-      }
-      const [sf, localCtrls] = await Promise.all([
-        getStorefrontByUserId(rawUser.id),
-        getAllWorkspaceControlsLocal(),
-      ]);
-      const ctrl = localCtrls[rawUser.id];
-      const appeal = await createMerchantAppeal({
-        userId: rawUser.id,
-        merchantName: sf?.businessName || rawUser.email || "Merchant",
-        merchantEmail: rawUser.email || "",
-        suspensionReason: ctrl?.admin_notes || "",
-        appealMessage: message,
-      });
-      return jsonResponse({ ok: true, appeal }, 201);
-    }
-  }
+  // Platform plans/status, broadcasts, impersonation banner and appeals: domains/platform.
+  const platformRes = await (await import("./domains/platform/handlers")).handlePlatformRoutes(request, globalSettings);
+  if (platformRes) return platformRes;
 
   // Maintenance kill switch blocks platform writes while allowing public storefront GETs and /api/admin/*
   if (
