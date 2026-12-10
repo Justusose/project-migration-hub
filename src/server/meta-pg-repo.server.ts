@@ -38,6 +38,12 @@ import {
   requireOrCheckPgTable,
   withOptimisticRetry,
 } from "./postgres-db.server";
+import { enrichAdsWorkspaceFromAudits } from "../lib/meta-ads";
+import type { MetaAdReportingSnapshotRecord } from "../lib/meta-ads-reporting";
+import type {
+  MessengerUtilityDispatchRecord,
+  MessengerUtilityPolicyDecisionRecord,
+} from "../lib/messenger-utility";
 
 export interface MetaVaultTokenRowModel {
   id: string;
@@ -658,82 +664,92 @@ export async function pgGetAdsWorkspace(userId: string): Promise<{
   ]);
   if (accRes.error) throw new Error(accRes.error.message);
 
+  const rawCampaigns: MetaCampaignEntity[] = (campRes.data ?? []).map((r) => ({
+    id: String(r.id),
+    userId: String(r.user_id),
+    adAccountId: String(r.ad_account_id),
+    pageId: String(r.page_id),
+    ...(r.meta_campaign_id ? { metaCampaignId: String(r.meta_campaign_id) } : {}),
+    name: String(r.name),
+    objective: r.objective as MetaCampaignEntity["objective"],
+    specialAdCategories: Array.isArray(r.special_ad_categories)
+      ? (r.special_ad_categories as string[])
+      : [],
+    dailyBudgetMinor: Number(r.daily_budget_minor ?? 0),
+    currency: String(r.currency ?? "NGN"),
+    status: r.status as MetaCampaignEntity["status"],
+    spendMinor: Number(r.spend_minor ?? 0),
+    impressions: Number(r.impressions ?? 0),
+    clicks: Number(r.clicks ?? 0),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  }));
+  const rawAdSets: MetaAdSetEntity[] = (setRes.data ?? []).map((r) => ({
+    id: String(r.id),
+    userId: String(r.user_id),
+    campaignId: String(r.campaign_id),
+    adAccountId: String(r.ad_account_id),
+    ...(r.meta_ad_set_id ? { metaAdSetId: String(r.meta_ad_set_id) } : {}),
+    name: String(r.name),
+    dailyBudgetMinor: Number(r.daily_budget_minor ?? 0),
+    optimizationGoal: String(r.optimization_goal ?? "CONVERSATIONS"),
+    billingEvent:
+      String(r.billing_event ?? "IMPRESSIONS") === "LINK_CLICKS"
+        ? ("LINK_CLICKS" as const)
+        : ("IMPRESSIONS" as const),
+    targetingSummary: String(r.targeting_summary ?? ""),
+    status: r.status as MetaAdSetEntity["status"],
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  }));
+  const rawAds: MetaAdEntity[] = (adRes.data ?? []).map((r) => ({
+    id: String(r.id),
+    userId: String(r.user_id),
+    adSetId: String(r.ad_set_id),
+    campaignId: String(r.campaign_id),
+    adAccountId: String(r.ad_account_id),
+    pageId: String(r.page_id),
+    ...(r.instagram_actor_id ? { instagramActorId: String(r.instagram_actor_id) } : {}),
+    ...(r.meta_ad_id ? { metaAdId: String(r.meta_ad_id) } : {}),
+    name: String(r.name),
+    headline: String(r.headline ?? ""),
+    primaryText: String(r.primary_text ?? ""),
+    destinationUrl: String(r.destination_url ?? ""),
+    ...(r.media_url ? { mediaUrl: String(r.media_url) } : {}),
+    ...(r.partnership_content_id ? { partnershipContentId: String(r.partnership_content_id) } : {}),
+    status: r.status as MetaAdEntity["status"],
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  }));
+  const auditActions: MetaAdAuditAction[] = (actRes.data ?? []).map((r) => ({
+    id: String(r.id),
+    userId: String(r.user_id),
+    actorId: String(r.actor_id),
+    actorEmail: String(r.actor_email ?? ""),
+    adAccountId: String(r.ad_account_id),
+    entityType: r.entity_type as MetaAdAuditAction["entityType"],
+    entityId: String(r.entity_id),
+    action: r.action as MetaAdAuditAction["action"],
+    beforeState: (r.before_state ?? {}) as Record<string, unknown>,
+    afterState: (r.after_state ?? {}) as Record<string, unknown>,
+    confirmedSpendModal: Boolean(r.confirmed_spend_modal),
+    createdAt: String(r.created_at),
+  }));
+
+  const enriched = enrichAdsWorkspaceFromAudits({
+    campaigns: rawCampaigns,
+    adSets: rawAdSets,
+    ads: rawAds,
+    audits: auditActions,
+  });
+
   return {
     handled: true,
     adAccounts: (accRes.data ?? []).map((r) => mapAdAccountRow(r as Record<string, unknown>)),
-    campaigns: (campRes.data ?? []).map((r) => ({
-      id: String(r.id),
-      userId: String(r.user_id),
-      adAccountId: String(r.ad_account_id),
-      pageId: String(r.page_id),
-      ...(r.meta_campaign_id ? { metaCampaignId: String(r.meta_campaign_id) } : {}),
-      name: String(r.name),
-      objective: r.objective as MetaCampaignEntity["objective"],
-      specialAdCategories: Array.isArray(r.special_ad_categories)
-        ? (r.special_ad_categories as string[])
-        : [],
-      dailyBudgetMinor: Number(r.daily_budget_minor ?? 0),
-      currency: String(r.currency ?? "NGN"),
-      status: r.status as MetaCampaignEntity["status"],
-      spendMinor: Number(r.spend_minor ?? 0),
-      impressions: Number(r.impressions ?? 0),
-      clicks: Number(r.clicks ?? 0),
-      createdAt: String(r.created_at),
-      updatedAt: String(r.updated_at),
-    })),
-    adSets: (setRes.data ?? []).map((r) => ({
-      id: String(r.id),
-      userId: String(r.user_id),
-      campaignId: String(r.campaign_id),
-      adAccountId: String(r.ad_account_id),
-      ...(r.meta_ad_set_id ? { metaAdSetId: String(r.meta_ad_set_id) } : {}),
-      name: String(r.name),
-      dailyBudgetMinor: Number(r.daily_budget_minor ?? 0),
-      optimizationGoal: String(r.optimization_goal ?? "CONVERSATIONS"),
-      billingEvent:
-        String(r.billing_event ?? "IMPRESSIONS") === "LINK_CLICKS"
-          ? ("LINK_CLICKS" as const)
-          : ("IMPRESSIONS" as const),
-      targetingSummary: String(r.targeting_summary ?? ""),
-      status: r.status as MetaAdSetEntity["status"],
-      createdAt: String(r.created_at),
-      updatedAt: String(r.updated_at),
-    })),
-    ads: (adRes.data ?? []).map((r) => ({
-      id: String(r.id),
-      userId: String(r.user_id),
-      adSetId: String(r.ad_set_id),
-      campaignId: String(r.campaign_id),
-      adAccountId: String(r.ad_account_id),
-      pageId: String(r.page_id),
-      ...(r.instagram_actor_id ? { instagramActorId: String(r.instagram_actor_id) } : {}),
-      ...(r.meta_ad_id ? { metaAdId: String(r.meta_ad_id) } : {}),
-      name: String(r.name),
-      headline: String(r.headline ?? ""),
-      primaryText: String(r.primary_text ?? ""),
-      destinationUrl: String(r.destination_url ?? ""),
-      ...(r.media_url ? { mediaUrl: String(r.media_url) } : {}),
-      ...(r.partnership_content_id
-        ? { partnershipContentId: String(r.partnership_content_id) }
-        : {}),
-      status: r.status as MetaAdEntity["status"],
-      createdAt: String(r.created_at),
-      updatedAt: String(r.updated_at),
-    })),
-    auditActions: (actRes.data ?? []).map((r) => ({
-      id: String(r.id),
-      userId: String(r.user_id),
-      actorId: String(r.actor_id),
-      actorEmail: String(r.actor_email ?? ""),
-      adAccountId: String(r.ad_account_id),
-      entityType: r.entity_type as MetaAdAuditAction["entityType"],
-      entityId: String(r.entity_id),
-      action: r.action as MetaAdAuditAction["action"],
-      beforeState: (r.before_state ?? {}) as Record<string, unknown>,
-      afterState: (r.after_state ?? {}) as Record<string, unknown>,
-      confirmedSpendModal: Boolean(r.confirmed_spend_modal),
-      createdAt: String(r.created_at),
-    })),
+    campaigns: enriched.campaigns,
+    adSets: enriched.adSets,
+    ads: enriched.ads,
+    auditActions,
   };
 }
 
@@ -880,6 +896,235 @@ export async function pgUpdateAdEntityAndAudit(params: {
     confirmed_spend_modal: params.audit.confirmedSpendModal,
     created_at: params.audit.createdAt,
   });
+  return true;
+}
+
+export async function pgUpdateCampaignHierarchyResume(params: {
+  userId: string;
+  campaign: MetaCampaignEntity;
+  adSet: MetaAdSetEntity;
+  ad: MetaAdEntity;
+  audit: MetaAdAuditAction;
+}): Promise<boolean> {
+  const client = await pgMeta("meta_ad_campaigns", params.userId);
+  if (!client) return false;
+  await withOptimisticRetry(async () => {
+    const { data } = await client
+      .from("meta_ad_campaigns")
+      .select("version")
+      .eq("user_id", params.userId)
+      .eq("id", params.campaign.id)
+      .maybeSingle();
+    if (!data) return;
+    await casUpdateRow({
+      client,
+      table: "meta_ad_campaigns",
+      match: { user_id: params.userId, id: params.campaign.id },
+      expectedVersion: Number(data.version ?? 1),
+      patch: {
+        meta_campaign_id: params.campaign.metaCampaignId ?? null,
+        status: params.campaign.status,
+        updated_at: params.campaign.updatedAt,
+      },
+      recordKey: `meta_ad_campaigns:${params.campaign.id}`,
+    });
+  });
+  await withOptimisticRetry(async () => {
+    const { data } = await client
+      .from("meta_ad_sets")
+      .select("version")
+      .eq("user_id", params.userId)
+      .eq("id", params.adSet.id)
+      .maybeSingle();
+    if (!data) return;
+    await casUpdateRow({
+      client,
+      table: "meta_ad_sets",
+      match: { user_id: params.userId, id: params.adSet.id },
+      expectedVersion: Number(data.version ?? 1),
+      patch: {
+        meta_ad_set_id: params.adSet.metaAdSetId ?? null,
+        status: params.adSet.status,
+        updated_at: params.adSet.updatedAt,
+      },
+      recordKey: `meta_ad_sets:${params.adSet.id}`,
+    });
+  });
+  await withOptimisticRetry(async () => {
+    const { data } = await client
+      .from("meta_ads")
+      .select("version")
+      .eq("user_id", params.userId)
+      .eq("id", params.ad.id)
+      .maybeSingle();
+    if (!data) return;
+    await casUpdateRow({
+      client,
+      table: "meta_ads",
+      match: { user_id: params.userId, id: params.ad.id },
+      expectedVersion: Number(data.version ?? 1),
+      patch: {
+        meta_ad_id: params.ad.metaAdId ?? null,
+        status: params.ad.status,
+        updated_at: params.ad.updatedAt,
+      },
+      recordKey: `meta_ads:${params.ad.id}`,
+    });
+  });
+  await client.from("meta_ad_actions").insert({
+    id: params.audit.id,
+    user_id: params.userId,
+    actor_id: params.audit.actorId,
+    actor_email: params.audit.actorEmail,
+    ad_account_id: params.audit.adAccountId,
+    entity_type: params.audit.entityType,
+    entity_id: params.audit.entityId,
+    action: params.audit.action,
+    before_state: params.audit.beforeState,
+    after_state: params.audit.afterState,
+    confirmed_spend_modal: params.audit.confirmedSpendModal,
+    created_at: params.audit.createdAt,
+  });
+  return true;
+}
+
+export async function pgDeleteCampaignHierarchyAndAudit(params: {
+  userId: string;
+  campaignId: string;
+  audit: MetaAdAuditAction;
+}): Promise<boolean> {
+  const client = await pgMeta("meta_ad_campaigns", params.userId);
+  if (!client) return false;
+  const { error } = await client
+    .from("meta_ad_campaigns")
+    .delete()
+    .eq("user_id", params.userId)
+    .eq("id", params.campaignId);
+  if (error) throw new Error(error.message);
+  await client.from("meta_ad_actions").insert({
+    id: params.audit.id,
+    user_id: params.userId,
+    actor_id: params.audit.actorId,
+    actor_email: params.audit.actorEmail,
+    ad_account_id: params.audit.adAccountId,
+    entity_type: params.audit.entityType,
+    entity_id: params.audit.entityId,
+    action: params.audit.action,
+    before_state: params.audit.beforeState,
+    after_state: params.audit.afterState,
+    confirmed_spend_modal: params.audit.confirmedSpendModal,
+    created_at: params.audit.createdAt,
+  });
+  return true;
+}
+
+export async function pgBatchSyncAdEntitiesAndAudits(params: {
+  userId: string;
+  campaigns: MetaCampaignEntity[];
+  adSets: MetaAdSetEntity[];
+  ads: MetaAdEntity[];
+  audits: MetaAdAuditAction[];
+}): Promise<boolean> {
+  const client = await pgMeta("meta_ad_campaigns", params.userId);
+  if (!client) return false;
+  if (params.campaigns.length > 0) {
+    const res = await batchUpsertRows({
+      client,
+      table: "meta_ad_campaigns",
+      onConflict: "id",
+      rows: params.campaigns.map((c) => ({
+        id: c.id,
+        user_id: params.userId,
+        ad_account_id: c.adAccountId,
+        page_id: c.pageId,
+        meta_campaign_id: c.metaCampaignId ?? null,
+        name: c.name,
+        objective: c.objective,
+        special_ad_categories: c.specialAdCategories ?? [],
+        daily_budget_minor: c.dailyBudgetMinor ?? 0,
+        currency: c.currency || "NGN",
+        status: c.status || "PAUSED",
+        spend_minor: c.spendMinor ?? 0,
+        impressions: c.impressions ?? 0,
+        clicks: c.clicks ?? 0,
+        created_at: c.createdAt,
+        updated_at: c.updatedAt,
+      })),
+    });
+    if (res.errors.length > 0) throw new Error(res.errors[0]);
+  }
+  if (params.adSets.length > 0) {
+    const res = await batchUpsertRows({
+      client,
+      table: "meta_ad_sets",
+      onConflict: "id",
+      rows: params.adSets.map((s) => ({
+        id: s.id,
+        user_id: params.userId,
+        campaign_id: s.campaignId,
+        ad_account_id: s.adAccountId,
+        meta_ad_set_id: s.metaAdSetId ?? null,
+        name: s.name,
+        daily_budget_minor: s.dailyBudgetMinor ?? 0,
+        optimization_goal: s.optimizationGoal || "CONVERSATIONS",
+        billing_event: s.billingEvent || "IMPRESSIONS",
+        targeting_summary: s.targetingSummary || "",
+        status: s.status || "PAUSED",
+        created_at: s.createdAt,
+        updated_at: s.updatedAt,
+      })),
+    });
+    if (res.errors.length > 0) throw new Error(res.errors[0]);
+  }
+  if (params.ads.length > 0) {
+    const res = await batchUpsertRows({
+      client,
+      table: "meta_ads",
+      onConflict: "id",
+      rows: params.ads.map((a) => ({
+        id: a.id,
+        user_id: params.userId,
+        ad_set_id: a.adSetId,
+        campaign_id: a.campaignId,
+        ad_account_id: a.adAccountId,
+        page_id: a.pageId,
+        instagram_actor_id: a.instagramActorId ?? null,
+        meta_ad_id: a.metaAdId ?? null,
+        name: a.name,
+        headline: a.headline || "",
+        primary_text: a.primaryText || "",
+        destination_url: a.destinationUrl || "",
+        media_url: a.mediaUrl ?? null,
+        partnership_content_id: a.partnershipContentId ?? null,
+        status: a.status || "PAUSED",
+        created_at: a.createdAt,
+        updated_at: a.updatedAt,
+      })),
+    });
+    if (res.errors.length > 0) throw new Error(res.errors[0]);
+  }
+  if (params.audits.length > 0) {
+    const res = await batchUpsertRows({
+      client,
+      table: "meta_ad_actions",
+      onConflict: "id",
+      rows: params.audits.map((a) => ({
+        id: a.id,
+        user_id: params.userId,
+        actor_id: a.actorId,
+        actor_email: a.actorEmail || "",
+        ad_account_id: a.adAccountId,
+        entity_type: a.entityType,
+        entity_id: a.entityId,
+        action: a.action,
+        before_state: a.beforeState ?? {},
+        after_state: a.afterState ?? {},
+        confirmed_spend_modal: Boolean(a.confirmedSpendModal),
+        created_at: a.createdAt,
+      })),
+    });
+    if (res.errors.length > 0) throw new Error(res.errors[0]);
+  }
   return true;
 }
 
@@ -1433,7 +1678,18 @@ export async function pgHydrateMetaFullState(
         ...(r["opted_out_at"] ? { optedOutAt: String(r["opted_out_at"]) } : {}),
         updatedAt: String(r["updated_at"]),
       })),
-      insightSnapshots: groupByUser(insightRows, (r) => r["payload"] as MetaSocialInsightRow),
+      insightSnapshots: groupByUser(
+        insightRows.filter((r) => {
+          const p = String(r["platform"] ?? "");
+          return (
+            p !== "meta_ads" &&
+            p !== "meta_utility_dispatch" &&
+            p !== "meta_utility_policy" &&
+            p !== "meta_utility_sync"
+          );
+        }),
+        (r) => r["payload"] as MetaSocialInsightRow,
+      ),
       adAccounts: groupByUser(adAccRows, mapAdAccountRow),
       adCampaigns: groupByUser(campRows, (r) => ({
         id: String(r["id"]),
@@ -2255,4 +2511,206 @@ export async function pgSyncMetaStateDiff(
   }
 
   return { handled: true, syncedRows, tableCounts, errors };
+}
+
+export async function pgUpsertAdReportingSnapshot(
+  userId: string,
+  snapshot: MetaAdReportingSnapshotRecord,
+): Promise<boolean> {
+  const client = await pgMeta("meta_insight_snapshots", userId);
+  if (!client) return false;
+  const metricKey = `ads_report:${snapshot.level}:${snapshot.dateStart}:${snapshot.dateEnd}:${snapshot.attributionKey}`;
+  const { error } = await client.from("meta_insight_snapshots").upsert(
+    {
+      id: snapshot.id,
+      user_id: userId,
+      platform: "meta_ads",
+      asset_id: snapshot.adAccountId,
+      metric_key: metricKey,
+      payload: snapshot,
+      fetched_at: snapshot.syncedAt,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "id" },
+  );
+  if (error) throw new Error(error.message);
+  return true;
+}
+
+export async function pgListAdReportingSnapshots(
+  userId: string,
+  adAccountId?: string,
+): Promise<{ handled: boolean; items: MetaAdReportingSnapshotRecord[] }> {
+  const client = await pgMeta("meta_insight_snapshots", userId);
+  if (!client) return { handled: false, items: [] };
+  let query = client
+    .from("meta_insight_snapshots")
+    .select("payload,fetched_at")
+    .eq("user_id", userId)
+    .eq("platform", "meta_ads")
+    .order("fetched_at", { ascending: false })
+    .limit(120);
+  if (adAccountId) {
+    query = query.eq("asset_id", adAccountId);
+  }
+  const { data, error } = await query;
+  if (error) throw new Error(error.message);
+  return {
+    handled: true,
+    items: (data ?? [])
+      .map((r) => r["payload"] as MetaAdReportingSnapshotRecord | null)
+      .filter((x): x is MetaAdReportingSnapshotRecord => Boolean(x && x.id)),
+  };
+}
+
+export async function pgUpsertUtilityDispatch(
+  userId: string,
+  record: MessengerUtilityDispatchRecord,
+): Promise<boolean> {
+  const client = await pgMeta("meta_insight_snapshots", userId);
+  if (!client) return false;
+  const { error } = await client.from("meta_insight_snapshots").upsert(
+    {
+      id: record.id,
+      user_id: userId,
+      platform: "meta_utility_dispatch",
+      asset_id: record.pageId,
+      metric_key: record.providerMessageId || record.id,
+      payload: record,
+      fetched_at: record.createdAt,
+      updated_at: record.updatedAt,
+    },
+    { onConflict: "id" },
+  );
+  if (error) throw new Error(error.message);
+  return true;
+}
+
+export async function pgListUtilityDispatches(
+  userId: string,
+): Promise<{ handled: boolean; items: MessengerUtilityDispatchRecord[] }> {
+  const client = await pgMeta("meta_insight_snapshots", userId);
+  if (!client) return { handled: false, items: [] };
+  const { data, error } = await client
+    .from("meta_insight_snapshots")
+    .select("payload,fetched_at")
+    .eq("user_id", userId)
+    .eq("platform", "meta_utility_dispatch")
+    .order("fetched_at", { ascending: false })
+    .limit(200);
+  if (error) throw new Error(error.message);
+  return {
+    handled: true,
+    items: (data ?? [])
+      .map((r) => r["payload"] as MessengerUtilityDispatchRecord | null)
+      .filter((x): x is MessengerUtilityDispatchRecord => Boolean(x && x.id)),
+  };
+}
+
+export async function pgSaveUtilityPolicyDecision(
+  userId: string,
+  decision: MessengerUtilityPolicyDecisionRecord,
+): Promise<boolean> {
+  const client = await pgMeta("meta_insight_snapshots", userId);
+  if (!client) return false;
+  const { error } = await client.from("meta_insight_snapshots").upsert(
+    {
+      id: decision.id,
+      user_id: userId,
+      platform: "meta_utility_policy",
+      asset_id: decision.pageId || "unlinked_page",
+      metric_key: decision.outcome,
+      payload: decision,
+      fetched_at: decision.timestamp,
+      updated_at: decision.timestamp,
+    },
+    { onConflict: "id" },
+  );
+  if (error) throw new Error(error.message);
+  return true;
+}
+
+export async function pgListUtilityPolicyDecisions(
+  userId: string,
+): Promise<{ handled: boolean; items: MessengerUtilityPolicyDecisionRecord[] }> {
+  const client = await pgMeta("meta_insight_snapshots", userId);
+  if (!client) return { handled: false, items: [] };
+  const { data, error } = await client
+    .from("meta_insight_snapshots")
+    .select("payload,fetched_at")
+    .eq("user_id", userId)
+    .eq("platform", "meta_utility_policy")
+    .order("fetched_at", { ascending: false })
+    .limit(200);
+  if (error) throw new Error(error.message);
+  return {
+    handled: true,
+    items: (data ?? [])
+      .map((r) => r["payload"] as MessengerUtilityPolicyDecisionRecord | null)
+      .filter((x): x is MessengerUtilityPolicyDecisionRecord => Boolean(x && x.id)),
+  };
+}
+
+export async function pgSaveUtilitySyncMeta(
+  userId: string,
+  pageId: string,
+  meta: {
+    syncedAt: string;
+    qualityByTemplateId?: Record<string, string> | undefined;
+  },
+): Promise<boolean> {
+  const client = await pgMeta("meta_insight_snapshots", userId);
+  if (!client) return false;
+  const { error } = await client.from("meta_insight_snapshots").upsert(
+    {
+      id: `mut_sync_${userId}_${pageId}`,
+      user_id: userId,
+      platform: "meta_utility_sync",
+      asset_id: pageId,
+      metric_key: "last_sync",
+      payload: meta,
+      fetched_at: meta.syncedAt,
+      updated_at: meta.syncedAt,
+    },
+    { onConflict: "id" },
+  );
+  if (error) throw new Error(error.message);
+  return true;
+}
+
+export async function pgListUtilitySyncMeta(userId: string): Promise<{
+  handled: boolean;
+  byPageId: Record<
+    string,
+    { syncedAt: string; qualityByTemplateId?: Record<string, string> | undefined }
+  >;
+}> {
+  const client = await pgMeta("meta_insight_snapshots", userId);
+  if (!client) return { handled: false, byPageId: {} };
+  const { data, error } = await client
+    .from("meta_insight_snapshots")
+    .select("asset_id,payload")
+    .eq("user_id", userId)
+    .eq("platform", "meta_utility_sync");
+  if (error) throw new Error(error.message);
+  const byPageId: Record<
+    string,
+    { syncedAt: string; qualityByTemplateId?: Record<string, string> | undefined }
+  > = {};
+  for (const row of data ?? []) {
+    const assetId = String(row["asset_id"] ?? "");
+    const payload = row["payload"] as
+      | { syncedAt?: string; qualityByTemplateId?: Record<string, string> }
+      | null
+      | undefined;
+    if (assetId && payload?.syncedAt) {
+      byPageId[assetId] = {
+        syncedAt: payload.syncedAt,
+        ...(payload.qualityByTemplateId
+          ? { qualityByTemplateId: payload.qualityByTemplateId }
+          : {}),
+      };
+    }
+  }
+  return { handled: true, byPageId };
 }

@@ -13,8 +13,11 @@ import type {
   Meta29CapabilitySpec,
   MetaAdAccountRecord,
   MetaAdAuditAction,
+  MetaAdCallToActionType,
   MetaAdEntity,
+  MetaAdScheduleSpec,
   MetaAdSetEntity,
+  MetaAdTargetingSpec,
   MetaAssetRecord,
   MetaCampaignEntity,
   MetaCapabilityStructuredError,
@@ -37,7 +40,19 @@ import type {
   ConnectionWebhookReadinessReport,
   WebhookCallbackReadinessItem,
 } from "@/lib/meta-webhook-subscriptions";
-import { parseMfaChallengeDetail, type MfaChallengeDetail } from "@/lib/mfa-security";
+import type {
+  MetaAdComparisonMode,
+  MetaAdReportingDatePreset,
+  MetaAdReportingLevel,
+  MetaAdReportingWorkspaceResponse,
+  MetaAttributionClickWindow,
+  MetaAttributionViewWindow,
+} from "@/lib/meta-ads-reporting";
+import type {
+  MessengerUtilityDeliveryStatus,
+  MessengerUtilityDispatchRecord,
+  MessengerUtilityPolicyDecisionRecord,
+} from "@/lib/messenger-utility";
 
 async function authedJson<T>(
   url: string,
@@ -46,9 +61,9 @@ async function authedJson<T>(
   ok: boolean;
   status: number;
   data?: T;
+  errorData?: T;
   error?: string;
   structuredError?: MetaCapabilityStructuredError;
-  mfaDetail?: MfaChallengeDetail;
 }> {
   const token = await getActiveAccessToken();
   if (!token) return { ok: false, status: 401, error: "Sign in to continue." };
@@ -68,13 +83,12 @@ async function authedJson<T>(
   }
   if (!res.ok) {
     const structuredError = parsed["structuredError"] as MetaCapabilityStructuredError | undefined;
-    const mfaDetail = parseMfaChallengeDetail(res.status, parsed);
     return {
       ok: false,
       status: res.status,
+      errorData: parsed as T,
       error: (parsed["error"] as string | undefined) || `Request failed (${res.status})`,
       ...(structuredError ? { structuredError } : {}),
-      ...(mfaDetail ? { mfaDetail } : {}),
     };
   }
   return { ok: true, status: res.status, data: parsed as T };
@@ -510,17 +524,36 @@ export async function convertPaidLeadClient(leadId: string, createOrder = false)
 export async function fetchUtilityTemplatesWorkspace() {
   return authedJson<{
     librarySamples: Array<{
+      key?: string;
       name: string;
-      label: string;
+      label?: string;
+      language?: string;
       bodyText: string;
       exampleValues: string[];
       buttonLabel: string;
-      buttonUrlPattern: string;
+      buttonUrlPattern?: string;
     }>;
     templates: MessengerUtilityTemplateRecord[];
     rules: UtilityNotificationRule[];
     consents: MessagingConsentRecord[];
+    dispatches?: MessengerUtilityDispatchRecord[];
+    policyDecisions?: MessengerUtilityPolicyDecisionRecord[];
   }>("/api/meta/utility-templates");
+}
+
+export async function syncUtilityTemplatesClient(pageId?: string) {
+  return authedJson<{
+    ok: boolean;
+    pageId: string;
+    syncedFromMeta: boolean;
+    count: number;
+    templates: MessengerUtilityTemplateRecord[];
+    message: string;
+    error?: string;
+  }>("/api/meta/utility-templates/sync", {
+    method: "POST",
+    body: JSON.stringify(pageId ? { pageId } : {}),
+  });
 }
 
 export async function createUtilityTemplateClient(payload: {
@@ -547,15 +580,25 @@ export async function sendUtilityTemplateClient(payload: {
   conversationId?: string | undefined;
   customerIdentityId?: string | undefined;
   variables: string[];
+  buttonVariables?: string[];
   orderNumber?: number;
+  requireExplicitConsent?: boolean;
 }) {
-  return authedJson<{ ok: boolean; delivered: boolean; reason?: string }>(
-    "/api/meta/utility-templates/send",
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
-  );
+  return authedJson<{
+    ok: boolean;
+    accepted: boolean;
+    delivered: boolean;
+    deliveryStatus: MessengerUtilityDeliveryStatus;
+    providerMessageId?: string;
+    providerRecipientId?: string;
+    dispatch?: MessengerUtilityDispatchRecord;
+    policyDecision?: MessengerUtilityPolicyDecisionRecord;
+    reason?: string;
+    error?: string;
+  }>("/api/meta/utility-templates/send", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function saveUtilityRuleClient(payload: {
@@ -563,6 +606,7 @@ export async function saveUtilityRuleClient(payload: {
   provider: UtilityNotificationRule["provider"];
   templateName: string;
   enabled: boolean;
+  requireExplicitConsent?: boolean;
 }) {
   return authedJson<{ ok: boolean; rule: UtilityNotificationRule }>(
     "/api/meta/utility-templates/rules",
@@ -643,44 +687,173 @@ export async function disconnectMetaAdAccountClient(adAccountId: string) {
 }
 
 export async function createPausedAdCampaignClient(payload: {
+  idempotencyKey?: string;
   adAccountId: string;
   pageId: string;
   instagramActorId?: string;
   campaignName: string;
   objective: MetaCampaignEntity["objective"];
   specialAdCategories: string[];
-  dailyBudgetNaira: number;
+  dailyBudgetMajor?: number;
+  dailyBudgetNaira?: number;
+  dailyBudgetMinor?: number;
   adSetName: string;
-  targetingSummary: string;
+  optimizationGoal?: string;
+  billingEvent?: "IMPRESSIONS" | "LINK_CLICKS";
+  targeting?: MetaAdTargetingSpec;
+  targetingSummary?: string;
+  schedule?: MetaAdScheduleSpec;
   adName: string;
   headline: string;
   primaryText: string;
   destinationUrl: string;
   mediaUrl?: string;
+  imageHash?: string;
+  callToActionType?: MetaAdCallToActionType;
   partnershipGrantId?: string;
 }) {
   return authedJson<{
     ok: boolean;
-    campaign: MetaCampaignEntity;
-    adSet: MetaAdSetEntity;
-    ad: MetaAdEntity;
+    deduplicated?: boolean;
+    partialFailure?: boolean;
+    failedStage?: "campaign" | "adset" | "creative" | "ad";
+    campaign?: MetaCampaignEntity;
+    adSet?: MetaAdSetEntity;
+    ad?: MetaAdEntity;
   }>("/api/meta/ads/campaigns", {
     method: "POST",
     body: JSON.stringify(payload),
   });
 }
 
+export async function resumePartialCampaignClient(campaignId: string) {
+  return authedJson<{
+    ok: boolean;
+    partialFailure?: boolean;
+    failedStage?: "adset" | "creative" | "ad";
+    campaign?: MetaCampaignEntity;
+    adSet?: MetaAdSetEntity;
+    ad?: MetaAdEntity;
+  }>(`/api/meta/ads/campaigns/${encodeURIComponent(campaignId)}/resume`, {
+    method: "POST",
+  });
+}
+
+export async function rollbackPartialCampaignClient(campaignId: string) {
+  return authedJson<{
+    ok: boolean;
+    archivedRemoteIds: string[];
+  }>(`/api/meta/ads/campaigns/${encodeURIComponent(campaignId)}/rollback`, {
+    method: "POST",
+  });
+}
+
 export async function mutateAdEntityClient(payload: {
+  idempotencyKey?: string;
   entityType: "campaign" | "adset" | "ad";
   entityId: string;
   action: "activate" | "pause" | "update_budget";
+  dailyBudgetMajor?: number;
   dailyBudgetNaira?: number;
+  dailyBudgetMinor?: number;
+  expectedCurrency?: string;
   confirmedSpendModal: boolean;
 }) {
   return authedJson<{ ok: boolean; entity: unknown }>("/api/meta/ads/mutate", {
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export async function syncMetaAdsHierarchyClient(options?: {
+  adAccountId?: string;
+  campaignId?: string;
+}) {
+  return authedJson<{
+    ok: boolean;
+    syncedCampaigns: number;
+    syncedAdSets: number;
+    syncedAds: number;
+    driftDetected: number;
+    adAccounts: MetaAdAccountRecord[];
+    campaigns: MetaCampaignEntity[];
+    adSets: MetaAdSetEntity[];
+    ads: MetaAdEntity[];
+  }>("/api/meta/ads/sync", {
+    method: "POST",
+    body: JSON.stringify(options ?? {}),
+  });
+}
+
+export interface MetaAdReportingClientParams {
+  adAccountId?: string | undefined;
+  level?: MetaAdReportingLevel | undefined;
+  datePreset?: MetaAdReportingDatePreset | undefined;
+  since?: string | undefined;
+  until?: string | undefined;
+  comparisonMode?: MetaAdComparisonMode | undefined;
+  compareSince?: string | undefined;
+  compareUntil?: string | undefined;
+  clickWindow?: MetaAttributionClickWindow | undefined;
+  viewWindow?: MetaAttributionViewWindow | undefined;
+  campaignId?: string | undefined;
+  adSetId?: string | undefined;
+}
+
+function buildReportingQueryString(params: MetaAdReportingClientParams): string {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (typeof v === "string" && v.trim()) {
+      qs.set(k, v.trim());
+    }
+  }
+  const str = qs.toString();
+  return str ? `?${str}` : "";
+}
+
+export async function fetchMetaAdReportingClient(params: MetaAdReportingClientParams = {}) {
+  return authedJson<MetaAdReportingWorkspaceResponse>(
+    `/api/meta/ads/reporting${buildReportingQueryString(params)}`,
+  );
+}
+
+export async function syncMetaAdReportingClient(params: MetaAdReportingClientParams = {}) {
+  return authedJson<MetaAdReportingWorkspaceResponse>("/api/meta/ads/reporting/sync", {
+    method: "POST",
+    body: JSON.stringify(params),
+  });
+}
+
+export async function downloadMetaAdReportingCsvClient(
+  params: MetaAdReportingClientParams = {},
+): Promise<
+  { ok: true; filename: string; csv: string } | { ok: false; status: number; error: string }
+> {
+  const token = await getActiveAccessToken();
+  if (!token) return { ok: false, status: 401, error: "Sign in to continue." };
+  const res = await withImpersonationFetch(
+    `/api/meta/ads/reporting/export${buildReportingQueryString(params)}`,
+    {
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` },
+    },
+  );
+  if (!res.ok) {
+    let errText = `Export failed (${res.status})`;
+    try {
+      const json = (await res.json()) as { error?: string };
+      if (json.error) errText = json.error;
+    } catch {
+      // Fallback to status message
+    }
+    return { ok: false, status: res.status, error: errText };
+  }
+  const csv = await res.text();
+  const disposition = res.headers.get("content-disposition") ?? "";
+  const match = /filename="([^"]+)"/i.exec(disposition);
+  const filename =
+    match?.[1] || `selliboo-ads-reporting-${new Date().toISOString().slice(0, 10)}.csv`;
+  return { ok: true, filename, csv };
 }
 
 export async function fetchPartnershipsClient() {

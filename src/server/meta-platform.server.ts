@@ -26,8 +26,14 @@ import {
   type Meta29ApprovalEntry,
   type MetaAdAccountRecord,
   type MetaAdAuditAction,
+  type MetaAdCallToActionType,
+  type MetaAdCreationStage,
+  type MetaAdEffectiveStatus,
   type MetaAdEntity,
+  type MetaAdIssueInfo,
+  type MetaAdScheduleSpec,
   type MetaAdSetEntity,
+  type MetaAdTargetingSpec,
   type MetaAssetRecord,
   type MetaAssetType,
   type MetaCampaignEntity,
@@ -51,6 +57,15 @@ import {
   type ScopedContactProfile,
   type UtilityNotificationRule,
 } from "../lib/meta-capabilities";
+import { enrichAdsWorkspaceFromAudits } from "../lib/meta-ads";
+import type { MetaAdReportingSnapshotRecord } from "../lib/meta-ads-reporting";
+import {
+  isStrictNonPromotionalUtilityContent,
+  normalizeMessengerTemplateStatus,
+  shouldAdvanceMessengerDeliveryStatus,
+  type MessengerUtilityDispatchRecord,
+  type MessengerUtilityPolicyDecisionRecord,
+} from "../lib/messenger-utility";
 import {
   assertStorageFallbackAllowed,
   probeTableList,
@@ -61,7 +76,9 @@ import {
   META_POSTGRES_TABLE_NAMES,
 } from "./postgres-schema.server";
 import {
+  pgBatchSyncAdEntitiesAndAudits,
   pgCreateAdHierarchyTx,
+  pgDeleteCampaignHierarchyAndAudit,
   pgFindOtherTenantsOnAsset,
   pgGetAdsWorkspace,
   pgGetDiscoverySession,
@@ -69,10 +86,20 @@ import {
   pgGetMetaVaultToken,
   pgGetRateLimitSnapshot,
   pgHydrateMetaFullState,
+  pgListAdReportingSnapshots,
   pgListDeletionRequests,
+  pgListUtilityDispatches,
+  pgListUtilityPolicyDecisions,
+  pgListUtilitySyncMeta,
   pgSaveRateLimitSnapshot,
+  pgSaveUtilityPolicyDecision,
+  pgSaveUtilitySyncMeta,
   pgSyncMetaStateDiff,
+  pgUpdateAdEntityAndAudit,
+  pgUpdateCampaignHierarchyResume,
+  pgUpsertAdReportingSnapshot,
   pgUpsertMetaVaultToken,
+  pgUpsertUtilityDispatch,
   type MetaFullStateSnapshotForPg,
 } from "./meta-pg-repo.server";
 
@@ -110,9 +137,18 @@ interface MetaPlatformStoreState {
   leadForms: Record<string, MetaLeadFormRecord[]>;
   paidLeads: Record<string, PaidLeadRecord[]>;
   utilityTemplates: Record<string, MessengerUtilityTemplateRecord[]>;
+  utilityDispatches?: Record<string, MessengerUtilityDispatchRecord[]> | undefined;
+  utilityPolicyDecisions?: Record<string, MessengerUtilityPolicyDecisionRecord[]> | undefined;
+  utilitySyncMeta?:
+    | Record<
+        string,
+        Record<string, { syncedAt: string; qualityByTemplateId?: Record<string, string> | undefined }>
+      >
+    | undefined;
   notificationRules: Record<string, UtilityNotificationRule[]>;
   consents: Record<string, MessagingConsentRecord[]>;
   insightSnapshots: Record<string, MetaSocialInsightRow[]>;
+  adReportSnapshots?: Record<string, MetaAdReportingSnapshotRecord[]> | undefined;
   adAccounts: Record<string, MetaAdAccountRecord[]>;
   adCampaigns: Record<string, MetaCampaignEntity[]>;
   adSets: Record<string, MetaAdSetEntity[]>;
@@ -261,6 +297,16 @@ function normalizeStore(raw: Partial<MetaPlatformStoreState>): MetaPlatformStore
     paidLeads: raw.paidLeads && typeof raw.paidLeads === "object" ? raw.paidLeads : {},
     utilityTemplates:
       raw.utilityTemplates && typeof raw.utilityTemplates === "object" ? raw.utilityTemplates : {},
+    utilityDispatches:
+      raw.utilityDispatches && typeof raw.utilityDispatches === "object"
+        ? raw.utilityDispatches
+        : {},
+    utilityPolicyDecisions:
+      raw.utilityPolicyDecisions && typeof raw.utilityPolicyDecisions === "object"
+        ? raw.utilityPolicyDecisions
+        : {},
+    utilitySyncMeta:
+      raw.utilitySyncMeta && typeof raw.utilitySyncMeta === "object" ? raw.utilitySyncMeta : {},
     notificationRules:
       raw.notificationRules && typeof raw.notificationRules === "object"
         ? raw.notificationRules
@@ -268,6 +314,10 @@ function normalizeStore(raw: Partial<MetaPlatformStoreState>): MetaPlatformStore
     consents: raw.consents && typeof raw.consents === "object" ? raw.consents : {},
     insightSnapshots:
       raw.insightSnapshots && typeof raw.insightSnapshots === "object" ? raw.insightSnapshots : {},
+    adReportSnapshots:
+      raw.adReportSnapshots && typeof raw.adReportSnapshots === "object"
+        ? raw.adReportSnapshots
+        : {},
     adAccounts: raw.adAccounts && typeof raw.adAccounts === "object" ? raw.adAccounts : {},
     adCampaigns: raw.adCampaigns && typeof raw.adCampaigns === "object" ? raw.adCampaigns : {},
     adSets: raw.adSets && typeof raw.adSets === "object" ? raw.adSets : {},
@@ -1792,8 +1842,21 @@ export function revealDecryptedPaidLeadContact(lead: PaidLeadRecord): {
 export async function listMessengerUtilityTemplates(
   userId: string,
 ): Promise<MessengerUtilityTemplateRecord[]> {
-  const store = await readMetaStore();
-  return store.utilityTemplates[userId] ?? [];
+  const [store, pgMeta] = await Promise.all([readMetaStore(), pgListUtilitySyncMeta(userId)]);
+  const list = store.utilityTemplates[userId] ?? [];
+  const metaByPage = pgMeta.handled ? pgMeta.byPageId : (store.utilitySyncMeta?.[userId] ?? {});
+  return list.map((tpl) => {
+    const syncInfo = metaByPage[tpl.pageId];
+    if (!syncInfo) return tpl;
+    const q = tpl.metaTemplateId ? syncInfo.qualityByTemplateId?.[tpl.metaTemplateId] : undefined;
+    return {
+      ...tpl,
+      ...(tpl.lastSyncedAt || syncInfo.syncedAt
+        ? { lastSyncedAt: tpl.lastSyncedAt || syncInfo.syncedAt }
+        : {}),
+      ...(tpl.qualityScore || q ? { qualityScore: tpl.qualityScore || q } : {}),
+    };
+  });
 }
 
 export async function upsertMessengerUtilityTemplate(params: {
@@ -1808,11 +1871,24 @@ export async function upsertMessengerUtilityTemplate(params: {
   status?: MessengerUtilityTemplateRecord["status"] | undefined;
   metaTemplateId?: string | undefined;
   rejectionReason?: string | undefined;
+  qualityScore?: string | undefined;
+  lastSyncedAt?: string | undefined;
   source?: MessengerUtilityTemplateRecord["source"] | undefined;
 }): Promise<{ template?: MessengerUtilityTemplateRecord; error?: string }> {
-  const nonPromo = isNonPromotionalUtilityTemplate(params.bodyText);
-  if (!nonPromo.valid) {
-    return { error: nonPromo.reason || "Template violates Utility non-promotional rules." };
+  const isRemoteSync = params.source === "synced";
+  if (!isRemoteSync) {
+    const nonPromo = isStrictNonPromotionalUtilityContent(params.bodyText);
+    if (!nonPromo.valid) {
+      return { error: nonPromo.reason || "Template violates Utility non-promotional rules." };
+    }
+    if (params.buttonLabel) {
+      const btnPromo = isStrictNonPromotionalUtilityContent(params.buttonLabel, {
+        allowShortParameter: true,
+      });
+      if (!btnPromo.valid) {
+        return { error: btnPromo.reason || "Button label violates Utility non-promotional rules." };
+      }
+    }
   }
 
   const cleanName = params.name
@@ -1822,17 +1898,20 @@ export async function upsertMessengerUtilityTemplate(params: {
     .slice(0, 64);
   if (!cleanName) return { error: "Template name is required." };
 
+  const cleanLang = (params.language || "en_US").trim() || "en_US";
   const now = new Date().toISOString();
   const template = await mutateMetaStore((state) => {
     const list = state.utilityTemplates[params.userId] ?? [];
-    const existingIdx = list.findIndex((t) => t.name === cleanName && t.pageId === params.pageId);
+    const existingIdx = list.findIndex(
+      (t) => t.name === cleanName && t.pageId === params.pageId && t.language === cleanLang,
+    );
     const version = existingIdx >= 0 ? list[existingIdx]!.version + 1 : 1;
     const record: MessengerUtilityTemplateRecord = {
       id: existingIdx >= 0 ? list[existingIdx]!.id : `mut_${crypto.randomUUID().slice(0, 12)}`,
       userId: params.userId,
       pageId: params.pageId,
       name: cleanName,
-      language: params.language || "en_US",
+      language: cleanLang,
       category: "UTILITY",
       status: params.status || "PENDING",
       bodyText: params.bodyText.trim(),
@@ -1841,6 +1920,8 @@ export async function upsertMessengerUtilityTemplate(params: {
       ...(params.buttonUrlPattern ? { buttonUrlPattern: params.buttonUrlPattern.trim() } : {}),
       ...(params.metaTemplateId ? { metaTemplateId: params.metaTemplateId } : {}),
       ...(params.rejectionReason ? { rejectionReason: params.rejectionReason } : {}),
+      ...(params.qualityScore ? { qualityScore: params.qualityScore } : {}),
+      ...(params.lastSyncedAt ? { lastSyncedAt: params.lastSyncedAt } : {}),
       source: params.source || "custom",
       version,
       createdAt: existingIdx >= 0 ? list[existingIdx]!.createdAt : now,
@@ -1858,35 +1939,280 @@ export async function upsertMessengerUtilityTemplate(params: {
   return { template };
 }
 
+export async function syncRemoteMessengerTemplatesBatch(params: {
+  userId: string;
+  pageId: string;
+  syncedAt: string;
+  remoteTemplates: Array<{
+    metaTemplateId: string;
+    name: string;
+    language: string;
+    status: MessengerUtilityTemplateRecord["status"];
+    bodyText: string;
+    exampleValues: string[];
+    buttonLabel?: string | undefined;
+    buttonUrlPattern?: string | undefined;
+    rejectionReason?: string | undefined;
+    qualityScore?: string | undefined;
+  }>;
+}): Promise<MessengerUtilityTemplateRecord[]> {
+  const cleanPageId = params.pageId.trim();
+  const qualityByTemplateId: Record<string, string> = {};
+  for (const r of params.remoteTemplates) {
+    if (r.metaTemplateId && r.qualityScore) {
+      qualityByTemplateId[r.metaTemplateId] = r.qualityScore;
+    }
+  }
+
+  await mutateMetaStore((state) => {
+    const existing = state.utilityTemplates[params.userId] ?? [];
+    const seenKeys = new Set<string>();
+    const updated: MessengerUtilityTemplateRecord[] = [];
+
+    for (const remote of params.remoteTemplates) {
+      const cleanName = remote.name
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_]/g, "_")
+        .slice(0, 64);
+      const cleanLang = (remote.language || "en_US").trim() || "en_US";
+      const key = `${cleanPageId}::${cleanName}::${cleanLang}`;
+      seenKeys.add(key);
+      const prev = existing.find(
+        (t) =>
+          t.pageId === cleanPageId &&
+          (t.metaTemplateId === remote.metaTemplateId ||
+            (t.name === cleanName && t.language === cleanLang)),
+      );
+      updated.push({
+        id: prev?.id || `mut_${crypto.randomUUID().slice(0, 12)}`,
+        userId: params.userId,
+        pageId: cleanPageId,
+        name: cleanName,
+        language: cleanLang,
+        category: "UTILITY",
+        status: remote.status,
+        bodyText: remote.bodyText.trim() || prev?.bodyText || "",
+        exampleValues:
+          remote.exampleValues.length > 0 ? remote.exampleValues : (prev?.exampleValues ?? []),
+        ...(remote.buttonLabel || prev?.buttonLabel
+          ? { buttonLabel: remote.buttonLabel || prev?.buttonLabel }
+          : {}),
+        ...(remote.buttonUrlPattern || prev?.buttonUrlPattern
+          ? { buttonUrlPattern: remote.buttonUrlPattern || prev?.buttonUrlPattern }
+          : {}),
+        metaTemplateId: remote.metaTemplateId,
+        ...(remote.rejectionReason ? { rejectionReason: remote.rejectionReason } : {}),
+        ...(remote.qualityScore ? { qualityScore: remote.qualityScore } : {}),
+        lastSyncedAt: params.syncedAt,
+        source: "synced",
+        version: prev ? prev.version + 1 : 1,
+        createdAt: prev?.createdAt || params.syncedAt,
+        updatedAt: params.syncedAt,
+      });
+    }
+
+    for (const prev of existing) {
+      const key = `${prev.pageId}::${prev.name}::${prev.language}`;
+      if (prev.pageId !== cleanPageId) {
+        updated.push(prev);
+        continue;
+      }
+      if (!seenKeys.has(key)) {
+        // Authoritative sync no longer reports this template on Meta: block stale APPROVED templates.
+        updated.push({
+          ...prev,
+          status: prev.metaTemplateId ? "DISABLED" : prev.status,
+          ...(prev.metaTemplateId
+            ? { rejectionReason: "Not found on Meta Page during template sync." }
+            : {}),
+          lastSyncedAt: params.syncedAt,
+          updatedAt: params.syncedAt,
+        });
+      }
+    }
+
+    state.utilityTemplates[params.userId] = updated.slice(0, 200);
+    const syncMap = state.utilitySyncMeta ?? {};
+    const userSync = syncMap[params.userId] ?? {};
+    userSync[cleanPageId] = { syncedAt: params.syncedAt, qualityByTemplateId };
+    syncMap[params.userId] = userSync;
+    state.utilitySyncMeta = syncMap;
+  });
+
+  await pgSaveUtilitySyncMeta(params.userId, cleanPageId, {
+    syncedAt: params.syncedAt,
+    qualityByTemplateId,
+  }).catch(() => false);
+
+  return listMessengerUtilityTemplates(params.userId);
+}
+
 export async function updateMessengerTemplateReviewStatus(params: {
   pageId: string;
   templateName?: string | undefined;
   metaTemplateId?: string | undefined;
-  status: MessengerUtilityTemplateRecord["status"];
+  status: MessengerUtilityTemplateRecord["status"] | string;
   rejectionReason?: string | undefined;
 }): Promise<number> {
   const now = new Date().toISOString();
+  const normalizedStatus = normalizeMessengerTemplateStatus(params.status);
   return mutateMetaStore((state) => {
     let count = 0;
     for (const [uid, list] of Object.entries(state.utilityTemplates)) {
       state.utilityTemplates[uid] = list.map((tpl) => {
         const matchesPage = tpl.pageId === params.pageId;
-        const matchesName = params.templateName && tpl.name === params.templateName;
-        const matchesId = params.metaTemplateId && tpl.metaTemplateId === params.metaTemplateId;
+        const matchesName =
+          Boolean(params.templateName) &&
+          tpl.name.toLowerCase() === params.templateName!.trim().toLowerCase();
+        const matchesId = Boolean(params.metaTemplateId) && tpl.metaTemplateId === params.metaTemplateId;
         if (matchesPage && (matchesName || matchesId)) {
           count += 1;
-          return {
+          const next: MessengerUtilityTemplateRecord = {
             ...tpl,
-            status: params.status,
-            ...(params.rejectionReason ? { rejectionReason: params.rejectionReason } : {}),
+            status: normalizedStatus,
+            ...(params.metaTemplateId ? { metaTemplateId: params.metaTemplateId } : {}),
+            lastSyncedAt: now,
             updatedAt: now,
           };
+          if (params.rejectionReason) {
+            next.rejectionReason = params.rejectionReason;
+          } else if (normalizedStatus === "APPROVED") {
+            delete next.rejectionReason;
+          }
+          return next;
         }
         return tpl;
       });
     }
     return count;
   });
+}
+
+export async function saveUtilityDispatchRecord(
+  userId: string,
+  record: MessengerUtilityDispatchRecord,
+): Promise<MessengerUtilityDispatchRecord> {
+  const savedPg = await pgUpsertUtilityDispatch(userId, record).catch(() => false);
+  await mutateMetaStore((state) => {
+    const map = state.utilityDispatches ?? {};
+    const existing = (map[userId] ?? []).filter((d) => d.id !== record.id);
+    existing.unshift(record);
+    map[userId] = existing.slice(0, 200);
+    state.utilityDispatches = map;
+  });
+  if (savedPg) {
+    storeCache = null;
+  }
+  return record;
+}
+
+export async function listUtilityDispatchRecords(
+  userId: string,
+): Promise<MessengerUtilityDispatchRecord[]> {
+  const pg = await pgListUtilityDispatches(userId).catch(() => ({ handled: false, items: [] }));
+  if (pg.handled) {
+    return pg.items;
+  }
+  const store = await readMetaStore();
+  return store.utilityDispatches?.[userId] ?? [];
+}
+
+export async function reconcileUtilityDispatchWebhook(params: {
+  userId: string;
+  pageId: string;
+  eventType: "delivery" | "read" | "failure";
+  mids?: string[] | undefined;
+  watermarkMs?: number | undefined;
+  recipientIdHash?: string | undefined;
+  errorCode?: string | undefined;
+  errorMessage?: string | undefined;
+}): Promise<{ updatedCount: number; updatedRecords: MessengerUtilityDispatchRecord[] }> {
+  const existing = await listUtilityDispatchRecords(params.userId);
+  const midSet = new Set((params.mids ?? []).map((m) => m.trim()).filter(Boolean));
+  const nowIso = new Date().toISOString();
+  const nextStatus =
+    params.eventType === "read"
+      ? "read"
+      : params.eventType === "failure"
+        ? "failed"
+        : "delivered";
+  const updatedRecords: MessengerUtilityDispatchRecord[] = [];
+
+  for (const rec of existing) {
+    if (rec.pageId !== params.pageId) continue;
+    const matchesMid = Boolean(rec.providerMessageId && midSet.has(rec.providerMessageId));
+    const acceptedMs = rec.acceptedAt ? Date.parse(rec.acceptedAt) : NaN;
+    const matchesWatermark =
+      midSet.size === 0 &&
+      typeof params.watermarkMs === "number" &&
+      Boolean(params.recipientIdHash && rec.recipientIdHash === params.recipientIdHash) &&
+      Number.isFinite(acceptedMs) &&
+      acceptedMs <= params.watermarkMs;
+
+    if (!matchesMid && !matchesWatermark) continue;
+    if (!shouldAdvanceMessengerDeliveryStatus(rec.deliveryStatus, nextStatus)) continue;
+
+    const updated: MessengerUtilityDispatchRecord = {
+      ...rec,
+      deliveryStatus: nextStatus,
+      delivered: nextStatus === "delivered" || nextStatus === "read" || rec.delivered,
+      ...(nextStatus === "delivered" && !rec.deliveredAt ? { deliveredAt: nowIso } : {}),
+      ...(nextStatus === "read"
+        ? { deliveredAt: rec.deliveredAt || nowIso, readAt: nowIso }
+        : {}),
+      ...(nextStatus === "failed"
+        ? {
+            failedAt: nowIso,
+            ...(params.errorCode ? { errorCode: params.errorCode } : {}),
+            ...(params.errorMessage ? { errorMessage: params.errorMessage } : {}),
+          }
+        : {}),
+      updatedAt: nowIso,
+    };
+    await saveUtilityDispatchRecord(params.userId, updated);
+    updatedRecords.push(updated);
+  }
+
+  return { updatedCount: updatedRecords.length, updatedRecords };
+}
+
+export async function recordUtilityPolicyDecision(
+  userId: string,
+  decision: Omit<MessengerUtilityPolicyDecisionRecord, "id" | "userId" | "timestamp">,
+): Promise<MessengerUtilityPolicyDecisionRecord> {
+  const full: MessengerUtilityPolicyDecisionRecord = {
+    ...decision,
+    id: `mutp_${crypto.randomUUID().slice(0, 14)}`,
+    userId,
+    timestamp: new Date().toISOString(),
+  };
+  const savedPg = await pgSaveUtilityPolicyDecision(userId, full).catch(() => false);
+  await mutateMetaStore((state) => {
+    const map = state.utilityPolicyDecisions ?? {};
+    const list = map[userId] ?? [];
+    list.unshift(full);
+    map[userId] = list.slice(0, 200);
+    state.utilityPolicyDecisions = map;
+  });
+  if (savedPg) {
+    storeCache = null;
+  }
+  return full;
+}
+
+export async function listUtilityPolicyDecisions(
+  userId: string,
+): Promise<MessengerUtilityPolicyDecisionRecord[]> {
+  const pg = await pgListUtilityPolicyDecisions(userId).catch(() => ({
+    handled: false,
+    items: [],
+  }));
+  if (pg.handled) {
+    return pg.items;
+  }
+  const store = await readMetaStore();
+  return store.utilityPolicyDecisions?.[userId] ?? [];
 }
 
 export async function listUtilityNotificationRules(
@@ -1982,6 +2308,38 @@ export async function getSocialInsightsSnapshot(userId: string): Promise<{
     catalog: META_INSIGHTS_METRIC_CATALOG,
     rows: saved,
   };
+}
+
+export async function saveAdReportingSnapshot(
+  userId: string,
+  snapshot: MetaAdReportingSnapshotRecord,
+): Promise<MetaAdReportingSnapshotRecord> {
+  const savedPg = await pgUpsertAdReportingSnapshot(userId, snapshot);
+  if (savedPg) {
+    storeCache = null;
+    return snapshot;
+  }
+  await mutateMetaStore((state) => {
+    const map = state.adReportSnapshots ?? {};
+    const existing = (map[userId] ?? []).filter((s) => s.id !== snapshot.id);
+    existing.unshift(snapshot);
+    map[userId] = existing.slice(0, 120);
+    state.adReportSnapshots = map;
+  });
+  return snapshot;
+}
+
+export async function listAdReportingSnapshots(
+  userId: string,
+  adAccountId?: string,
+): Promise<MetaAdReportingSnapshotRecord[]> {
+  const pg = await pgListAdReportingSnapshots(userId, adAccountId);
+  if (pg.handled) {
+    return pg.items;
+  }
+  const store = await readMetaStore();
+  const list = store.adReportSnapshots?.[userId] ?? [];
+  return adAccountId ? list.filter((s) => s.adAccountId === adAccountId) : list;
 }
 
 export function buildSocialInsightsCsv(rows: MetaSocialInsightRow[]): string {
@@ -2150,12 +2508,19 @@ export async function getAdsWorkspaceForUser(userId: string): Promise<{
     };
   }
   const store = await readMetaStore(true);
-  return {
-    adAccounts: store.adAccounts[userId] ?? [],
+  const audits = store.adActions[userId] ?? [];
+  const enriched = enrichAdsWorkspaceFromAudits({
     campaigns: store.adCampaigns[userId] ?? [],
     adSets: store.adSets[userId] ?? [],
     ads: store.ads[userId] ?? [],
-    audits: store.adActions[userId] ?? [],
+    audits,
+  });
+  return {
+    adAccounts: store.adAccounts[userId] ?? [],
+    campaigns: enriched.campaigns,
+    adSets: enriched.adSets,
+    ads: enriched.ads,
+    audits,
     rateLimit: store.rateLimitSnapshot,
     marketingTier: getConfiguredMarketingApiTier(),
   };
@@ -2174,16 +2539,29 @@ export async function createPausedCampaignHierarchy(params: {
   dailyBudgetMinor: number;
   currency: string;
   adSetName: string;
+  optimizationGoal?: string | undefined;
+  billingEvent?: "IMPRESSIONS" | "LINK_CLICKS" | undefined;
   targetingSummary: string;
+  targeting?: MetaAdTargetingSpec | undefined;
+  schedule?: MetaAdScheduleSpec | undefined;
   adName: string;
   headline: string;
   primaryText: string;
   destinationUrl: string;
   mediaUrl?: string | undefined;
+  callToActionType?: MetaAdCallToActionType | undefined;
   partnershipContentId?: string | undefined;
   metaCampaignId?: string | undefined;
   metaAdSetId?: string | undefined;
+  metaCreativeId?: string | undefined;
+  metaImageHash?: string | undefined;
   metaAdId?: string | undefined;
+  effectiveStatus?: MetaAdEffectiveStatus | undefined;
+  creationStage?: MetaAdCreationStage | undefined;
+  failedStage?: "adset" | "creative" | "ad" | undefined;
+  failureMessage?: string | undefined;
+  idempotencyKey?: string | undefined;
+  actionOverride?: MetaAdAuditAction["action"] | undefined;
 }): Promise<{
   campaign: MetaCampaignEntity;
   adSet: MetaAdSetEntity;
@@ -2191,6 +2569,8 @@ export async function createPausedCampaignHierarchy(params: {
   audit: MetaAdAuditAction;
 }> {
   const now = new Date().toISOString();
+  const creationStage: MetaAdCreationStage = params.creationStage ?? "complete";
+  const effectiveStatus: MetaAdEffectiveStatus = params.effectiveStatus ?? "PAUSED";
   const campaign: MetaCampaignEntity = {
     id: `cmp_${crypto.randomUUID().slice(0, 12)}`,
     userId: params.userId,
@@ -2203,6 +2583,12 @@ export async function createPausedCampaignHierarchy(params: {
     dailyBudgetMinor: params.dailyBudgetMinor,
     currency: params.currency || "NGN",
     status: "PAUSED",
+    effectiveStatus,
+    creationStage,
+    ...(params.failedStage ? { failedStage: params.failedStage } : {}),
+    ...(params.failureMessage ? { failureMessage: params.failureMessage } : {}),
+    ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
+    lastSyncedAt: now,
     spendMinor: 0,
     impressions: 0,
     clicks: 0,
@@ -2218,14 +2604,19 @@ export async function createPausedCampaignHierarchy(params: {
     name: params.adSetName.trim(),
     dailyBudgetMinor: params.dailyBudgetMinor,
     optimizationGoal:
-      params.objective === "OUTCOME_LEADS"
+      params.optimizationGoal ??
+      (params.objective === "OUTCOME_LEADS"
         ? "LEAD_GENERATION"
         : params.objective === "OUTCOME_SALES"
-          ? "CONVERSATIONS"
-          : "LINK_CLICKS",
-    billingEvent: "IMPRESSIONS",
+          ? "LINK_CLICKS"
+          : "LINK_CLICKS"),
+    billingEvent: params.billingEvent ?? "IMPRESSIONS",
     targetingSummary: params.targetingSummary.trim() || "Nigeria · Ages 18–55",
+    ...(params.targeting ? { targeting: params.targeting } : {}),
+    ...(params.schedule ? { schedule: params.schedule } : {}),
     status: "PAUSED",
+    effectiveStatus: params.metaAdSetId ? effectiveStatus : undefined,
+    lastSyncedAt: now,
     createdAt: now,
     updatedAt: now,
   };
@@ -2238,6 +2629,9 @@ export async function createPausedCampaignHierarchy(params: {
     pageId: params.pageId,
     ...(params.instagramActorId ? { instagramActorId: params.instagramActorId } : {}),
     ...(params.metaAdId ? { metaAdId: params.metaAdId } : {}),
+    ...(params.metaCreativeId ? { metaCreativeId: params.metaCreativeId } : {}),
+    ...(params.metaImageHash ? { metaImageHash: params.metaImageHash } : {}),
+    ...(params.callToActionType ? { callToActionType: params.callToActionType } : {}),
     name: params.adName.trim(),
     headline: params.headline.trim(),
     primaryText: params.primaryText.trim(),
@@ -2245,6 +2639,8 @@ export async function createPausedCampaignHierarchy(params: {
     ...(params.mediaUrl ? { mediaUrl: params.mediaUrl } : {}),
     ...(params.partnershipContentId ? { partnershipContentId: params.partnershipContentId } : {}),
     status: "PAUSED",
+    effectiveStatus: params.metaAdId ? effectiveStatus : undefined,
+    lastSyncedAt: now,
     createdAt: now,
     updatedAt: now,
   };
@@ -2256,13 +2652,35 @@ export async function createPausedCampaignHierarchy(params: {
     adAccountId: params.adAccountId,
     entityType: "campaign",
     entityId: campaign.id,
-    action: params.partnershipContentId ? "partnership_create" : "create_paused",
+    action:
+      params.actionOverride ??
+      (creationStage === "partial_failure"
+        ? "create_partial_failure"
+        : params.partnershipContentId
+          ? "partnership_create"
+          : "create_paused"),
     beforeState: {},
     afterState: {
       status: "PAUSED",
+      effectiveStatus,
       dailyBudgetMinor: params.dailyBudgetMinor,
       currency: params.currency,
       pageId: params.pageId,
+      ...(params.metaCampaignId ? { metaCampaignId: params.metaCampaignId } : {}),
+      adSetId: adSet.id,
+      ...(params.metaAdSetId ? { metaAdSetId: params.metaAdSetId } : {}),
+      adId: ad.id,
+      ...(params.metaCreativeId ? { metaCreativeId: params.metaCreativeId } : {}),
+      ...(params.metaImageHash ? { metaImageHash: params.metaImageHash } : {}),
+      ...(params.metaAdId ? { metaAdId: params.metaAdId } : {}),
+      ...(params.callToActionType ? { callToActionType: params.callToActionType } : {}),
+      ...(params.targeting ? { targeting: params.targeting } : {}),
+      ...(params.schedule ? { schedule: params.schedule } : {}),
+      creationStage,
+      ...(params.failedStage ? { failedStage: params.failedStage } : {}),
+      ...(params.failureMessage ? { failureMessage: params.failureMessage } : {}),
+      ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
+      lastSyncedAt: now,
     },
     confirmedSpendModal: false,
     createdAt: now,
@@ -2287,6 +2705,310 @@ export async function createPausedCampaignHierarchy(params: {
     );
 
     return { campaign, adSet, ad, audit };
+  });
+}
+
+export async function persistResumedCampaignHierarchy(params: {
+  userId: string;
+  actorId: string;
+  actorEmail: string;
+  campaign: MetaCampaignEntity;
+  adSet: MetaAdSetEntity;
+  ad: MetaAdEntity;
+  beforeState: Record<string, unknown>;
+  creationStage: MetaAdCreationStage;
+  failedStage?: "adset" | "creative" | "ad" | undefined;
+  failureMessage?: string | undefined;
+}): Promise<MetaAdAuditAction> {
+  const now = new Date().toISOString();
+  const audit: MetaAdAuditAction = {
+    id: `adaud_${crypto.randomUUID().slice(0, 12)}`,
+    userId: params.userId,
+    actorId: params.actorId,
+    actorEmail: params.actorEmail,
+    adAccountId: params.campaign.adAccountId,
+    entityType: "campaign",
+    entityId: params.campaign.id,
+    action: params.creationStage === "complete" ? "resume_hierarchy" : "create_partial_failure",
+    beforeState: params.beforeState,
+    afterState: {
+      status: params.campaign.status,
+      effectiveStatus: params.campaign.effectiveStatus ?? "PAUSED",
+      metaCampaignId: params.campaign.metaCampaignId ?? null,
+      adSetId: params.adSet.id,
+      metaAdSetId: params.adSet.metaAdSetId ?? null,
+      adId: params.ad.id,
+      metaCreativeId: params.ad.metaCreativeId ?? null,
+      metaImageHash: params.ad.metaImageHash ?? null,
+      metaAdId: params.ad.metaAdId ?? null,
+      creationStage: params.creationStage,
+      ...(params.failedStage ? { failedStage: params.failedStage } : {}),
+      ...(params.failureMessage ? { failureMessage: params.failureMessage } : {}),
+      lastSyncedAt: now,
+    },
+    confirmedSpendModal: false,
+    createdAt: now,
+  };
+
+  if (
+    await pgUpdateCampaignHierarchyResume({
+      userId: params.userId,
+      campaign: params.campaign,
+      adSet: params.adSet,
+      ad: params.ad,
+      audit,
+    })
+  ) {
+    storeCache = null;
+    return audit;
+  }
+
+  await mutateMetaStore((state) => {
+    state.adCampaigns[params.userId] = (state.adCampaigns[params.userId] ?? []).map((c) =>
+      c.id === params.campaign.id ? params.campaign : c,
+    );
+    state.adSets[params.userId] = (state.adSets[params.userId] ?? []).map((s) =>
+      s.id === params.adSet.id ? params.adSet : s,
+    );
+    state.ads[params.userId] = (state.ads[params.userId] ?? []).map((a) =>
+      a.id === params.ad.id ? params.ad : a,
+    );
+    state.adActions[params.userId] = [audit, ...(state.adActions[params.userId] ?? [])].slice(
+      0,
+      500,
+    );
+  });
+  return audit;
+}
+
+export async function persistRollbackPartialCampaignHierarchy(params: {
+  userId: string;
+  actorId: string;
+  actorEmail: string;
+  campaign: MetaCampaignEntity;
+  archivedRemoteIds: string[];
+}): Promise<MetaAdAuditAction> {
+  const now = new Date().toISOString();
+  const audit: MetaAdAuditAction = {
+    id: `adaud_${crypto.randomUUID().slice(0, 12)}`,
+    userId: params.userId,
+    actorId: params.actorId,
+    actorEmail: params.actorEmail,
+    adAccountId: params.campaign.adAccountId,
+    entityType: "campaign",
+    entityId: params.campaign.id,
+    action: "rollback_partial",
+    beforeState: {
+      metaCampaignId: params.campaign.metaCampaignId ?? null,
+      creationStage: params.campaign.creationStage ?? "partial_failure",
+    },
+    afterState: {
+      status: "ARCHIVED",
+      archivedRemoteIds: params.archivedRemoteIds,
+      lastSyncedAt: now,
+    },
+    confirmedSpendModal: false,
+    createdAt: now,
+  };
+
+  if (
+    await pgDeleteCampaignHierarchyAndAudit({
+      userId: params.userId,
+      campaignId: params.campaign.id,
+      audit,
+    })
+  ) {
+    storeCache = null;
+    return audit;
+  }
+
+  await mutateMetaStore((state) => {
+    state.adCampaigns[params.userId] = (state.adCampaigns[params.userId] ?? []).filter(
+      (c) => c.id !== params.campaign.id,
+    );
+    state.adSets[params.userId] = (state.adSets[params.userId] ?? []).filter(
+      (s) => s.campaignId !== params.campaign.id,
+    );
+    state.ads[params.userId] = (state.ads[params.userId] ?? []).filter(
+      (a) => a.campaignId !== params.campaign.id,
+    );
+    state.adActions[params.userId] = [audit, ...(state.adActions[params.userId] ?? [])].slice(
+      0,
+      500,
+    );
+  });
+  return audit;
+}
+
+export async function persistVerifiedAdEntityMutation(params: {
+  userId: string;
+  actorId: string;
+  actorEmail: string;
+  entityType: "campaign" | "adset" | "ad";
+  adAccountId: string;
+  entityId: string;
+  action: "activate" | "pause" | "update_budget";
+  confirmedSpendModal: boolean;
+  beforeState: Record<string, unknown>;
+  afterState: Record<string, unknown>;
+  nextStatus?: "PAUSED" | "ACTIVE" | "ARCHIVED" | undefined;
+  nextDailyBudgetMinor?: number | undefined;
+  nextEffectiveStatus?: MetaAdEffectiveStatus | undefined;
+  issuesInfo?: MetaAdIssueInfo[] | undefined;
+}): Promise<{
+  entity: MetaCampaignEntity | MetaAdSetEntity | MetaAdEntity | null;
+  audit: MetaAdAuditAction;
+}> {
+  const now = new Date().toISOString();
+  const audit: MetaAdAuditAction = {
+    id: `adaud_${crypto.randomUUID().slice(0, 12)}`,
+    userId: params.userId,
+    actorId: params.actorId,
+    actorEmail: params.actorEmail,
+    adAccountId: params.adAccountId,
+    entityType: params.entityType,
+    entityId: params.entityId,
+    action: params.action,
+    beforeState: params.beforeState,
+    afterState: {
+      ...params.afterState,
+      ...(params.nextEffectiveStatus ? { effectiveStatus: params.nextEffectiveStatus } : {}),
+      ...(params.issuesInfo ? { issuesInfo: params.issuesInfo } : {}),
+      lastSyncedAt: now,
+    },
+    confirmedSpendModal: params.confirmedSpendModal,
+    createdAt: now,
+  };
+
+  const table =
+    params.entityType === "campaign"
+      ? "meta_ad_campaigns"
+      : params.entityType === "adset"
+        ? "meta_ad_sets"
+        : "meta_ads";
+  const patch: Record<string, unknown> = {
+    updated_at: now,
+    ...(params.nextStatus ? { status: params.nextStatus } : {}),
+    ...(params.entityType !== "ad" && params.nextDailyBudgetMinor !== undefined
+      ? { daily_budget_minor: params.nextDailyBudgetMinor }
+      : {}),
+  };
+
+  if (
+    await pgUpdateAdEntityAndAudit({
+      userId: params.userId,
+      table,
+      entityId: params.entityId,
+      patch,
+      audit,
+    })
+  ) {
+    storeCache = null;
+    const fresh = await pgGetAdsWorkspace(params.userId);
+    const found =
+      params.entityType === "campaign"
+        ? (fresh.campaigns.find((c) => c.id === params.entityId) ?? null)
+        : params.entityType === "adset"
+          ? (fresh.adSets.find((s) => s.id === params.entityId) ?? null)
+          : (fresh.ads.find((a) => a.id === params.entityId) ?? null);
+    return { entity: found, audit };
+  }
+
+  return mutateMetaStore((state) => {
+    let updatedEntity: MetaCampaignEntity | MetaAdSetEntity | MetaAdEntity | null = null;
+    if (params.entityType === "campaign") {
+      state.adCampaigns[params.userId] = (state.adCampaigns[params.userId] ?? []).map((c) => {
+        if (c.id !== params.entityId) return c;
+        updatedEntity = {
+          ...c,
+          ...(params.nextStatus ? { status: params.nextStatus } : {}),
+          ...(params.nextDailyBudgetMinor !== undefined
+            ? { dailyBudgetMinor: params.nextDailyBudgetMinor }
+            : {}),
+          ...(params.nextEffectiveStatus ? { effectiveStatus: params.nextEffectiveStatus } : {}),
+          ...(params.issuesInfo ? { issuesInfo: params.issuesInfo } : {}),
+          lastSyncedAt: now,
+          updatedAt: now,
+        };
+        return updatedEntity;
+      });
+    } else if (params.entityType === "adset") {
+      state.adSets[params.userId] = (state.adSets[params.userId] ?? []).map((s) => {
+        if (s.id !== params.entityId) return s;
+        updatedEntity = {
+          ...s,
+          ...(params.nextStatus ? { status: params.nextStatus } : {}),
+          ...(params.nextDailyBudgetMinor !== undefined
+            ? { dailyBudgetMinor: params.nextDailyBudgetMinor }
+            : {}),
+          ...(params.nextEffectiveStatus ? { effectiveStatus: params.nextEffectiveStatus } : {}),
+          ...(params.issuesInfo ? { issuesInfo: params.issuesInfo } : {}),
+          lastSyncedAt: now,
+          updatedAt: now,
+        };
+        return updatedEntity;
+      });
+    } else {
+      state.ads[params.userId] = (state.ads[params.userId] ?? []).map((a) => {
+        if (a.id !== params.entityId) return a;
+        updatedEntity = {
+          ...a,
+          ...(params.nextStatus ? { status: params.nextStatus } : {}),
+          ...(params.nextEffectiveStatus ? { effectiveStatus: params.nextEffectiveStatus } : {}),
+          ...(params.issuesInfo ? { issuesInfo: params.issuesInfo } : {}),
+          lastSyncedAt: now,
+          updatedAt: now,
+        };
+        return updatedEntity;
+      });
+    }
+    state.adActions[params.userId] = [audit, ...(state.adActions[params.userId] ?? [])].slice(
+      0,
+      500,
+    );
+    return { entity: updatedEntity, audit };
+  });
+}
+
+export async function persistSyncedAdsWorkspace(params: {
+  userId: string;
+  campaigns: MetaCampaignEntity[];
+  adSets: MetaAdSetEntity[];
+  ads: MetaAdEntity[];
+  audits: MetaAdAuditAction[];
+}): Promise<void> {
+  if (
+    await pgBatchSyncAdEntitiesAndAudits({
+      userId: params.userId,
+      campaigns: params.campaigns,
+      adSets: params.adSets,
+      ads: params.ads,
+      audits: params.audits,
+    })
+  ) {
+    storeCache = null;
+    return;
+  }
+
+  await mutateMetaStore((state) => {
+    const campMap = new Map((state.adCampaigns[params.userId] ?? []).map((c) => [c.id, c]));
+    for (const c of params.campaigns) campMap.set(c.id, c);
+    state.adCampaigns[params.userId] = Array.from(campMap.values()).slice(0, 200);
+
+    const setMap = new Map((state.adSets[params.userId] ?? []).map((s) => [s.id, s]));
+    for (const s of params.adSets) setMap.set(s.id, s);
+    state.adSets[params.userId] = Array.from(setMap.values()).slice(0, 400);
+
+    const adMap = new Map((state.ads[params.userId] ?? []).map((a) => [a.id, a]));
+    for (const a of params.ads) adMap.set(a.id, a);
+    state.ads[params.userId] = Array.from(adMap.values()).slice(0, 600);
+
+    if (params.audits.length > 0) {
+      state.adActions[params.userId] = [
+        ...params.audits,
+        ...(state.adActions[params.userId] ?? []),
+      ].slice(0, 500);
+    }
   });
 }
 

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isStrictNonPromotionalUtilityContent } from "./messenger-utility";
 
 export const MetaCapabilityStateSchema = z.enum([
   "not_connected",
@@ -939,13 +940,23 @@ export interface MessengerUtilityTemplateRecord {
   name: string;
   language: string;
   category: "UTILITY";
-  status: "APPROVED" | "PENDING" | "REJECTED" | "PAUSED";
+  status:
+    | "APPROVED"
+    | "PENDING"
+    | "IN_APPEAL"
+    | "REJECTED"
+    | "PAUSED"
+    | "DISABLED"
+    | "LIMIT_EXCEEDED"
+    | "UNKNOWN";
   bodyText: string;
   exampleValues: string[];
   buttonLabel?: string | undefined;
   buttonUrlPattern?: string | undefined;
   metaTemplateId?: string | undefined;
   rejectionReason?: string | undefined;
+  qualityScore?: string | undefined;
+  lastSyncedAt?: string | undefined;
   source: "library" | "custom" | "synced";
   version: number;
   createdAt: string;
@@ -1024,6 +1035,45 @@ export interface MetaAdAccountRecord {
   updatedAt: string;
 }
 
+export type MetaAdEffectiveStatus =
+  | "ACTIVE"
+  | "PAUSED"
+  | "DELETED"
+  | "ARCHIVED"
+  | "IN_PROCESS"
+  | "WITH_ISSUES"
+  | "CAMPAIGN_PAUSED"
+  | "ADSET_PAUSED"
+  | "DISAPPROVED"
+  | "PENDING_REVIEW"
+  | "PREAPPROVED"
+  | "PENDING_BILLING_INFO"
+  | "UNKNOWN";
+
+export interface MetaAdIssueInfo {
+  errorCode?: number | undefined;
+  errorMessage: string;
+  errorSummary?: string | undefined;
+  level?: "CAMPAIGN" | "ADSET" | "AD" | "ACCOUNT" | undefined;
+}
+
+export interface MetaAdTargetingSpec {
+  countries: string[];
+  ageMin: number;
+  ageMax: number;
+  genders: number[];
+  advantagePlusPlacements: boolean;
+  publisherPlatforms?: ("facebook" | "instagram" | "audience_network" | "messenger")[] | undefined;
+}
+
+export interface MetaAdScheduleSpec {
+  startTime?: string | undefined;
+  endTime?: string | undefined;
+}
+
+export type MetaAdCreationStage =
+  "complete" | "campaign_created" | "adset_created" | "creative_created" | "partial_failure";
+
 export interface MetaCampaignEntity {
   id: string;
   userId: string;
@@ -1036,6 +1086,14 @@ export interface MetaCampaignEntity {
   dailyBudgetMinor: number;
   currency: string;
   status: "PAUSED" | "ACTIVE" | "ARCHIVED";
+  effectiveStatus?: MetaAdEffectiveStatus | undefined;
+  configuredStatus?: string | undefined;
+  issuesInfo?: MetaAdIssueInfo[] | undefined;
+  creationStage?: MetaAdCreationStage | undefined;
+  failedStage?: "adset" | "creative" | "ad" | undefined;
+  failureMessage?: string | undefined;
+  idempotencyKey?: string | undefined;
+  lastSyncedAt?: string | undefined;
   spendMinor: number;
   impressions: number;
   clicks: number;
@@ -1054,10 +1112,18 @@ export interface MetaAdSetEntity {
   optimizationGoal: string;
   billingEvent: "IMPRESSIONS" | "LINK_CLICKS";
   targetingSummary: string;
+  targeting?: MetaAdTargetingSpec | undefined;
+  schedule?: MetaAdScheduleSpec | undefined;
   status: "PAUSED" | "ACTIVE" | "ARCHIVED";
+  effectiveStatus?: MetaAdEffectiveStatus | undefined;
+  issuesInfo?: MetaAdIssueInfo[] | undefined;
+  lastSyncedAt?: string | undefined;
   createdAt: string;
   updatedAt: string;
 }
+
+export type MetaAdCallToActionType =
+  "SHOP_NOW" | "LEARN_MORE" | "SIGN_UP" | "ORDER_NOW" | "CONTACT_US" | "MESSAGE_PAGE";
 
 export interface MetaAdEntity {
   id: string;
@@ -1068,6 +1134,9 @@ export interface MetaAdEntity {
   pageId: string;
   instagramActorId?: string | undefined;
   metaAdId?: string | undefined;
+  metaCreativeId?: string | undefined;
+  metaImageHash?: string | undefined;
+  callToActionType?: MetaAdCallToActionType | undefined;
   name: string;
   headline: string;
   primaryText: string;
@@ -1075,6 +1144,9 @@ export interface MetaAdEntity {
   mediaUrl?: string | undefined;
   partnershipContentId?: string | undefined;
   status: "PAUSED" | "ACTIVE" | "ARCHIVED";
+  effectiveStatus?: MetaAdEffectiveStatus | undefined;
+  issuesInfo?: MetaAdIssueInfo[] | undefined;
+  lastSyncedAt?: string | undefined;
   createdAt: string;
   updatedAt: string;
 }
@@ -1087,7 +1159,16 @@ export interface MetaAdAuditAction {
   adAccountId: string;
   entityType: "campaign" | "adset" | "ad";
   entityId: string;
-  action: "create_paused" | "activate" | "pause" | "update_budget" | "partnership_create";
+  action:
+    | "create_paused"
+    | "create_partial_failure"
+    | "resume_hierarchy"
+    | "rollback_partial"
+    | "activate"
+    | "pause"
+    | "update_budget"
+    | "sync_reconcile"
+    | "partnership_create";
   beforeState: Record<string, unknown>;
   afterState: Record<string, unknown>;
   confirmedSpendModal: boolean;
@@ -1594,24 +1675,7 @@ export function isNonPromotionalUtilityTemplate(bodyText: string): {
   valid: boolean;
   reason?: string | undefined;
 } {
-  const lower = bodyText.toLowerCase();
-  const promoPatterns = [
-    /\b(?:promo\s*code|discount\s*code|flash\s*sale|buy\s*one\s*get\s*one|bogo|limited\s*time\s*offer|%?\s*off\b|hurry\s+now|shop\s+our\s+sale|special\s+offer)\b/i,
-  ];
-  if (promoPatterns.some((rx) => rx.test(lower))) {
-    return {
-      valid: false,
-      reason:
-        "Messenger Utility templates cannot contain promotional sales, discount codes, or marketing offers.",
-    };
-  }
-  if (bodyText.trim().length < 10) {
-    return {
-      valid: false,
-      reason: "Utility template body must clearly describe a transactional or account update.",
-    };
-  }
-  return { valid: true };
+  return isStrictNonPromotionalUtilityContent(bodyText);
 }
 
 export function parseMetaRateLimitHeaders(headers: Headers): MetaRateLimitSnapshot {
@@ -1706,7 +1770,7 @@ export function redactSensitiveDiagnosticText(input: string): string {
     .replace(/fb_exchange_token=[^&\s"']+/gi, "fb_exchange_token=[REDACTED]");
 }
 
-const ZERO_DECIMAL_CURRENCIES = new Set([
+export const ZERO_DECIMAL_CURRENCIES = new Set([
   "BIF",
   "CLP",
   "DJF",
@@ -1724,6 +1788,23 @@ const ZERO_DECIMAL_CURRENCIES = new Set([
   "XOF",
   "XPF",
 ]);
+
+export function getMetaCurrencyMinorFactor(currency = "NGN"): number {
+  const cleanCurrency = (currency || "NGN").trim().toUpperCase() || "NGN";
+  return ZERO_DECIMAL_CURRENCIES.has(cleanCurrency) ? 1 : 100;
+}
+
+export function majorBudgetToMinor(majorAmount: number, currency = "NGN"): number {
+  if (!Number.isFinite(majorAmount) || majorAmount < 0) return 0;
+  const factor = getMetaCurrencyMinorFactor(currency);
+  return Math.round(majorAmount * factor);
+}
+
+export function minorBudgetToMajor(minorAmount: number, currency = "NGN"): number {
+  if (!Number.isFinite(minorAmount) || minorAmount < 0) return 0;
+  const factor = getMetaCurrencyMinorFactor(currency);
+  return minorAmount / factor;
+}
 
 export function getMetaAdAccountNumericId(adAccountId: string): string {
   return adAccountId.trim().replace(/^act_/i, "");

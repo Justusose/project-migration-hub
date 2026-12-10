@@ -48,9 +48,11 @@ import {
   type MetaConnectionsOverviewResponse,
   saveUtilityRuleClient,
   setConsentRecordClient,
+  syncUtilityTemplatesClient,
   triggerSelfServeMetaDeletionClient,
   unlinkFacebookIdentityClient,
 } from "@/lib/meta-sync";
+import { evaluateMessengerUtilityTemplateEligibility } from "@/lib/messenger-utility";
 import { invalidateChannelRelatedQueries, refreshChannelsFast } from "@/lib/channel-cache-sync";
 import {
   formatNaira,
@@ -824,11 +826,30 @@ export function TemplatesSubPage({
   const [utilName, setUtilName] = useState("");
   const [utilBody, setUtilBody] = useState("");
   const [utilSaving, setUtilSaving] = useState(false);
+  const [utilSyncing, setUtilSyncing] = useState(false);
   const [consentContact, setConsentContact] = useState("");
   const [consentChannel, setConsentChannel] = useState<"messenger" | "whatsapp" | "instagram">(
     "messenger",
   );
   const [consentGranted, setConsentGranted] = useState(true);
+
+  async function handleSyncUtilityTemplates() {
+    setUtilSyncing(true);
+    try {
+      const res = await syncUtilityTemplatesClient();
+      if (!res.ok) {
+        onToast(res.error || "Could not sync Messenger utility templates from Meta.");
+        return;
+      }
+      await qc.invalidateQueries({ queryKey: ["metaUtilityWorkspace"] });
+      onToast(
+        res.data?.message ||
+          `Synchronized ${res.data?.count ?? 0} Messenger template(s) from Meta.`,
+      );
+    } finally {
+      setUtilSyncing(false);
+    }
+  }
 
   async function handleCreateUtilityTemplate(sample?: {
     name: string;
@@ -918,20 +939,30 @@ export function TemplatesSubPage({
 
       {/* M05: Messenger Utility Templates, Lifecycle Triggers & Consent Ledger */}
       <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6 space-y-5">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-lg font-bold text-[#16132B]">
-              Messenger Utility Templates &amp; Order Triggers
-            </h2>
-            <span className="rounded bg-[#F2EEFE] px-1.5 py-0.5 text-[10px] font-semibold text-[#4C26DC]">
-              pages_utility_messaging
-            </span>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-bold text-[#16132B]">
+                Messenger Utility Templates &amp; Order Triggers
+              </h2>
+              <span className="rounded bg-[#F2EEFE] px-1.5 py-0.5 text-[10px] font-semibold text-[#4C26DC]">
+                pages_utility_messaging
+              </span>
+            </div>
+            <p className="mt-1 text-sm text-[#524E6E]">
+              Only remotely verified, Meta-approved, strictly non-promotional UTILITY templates can
+              dispatch outside the 24-hour Messenger window. Delivery is confirmed via webhooks.
+            </p>
           </div>
-          <p className="mt-1 text-sm text-[#524E6E]">
-            Send strictly non-promotional order confirmations, Paystack receipts, and dispatch
-            alerts even outside the 24-hour Messenger window. Promotional discount words are
-            automatically blocked.
-          </p>
+          <button
+            type="button"
+            disabled={utilSyncing}
+            onClick={() => void handleSyncUtilityTemplates()}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:border-[#6039F5] disabled:opacity-60"
+          >
+            <RefreshCw size={13} className={utilSyncing ? "animate-spin" : ""} aria-hidden="true" />
+            <span>{utilSyncing ? "Syncing…" : "Sync from Meta"}</span>
+          </button>
         </div>
 
         {/* Meta Library Presets */}
@@ -947,7 +978,9 @@ export function TemplatesSubPage({
                   className="flex flex-col justify-between rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3 text-xs space-y-2"
                 >
                   <div>
-                    <p className="font-bold text-[#16132B]">{sample.label}</p>
+                    <p className="font-bold text-[#16132B]">
+                      {sample.label || sample.name.replace(/_/g, " ")}
+                    </p>
                     <p className="mt-1 text-[#28234A] leading-relaxed">{sample.bodyText}</p>
                   </div>
                   <button
@@ -1065,19 +1098,136 @@ export function TemplatesSubPage({
               <option value="granted">Opted In (Utility OK)</option>
               <option value="revoked">Opted Out (Blocked)</option>
             </select>
-            <button
-              type="button"
-              onClick={() => void handleSaveConsent()}
-              className="min-h-[38px] rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
-            >
-              Record
-            </button>
+              <button
+                type="button"
+                onClick={() => void handleSaveConsent()}
+                className="min-h-[38px] rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
+              >
+                Record
+              </button>
+            </div>
           </div>
+
+          {/* Saved Messenger Utility Templates */}
+          {utilityData && utilityData.templates.length > 0 && (
+            <div className="space-y-2 border-t border-[#F2EEFE] pt-4">
+              <p className="text-xs font-bold uppercase tracking-wider text-[#524E6E]">
+                Saved Messenger Utility Templates ({utilityData.templates.length})
+              </p>
+              <div className="divide-y divide-[#F2EEFE] rounded-xl border border-[#E5E2F5]">
+                {utilityData.templates.map((tpl) => {
+                  const elig = evaluateMessengerUtilityTemplateEligibility({ template: tpl });
+                  const statusTone =
+                    tpl.status === "APPROVED" && elig.eligible
+                      ? "text-[#065F46]"
+                      : tpl.status === "PENDING" || tpl.status === "IN_APPEAL"
+                        ? "text-[#92400E]"
+                        : "text-[#B42318]";
+                  return (
+                    <div key={tpl.id} className="px-3.5 py-2.5 text-xs space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-semibold text-[#16132B]">
+                            {tpl.name}
+                          </span>
+                          <span className="text-[#524E6E]">{tpl.language}</span>
+                        </div>
+                        <span className={`font-semibold ${statusTone}`}>
+                          {tpl.status}
+                          {tpl.metaTemplateId ? ` · Meta ID ${tpl.metaTemplateId}` : " · Unverified local"}
+                        </span>
+                      </div>
+                      <p className="text-[#28234A]">{tpl.bodyText}</p>
+                      {!elig.eligible && (
+                        <p className="text-[11px] text-[#B42318]">{elig.reason}</p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Messenger Utility Dispatch History & Policy Decisions */}
+          {utilityData &&
+            ((utilityData.dispatches && utilityData.dispatches.length > 0) ||
+              (utilityData.policyDecisions && utilityData.policyDecisions.length > 0)) && (
+              <div className="grid grid-cols-1 gap-4 border-t border-[#F2EEFE] pt-4 lg:grid-cols-2">
+                <div className="space-y-2">
+                  <p className="text-xs font-bold uppercase tracking-wider text-[#524E6E]">
+                    Notification Delivery History ({utilityData.dispatches?.length ?? 0})
+                  </p>
+                  <div className="divide-y divide-[#F2EEFE] rounded-xl border border-[#E5E2F5]">
+                    {(utilityData.dispatches ?? []).slice(0, 8).map((d) => {
+                      const statusLabel =
+                        d.deliveryStatus === "read"
+                          ? "Read (webhook)"
+                          : d.deliveryStatus === "delivered"
+                            ? "Delivered (webhook)"
+                            : d.deliveryStatus === "accepted"
+                              ? "Accepted by Meta (awaiting webhook)"
+                              : d.deliveryStatus === "failed"
+                                ? "Failed"
+                                : "Blocked";
+                      const statusCls =
+                        d.deliveryStatus === "delivered" || d.deliveryStatus === "read"
+                          ? "text-[#065F46]"
+                          : d.deliveryStatus === "accepted"
+                            ? "text-[#4C26DC]"
+                            : "text-[#B42318]";
+                      return (
+                        <div key={d.id} className="px-3 py-2 text-xs space-y-0.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-[#16132B]">
+                              {d.customerName} · {d.templateName}
+                            </span>
+                            <span className={`font-semibold ${statusCls}`}>{statusLabel}</span>
+                          </div>
+                          <p className="font-mono text-[11px] text-[#524E6E]">
+                            {d.providerMessageId
+                              ? `mid: ${d.providerMessageId}`
+                              : d.errorMessage || d.recipientIdMasked}
+                          </p>
+                        </div>
+                      );
+                    })}
+                    {(utilityData.dispatches?.length ?? 0) === 0 && (
+                      <p className="px-3 py-2.5 text-xs text-[#524E6E]">No dispatches yet.</p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <p className="text-xs font-bold uppercase tracking-wider text-[#524E6E]">
+                    Policy &amp; Compliance Audit ({utilityData.policyDecisions?.length ?? 0})
+                  </p>
+                  <div className="divide-y divide-[#F2EEFE] rounded-xl border border-[#E5E2F5]">
+                    {(utilityData.policyDecisions ?? []).slice(0, 8).map((p) => (
+                      <div key={p.id} className="px-3 py-2 text-xs space-y-0.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-semibold text-[#16132B]">
+                            {p.outcome}
+                          </span>
+                          <span
+                            className={`font-semibold ${p.allowed ? "text-[#065F46]" : "text-[#B42318]"}`}
+                          >
+                            {p.allowed ? "Allowed" : "Blocked"}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#524E6E]">{p.reason}</p>
+                      </div>
+                    ))}
+                    {(utilityData.policyDecisions?.length ?? 0) === 0 && (
+                      <p className="px-3 py-2.5 text-xs text-[#524E6E]">No policy events yet.</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
         </div>
       </div>
-    </div>
-  );
-}
+    );
+  }
 
 /* -------------------------------------------------------------------------- */
 /* 4. Notifications Sub-Page                                                  */

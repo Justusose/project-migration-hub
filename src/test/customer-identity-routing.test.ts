@@ -540,7 +540,8 @@ describe("Immutable Customer Identity & Fail-Closed Routing", () => {
       bodyText: "Hi {{1}}, your order {{2}} status is {{3}}.",
       exampleValues: ["Ngozi", "201", "Dispatched"],
       status: "APPROVED",
-      source: "custom",
+      metaTemplateId: "meta_tpl_shipped_1",
+      source: "synced",
     });
     expect(tplRes.template).toBeDefined();
     const tpl = tplRes.template!;
@@ -618,7 +619,17 @@ describe("Immutable Customer Identity & Fail-Closed Routing", () => {
       }),
     );
     expect(utilBoundRes.status).toBe(200);
-    expect((await utilBoundRes.json()).delivered).toBe(true);
+    const utilBoundJson = (await utilBoundRes.json()) as {
+      ok: boolean;
+      accepted: boolean;
+      delivered: boolean;
+      deliveryStatus: string;
+      providerMessageId?: string;
+    };
+    expect(utilBoundJson.accepted).toBe(true);
+    expect(utilBoundJson.delivered).toBe(false);
+    expect(utilBoundJson.deliveryStatus).toBe("accepted");
+    expect(utilBoundJson.providerMessageId).toBeTruthy();
     expect(graphCalls.length).toBe(2);
     expect((graphCalls[1]!.body["recipient"] as { id: string }).id).toBe("psid_ngozi_1");
 

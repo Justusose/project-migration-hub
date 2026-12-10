@@ -49,6 +49,10 @@ import {
   sendHumanAgentReplyClient,
   sendUtilityTemplateClient,
 } from "@/lib/meta-sync";
+import {
+  evaluateMessengerUtilityTemplateEligibility,
+  extractMessengerTemplatePlaceholders,
+} from "@/lib/messenger-utility";
 import { formatIdentityDisambiguationTag } from "@/lib/customer-identity";
 import {
   WhatsAppDeliveryStatusLabel,
@@ -896,13 +900,26 @@ function InboxPage() {
   async function handleSendUtilityTemplateMessage() {
     if (!activeConvo) return;
     const pickedId = utilityTemplateId || utilityWorkspace?.templates[0]?.id || "";
-    if (!pickedId) {
-      say("Save a Messenger Utility Template in Settings → Templates first.");
+    const pickedTpl = utilityWorkspace?.templates.find((t) => t.id === pickedId);
+    if (!pickedId || !pickedTpl) {
+      say("Save and sync an APPROVED Messenger Utility Template in Settings → Templates first.");
+      return;
+    }
+    const elig = evaluateMessengerUtilityTemplateEligibility({ template: pickedTpl });
+    if (!elig.eligible) {
+      say(elig.reason);
       return;
     }
     setUtilitySending(true);
     try {
       const orderNum = utilityOrderNum ? Number(utilityOrderNum) : activeOrders[0]?.order_number;
+      const placeholderCount = extractMessengerTemplatePlaceholders(pickedTpl.bodyText).length;
+      const candidateVars = [
+        activeConvo.customer_name,
+        String(orderNum ?? "1001"),
+        utilityVarNote.trim() || "Confirmed & processing",
+        activeOrders[0] ? naira(activeOrders[0].total) : "Verified",
+      ].slice(0, placeholderCount);
       const res = await sendUtilityTemplateClient({
         templateId: pickedId,
         customerName: activeConvo.customer_name,
@@ -910,29 +927,25 @@ function InboxPage() {
         ...(activeThread?.meta?.customerIdentityId
           ? { customerIdentityId: activeThread.meta.customerIdentityId }
           : {}),
-        variables: [
-          activeConvo.customer_name,
-          String(orderNum ?? "1001"),
-          utilityVarNote.trim() || "Confirmed & processing",
-        ],
+        variables: candidateVars,
         ...(orderNum !== undefined && Number.isFinite(orderNum) ? { orderNumber: orderNum } : {}),
       });
-      if (!res.ok) {
-        say(res.error || "Could not send Messenger utility update.");
+      if (!res.ok || !res.data?.accepted) {
+        say(res.error || res.data?.reason || "Could not send Messenger utility update.");
         return;
       }
       await supabase.from("messages").insert({
         conversation_id: activeConvo.id,
         sender: "you",
-        body: `[Messenger Utility] Sent order update for #${orderNum ?? "1001"}`,
+        body: `[Messenger Utility] Accepted by Meta (${res.data.providerMessageId || "pending receipt"}) for #${orderNum ?? "1001"}`,
       });
       setUtilitySheetOpen(false);
       setUtilityVarNote("");
       refreshAll();
       say(
-        res.data?.delivered
-          ? "Messenger utility notification sent."
-          : res.data?.reason || "Utility notification logged.",
+        res.data.delivered
+          ? "Messenger utility notification delivered."
+          : `Accepted by Meta (${res.data.providerMessageId || "queued"}) — awaiting webhook delivery confirmation.`,
       );
     } finally {
       setUtilitySending(false);
@@ -2327,62 +2340,79 @@ function InboxPage() {
           </div>
         ) : (
           <div className="space-y-3.5">
-            <label className="block space-y-1">
-              <span className="text-xs font-semibold text-[#16132B]">Utility template</span>
-              <select
-                value={utilityTemplateId || utilityWorkspace.templates[0]?.id || ""}
-                onChange={(e) => setUtilityTemplateId(e.target.value)}
-                className="field"
-              >
-                {utilityWorkspace.templates.map((tpl) => (
-                  <option key={tpl.id} value={tpl.id}>
-                    {tpl.name} ({tpl.status})
-                  </option>
-                ))}
-              </select>
-            </label>
+            {(() => {
+              const selectedId = utilityTemplateId || utilityWorkspace.templates[0]?.id || "";
+              const selectedTpl = utilityWorkspace.templates.find((t) => t.id === selectedId);
+              const elig = selectedTpl
+                ? evaluateMessengerUtilityTemplateEligibility({ template: selectedTpl })
+                : null;
+              return (
+                <>
+                  <label className="block space-y-1">
+                    <span className="text-xs font-semibold text-[#16132B]">Utility template</span>
+                    <select
+                      value={selectedId}
+                      onChange={(e) => setUtilityTemplateId(e.target.value)}
+                      className="field"
+                    >
+                      {utilityWorkspace.templates.map((tpl) => (
+                        <option key={tpl.id} value={tpl.id}>
+                          {tpl.name} ({tpl.status}
+                          {tpl.metaTemplateId ? "" : " · Unverified"})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {elig && !elig.eligible && (
+                    <p className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#B42318]">
+                      {elig.reason}
+                    </p>
+                  )}
 
-            <label className="block space-y-1">
-              <span className="text-xs font-semibold text-[#16132B]">Order Number</span>
-              <input
-                type="number"
-                value={utilityOrderNum}
-                onChange={(e) => setUtilityOrderNum(e.target.value)}
-                placeholder="1001"
-                className="field font-mono tabular-nums"
-              />
-            </label>
+                  <label className="block space-y-1">
+                    <span className="text-xs font-semibold text-[#16132B]">Order Number</span>
+                    <input
+                      type="number"
+                      value={utilityOrderNum}
+                      onChange={(e) => setUtilityOrderNum(e.target.value)}
+                      placeholder="1001"
+                      className="field font-mono tabular-nums"
+                    />
+                  </label>
 
-            <label className="block space-y-1">
-              <span className="text-xs font-semibold text-[#16132B]">
-                Update detail / tracking note
-              </span>
-              <input
-                type="text"
-                value={utilityVarNote}
-                onChange={(e) => setUtilityVarNote(e.target.value)}
-                placeholder="e.g. Rider dispatched from Lekki hub"
-                className="field"
-              />
-            </label>
+                  <label className="block space-y-1">
+                    <span className="text-xs font-semibold text-[#16132B]">
+                      Update detail / tracking note
+                    </span>
+                    <input
+                      type="text"
+                      value={utilityVarNote}
+                      onChange={(e) => setUtilityVarNote(e.target.value)}
+                      placeholder="e.g. Rider dispatched from Lekki hub"
+                      className="field"
+                    />
+                  </label>
 
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setUtilitySheetOpen(false)}
-                className="btn btn-ghost btn-sm"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={utilitySending}
-                onClick={() => void handleSendUtilityTemplateMessage()}
-                className="btn btn-primary btn-sm"
-              >
-                {utilitySending ? "Sending…" : "Send Utility Update"}
-              </button>
-            </div>
+                  <div className="flex justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setUtilitySheetOpen(false)}
+                      className="btn btn-ghost btn-sm"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={utilitySending || Boolean(elig && !elig.eligible)}
+                      onClick={() => void handleSendUtilityTemplateMessage()}
+                      className="btn btn-primary btn-sm"
+                    >
+                      {utilitySending ? "Sending…" : "Send Utility Update"}
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
           </div>
         )}
       </ResponsiveSheet>

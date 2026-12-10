@@ -53,6 +53,10 @@ import {
   fetchUtilityTemplatesWorkspace,
   sendUtilityTemplateClient,
 } from "@/lib/meta-sync";
+import {
+  evaluateMessengerUtilityTemplateEligibility,
+  extractMessengerTemplatePlaceholders,
+} from "@/lib/messenger-utility";
 import type { MessengerUtilityTemplateRecord } from "@/lib/meta-capabilities";
 
 interface OrderDetailDrawerProps {
@@ -1111,58 +1115,80 @@ export function OrderDetailDrawer({
                   </button>
                 </div>
 
-                {utilityTemplates.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <select
-                      value={selectedTemplateId}
-                      onChange={(e) => setSelectedTemplateId(e.target.value)}
-                      className="min-h-[36px] flex-1 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs"
-                    >
-                      {utilityTemplates.map((tpl) => (
-                        <option key={tpl.id} value={tpl.id}>
-                          {tpl.name} ({tpl.status})
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      disabled={busyAction !== null || !selectedTemplateId}
-                      onClick={async () => {
-                        setBusyAction("meta_utility_send");
-                        try {
-                          const res = await sendUtilityTemplateClient({
-                            templateId: selectedTemplateId,
-                            customerName: card.customerName,
-                            variables: [
-                              card.customerName,
-                              String(card.orderNumber ?? card.key),
-                              formatNaira(liveTotals.total),
-                            ],
-                            ...(card.orderNumber != null ? { orderNumber: card.orderNumber } : {}),
-                          });
-                          if (res.ok) {
-                            onToast(
-                              res.data?.delivered
-                                ? "Messenger Utility update sent."
-                                : res.data?.reason || "Utility notification queued.",
-                            );
-                          } else {
-                            onToast(
-                              res.structuredError?.remediation ||
-                                res.error ||
-                                "Utility send blocked.",
-                            );
+                {utilityTemplates.length > 0 && (() => {
+                  const chosen =
+                    utilityTemplates.find((t) => t.id === selectedTemplateId) ?? utilityTemplates[0];
+                  const chosenElig = chosen
+                    ? evaluateMessengerUtilityTemplateEligibility({ template: chosen })
+                    : null;
+                  const placeholderCount = chosen
+                    ? extractMessengerTemplatePlaceholders(chosen.bodyText).length
+                    : 0;
+                  const defaultVars = [
+                    card.customerName,
+                    String(card.orderNumber ?? card.key),
+                    formatLineItemsSummary(liveItems) || "Order update",
+                    formatNaira(liveTotals.total),
+                  ].slice(0, placeholderCount);
+                  return (
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value={selectedTemplateId}
+                          onChange={(e) => setSelectedTemplateId(e.target.value)}
+                          className="min-h-[36px] flex-1 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs"
+                        >
+                          {utilityTemplates.map((tpl) => (
+                            <option key={tpl.id} value={tpl.id}>
+                              {tpl.name} ({tpl.status}
+                              {tpl.metaTemplateId ? "" : " · Unverified"})
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={
+                            busyAction !== null ||
+                            !selectedTemplateId ||
+                            Boolean(chosenElig && !chosenElig.eligible)
                           }
-                        } finally {
-                          setBusyAction(null);
-                        }
-                      }}
-                      className="min-h-[36px] rounded-lg bg-[#6039F5] px-3 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
-                    >
-                      {busyAction === "meta_utility_send" ? "Sending…" : "Send Utility Update"}
-                    </button>
-                  </div>
-                )}
+                          onClick={async () => {
+                            setBusyAction("meta_utility_send");
+                            try {
+                              const res = await sendUtilityTemplateClient({
+                                templateId: selectedTemplateId,
+                                customerName: card.customerName,
+                                variables: defaultVars,
+                                ...(card.orderNumber != null ? { orderNumber: card.orderNumber } : {}),
+                              });
+                              if (res.ok && res.data?.accepted) {
+                                onToast(
+                                  res.data.delivered
+                                    ? "Messenger Utility update delivered."
+                                    : `Accepted by Meta (${res.data.providerMessageId || "queued"}) — awaiting webhook delivery confirmation.`,
+                                );
+                              } else {
+                                onToast(
+                                  res.error ||
+                                    res.data?.reason ||
+                                    "Utility send blocked by Meta compliance policy.",
+                                );
+                              }
+                            } finally {
+                              setBusyAction(null);
+                            }
+                          }}
+                          className="min-h-[36px] rounded-lg bg-[#6039F5] px-3 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+                        >
+                          {busyAction === "meta_utility_send" ? "Sending…" : "Send Utility Update"}
+                        </button>
+                      </div>
+                      {chosenElig && !chosenElig.eligible && (
+                        <p className="text-[11px] text-[#B42318]">{chosenElig.reason}</p>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           )}

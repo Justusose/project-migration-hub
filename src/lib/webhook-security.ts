@@ -140,6 +140,8 @@ const MetaMessagingEventSchema = z.object({
     .object({
       ref: z.string().max(512).optional(),
       notification_messages_token: z.string().max(1024).optional(),
+      notification_messages_status: z.string().max(64).optional(),
+      notification_messages_cta_text: z.string().max(256).optional(),
     })
     .passthrough()
     .optional(),
@@ -148,6 +150,21 @@ const MetaMessagingEventSchema = z.object({
       mid: z.string().max(256).optional(),
       title: z.string().max(512).optional(),
       payload: z.string().max(2048).optional(),
+    })
+    .passthrough()
+    .optional(),
+  delivery: z
+    .object({
+      mids: z.array(z.string().max(256)).max(200).optional(),
+      watermark: z.number().optional(),
+      seq: z.number().optional(),
+    })
+    .passthrough()
+    .optional(),
+  read: z
+    .object({
+      watermark: z.number().optional(),
+      seq: z.number().optional(),
     })
     .passthrough()
     .optional(),
@@ -200,6 +217,8 @@ const MetaChangeValueSchema = z
     event: z.string().max(64).optional(),
     message_template_id: z.union([z.string().max(128), z.number()]).optional(),
     message_template_name: z.string().max(256).optional(),
+    message_template_category: z.string().max(64).optional(),
+    new_category: z.string().max(64).optional(),
     reason: z.string().max(1024).optional(),
     sender_id: z.string().max(128).optional(),
     sender_name: z.string().max(256).optional(),

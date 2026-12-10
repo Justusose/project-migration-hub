@@ -41,6 +41,14 @@ function formatActionLabel(action: MetaAdAuditAction["action"]): string {
       return "Paused";
     case "partnership_create":
       return "Partnership";
+    case "sync_reconcile":
+      return "Synced with Meta";
+    case "create_partial_failure":
+      return "Partial Failure";
+    case "resume_hierarchy":
+      return "Resumed Setup";
+    case "rollback_partial":
+      return "Rolled Back";
     case "create_paused":
     default:
       return "Created PAUSED";
@@ -56,7 +64,13 @@ function getActionTone(action: MetaAdAuditAction["action"]): string {
     case "pause":
       return "bg-[#FEF3C7] text-[#92400E]";
     case "partnership_create":
+    case "sync_reconcile":
       return "bg-[#EFF6FF] text-[#1D4ED8]";
+    case "resume_hierarchy":
+      return "bg-[#ECFDF3] text-[#166534]";
+    case "create_partial_failure":
+    case "rollback_partial":
+      return "bg-[#FEE2E2] text-[#B91C1C]";
     case "create_paused":
     default:
       return "bg-[#F7F6FC] text-[#16132B]";

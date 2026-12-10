@@ -9,7 +9,6 @@ import {
   buildStructuredMetaError,
   extractPageMentionIds,
   getMetaAdAccountNumericId,
-  isNonPromotionalUtilityTemplate,
   parseMetaAdAccountGraphNode,
   redactSensitiveDiagnosticText,
   type MetaAssetRecord,
@@ -28,9 +27,7 @@ import {
   type MetaCapabilityId,
 } from "../lib/meta-permissions";
 import { buildWebhookCallbackRegistry } from "../lib/meta-webhook-subscriptions";
-import { HIGH_RISK_AD_DAILY_BUDGET_NGN } from "../lib/mfa-security";
 import { introspectMetaAccessToken } from "./meta-permissions.server";
-import { requireMfaAssurance, type ResolvedSupabaseSessionAuth } from "./mfa-assurance.server";
 import { verifyRemoteWhatsAppCredentialSet } from "./merchant-whatsapp.server";
 import { matchesPlatformWhatsAppCredential } from "./platform-whatsapp.server";
 import { resolveAdminActor } from "./admin.server";
@@ -42,17 +39,28 @@ import {
   safeUnsubscribeMetaAssetOnDisconnect,
   type MetaWebhookSubscribeResult,
 } from "./meta-webhook-lifecycle.server";
+import { CreateLiveCampaignSchema, MutateLiveAdSchema, SyncLiveAdsSchema } from "../lib/meta-ads";
+import { MetaAdReportingQuerySchema, buildMetaAdReportingCsv } from "../lib/meta-ads-reporting";
+import {
+  createLiveMetaCampaignHierarchy,
+  mutateLiveMetaAdEntity,
+  resumeLiveMetaCampaignHierarchy,
+  rollbackLiveMetaCampaignHierarchy,
+  syncLiveMetaAdsHierarchy,
+} from "./meta-ads-live.server";
+import {
+  getMetaAdReportingWorkspace,
+  syncMetaAdReportingSnapshots,
+} from "./meta-ads-reporting.server";
 import {
   META_PLATFORM_POSTGRES_SCHEMA_SQL,
   META_POSTGRES_TABLE_NAMES,
   buildSanitizedMeta29EvidenceBundle,
   buildSocialInsightsCsv,
   cancelMetaDiscoverySession,
-  checkPartnershipBoostEligibility,
   checkUserMetaCapabilityGate,
   confirmSelectedMetaAssets,
   createMetaDiscoverySession,
-  createPausedCampaignHierarchy,
   createScheduledSocialPost,
   disconnectTenantAdAccount,
   disconnectTenantMetaAssets,
@@ -84,14 +92,16 @@ import {
   listPaidLeadsForUser,
   listPartnershipGrantsForUser,
   listScheduledSocialPosts,
+  listUtilityDispatchRecords,
   listUtilityNotificationRules,
+  listUtilityPolicyDecisions,
   markIncomingPageMentionReplied,
   markMetaDiscoverySessionConfirmed,
   markPaidLeadConverted,
-  mutateAdCampaignEntity,
   recordHumanAgentReply,
   recordMetaDeletionRequest,
   recordMetaResponseRateHeaders,
+  recordUtilityPolicyDecision,
   revealDecryptedPaidLeadContact,
   saveSocialInsightRows,
   setAssetSubscriptionHealth,
@@ -106,10 +116,15 @@ import {
   upsertDiscoveredMetaAssets,
   upsertIgConversionConfig,
   upsertMetaLeadForms,
-  upsertMessengerUtilityTemplate,
   upsertPartnershipGrantRecord,
   upsertUtilityNotificationRule,
 } from "./meta-platform.server";
+import {
+  createOrSubmitMessengerUtilityTemplate,
+  sendCompliantMessengerUtilityMessage,
+  syncMessengerUtilityTemplates,
+} from "./messenger-utility.server";
+import { evaluateMessengerUtilityTemplateEligibility } from "../lib/messenger-utility";
 import { publishAcrossTargets, resolveSafeExternalMediaUrl } from "./social-content.server";
 import {
   addPendingOrder,
@@ -131,32 +146,9 @@ import {
 export interface MetaPlatformRouteDeps {
   verifySupabaseUser: (
     request: Request,
-  ) => Promise<
-    | ({
-        id: string;
-        email?: string | undefined;
-        impersonatedBy?: unknown;
-      } & Partial<ResolvedSupabaseSessionAuth>)
-    | null
-  >;
+  ) => Promise<{ id: string; email?: string | undefined } | null>;
   getUserScopedSupabaseClient: (request: Request) => SupabaseClient<Database> | null;
   jsonResponse: (data: unknown, status?: number) => Response;
-}
-
-function toResolvedMetaAuth(
-  user: { id: string; email?: string | undefined } & Partial<ResolvedSupabaseSessionAuth>,
-): ResolvedSupabaseSessionAuth | undefined {
-  if (!user.aal) return undefined;
-  return {
-    id: user.id,
-    email: user.email,
-    accessToken: user.accessToken ?? "",
-    aal: user.aal,
-    amr: user.amr ?? [],
-    sessionId: user.sessionId,
-    factors: user.factors ?? [],
-    hasEnrolledFactor: Boolean(user.hasEnrolledFactor),
-  };
 }
 
 const ConfirmAssetsSchema = z.object({
@@ -267,8 +259,11 @@ const SendUtilityTemplateSchema = z.object({
   conversationId: z.string().trim().max(160).optional(),
   customerIdentityId: z.string().trim().max(160).optional(),
   recipientId: z.string().trim().max(120).optional(),
-  variables: z.array(z.string().trim().max(200)).max(6).default([]),
+  variables: z.array(z.string().trim().max(500)).max(20).default([]),
+  buttonVariables: z.array(z.string().trim().max(500)).max(5).optional(),
   orderNumber: z.number().int().positive().optional(),
+  trigger: z.enum(["order_confirmed", "payment_confirmed", "dispatch_started", "delivered"]).optional(),
+  requireExplicitConsent: z.boolean().optional(),
 });
 
 const UtilityRuleSchema = z.object({
@@ -285,32 +280,6 @@ const ConsentToggleSchema = z.object({
   purpose: z.enum(["transactional_utility", "conversions_api", "marketing"]),
   granted: z.boolean(),
   source: z.string().trim().max(120).default("merchant_settings"),
-});
-
-const CreatePausedCampaignSchema = z.object({
-  adAccountId: z.string().trim().min(1).max(80),
-  pageId: z.string().trim().min(1).max(80),
-  instagramActorId: z.string().trim().max(80).optional(),
-  campaignName: z.string().trim().min(2).max(120),
-  objective: z.enum(["OUTCOME_SALES", "OUTCOME_LEADS", "OUTCOME_ENGAGEMENT", "OUTCOME_TRAFFIC"]),
-  specialAdCategories: z.array(z.string().trim().max(40)).max(5).default([]),
-  dailyBudgetNaira: z.number().finite().min(500).max(50_000_000),
-  adSetName: z.string().trim().min(2).max(120),
-  targetingSummary: z.string().trim().max(240).default("Nigeria · Ages 18–55"),
-  adName: z.string().trim().min(2).max(120),
-  headline: z.string().trim().min(2).max(120),
-  primaryText: z.string().trim().min(2).max(500),
-  destinationUrl: z.string().trim().min(4).max(500),
-  mediaUrl: z.string().trim().max(500).optional(),
-  partnershipGrantId: z.string().trim().max(120).optional(),
-});
-
-const MutateAdSchema = z.object({
-  entityType: z.enum(["campaign", "adset", "ad"]),
-  entityId: z.string().trim().min(1).max(120),
-  action: z.enum(["activate", "pause", "update_budget"]),
-  dailyBudgetNaira: z.number().finite().min(500).max(50_000_000).optional(),
-  confirmedSpendModal: z.boolean().default(false),
 });
 
 const RequestPartnershipSchema = z.object({
@@ -2664,16 +2633,20 @@ export async function handleMetaPlatformRoute(
 
   // ── M05: Messenger Utility Templates, Lifecycle Rules & Consent Ledger ──────
   if (pathname === "/api/meta/utility-templates" && method === "GET") {
-    const [templates, rules, consents] = await Promise.all([
+    const [templates, rules, consents, dispatches, policyDecisions] = await Promise.all([
       listMessengerUtilityTemplates(user.id),
       listUtilityNotificationRules(user.id),
       listMessagingConsents(user.id),
+      listUtilityDispatchRecords(user.id),
+      listUtilityPolicyDecisions(user.id),
     ]);
     return deps.jsonResponse({
       librarySamples: MESSENGER_UTILITY_LIBRARY_SAMPLES,
       templates,
       rules,
       consents,
+      dispatches,
+      policyDecisions,
     });
   }
 
@@ -2691,106 +2664,47 @@ export async function handleMetaPlatformRoute(
         400,
       );
     }
-    const d = parsed.data;
-    const nonPromo = isNonPromotionalUtilityTemplate(d.bodyText);
-    if (!nonPromo.valid) {
-      const err = buildStructuredMetaError(
-        "VALIDATION_FAILED",
-        nonPromo.reason || "Template contains promotional copy.",
-        "Remove sales/discount language; Messenger Utility Templates must be strictly transactional.",
-      );
-      return deps.jsonResponse({ error: err.message, structuredError: err }, 400);
-    }
-
-    const channels = await getTenantChannels(user.id);
-    const pageId = d.pageId || channels?.facebook?.pageId || "unlinked_page";
-    const token =
-      (pageId !== "unlinked_page"
-        ? await getMetaVaultToken({ userId: user.id, assetId: pageId })
-        : null) || channels?.facebook?.accessToken;
-
-    let metaStatus: "APPROVED" | "PENDING" | "REJECTED" = "PENDING";
-    let metaTemplateId: string | undefined;
-    let rejectionReason: string | undefined;
-
-    if (token && pageId !== "unlinked_page") {
-      try {
-        const res = await fetch(
-          `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/message_templates`,
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${token}`,
-              "content-type": "application/json",
-            },
-            body: JSON.stringify({
-              name: d.name
-                .trim()
-                .toLowerCase()
-                .replace(/[^a-z0-9_]/g, "_"),
-              language: d.language,
-              category: "UTILITY",
-              components: [
-                {
-                  type: "BODY",
-                  text: d.bodyText,
-                  ...(d.exampleValues.length > 0
-                    ? { example: { body_text: [d.exampleValues] } }
-                    : {}),
-                },
-                ...(d.buttonLabel && d.buttonUrlPattern
-                  ? [
-                      {
-                        type: "BUTTONS",
-                        buttons: [
-                          {
-                            type: "URL",
-                            text: d.buttonLabel,
-                            url: d.buttonUrlPattern,
-                          },
-                        ],
-                      },
-                    ]
-                  : []),
-              ],
-            }),
-          },
-        );
-        await recordMetaResponseRateHeaders(res.headers);
-        const json = (await res.json()) as {
-          id?: string;
-          status?: string;
-          error?: { message?: string };
-        };
-        if (res.ok && json.id) {
-          metaTemplateId = json.id;
-          metaStatus = json.status === "APPROVED" ? "APPROVED" : "PENDING";
-        } else {
-          rejectionReason = json.error?.message;
-        }
-      } catch {
-        // Persist locally as PENDING when Graph API unavailable
-      }
-    }
-
-    const saved = await upsertMessengerUtilityTemplate({
+    const result = await createOrSubmitMessengerUtilityTemplate({
       userId: user.id,
-      pageId,
-      name: d.name,
-      language: d.language,
-      bodyText: d.bodyText,
-      exampleValues: d.exampleValues,
-      buttonLabel: d.buttonLabel,
-      buttonUrlPattern: d.buttonUrlPattern,
-      status: metaStatus,
-      metaTemplateId,
-      rejectionReason,
-      source: d.source,
+      ...parsed.data,
     });
-    if (saved.error) {
-      return deps.jsonResponse({ error: saved.error }, 400);
+    if (!result.ok) {
+      return deps.jsonResponse(
+        {
+          ok: false,
+          error: result.error,
+          ...(result.structuredError ? { structuredError: result.structuredError } : {}),
+        },
+        result.httpStatus,
+      );
     }
-    return deps.jsonResponse({ ok: true, template: saved.template }, 201);
+    return deps.jsonResponse({ ok: true, template: result.template }, result.httpStatus);
+  }
+
+  if (pathname === "/api/meta/utility-templates/sync" && method === "POST") {
+    let pageId: string | undefined;
+    try {
+      const rawBody = (await request.json().catch(() => ({}))) as { pageId?: string };
+      if (typeof rawBody.pageId === "string" && rawBody.pageId.trim()) {
+        pageId = rawBody.pageId.trim();
+      }
+    } catch {
+      // Optional body
+    }
+    const syncRes = await syncMessengerUtilityTemplates(user.id, pageId);
+    return deps.jsonResponse(
+      {
+        ok: syncRes.ok,
+        pageId: syncRes.pageId,
+        syncedFromMeta: syncRes.syncedFromMeta,
+        count: syncRes.count,
+        templates: syncRes.templates,
+        message: syncRes.message,
+        ...(syncRes.error ? { error: syncRes.error } : {}),
+        ...(syncRes.structuredError ? { structuredError: syncRes.structuredError } : {}),
+      },
+      syncRes.httpStatus,
+    );
   }
 
   if (pathname === "/api/meta/utility-templates/send" && method === "POST") {
@@ -2802,131 +2716,33 @@ export async function handleMetaPlatformRoute(
     }
     const parsed = SendUtilityTemplateSchema.safeParse(rawBody);
     if (!parsed.success) {
-      return deps.jsonResponse({ error: "Invalid utility template send request." }, 400);
-    }
-    const d = parsed.data;
-    const gate = await checkUserMetaCapabilityGate({
-      userId: user.id,
-      assetType: "facebook_page",
-      requiredScopes: ["pages_utility_messaging", "pages_messaging"],
-    });
-    if (!gate.gate.allowed && gate.gate.error) {
       return deps.jsonResponse(
-        { error: gate.gate.error.message, structuredError: gate.gate.error },
-        403,
+        { error: parsed.error.issues[0]?.message || "Invalid utility template send request." },
+        400,
       );
     }
-
-    const [templates, consents, channels] = await Promise.all([
-      listMessengerUtilityTemplates(user.id),
-      listMessagingConsents(user.id),
-      getTenantChannels(user.id),
-    ]);
-    const tpl = templates.find((t) => t.id === d.templateId);
-    if (!tpl) return deps.jsonResponse({ error: "Utility template not found." }, 404);
-    if (tpl.status === "REJECTED") {
-      return deps.jsonResponse({ error: "Cannot dispatch a rejected Messenger template." }, 400);
-    }
-
-    const utilityPageId = (tpl.pageId || channels?.facebook?.pageId || "").trim();
-    const utilResolution = await resolveTenantExternalContact({
+    const result = await sendCompliantMessengerUtilityMessage({
       userId: user.id,
-      channelOrProvider: "facebook",
-      assetId: utilityPageId || getConnectedChannelAssetId(channels, "facebook"),
-      customerIdentityId: d.customerIdentityId,
-      conversationId: d.conversationId,
-      explicitRecipientId: d.recipientId,
-      customerName: d.customerName,
+      ...parsed.data,
     });
-    if (utilResolution.status === "ambiguous") {
-      return deps.jsonResponse(
-        {
-          ok: false,
-          delivered: false,
-          code: utilResolution.code,
-          error: utilResolution.reason,
-          candidateCount: utilResolution.candidateCount,
-          candidates: utilResolution.candidates,
-        },
-        409,
-      );
-    }
-    const recipientId = utilResolution.status === "resolved" ? utilResolution.recipientId : null;
-
-    const consentKeys = new Set(
-      [
-        d.customerName.toLowerCase(),
-        recipientId?.toLowerCase(),
-        d.customerIdentityId?.toLowerCase(),
-        utilResolution.status === "resolved"
-          ? utilResolution.identity?.id.toLowerCase()
-          : undefined,
-      ].filter((v): v is string => Boolean(v)),
+    return deps.jsonResponse(
+      {
+        ok: result.ok,
+        accepted: result.accepted,
+        delivered: result.delivered,
+        deliveryStatus: result.deliveryStatus,
+        ...(result.providerMessageId ? { providerMessageId: result.providerMessageId } : {}),
+        ...(result.providerRecipientId ? { providerRecipientId: result.providerRecipientId } : {}),
+        ...(result.dispatch ? { dispatch: result.dispatch } : {}),
+        ...(result.policyDecision ? { policyDecision: result.policyDecision } : {}),
+        ...(result.code ? { code: result.code } : {}),
+        ...(result.error ? { error: result.error, reason: result.error } : {}),
+        ...(result.structuredError ? { structuredError: result.structuredError } : {}),
+        ...(result.candidateCount !== undefined ? { candidateCount: result.candidateCount } : {}),
+        ...(result.candidates !== undefined ? { candidates: result.candidates } : {}),
+      },
+      result.httpStatus,
     );
-    const optedOut = consents.some(
-      (c) =>
-        c.channel === "messenger" &&
-        consentKeys.has(c.contactKey.toLowerCase()) &&
-        Boolean(c.optedOutAt),
-    );
-    if (optedOut) {
-      const err = buildStructuredMetaError(
-        "POLICY_BLOCKED",
-        "Customer has opted out of Messenger Utility notifications.",
-        "Do not send transactional Messenger updates to opted-out customers.",
-      );
-      return deps.jsonResponse({ error: err.message, structuredError: err }, 403);
-    }
-
-    const token =
-      (await getMetaVaultToken({ userId: user.id, assetId: tpl.pageId })) ||
-      channels?.facebook?.accessToken;
-
-    let delivered = false;
-    let deliveryError: string | undefined;
-    if (token && recipientId && utilityPageId) {
-      try {
-        const res = await fetch(
-          `https://graph.facebook.com/v21.0/${encodeURIComponent(utilityPageId)}/messages`,
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${token}`,
-              "content-type": "application/json",
-            },
-            body: JSON.stringify({
-              recipient: { id: recipientId },
-              message: {
-                template: {
-                  name: tpl.name,
-                  language: { code: tpl.language },
-                  components: [
-                    {
-                      type: "body",
-                      parameters: d.variables.map((v) => ({ type: "text", text: v })),
-                    },
-                  ],
-                },
-              },
-            }),
-          },
-        );
-        await recordMetaResponseRateHeaders(res.headers);
-        const json = (await res.json()) as { error?: { message?: string } };
-        if (res.ok) delivered = true;
-        else deliveryError = json.error?.message || `Meta Graph HTTP ${res.status}`;
-      } catch {
-        deliveryError = "Could not reach Messenger Utility send endpoint.";
-      }
-    } else {
-      deliveryError = "Recipient PSID, Page ID, or Page access token unavailable yet.";
-    }
-
-    return deps.jsonResponse({
-      ok: true,
-      delivered,
-      ...(deliveryError ? { reason: deliveryError } : {}),
-    });
   }
 
   if (pathname === "/api/meta/utility-templates/rules" && method === "PUT") {
@@ -2939,6 +2755,53 @@ export async function handleMetaPlatformRoute(
     const parsed = UtilityRuleSchema.safeParse(rawBody);
     if (!parsed.success) {
       return deps.jsonResponse({ error: "Invalid notification rule payload." }, 400);
+    }
+    if (parsed.data.enabled && parsed.data.provider === "messenger") {
+      const [templates, channels] = await Promise.all([
+        listMessengerUtilityTemplates(user.id),
+        getTenantChannels(user.id),
+      ]);
+      const tpl = templates.find(
+        (t) => t.name.toLowerCase() === parsed.data.templateName.trim().toLowerCase(),
+      );
+      if (!tpl) {
+        const err = buildStructuredMetaError(
+          "VALIDATION_FAILED",
+          `Cannot enable rule for missing Messenger template "${parsed.data.templateName}".`,
+          "Create and sync an APPROVED Messenger Utility template before enabling an automated trigger.",
+        );
+        await recordUtilityPolicyDecision(user.id, {
+          action: "rule_update",
+          templateName: parsed.data.templateName,
+          outcome: "blocked_rule_violation",
+          allowed: false,
+          reason: err.message,
+          structuredCode: err.code,
+        });
+        return deps.jsonResponse({ error: err.message, structuredError: err }, 400);
+      }
+      const eligibility = evaluateMessengerUtilityTemplateEligibility({
+        template: tpl,
+        connectedPageId: channels?.facebook?.pageId || undefined,
+      });
+      if (!eligibility.eligible) {
+        const err = buildStructuredMetaError(
+          "POLICY_BLOCKED",
+          eligibility.reason,
+          "Only remotely verified, APPROVED, non-promotional templates can be bound to automated utility rules.",
+        );
+        await recordUtilityPolicyDecision(user.id, {
+          action: "rule_update",
+          templateId: tpl.id,
+          templateName: tpl.name,
+          pageId: tpl.pageId,
+          outcome: "blocked_rule_violation",
+          allowed: false,
+          reason: err.message,
+          structuredCode: err.code,
+        });
+        return deps.jsonResponse({ error: err.message, structuredError: err }, 403);
+      }
     }
     const rule = await upsertUtilityNotificationRule({
       userId: user.id,
@@ -3400,117 +3263,103 @@ export async function handleMetaPlatformRoute(
     } catch {
       return deps.jsonResponse({ error: "Invalid JSON payload." }, 400);
     }
-    const parsed = CreatePausedCampaignSchema.safeParse(rawBody);
+    const parsed = CreateLiveCampaignSchema.safeParse(rawBody);
     if (!parsed.success) {
       return deps.jsonResponse(
         { error: parsed.error.issues[0]?.message || "Invalid campaign wizard payload." },
         400,
       );
     }
-    const d = parsed.data;
 
-    if (d.dailyBudgetNaira >= HIGH_RISK_AD_DAILY_BUDGET_NGN) {
-      const mfaCheck = await requireMfaAssurance(request, {
-        action: "high_risk_ad_spend",
-        resolvedAuth: toResolvedMetaAuth(user),
-        isImpersonated: Boolean(user.impersonatedBy),
-        metadata: { adAccountId: d.adAccountId, dailyBudgetNaira: d.dailyBudgetNaira },
-      });
-      if (!mfaCheck.ok) return mfaCheck.response;
-    }
-
-    const gate = await checkUserMetaCapabilityGate({
-      userId: user.id,
-      assetType: "ad_account",
-      requiredScopes: ["ads_management", "ads_read", "pages_manage_ads"],
-    });
-    if (!gate.gate.allowed && gate.gate.error) {
-      return deps.jsonResponse(
-        { error: gate.gate.error.message, structuredError: gate.gate.error },
-        403,
-      );
-    }
-
-    if (d.partnershipGrantId) {
-      const pGate = await checkUserMetaCapabilityGate({
-        userId: user.id,
-        assetType: "facebook_page",
-        requiredScopes: ["facebook_branded_content_ads_brand"],
-      });
-      if (!pGate.gate.allowed && pGate.gate.error) {
-        return deps.jsonResponse(
-          { error: pGate.gate.error.message, structuredError: pGate.gate.error },
-          403,
-        );
-      }
-      const eligibility = await checkPartnershipBoostEligibility({
-        userId: user.id,
-        grantId: d.partnershipGrantId,
-      });
-      if (!eligibility.eligible && eligibility.error) {
-        return deps.jsonResponse(
-          { error: eligibility.error.message, structuredError: eligibility.error },
-          403,
-        );
-      }
-    }
-
-    const dailyBudgetMinor = Math.round(d.dailyBudgetNaira * 100);
-    const workspace = await getAdsWorkspaceForUser(user.id);
-    const adAccount = workspace.adAccounts.find((a) => a.adAccountId === d.adAccountId);
-    const tok = await getMetaVaultToken({ userId: user.id, assetId: d.adAccountId });
-
-    let metaCampaignId: string | undefined;
-    if (tok) {
-      try {
-        const res = await fetch(
-          `https://graph.facebook.com/v21.0/${encodeURIComponent(d.adAccountId)}/campaigns`,
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${tok}`,
-              "content-type": "application/json",
-            },
-            body: JSON.stringify({
-              name: d.campaignName,
-              objective: d.objective,
-              status: "PAUSED",
-              special_ad_categories: d.specialAdCategories,
-            }),
-          },
-        );
-        await recordMetaResponseRateHeaders(res.headers);
-        const json = (await res.json()) as { id?: string };
-        if (res.ok && json.id) metaCampaignId = json.id;
-      } catch {
-        // Non-fatal in dev/test sandbox mode; entity persists as PAUSED
-      }
-    }
-
-    const created = await createPausedCampaignHierarchy({
+    const res = await createLiveMetaCampaignHierarchy({
       userId: user.id,
       actorId: user.id,
       actorEmail: user.email || "merchant",
-      adAccountId: d.adAccountId,
-      pageId: d.pageId,
-      instagramActorId: d.instagramActorId,
-      campaignName: d.campaignName,
-      objective: d.objective,
-      specialAdCategories: d.specialAdCategories,
-      dailyBudgetMinor,
-      currency: adAccount?.currency || "NGN",
-      adSetName: d.adSetName,
-      targetingSummary: d.targetingSummary,
-      adName: d.adName,
-      headline: d.headline,
-      primaryText: d.primaryText,
-      destinationUrl: d.destinationUrl,
-      mediaUrl: d.mediaUrl,
-      partnershipContentId: d.partnershipGrantId,
-      metaCampaignId,
+      input: parsed.data,
     });
+    if (!res.ok) {
+      return deps.jsonResponse(
+        {
+          ok: false,
+          error: res.error || "Meta campaign creation failed.",
+          ...(res.structuredError ? { structuredError: res.structuredError } : {}),
+          ...(res.partialFailure ? { partialFailure: true } : {}),
+          ...(res.failedStage ? { failedStage: res.failedStage } : {}),
+          ...(res.campaign ? { campaign: res.campaign } : {}),
+          ...(res.adSet ? { adSet: res.adSet } : {}),
+          ...(res.ad ? { ad: res.ad } : {}),
+        },
+        res.statusCode,
+      );
+    }
 
-    return deps.jsonResponse({ ok: true, ...created }, 201);
+    return deps.jsonResponse(
+      {
+        ok: true,
+        ...(res.deduplicated ? { deduplicated: true } : {}),
+        campaign: res.campaign,
+        adSet: res.adSet,
+        ad: res.ad,
+      },
+      res.statusCode,
+    );
+  }
+
+  const resumeCampaignMatch = pathname.match(/^\/api\/meta\/ads\/campaigns\/([^/]+)\/resume$/);
+  if (resumeCampaignMatch && method === "POST") {
+    const campaignId = decodeURIComponent(resumeCampaignMatch[1] || "");
+    const res = await resumeLiveMetaCampaignHierarchy({
+      userId: user.id,
+      actorId: user.id,
+      actorEmail: user.email || "merchant",
+      campaignId,
+    });
+    if (!res.ok) {
+      return deps.jsonResponse(
+        {
+          ok: false,
+          error: res.error || "Failed to resume Meta campaign setup.",
+          ...(res.structuredError ? { structuredError: res.structuredError } : {}),
+          ...(res.partialFailure ? { partialFailure: true } : {}),
+          ...(res.failedStage ? { failedStage: res.failedStage } : {}),
+          ...(res.campaign ? { campaign: res.campaign } : {}),
+          ...(res.adSet ? { adSet: res.adSet } : {}),
+          ...(res.ad ? { ad: res.ad } : {}),
+        },
+        res.statusCode,
+      );
+    }
+    return deps.jsonResponse({
+      ok: true,
+      campaign: res.campaign,
+      adSet: res.adSet,
+      ad: res.ad,
+    });
+  }
+
+  const rollbackCampaignMatch = pathname.match(/^\/api\/meta\/ads\/campaigns\/([^/]+)\/rollback$/);
+  if (rollbackCampaignMatch && method === "POST") {
+    const campaignId = decodeURIComponent(rollbackCampaignMatch[1] || "");
+    const res = await rollbackLiveMetaCampaignHierarchy({
+      userId: user.id,
+      actorId: user.id,
+      actorEmail: user.email || "merchant",
+      campaignId,
+    });
+    if (!res.ok) {
+      return deps.jsonResponse(
+        {
+          ok: false,
+          error: res.error || "Failed to archive partial campaign on Meta.",
+          ...(res.structuredError ? { structuredError: res.structuredError } : {}),
+        },
+        res.statusCode,
+      );
+    }
+    return deps.jsonResponse({
+      ok: true,
+      archivedRemoteIds: res.archivedRemoteIds ?? [],
+    });
   }
 
   if (pathname === "/api/meta/ads/mutate" && method === "POST") {
@@ -3520,61 +3369,178 @@ export async function handleMetaPlatformRoute(
     } catch {
       return deps.jsonResponse({ error: "Invalid JSON payload." }, 400);
     }
-    const parsed = MutateAdSchema.safeParse(rawBody);
+    const parsed = MutateLiveAdSchema.safeParse(rawBody);
     if (!parsed.success) {
-      return deps.jsonResponse({ error: "Invalid ad mutation request." }, 400);
+      return deps.jsonResponse(
+        { error: parsed.error.issues[0]?.message || "Invalid ad mutation request." },
+        400,
+      );
     }
     const d = parsed.data;
 
-    if (
-      d.action === "activate" ||
-      (typeof d.dailyBudgetNaira === "number" &&
-        d.dailyBudgetNaira >= HIGH_RISK_AD_DAILY_BUDGET_NGN)
-    ) {
-      const mfaCheck = await requireMfaAssurance(request, {
-        action: "high_risk_ad_spend",
-        resolvedAuth: toResolvedMetaAuth(user),
-        isImpersonated: Boolean(user.impersonatedBy),
-        metadata: {
-          entityType: d.entityType,
-          entityId: d.entityId,
-          action: d.action,
-          dailyBudgetNaira: d.dailyBudgetNaira,
-        },
-      });
-      if (!mfaCheck.ok) return mfaCheck.response;
-    }
-
-    const tierGate = await checkUserMetaCapabilityGate({
-      userId: user.id,
-      assetType: "ad_account",
-      requiredScopes: ["ads_management"],
-      requireMarketingStandardTier: d.action === "activate",
-    });
-    if (d.action === "activate" && !tierGate.gate.allowed && tierGate.gate.error) {
-      return deps.jsonResponse(
-        { error: tierGate.gate.error.message, structuredError: tierGate.gate.error },
-        403,
-      );
-    }
-
-    const res = await mutateAdCampaignEntity({
+    const res = await mutateLiveMetaAdEntity({
       userId: user.id,
       actorId: user.id,
       actorEmail: user.email || "merchant",
       entityType: d.entityType,
       entityId: d.entityId,
       action: d.action,
-      dailyBudgetMinor: d.dailyBudgetNaira ? Math.round(d.dailyBudgetNaira * 100) : undefined,
+      dailyBudgetMinor: d.dailyBudgetMinor,
+      dailyBudgetMajor: d.dailyBudgetMajor ?? d.dailyBudgetNaira,
+      expectedCurrency: d.expectedCurrency,
       confirmedSpendModal: d.confirmedSpendModal,
     });
     if (!res.ok) {
       return deps.jsonResponse(
-        { error: res.error?.message || "Action blocked", structuredError: res.error },
-        400,
+        {
+          error: res.error || "Action blocked",
+          ...(res.structuredError ? { structuredError: res.structuredError } : {}),
+        },
+        res.statusCode,
       );
     }
     return deps.jsonResponse({ ok: true, entity: res.entity });
+  }
+
+  if (pathname === "/api/meta/ads/sync" && method === "POST") {
+    let rawBody: unknown = {};
+    try {
+      const text = await request.text();
+      if (text.trim()) rawBody = JSON.parse(text);
+    } catch {
+      return deps.jsonResponse({ error: "Invalid JSON payload." }, 400);
+    }
+    const parsed = SyncLiveAdsSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return deps.jsonResponse({ error: "Invalid sync request." }, 400);
+    }
+    const d = parsed.data;
+    const syncedAccounts = await syncUserAdAccountsFromGraph(user.id, d.adAccountId);
+    const syncRes = await syncLiveMetaAdsHierarchy({
+      userId: user.id,
+      actorId: user.id,
+      actorEmail: user.email || "merchant",
+      adAccountId: d.adAccountId,
+      campaignId: d.campaignId,
+    });
+    if (!syncRes.ok) {
+      return deps.jsonResponse(
+        {
+          ok: false,
+          error: syncRes.error || "Failed to synchronize Ads Manager state with Meta.",
+          adAccounts: syncedAccounts.adAccounts,
+        },
+        syncRes.statusCode,
+      );
+    }
+    return deps.jsonResponse({
+      ok: true,
+      syncedCampaigns: syncRes.syncedCampaigns,
+      syncedAdSets: syncRes.syncedAdSets,
+      syncedAds: syncRes.syncedAds,
+      driftDetected: syncRes.driftDetected,
+      adAccounts: syncedAccounts.adAccounts,
+      campaigns: syncRes.campaigns,
+      adSets: syncRes.adSets,
+      ads: syncRes.ads,
+    });
+  }
+
+  // ── Ads Manager Reporting ──────────────────────────────────────────────────
+  const extractReportingInput = (raw: Record<string, unknown>) => {
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (typeof v === "string") {
+        const trimmed = v.trim();
+        if (trimmed) clean[k] = trimmed;
+      } else if (v !== undefined && v !== null) {
+        clean[k] = v;
+      }
+    }
+    return clean;
+  };
+
+  if (pathname === "/api/meta/ads/reporting" && method === "GET") {
+    const rawParams = Object.fromEntries(url.searchParams.entries());
+    const parsed = MetaAdReportingQuerySchema.safeParse(extractReportingInput(rawParams));
+    if (!parsed.success) {
+      return deps.jsonResponse(
+        { error: parsed.error.issues[0]?.message || "Invalid Ads reporting query parameters." },
+        400,
+      );
+    }
+    const res = await getMetaAdReportingWorkspace({
+      userId: user.id,
+      options: parsed.data,
+    });
+    if (!res.ok) {
+      return deps.jsonResponse({ ok: false, error: res.error }, res.statusCode);
+    }
+    return deps.jsonResponse(res.report);
+  }
+
+  if (pathname === "/api/meta/ads/reporting/sync" && method === "POST") {
+    let rawBody: Record<string, unknown> = {};
+    try {
+      const text = await request.text();
+      if (text.trim()) {
+        const parsedJson = JSON.parse(text) as unknown;
+        if (parsedJson && typeof parsedJson === "object" && !Array.isArray(parsedJson)) {
+          rawBody = parsedJson as Record<string, unknown>;
+        }
+      }
+    } catch {
+      return deps.jsonResponse({ error: "Invalid JSON payload." }, 400);
+    }
+    const parsed = MetaAdReportingQuerySchema.safeParse(extractReportingInput(rawBody));
+    if (!parsed.success) {
+      return deps.jsonResponse(
+        { error: parsed.error.issues[0]?.message || "Invalid Ads reporting sync request." },
+        400,
+      );
+    }
+    const res = await syncMetaAdReportingSnapshots({
+      userId: user.id,
+      options: parsed.data,
+    });
+    if (!res.ok) {
+      return deps.jsonResponse(
+        {
+          ok: false,
+          error: res.error,
+          ...(res.structuredError ? { structuredError: res.structuredError } : {}),
+        },
+        res.statusCode,
+      );
+    }
+    return deps.jsonResponse(res.report);
+  }
+
+  if (pathname === "/api/meta/ads/reporting/export" && method === "GET") {
+    const rawParams = Object.fromEntries(url.searchParams.entries());
+    const parsed = MetaAdReportingQuerySchema.safeParse(extractReportingInput(rawParams));
+    if (!parsed.success) {
+      return deps.jsonResponse(
+        { error: parsed.error.issues[0]?.message || "Invalid Ads reporting export parameters." },
+        400,
+      );
+    }
+    const res = await getMetaAdReportingWorkspace({
+      userId: user.id,
+      options: parsed.data,
+    });
+    if (!res.ok) {
+      return deps.jsonResponse({ ok: false, error: res.error }, res.statusCode);
+    }
+    const csv = buildMetaAdReportingCsv(res.report);
+    const filename = `selliboo-ads-reporting-${res.report.query.level}-${res.report.query.dateStart}-to-${res.report.query.dateEnd}.csv`;
+    return new Response(csv, {
+      status: 200,
+      headers: {
+        "content-type": "text/csv; charset=utf-8",
+        "content-disposition": `attachment; filename="${filename}"`,
+      },
+    });
   }
 
   // ── M08: Branded Content Partnerships ──────────────────────────────────────

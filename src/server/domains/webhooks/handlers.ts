@@ -15,11 +15,18 @@ import { recordWebhookEvent } from "../../enterprise-store.server";
 import { resolveAuthorizedMerchantWhatsAppCredentials } from "../../merchant-whatsapp.server";
 import {
   ingestPaidLeadRecord,
+  reconcileUtilityDispatchWebhook,
   recordInboundWebhookAssetEvent,
+  recordUtilityPolicyDecision,
   setMessagingConsentRecord,
   updateMessengerTemplateReviewStatus,
   upsertIncomingPageMention,
 } from "../../meta-platform.server";
+import {
+  isInboundMessengerOptOutText,
+  maskMessengerRecipientId,
+  normalizeMessengerTemplateStatus,
+} from "../../../lib/messenger-utility";
 import { ingestSocialCommentWebhook } from "../../social-leads.server";
 import {
   addPendingInquiry,
@@ -342,25 +349,84 @@ export async function executeVerifiedWebhookJob(params: {
   if (job.eventKind === "meta.dm") {
     const ev = payload["ev"] as {
       sender?: { id?: string; username?: string; name?: string };
-      optin?: { ref?: string; notification_messages_token?: string };
+      optin?: {
+        ref?: string;
+        notification_messages_token?: string;
+        notification_messages_status?: string;
+      };
+      delivery?: { mids?: string[]; watermark?: number; seq?: number };
+      read?: { watermark?: number; seq?: number };
       message?: {
         text?: string;
         is_echo?: boolean;
         attachments?: Array<{ type?: string; payload?: { url?: string } }>;
       };
     };
-    if (ev.optin && ev.sender?.id) {
+    const senderId = ev.sender?.id?.trim() ?? "";
+    if (ev.optin && senderId) {
+      const stopped =
+        (ev.optin.notification_messages_status || "").toUpperCase() === "STOP_NOTIFICATIONS";
       await setMessagingConsentRecord({
         userId: job.tenantUserId,
         channel: isInstagram ? "instagram" : "messenger",
-        contactKey: ev.sender.id,
+        contactKey: senderId,
         purpose: "transactional_utility",
-        source: "meta_webhook_optin",
-        granted: true,
+        source: stopped ? "meta_webhook_optout" : "meta_webhook_optin",
+        granted: !stopped,
+      }).catch(() => undefined);
+      if (!isInstagram) {
+        await recordUtilityPolicyDecision(job.tenantUserId, {
+          action: "webhook_reconcile",
+          pageId: job.assetId,
+          recipientMasked: maskMessengerRecipientId(senderId),
+          outcome: stopped ? "blocked_opted_out" : "allowed_provider_accepted",
+          allowed: !stopped,
+          reason: stopped
+            ? "Customer disabled Messenger notification messages via optin webhook."
+            : "Customer opted in to Messenger utility notifications via optin webhook.",
+        }).catch(() => undefined);
+      }
+    }
+
+    if (!isInstagram && ev.delivery) {
+      const recipientHash = senderId
+        ? sha256Hex(`${job.assetId}:${senderId}`).slice(0, 32)
+        : undefined;
+      const rec = await reconcileUtilityDispatchWebhook({
+        userId: job.tenantUserId,
+        pageId: job.assetId,
+        eventType: "delivery",
+        mids: ev.delivery.mids,
+        watermarkMs: ev.delivery.watermark,
+        recipientIdHash: recipientHash,
+      }).catch(() => ({ updatedCount: 0, updatedRecords: [] }));
+      if (rec.updatedCount > 0) {
+        await recordUtilityPolicyDecision(job.tenantUserId, {
+          action: "webhook_reconcile",
+          pageId: job.assetId,
+          recipientMasked: senderId ? maskMessengerRecipientId(senderId) : undefined,
+          outcome: "allowed_provider_accepted",
+          allowed: true,
+          reason: `Reconciled confirmed Messenger delivery for ${rec.updatedCount} dispatch record(s).`,
+          dispatchId: rec.updatedRecords[0]?.id,
+        }).catch(() => undefined);
+      }
+    }
+
+    if (!isInstagram && ev.read) {
+      const recipientHash = senderId
+        ? sha256Hex(`${job.assetId}:${senderId}`).slice(0, 32)
+        : undefined;
+      await reconcileUtilityDispatchWebhook({
+        userId: job.tenantUserId,
+        pageId: job.assetId,
+        eventType: "read",
+        watermarkMs: ev.read.watermark,
+        recipientIdHash: recipientHash,
       }).catch(() => undefined);
     }
+
     let ingested = 0;
-    const senderId = ev.sender?.id ?? "";
     if (!ev.message?.is_echo && senderId && senderId !== job.assetId) {
       const mediaTokens: string[] = [];
       for (const att of ev.message?.attachments ?? []) {
@@ -388,6 +454,24 @@ export async function executeVerifiedWebhookJob(params: {
         }
       }
       const rawText = ev.message?.text?.trim() || "";
+      if (!isInstagram && isInboundMessengerOptOutText(rawText)) {
+        await setMessagingConsentRecord({
+          userId: job.tenantUserId,
+          channel: "messenger",
+          contactKey: senderId,
+          purpose: "transactional_utility",
+          source: "meta_webhook_stop_keyword",
+          granted: false,
+        }).catch(() => undefined);
+        await recordUtilityPolicyDecision(job.tenantUserId, {
+          action: "webhook_reconcile",
+          pageId: job.assetId,
+          recipientMasked: maskMessengerRecipientId(senderId),
+          outcome: "blocked_opted_out",
+          allowed: false,
+          reason: "Customer replied with opt-out keyword; Messenger utility messages blocked.",
+        }).catch(() => undefined);
+      }
       const fallbackAtt =
         !rawText && mediaTokens.length === 0 && ev.message?.attachments?.length
           ? `[${ev.message.attachments[0]?.type || "media"} sent on ${channelKind}]`
@@ -441,21 +525,37 @@ export async function executeVerifiedWebhookJob(params: {
       event?: string;
       message_template_id?: string | number;
       message_template_name?: string;
+      message_template_category?: string;
+      new_category?: string;
       reason?: string;
     };
-    const status =
-      tplVal.event === "APPROVED"
-        ? "APPROVED"
-        : tplVal.event === "REJECTED"
-          ? "REJECTED"
-          : "PENDING";
+    const newCategory = (tplVal.new_category || tplVal.message_template_category || "").toUpperCase();
+    const recategorizedNonUtility = Boolean(newCategory && newCategory !== "UTILITY");
+    const status = recategorizedNonUtility
+      ? "REJECTED"
+      : normalizeMessengerTemplateStatus(tplVal.event);
+    const reason = recategorizedNonUtility
+      ? `Meta recategorized template to ${newCategory}; ineligible for Utility messaging.`
+      : tplVal.reason;
+    const metaTemplateId = tplVal.message_template_id
+      ? String(tplVal.message_template_id)
+      : undefined;
     await updateMessengerTemplateReviewStatus({
       pageId: job.assetId,
       templateName: tplVal.message_template_name,
-      metaTemplateId: tplVal.message_template_id ? String(tplVal.message_template_id) : undefined,
+      metaTemplateId,
       status,
-      rejectionReason: tplVal.reason,
+      rejectionReason: reason,
     });
+    await recordUtilityPolicyDecision(job.tenantUserId, {
+      action: "webhook_reconcile",
+      templateName: tplVal.message_template_name,
+      pageId: job.assetId,
+      outcome:
+        status === "APPROVED" ? "allowed_provider_accepted" : "blocked_unapproved_template",
+      allowed: status === "APPROVED",
+      reason: `Webhook template status update: ${status}${reason ? ` (${reason})` : ""}.`,
+    }).catch(() => undefined);
     await recordMetaAssetEvent();
     return { ingested: 0 };
   }
@@ -1390,10 +1490,22 @@ export async function handleMetaWebhookPost(
         continue;
       }
       if (ev.message?.is_echo && !ev.optin) continue;
+      const hasDeliveryOrRead = Boolean(ev.delivery || ev.read);
       const senderId = ev.sender?.id?.trim() ?? "";
-      if (!ev.optin && (!senderId || senderId === targetId)) continue;
+      if (!ev.optin && !hasDeliveryOrRead && (!senderId || senderId === targetId)) continue;
 
-      const remoteMid = ev.message?.mid?.trim() || ev.postback?.mid?.trim() || undefined;
+      const remoteMid =
+        ev.message?.mid?.trim() ||
+        ev.postback?.mid?.trim() ||
+        (ev.delivery?.mids?.[0]?.trim() ? `deliv:${ev.delivery.mids[0].trim()}` : undefined) ||
+        (ev.read?.watermark ? `read:${senderId || targetId}:${ev.read.watermark}` : undefined);
+      const eventField = ev.delivery
+        ? "message_deliveries"
+        : ev.read
+          ? "message_reads"
+          : ev.optin
+            ? "messaging_optins"
+            : "messages";
       itemsToEnqueue.push({
         provider: providerKey,
         endpoint,
@@ -1402,7 +1514,7 @@ export async function handleMetaWebhookPost(
         tenantUserId: matched.userId,
         tenantSlug: matched.slug,
         eventKind: "meta.dm",
-        field: "messages",
+        field: eventField,
         remoteEventId: remoteMid,
         fallbackFingerprintSource: {
           senderId,
@@ -1414,11 +1526,14 @@ export async function handleMetaWebhookPost(
             url: a.payload?.url ?? "",
           })),
           optinRef: ev.optin?.ref ?? "",
+          deliveryMids: ev.delivery?.mids ?? [],
+          deliveryWatermark: ev.delivery?.watermark ?? 0,
+          readWatermark: ev.read?.watermark ?? 0,
         },
         conversationKey: `${matched.userId}:${storeChannelKey}:${senderId || targetId}`,
         verifiedSecretSource: verifiedSecret.source,
         itemPayload: { ev },
-        payloadSummary: `${storeChannelKey}.dm asset=${targetId}`,
+        payloadSummary: `${storeChannelKey}.${eventField} asset=${targetId}`,
       });
       entryQueuedAny = true;
     }

@@ -64,6 +64,7 @@ export const META_WEBHOOK_PROVIDER_REGISTRY: Readonly<
       "message_deliveries",
       "message_reads",
       "message_echoes",
+      "message_template_status_update",
       "feed",
       "leadgen",
       "mention",
@@ -78,6 +79,7 @@ export const META_WEBHOOK_PROVIDER_REGISTRY: Readonly<
       message_deliveries: ["pages_messaging"],
       message_reads: ["pages_messaging"],
       message_echoes: ["pages_messaging"],
+      message_template_status_update: ["pages_utility_messaging", "pages_manage_metadata"],
       feed: ["pages_read_engagement"],
       leadgen: ["leads_retrieval"],
       mention: ["pages_manage_engagement"],
@@ -280,6 +282,14 @@ export function resolveWebhookSubscriptionSpec(params: {
     candidates = [];
     if (!hasKnownGrants || grantedSet.has("pages_messaging")) {
       candidates.push("messages", "messaging_postbacks");
+    }
+    if (grantedSet.has("pages_utility_messaging")) {
+      candidates.push(
+        "message_deliveries",
+        "message_reads",
+        "messaging_optins",
+        "message_template_status_update",
+      );
     }
     if (
       !hasKnownGrants ||
