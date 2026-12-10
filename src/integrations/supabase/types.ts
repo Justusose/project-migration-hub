@@ -171,6 +171,43 @@ export type Database = {
         }
         Relationships: []
       }
+      document_link_revocations: {
+        Row: {
+          created_at: string
+          document_key: string
+          document_type: string
+          id: string
+          link_id: string | null
+          reason: string
+          revoked_before: string | null
+          revoked_by: string | null
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          document_key: string
+          document_type?: string
+          id?: string
+          link_id?: string | null
+          reason?: string
+          revoked_before?: string | null
+          revoked_by?: string | null
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          document_key?: string
+          document_type?: string
+          id?: string
+          link_id?: string | null
+          reason?: string
+          revoked_before?: string | null
+          revoked_by?: string | null
+          user_id?: string
+        }
+        Relationships: []
+      }
       follow_ups: {
         Row: {
           created_at: string
