@@ -11,7 +11,7 @@ import crypto from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import { getUserScopedSupabaseClient, verifySupabaseUser } from "../../shared/auth.server";
 import { jsonResponse } from "../../shared/http.server";
-import { TOPUP_CATALOG, buildPublicChannelsStatus, checkRateLimit, isMetaOAuthConfigured, revokeExternalChannelTokensBestEffort } from "../../api.server";
+import { TOPUP_CATALOG, buildPublicChannelsStatus, checkRateLimit, isMetaOAuthConfigured, resolveOAuthBaseOrigin, revokeExternalChannelTokensBestEffort } from "../../api.server";
 import { listMessagingConsents } from "../../meta-platform.server";
 import {
   createMerchantWhatsAppTemplate,
@@ -27,7 +27,7 @@ export async function handleGetSettingsWorkspace(request: Request): Promise<Resp
 
   const [settings, channels] = await Promise.all([
     getTenantSettingsWorkspace(user.id),
-    buildPublicChannelsStatus(user.id),
+    buildPublicChannelsStatus(user.id, resolveOAuthBaseOrigin(request, "")),
   ]);
 
   const userAgent = request.headers.get("user-agent") || "Browser session";

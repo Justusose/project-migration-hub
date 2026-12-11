@@ -220,7 +220,7 @@ export async function sendWhatsAppOrBuildLink(payload: {
     },
     body: JSON.stringify(payload),
   });
-  const json = (await res.json()) as SendWhatsAppResponse & {
+  const json = (await res.json().catch(() => ({}))) as SendWhatsAppResponse & {
     error?: string;
     code?: string;
     window?: WhatsApp24hWindowEvaluation;
@@ -231,7 +231,7 @@ export async function sendWhatsAppOrBuildLink(payload: {
   };
   if (!res.ok) {
     return {
-      error: json.error || "Could not prepare WhatsApp message.",
+      error: json.error || `Could not prepare WhatsApp message (HTTP ${res.status}).`,
       ...(json.code ? { code: json.code } : {}),
       ...(json.window ? { window: json.window } : {}),
       ...(Array.isArray(json.missingPermissions)
@@ -276,7 +276,7 @@ export async function connectTenantChannel(
     },
     body: JSON.stringify(payload),
   });
-  const json = (await res.json()) as {
+  const json = (await res.json().catch(() => ({}))) as {
     channels?: TenantChannelsPublicStatus;
     error?: string;
     code?: string;
@@ -287,7 +287,7 @@ export async function connectTenantChannel(
   };
   if (!res.ok) {
     return {
-      error: json.error || `Could not connect ${channel}.`,
+      error: json.error || `Could not connect ${channel} (HTTP ${res.status}).`,
       ...(json.code ? { code: json.code } : {}),
       ...(json.currentProvider ? { currentProvider: json.currentProvider } : {}),
       ...(json.targetProvider ? { targetProvider: json.targetProvider } : {}),
@@ -312,11 +312,11 @@ export async function disconnectTenantChannel(
     method: "DELETE",
     headers: { Authorization: `Bearer ${token}` },
   });
-  const json = (await res.json()) as {
+  const json = (await res.json().catch(() => ({}))) as {
     channels?: TenantChannelsPublicStatus;
     error?: string;
   };
-  if (!res.ok) return { error: json.error || `Could not disconnect ${channel}.` };
+  if (!res.ok) return { error: json.error || `Could not disconnect ${channel} (HTTP ${res.status}).` };
   return { channels: json.channels };
 }
 
@@ -346,7 +346,7 @@ export async function sendChannelReply(payload: {
     },
     body: JSON.stringify(payload),
   });
-  const json = (await res.json()) as {
+  const json = (await res.json().catch(() => ({}))) as {
     delivered?: boolean;
     reason?: string;
     error?: string;
@@ -358,7 +358,7 @@ export async function sendChannelReply(payload: {
   if (!res.ok) {
     return {
       delivered: false,
-      error: json.error || "Could not send reply.",
+      error: json.error || `Could not send reply (HTTP ${res.status}).`,
       ...(json.code ? { code: json.code } : {}),
       ...(typeof json.candidateCount === "number" ? { candidateCount: json.candidateCount } : {}),
       ...(Array.isArray(json.missingPermissions)
@@ -429,8 +429,8 @@ export async function saveQuickReplies(
     },
     body: JSON.stringify({ quickReplies }),
   });
-  const json = (await res.json()) as { quickReplies?: InboxQuickReply[]; error?: string };
-  if (!res.ok) return { error: json.error || "Could not save quick replies." };
+  const json = (await res.json().catch(() => ({}))) as { quickReplies?: InboxQuickReply[]; error?: string };
+  if (!res.ok) return { error: json.error || `Could not save quick replies (HTTP ${res.status}).` };
   return { quickReplies: json.quickReplies };
 }
 
@@ -480,8 +480,8 @@ export async function requestSuggestedReply(payload: {
     },
     body: JSON.stringify(payload),
   });
-  const json = (await res.json()) as { suggestion?: InboxSuggestedReply; error?: string };
-  if (!res.ok) return { error: json.error || "Could not generate suggested reply." };
+  const json = (await res.json().catch(() => ({}))) as { suggestion?: InboxSuggestedReply; error?: string };
+  if (!res.ok) return { error: json.error || `Could not generate suggested reply (HTTP ${res.status}).` };
   return { suggestion: json.suggestion };
 }
 
@@ -518,8 +518,8 @@ export async function uploadInboxMedia(payload: {
     },
     body: JSON.stringify(payload),
   });
-  const json = (await res.json()) as { token?: string; url?: string; error?: string };
-  if (!res.ok) return { error: json.error || "Could not upload media." };
+  const json = (await res.json().catch(() => ({}))) as { token?: string; url?: string; error?: string };
+  if (!res.ok) return { error: json.error || `Could not upload media (HTTP ${res.status}).` };
   return { token: json.token, url: json.url };
 }
 
@@ -583,8 +583,8 @@ export async function saveSettingsSection(
     },
     body: JSON.stringify(payload),
   });
-  const json = (await res.json()) as { settings?: TenantSettingsWorkspace; error?: string };
-  if (!res.ok) return { error: json.error || "Could not save settings." };
+  const json = (await res.json().catch(() => ({}))) as { settings?: TenantSettingsWorkspace; error?: string };
+  if (!res.ok) return { error: json.error || `Could not save settings (HTTP ${res.status}).` };
   return { settings: json.settings };
 }
 
@@ -598,8 +598,8 @@ export async function runChannelsHealthCheck(): Promise<{
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
   });
-  const json = (await res.json()) as { channels?: TenantChannelsPublicStatus; error?: string };
-  if (!res.ok) return { error: json.error || "Could not run health check." };
+  const json = (await res.json().catch(() => ({}))) as { channels?: TenantChannelsPublicStatus; error?: string };
+  if (!res.ok) return { error: json.error || `Could not run health check (HTTP ${res.status}).` };
   return { channels: json.channels };
 }
 
@@ -612,11 +612,11 @@ export async function fetchChannelPermissions(): Promise<{
   const res = await withImpersonationFetch("/api/channels/permissions", {
     headers: { Authorization: `Bearer ${token}` },
   });
-  const json = (await res.json()) as {
+  const json = (await res.json().catch(() => ({}))) as {
     channels?: TenantChannelsPublicStatus;
     error?: string;
   };
-  if (!res.ok) return { error: json.error || "Could not load channel permissions." };
+  if (!res.ok) return { error: json.error || `Could not load channel permissions (HTTP ${res.status}).` };
   return { channels: json.channels };
 }
 

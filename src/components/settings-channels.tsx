@@ -2464,17 +2464,19 @@ export function ChannelsSubPage({
                 <div className="mt-3 space-y-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3.5">
                   <div>
                     <span className="block text-xs font-semibold text-[#28234A]">
-                      Fixed OAuth Redirect / Callback URI (registered in TikTok Portal)
+                      Active OAuth Redirect / Callback URI (must match TikTok Developer Portal)
                     </span>
                     <div className="mt-1 flex items-center gap-2">
                       <code className="flex-1 truncate rounded border border-[#E5E2F5] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#16132B]">
-                        {TIKTOK_PRODUCTION_REDIRECT_URI}
+                        {channelsStatus?.tiktokRedirectUri || TIKTOK_PRODUCTION_REDIRECT_URI}
                       </code>
                       <button
                         type="button"
                         onClick={() => {
+                          const targetUri =
+                            channelsStatus?.tiktokRedirectUri || TIKTOK_PRODUCTION_REDIRECT_URI;
                           if (navigator.clipboard) {
-                            void navigator.clipboard.writeText(TIKTOK_PRODUCTION_REDIRECT_URI);
+                            void navigator.clipboard.writeText(targetUri);
                             onToast("TikTok Callback URL copied");
                           }
                         }}
@@ -2484,6 +2486,10 @@ export function ChannelsSubPage({
                         <span>Copy</span>
                       </button>
                     </div>
+                    <p className="mt-1 text-[11px] text-[#524E6E]">
+                      Register this exact URL under <strong>Redirect URI</strong> in TikTok Developer
+                      Portal (or set <code>TIKTOK_REDIRECT_URI</code> in deployment Secrets).
+                    </p>
                   </div>
 
                   <div>

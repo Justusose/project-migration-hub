@@ -635,6 +635,7 @@ export interface TenantChannelsPublicStatus {
   };
   tiktokOAuthAvailable?: boolean | undefined;
   tiktokBusinessOAuthAvailable?: boolean | undefined;
+  tiktokRedirectUri?: string | undefined;
   tiktokBusiness?: TikTokPublicChannelSlot | undefined;
   tiktok?: TikTokPublicChannelSlot | undefined;
   websiteChat: {

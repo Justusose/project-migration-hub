@@ -69,23 +69,114 @@ export function isTikTokOAuthConfigured(): boolean {
   return isBusinessTikTokConfigured();
 }
 
+const ALLOWED_TIKTOK_OAUTH_DOMAINS = [
+  "run.app",
+  "vercel.app",
+  "lovable.app",
+  "lovableproject.com",
+  "netlify.app",
+  "selliboo.com.ng",
+  "selliboo.ng",
+  "selliboo.app",
+  "selliboo.com",
+];
+
+function isLocalLoopbackOrigin(rawOrigin: string): boolean {
+  try {
+    const parsed = new URL(rawOrigin);
+    const host = parsed.hostname.toLowerCase();
+    return parsed.protocol === "http:" && (host === "localhost" || host === "127.0.0.1");
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedTikTokOrigin(rawOrigin: string): boolean {
+  try {
+    const parsed = new URL(rawOrigin);
+    const host = parsed.hostname.toLowerCase();
+    const envAppUrl = process.env["APP_URL"]?.trim();
+    if (envAppUrl) {
+      try {
+        const appHost = new URL(envAppUrl).hostname.toLowerCase();
+        if (parsed.protocol === "https:" && host === appHost) return true;
+      } catch {
+        // Ignore malformed APP_URL
+      }
+    }
+    if (parsed.protocol === "https:") {
+      return ALLOWED_TIKTOK_OAUTH_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
+    }
+    if (parsed.protocol === "http:") {
+      return host === "localhost" || host === "127.0.0.1";
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function isAllowedTikTokCallbackUri(rawUri: string): boolean {
+  try {
+    const parsed = new URL(rawUri);
+    const cleanPath = parsed.pathname.replace(/\/+$/, "");
+    return isAllowedTikTokOrigin(parsed.origin) && cleanPath === "/api/oauth/tiktok/callback";
+  } catch {
+    return false;
+  }
+}
+
+export function resolveTikTokRedirectUri(returnOrigin: string = ""): string {
+  const configured = process.env["TIKTOK_REDIRECT_URI"]?.trim() || "";
+  if (configured) {
+    try {
+      const parsed = new URL(configured);
+      const cleanPath = parsed.pathname.replace(/\/+$/, "");
+      if (isAllowedTikTokOrigin(parsed.origin) && cleanPath === "/api/oauth/tiktok/callback") {
+        return `${parsed.origin}/api/oauth/tiktok/callback`;
+      }
+    } catch {
+      // Fall through when TIKTOK_REDIRECT_URI is malformed
+    }
+  }
+  if (returnOrigin && isLocalLoopbackOrigin(returnOrigin)) {
+    return `${returnOrigin.replace(/\/+$/, "")}/api/oauth/tiktok/callback`;
+  }
+  const envAppUrl = process.env["APP_URL"]?.trim() || "";
+  if (envAppUrl && returnOrigin) {
+    try {
+      const appParsed = new URL(envAppUrl);
+      const retParsed = new URL(returnOrigin);
+      if (
+        appParsed.origin === retParsed.origin &&
+        isAllowedTikTokOrigin(appParsed.origin)
+      ) {
+        return `${appParsed.origin}/api/oauth/tiktok/callback`;
+      }
+    } catch {
+      // Ignore malformed URLs and fall back to canonical callback
+    }
+  }
+  return TIKTOK_REDIRECT_URI;
+}
+
 export function assertRegisteredTikTokRedirectUri(
   outgoingAuthorizeUrl: string,
-  expectedRedirectUri: string = TIKTOK_REDIRECT_URI,
+  expectedRedirectUri: string = resolveTikTokRedirectUri(),
 ): { ok: true; redirectUri: string } | { ok: false; error: string } {
-  if (expectedRedirectUri !== TIKTOK_REDIRECT_URI) {
+  if (!isAllowedTikTokCallbackUri(expectedRedirectUri)) {
     return {
       ok: false,
-      error: `TikTok redirect_uri must match the registered production callback URL (${TIKTOK_REDIRECT_URI}).`,
+      error: `TikTok redirect_uri must be an allowlisted /api/oauth/tiktok/callback URL (expected ${resolveTikTokRedirectUri()}).`,
     };
   }
   try {
     const parsed = new URL(outgoingAuthorizeUrl);
     const actualRedirectUri = parsed.searchParams.get("redirect_uri") ?? "";
-    if (actualRedirectUri !== TIKTOK_REDIRECT_URI) {
+    if (actualRedirectUri !== expectedRedirectUri) {
       return {
         ok: false,
-        error: `Outgoing TikTok OAuth redirect_uri (${actualRedirectUri || "missing"}) does not match registered URI (${TIKTOK_REDIRECT_URI}).`,
+        error: `Outgoing TikTok OAuth redirect_uri (${actualRedirectUri || "missing"}) does not match expected URI (${expectedRedirectUri}).`,
       };
     }
     return { ok: true, redirectUri: actualRedirectUri };
@@ -100,6 +191,7 @@ export function assertRegisteredTikTokRedirectUri(
 export function resolveTikTokAuthorizeUrl(params: {
   accountType?: TikTokAccountType;
   redirectUri?: string;
+  returnOrigin?: string;
   state: string;
   forcePrompt?: boolean;
 }): {
@@ -111,15 +203,16 @@ export function resolveTikTokAuthorizeUrl(params: {
   error?: string;
 } {
   const cfg = getTikTokRuntimeConfig();
-  const redirectUri = params.redirectUri ?? TIKTOK_REDIRECT_URI;
+  const expectedRedirectUri = resolveTikTokRedirectUri(params.returnOrigin ?? "");
+  const redirectUri = params.redirectUri ?? expectedRedirectUri;
 
-  if (redirectUri !== TIKTOK_REDIRECT_URI) {
+  if (redirectUri !== expectedRedirectUri || !isAllowedTikTokCallbackUri(redirectUri)) {
     return {
       configured: false,
       accountType: "business",
       apiMode: "business_v1_3",
       redirectUri,
-      error: `TikTok redirect_uri validation failed: expected ${TIKTOK_REDIRECT_URI}.`,
+      error: `TikTok redirect_uri validation failed: expected ${expectedRedirectUri}.`,
     };
   }
 
@@ -304,14 +397,16 @@ export async function exchangeTikTokOAuthCode(params: {
   accountType?: TikTokAccountType;
   code: string;
   redirectUri?: string;
+  returnOrigin?: string;
 }): Promise<TikTokTokenExchangeSuccess | TikTokTokenExchangeFailure> {
   const cfg = getTikTokRuntimeConfig();
-  const redirectUri = params.redirectUri ?? TIKTOK_REDIRECT_URI;
+  const expectedRedirectUri = resolveTikTokRedirectUri(params.returnOrigin ?? "");
+  const redirectUri = params.redirectUri ?? expectedRedirectUri;
 
-  if (redirectUri !== TIKTOK_REDIRECT_URI) {
+  if (redirectUri !== expectedRedirectUri || !isAllowedTikTokCallbackUri(redirectUri)) {
     return {
       ok: false,
-      message: `TikTok redirect URI mismatch during token exchange. Expected ${TIKTOK_REDIRECT_URI}.`,
+      message: `TikTok redirect URI mismatch during token exchange. Expected ${expectedRedirectUri}.`,
     };
   }
 

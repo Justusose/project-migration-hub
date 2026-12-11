@@ -515,115 +515,180 @@ function rowToChannels(
   return out;
 }
 
+function normalizeChannelConfigRow(
+  row: Record<string, unknown>,
+  fallbackNow: string,
+): Record<string, unknown> {
+  return {
+    id: row["id"] ?? "",
+    user_id: row["user_id"] ?? "",
+    platform: row["platform"] ?? "",
+    meta_user_id: row["meta_user_id"] ?? null,
+    connected: Boolean(row["connected"]),
+    connection_mode: row["connection_mode"] ?? null,
+    auth_provider: row["auth_provider"] ?? null,
+    account_id: typeof row["account_id"] === "string" ? row["account_id"] : "",
+    account_name: typeof row["account_name"] === "string" ? row["account_name"] : "",
+    handle: typeof row["handle"] === "string" ? row["handle"] : "",
+    linked_page_id: row["linked_page_id"] ?? null,
+    linked_page_name: row["linked_page_name"] ?? null,
+    waba_id: row["waba_id"] ?? null,
+    business_id: row["business_id"] ?? null,
+    app_id: row["app_id"] ?? null,
+    config_id: row["config_id"] ?? null,
+    token_type: row["token_type"] ?? null,
+    token_ref: row["token_ref"] ?? null,
+    coexistence_mode: Boolean(row["coexistence_mode"]),
+    encrypted_access_token: row["encrypted_access_token"] ?? null,
+    encrypted_refresh_token: row["encrypted_refresh_token"] ?? null,
+    encrypted_app_secret: row["encrypted_app_secret"] ?? null,
+    verify_token: row["verify_token"] ?? null,
+    granted_scopes: Array.isArray(row["granted_scopes"]) ? row["granted_scopes"] : [],
+    token_expires_at: row["token_expires_at"] ?? null,
+    last_token_refresh_at: row["last_token_refresh_at"] ?? null,
+    last_health_check: row["last_health_check"] ?? null,
+    capabilities_snapshot: row["capabilities_snapshot"] ?? null,
+    connection_history: Array.isArray(row["connection_history"]) ? row["connection_history"] : [],
+    metadata:
+      row["metadata"] && typeof row["metadata"] === "object" && !Array.isArray(row["metadata"])
+        ? row["metadata"]
+        : {},
+    updated_at: typeof row["updated_at"] === "string" && row["updated_at"] ? row["updated_at"] : fallbackNow,
+  };
+}
+
 export function buildChannelConfigRows(ch: TenantSocialChannels): Record<string, unknown>[] {
   const rows: Record<string, unknown>[] = [];
   const metaUserId = ch.metaUserId || null;
+  const fallbackNow = new Date().toISOString();
 
   if (ch.whatsapp) {
     const w = ch.whatsapp;
-    rows.push({
-      id: `${ch.userId}:whatsapp`,
-      user_id: ch.userId,
-      platform: "whatsapp",
-      meta_user_id: metaUserId,
-      connected: Boolean(w.connected),
-      connection_mode: w.connectionMode ?? null,
-      account_id: w.phoneNumberId || "",
-      account_name: w.displayPhone || "",
-      handle: "",
-      waba_id: w.wabaId ?? null,
-      business_id: w.businessId ?? null,
-      app_id: w.appId ?? null,
-      config_id: w.configId ?? null,
-      token_type: w.tokenType ?? null,
-      coexistence_mode: Boolean(w.coexistenceMode),
-      encrypted_access_token: encryptDbSecret(w.accessToken),
-      encrypted_app_secret: encryptDbSecret(w.appSecret),
-      verify_token: w.verifyToken ?? null,
-      last_health_check: w.lastHealthCheck ?? null,
-      capabilities_snapshot: w.capabilitiesSnapshot ?? null,
-      metadata: {},
-      updated_at: w.updatedAt || new Date().toISOString(),
-    });
+    rows.push(
+      normalizeChannelConfigRow(
+        {
+          id: `${ch.userId}:whatsapp`,
+          user_id: ch.userId,
+          platform: "whatsapp",
+          meta_user_id: metaUserId,
+          connected: Boolean(w.connected),
+          connection_mode: w.connectionMode ?? null,
+          account_id: w.phoneNumberId || "",
+          account_name: w.displayPhone || "",
+          handle: "",
+          waba_id: w.wabaId ?? null,
+          business_id: w.businessId ?? null,
+          app_id: w.appId ?? null,
+          config_id: w.configId ?? null,
+          token_type: w.tokenType ?? null,
+          coexistence_mode: Boolean(w.coexistenceMode),
+          encrypted_access_token: encryptDbSecret(w.accessToken),
+          encrypted_app_secret: encryptDbSecret(w.appSecret),
+          verify_token: w.verifyToken ?? null,
+          granted_scopes: w.capabilitiesSnapshot?.grantedScopes ?? [],
+          last_health_check: w.lastHealthCheck ?? null,
+          capabilities_snapshot: w.capabilitiesSnapshot ?? null,
+          metadata: {},
+          updated_at: w.updatedAt || fallbackNow,
+        },
+        fallbackNow,
+      ),
+    );
   }
   if (ch.instagram) {
     const ig = ch.instagram;
-    rows.push({
-      id: `${ch.userId}:instagram`,
-      user_id: ch.userId,
-      platform: "instagram",
-      meta_user_id: metaUserId,
-      connected: Boolean(ig.connected),
-      connection_mode: ig.connectionMode ?? null,
-      auth_provider: ig.authProvider ?? null,
-      account_id: ig.accountId || "",
-      account_name: ig.handle || "",
-      handle: ig.handle || "",
-      linked_page_id: ig.linkedPageId ?? null,
-      linked_page_name: ig.linkedPageName ?? null,
-      app_id: ig.appId ?? null,
-      config_id: ig.configId ?? null,
-      token_type: ig.tokenType ?? null,
-      token_ref: ig.tokenRef ?? null,
-      encrypted_access_token: encryptDbSecret(ig.accessToken),
-      encrypted_app_secret: encryptDbSecret(ig.appSecret),
-      verify_token: ig.verifyToken ?? null,
-      granted_scopes: ig.grantedScopes ?? [],
-      token_expires_at: ig.tokenExpiresAt ?? null,
-      last_token_refresh_at: ig.lastTokenRefreshAt ?? null,
-      last_health_check: ig.lastHealthCheck ?? null,
-      capabilities_snapshot: ig.capabilitiesSnapshot ?? null,
-      connection_history: ig.connectionHistory ?? [],
-      metadata: {},
-      updated_at: ig.updatedAt || new Date().toISOString(),
-    });
+    rows.push(
+      normalizeChannelConfigRow(
+        {
+          id: `${ch.userId}:instagram`,
+          user_id: ch.userId,
+          platform: "instagram",
+          meta_user_id: metaUserId,
+          connected: Boolean(ig.connected),
+          connection_mode: ig.connectionMode ?? null,
+          auth_provider: ig.authProvider ?? null,
+          account_id: ig.accountId || "",
+          account_name: ig.handle || "",
+          handle: ig.handle || "",
+          linked_page_id: ig.linkedPageId ?? null,
+          linked_page_name: ig.linkedPageName ?? null,
+          app_id: ig.appId ?? null,
+          config_id: ig.configId ?? null,
+          token_type: ig.tokenType ?? null,
+          token_ref: ig.tokenRef ?? null,
+          encrypted_access_token: encryptDbSecret(ig.accessToken),
+          encrypted_app_secret: encryptDbSecret(ig.appSecret),
+          verify_token: ig.verifyToken ?? null,
+          granted_scopes: ig.grantedScopes ?? [],
+          token_expires_at: ig.tokenExpiresAt ?? null,
+          last_token_refresh_at: ig.lastTokenRefreshAt ?? null,
+          last_health_check: ig.lastHealthCheck ?? null,
+          capabilities_snapshot: ig.capabilitiesSnapshot ?? null,
+          connection_history: ig.connectionHistory ?? [],
+          metadata: {},
+          updated_at: ig.updatedAt || fallbackNow,
+        },
+        fallbackNow,
+      ),
+    );
   }
   if (ch.facebook) {
     const fb = ch.facebook;
-    rows.push({
-      id: `${ch.userId}:facebook`,
-      user_id: ch.userId,
-      platform: "facebook",
-      meta_user_id: metaUserId,
-      connected: Boolean(fb.connected),
-      connection_mode: fb.connectionMode ?? null,
-      account_id: fb.pageId || "",
-      account_name: fb.pageName || "",
-      handle: "",
-      business_id: fb.businessId ?? null,
-      app_id: fb.appId ?? null,
-      config_id: fb.configId ?? null,
-      token_type: fb.tokenType ?? null,
-      encrypted_access_token: encryptDbSecret(fb.accessToken),
-      encrypted_app_secret: encryptDbSecret(fb.appSecret),
-      verify_token: fb.verifyToken ?? null,
-      last_health_check: fb.lastHealthCheck ?? null,
-      capabilities_snapshot: fb.capabilitiesSnapshot ?? null,
-      metadata: {},
-      updated_at: fb.updatedAt || new Date().toISOString(),
-    });
+    rows.push(
+      normalizeChannelConfigRow(
+        {
+          id: `${ch.userId}:facebook`,
+          user_id: ch.userId,
+          platform: "facebook",
+          meta_user_id: metaUserId,
+          connected: Boolean(fb.connected),
+          connection_mode: fb.connectionMode ?? null,
+          account_id: fb.pageId || "",
+          account_name: fb.pageName || "",
+          handle: "",
+          business_id: fb.businessId ?? null,
+          app_id: fb.appId ?? null,
+          config_id: fb.configId ?? null,
+          token_type: fb.tokenType ?? null,
+          encrypted_access_token: encryptDbSecret(fb.accessToken),
+          encrypted_app_secret: encryptDbSecret(fb.appSecret),
+          verify_token: fb.verifyToken ?? null,
+          granted_scopes: fb.capabilitiesSnapshot?.grantedScopes ?? [],
+          last_health_check: fb.lastHealthCheck ?? null,
+          capabilities_snapshot: fb.capabilitiesSnapshot ?? null,
+          metadata: {},
+          updated_at: fb.updatedAt || fallbackNow,
+        },
+        fallbackNow,
+      ),
+    );
   }
   const pushTikTok = (platform: "tiktok" | "tiktok_business", tt?: TenantTikTokChannel) => {
     if (!tt) return;
     const { accessToken, refreshToken, ...safeRest } = tt;
-    rows.push({
-      id: `${ch.userId}:${platform}`,
-      user_id: ch.userId,
-      platform,
-      meta_user_id: metaUserId,
-      connected: Boolean(tt.connected),
-      connection_mode: tt.connectionMode ?? null,
-      account_id: tt.openId || "",
-      account_name: tt.displayName || "",
-      handle: tt.username || "",
-      encrypted_access_token: encryptDbSecret(accessToken),
-      encrypted_refresh_token: encryptDbSecret(refreshToken),
-      granted_scopes: tt.scopes ?? [],
-      token_expires_at: tt.tokenExpiresAt ?? null,
-      last_health_check: tt.lastHealthCheck ?? null,
-      metadata: safeRest,
-      updated_at: tt.updatedAt || new Date().toISOString(),
-    });
+    rows.push(
+      normalizeChannelConfigRow(
+        {
+          id: `${ch.userId}:${platform}`,
+          user_id: ch.userId,
+          platform,
+          meta_user_id: metaUserId,
+          connected: Boolean(tt.connected),
+          connection_mode: tt.connectionMode ?? null,
+          account_id: tt.openId || "",
+          account_name: tt.displayName || "",
+          handle: tt.username || "",
+          encrypted_access_token: encryptDbSecret(accessToken),
+          encrypted_refresh_token: encryptDbSecret(refreshToken),
+          granted_scopes: tt.scopes ?? [],
+          token_expires_at: tt.tokenExpiresAt ?? null,
+          last_health_check: tt.lastHealthCheck ?? null,
+          metadata: safeRest,
+          updated_at: tt.updatedAt || fallbackNow,
+        },
+        fallbackNow,
+      ),
+    );
   };
   pushTikTok("tiktok", ch.tiktok);
   pushTikTok("tiktok_business", ch.tiktokBusiness);

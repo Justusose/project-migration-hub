@@ -401,6 +401,7 @@ import {
   isBusinessTikTokConfigured,
   isTikTokOAuthConfigured,
   resolveTikTokAuthorizeUrl,
+  resolveTikTokRedirectUri,
   sendTikTokBusinessDirectMessage,
   TIKTOK_REDIRECT_URI,
   verifyTikTokBusinessWebhookSignature,
@@ -1384,7 +1385,10 @@ function toPublicTikTokSlot(ch?: TenantTikTokChannel): TikTokPublicChannelSlot {
   };
 }
 
-export async function buildPublicChannelsStatus(userId: string): Promise<TenantChannelsPublicStatus> {
+export async function buildPublicChannelsStatus(
+  userId: string,
+  requestOrigin: string = "",
+): Promise<TenantChannelsPublicStatus> {
   const [storefront, profile, tenantCh] = await Promise.all([
     getStorefrontByUserId(userId),
     lookupProfileByUserIdFromSupabasePostgres(userId),
@@ -1508,6 +1512,7 @@ export async function buildPublicChannelsStatus(userId: string): Promise<TenantC
     },
     tiktokOAuthAvailable: isTikTokOAuthConfigured(),
     tiktokBusinessOAuthAvailable: isBusinessTikTokConfigured(),
+    tiktokRedirectUri: resolveTikTokRedirectUri(requestOrigin),
     tiktokBusiness: businessSlot,
     tiktok: businessSlot,
     websiteChat: {
@@ -2535,15 +2540,31 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
     logEvent("error", "http.unhandled", { requestId, method: request.method, path, error: (err as Error)?.message, durationMs: Date.now() - started });
     if (err instanceof PostgresRequiredError) {
       console.error("[api] PostgreSQL unavailable:", err.table, err.reason);
-      return jsonResponse(
-        {
-          error: "Service temporarily unavailable. Please try again shortly.",
-          code: "DATABASE_UNAVAILABLE",
-        },
-        503,
+      return withRequestId(
+        jsonResponse(
+          {
+            error: "Service temporarily unavailable. Please try again shortly.",
+            code: "DATABASE_UNAVAILABLE",
+          },
+          503,
+        ),
+        requestId,
       );
     }
-    throw err;
+    const rawMsg =
+      err instanceof Error && err.message.trim()
+        ? redactSensitiveDiagnosticText(err.message.trim()).slice(0, 220)
+        : "Unexpected server error. Please try again.";
+    return withRequestId(
+      jsonResponse(
+        {
+          error: rawMsg,
+          code: "INTERNAL_ERROR",
+        },
+        500,
+      ),
+      requestId,
+    );
   }
 }
 

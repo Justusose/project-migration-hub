@@ -13,7 +13,7 @@ import { ensureMetaAssetWebhookSubscription } from "../../meta-webhook-lifecycle
 import { OAuthSessionStoreUnavailableError } from "../../oauth-sessions.server";
 import { matchesPlatformWhatsAppCredential } from "../../platform-whatsapp.server";
 import { computeInstagramTokenRef, disconnectInstagramByAccountId, disconnectMetaOAuthByMetaUserId, findOtherTenantUsingFacebookPage, findOtherTenantUsingInstagramAccount, findOtherTenantUsingWhatsAppPhone, getConnectedChannelAssetId, getTenantBusinessTikTok, getTenantChannels, isPersistentStorageConfigured, resolveTenantExternalContact, type InstagramConnectionHistoryEntry, type TenantInstagramChannel, type TenantSocialChannels, type TenantTikTokChannel, updateStorefrontPhoneForUser, upsertTenantChannels } from "../../storefront-store.server";
-import { TIKTOK_REDIRECT_URI, assertRegisteredTikTokRedirectUri, checkTikTokChannelHealth, exchangeTikTokOAuthCode, fetchTikTokUserProfile, formatTikTokOAuthError, resolveTikTokAuthorizeUrl, sendTikTokBusinessDirectMessage, type TikTokAccountType } from "../../tiktok.server";
+import { TIKTOK_REDIRECT_URI, assertRegisteredTikTokRedirectUri, checkTikTokChannelHealth, exchangeTikTokOAuthCode, fetchTikTokUserProfile, formatTikTokOAuthError, isAllowedTikTokCallbackUri, resolveTikTokAuthorizeUrl, resolveTikTokRedirectUri, sendTikTokBusinessDirectMessage, type TikTokAccountType } from "../../tiktok.server";
 import crypto from "node:crypto";
 import { verifySupabaseUser } from "../../shared/auth.server";
 import { jsonResponse, safeTimingEqual } from "../../shared/http.server";
@@ -23,7 +23,7 @@ import { ConnectWhatsAppSchema, ConnectInstagramSchema, ConnectFacebookSchema, C
 export async function handleGetChannels(request: Request): Promise<Response> {
   const user = await verifySupabaseUser(request);
   if (!user) return jsonResponse({ error: "Authentication required." }, 401);
-  const status = await buildPublicChannelsStatus(user.id);
+  const status = await buildPublicChannelsStatus(user.id, resolveOAuthBaseOrigin(request, ""));
   return jsonResponse({ channels: status });
 }
 
@@ -733,7 +733,7 @@ export async function handleConnectChannel(
     });
   }
 
-  const status = await buildPublicChannelsStatus(user.id);
+  const status = await buildPublicChannelsStatus(user.id, resolveOAuthBaseOrigin(request, ""));
   return jsonResponse({ channels: status });
 }
 
@@ -1328,10 +1328,15 @@ export function oauthPopupHtml(opts: {
   const originLiteral = JSON.stringify(
     opts.targetOrigin && isAllowedOAuthOrigin(opts.targetOrigin) ? opts.targetOrigin : "*",
   );
+  const fallbackOrigin = (() => {
+    const envApp = process.env["APP_URL"]?.trim();
+    if (envApp && isAllowedOAuthOrigin(envApp)) return envApp.replace(/\/$/, "");
+    return new URL(TIKTOK_REDIRECT_URI).origin;
+  })();
   const safeOrigin =
     opts.targetOrigin && isAllowedOAuthOrigin(opts.targetOrigin)
       ? opts.targetOrigin.replace(/\/$/, "")
-      : new URL(TIKTOK_REDIRECT_URI).origin;
+      : fallbackOrigin;
   const settingsUrlObj = new URL("/settings", safeOrigin);
   settingsUrlObj.searchParams.set("tab", "channels");
   if (opts.channel === "tiktok") {
@@ -1723,6 +1728,266 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
         }
       } catch {
         // Non-fatal
+      }
+    }
+
+    // Deep Instagram discovery fallbacks (granular_scopes target IDs, /page/instagram_accounts, user-token retry, /me/businesses)
+    // Only executes when Instagram is requested and primary discovery yielded zero Instagram accounts.
+    if (shouldCheckInstagram && linkedIgIds.size === 0 && assignedIgList.length === 0) {
+      const addDiscoveredPage = (candidate: MetaPageNode) => {
+        if (!candidate.id) return;
+        const existing = pages.find((p) => p.id === candidate.id);
+        if (existing) {
+          if (!existing.access_token && candidate.access_token) existing.access_token = candidate.access_token;
+          if (!existing.name && candidate.name) existing.name = candidate.name;
+          if (!existing.instagram_business_account?.id && candidate.instagram_business_account?.id) {
+            existing.instagram_business_account = candidate.instagram_business_account;
+          }
+          if (!existing.connected_instagram_account?.id && candidate.connected_instagram_account?.id) {
+            existing.connected_instagram_account = candidate.connected_instagram_account;
+          }
+          const resolvedBizId = candidate.business?.id || candidate.businessId;
+          const resolvedBizName = candidate.business?.name || candidate.businessName;
+          if (!existing.businessId && resolvedBizId) {
+            existing.businessId = resolvedBizId;
+          }
+          if (!existing.businessName && resolvedBizName) {
+            existing.businessName = resolvedBizName;
+          }
+        } else {
+          if (candidate.business?.id && !candidate.businessId) candidate.businessId = candidate.business.id;
+          if (candidate.business?.name && !candidate.businessName) candidate.businessName = candidate.business.name;
+          pages.push(candidate);
+        }
+        const ig = candidate.instagram_business_account ?? candidate.connected_instagram_account;
+        if (ig?.id) linkedIgIds.add(ig.id);
+      };
+
+      const addAssignedIg = (ig?: MetaIgNode | null) => {
+        if (!ig?.id) return;
+        if (linkedIgIds.has(ig.id)) return;
+        if (!assignedIgList.some((x) => x.id === ig.id)) {
+          assignedIgList.push(ig);
+        }
+      };
+
+      const enrichPageInstagram = async (page: MetaPageNode) => {
+        if (!page.id) return;
+        const existingIg = page.instagram_business_account ?? page.connected_instagram_account;
+        if (existingIg?.id) {
+          linkedIgIds.add(existingIg.id);
+          return;
+        }
+        const tokensToTry = page.access_token && page.access_token !== accessToken
+          ? [accessToken, page.access_token]
+          : [page.access_token || accessToken];
+        for (const tok of tokensToTry) {
+          // 1. Direct Page node lookup with alternate token (e.g. User Token when Page Token lacks IG access)
+          if (tok === accessToken && page.access_token && page.access_token !== accessToken) {
+            try {
+              const res = await fetch(
+                `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(page.id)}?fields=instagram_business_account{id,username},connected_instagram_account{id,username}`,
+                { headers: { Authorization: `Bearer ${tok}` } },
+              );
+              if (res.ok) {
+                const json = (await res.json()) as {
+                  instagram_business_account?: MetaIgNode;
+                  connected_instagram_account?: MetaIgNode;
+                };
+                const ig = json.instagram_business_account ?? json.connected_instagram_account;
+                if (ig?.id) {
+                  page.instagram_business_account = ig;
+                  linkedIgIds.add(ig.id);
+                  return;
+                }
+              }
+            } catch {
+              // Ignore
+            }
+          }
+          // 2. Page /instagram_accounts edge (Business Integration / Portfolio Page grants)
+          try {
+            const edgeRes = await fetch(
+              `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(page.id)}/instagram_accounts?fields=id,username`,
+              { headers: { Authorization: `Bearer ${tok}` } },
+            );
+            if (edgeRes.ok) {
+              const edgeJson = (await edgeRes.json()) as { data?: MetaIgNode[] };
+              const ig = edgeJson.data?.find((item) => Boolean(item?.id));
+              if (ig?.id) {
+                page.instagram_business_account = ig;
+                linkedIgIds.add(ig.id);
+                return;
+              }
+            }
+          } catch {
+            // Ignore
+          }
+        }
+      };
+
+      // Step A: Re-check any already-discovered pages via user token & /instagram_accounts edge
+      for (const page of pages) {
+        await enrichPageInstagram(page);
+      }
+
+      // Step B: Inspect debug_token granular_scopes target IDs for Pages and Instagram accounts
+      if (linkedIgIds.size === 0 && assignedIgList.length === 0) {
+        const granularPageIds = new Set<string>();
+        const granularIgIds = new Set<string>();
+        for (const gs of introspected.granularScopes ?? []) {
+          const isPageScope =
+            gs.scope === "pages_show_list" ||
+            gs.scope === "pages_read_engagement" ||
+            gs.scope === "pages_messaging" ||
+            gs.scope === "pages_manage_metadata";
+          const isIgScope =
+            gs.scope === "instagram_basic" ||
+            gs.scope === "instagram_manage_messages" ||
+            gs.scope === "instagram_manage_comments" ||
+            gs.scope === "instagram_content_publish";
+          for (const targetId of gs.targetIds ?? []) {
+            const cleanId = String(targetId || "").trim();
+            if (!cleanId) continue;
+            if (isPageScope && !pages.some((p) => p.id === cleanId)) granularPageIds.add(cleanId);
+            if (isIgScope && !linkedIgIds.has(cleanId)) granularIgIds.add(cleanId);
+          }
+        }
+
+        for (const pageId of granularPageIds) {
+          try {
+            let pRes = await fetch(
+              `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(pageId)}?fields=id,name,access_token,tasks,instagram_business_account{id,username},connected_instagram_account{id,username}`,
+              { headers: { Authorization: `Bearer ${accessToken}` } },
+            );
+            if (!pRes.ok) {
+              pRes = await fetch(
+                `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(pageId)}?fields=id,name,access_token`,
+                { headers: { Authorization: `Bearer ${accessToken}` } },
+              );
+            }
+            if (pRes.ok) {
+              const pJson = (await pRes.json()) as MetaPageNode;
+              if (pJson.id) {
+                addDiscoveredPage(pJson);
+                await enrichPageInstagram(pJson);
+              }
+            }
+          } catch {
+            // Non-fatal
+          }
+        }
+
+        for (const igId of granularIgIds) {
+          if (linkedIgIds.has(igId)) continue;
+          try {
+            const igRes = await fetch(
+              `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(igId)}?fields=id,username`,
+              { headers: { Authorization: `Bearer ${accessToken}` } },
+            );
+            if (igRes.ok) {
+              const igJson = (await igRes.json()) as MetaIgNode;
+              addAssignedIg({ id: igJson.id || igId, ...(igJson.username ? { username: igJson.username } : {}) });
+            }
+          } catch {
+            // Non-fatal
+          }
+        }
+      }
+
+      // Step C: Business Portfolio discovery (/me/businesses owned_pages, client_pages & Instagram accounts)
+      if (linkedIgIds.size === 0 && assignedIgList.length === 0) {
+        type BizIgNode = {
+          id?: string;
+          name?: string;
+          owned_pages?: { data?: MetaPageNode[]; paging?: { next?: string } };
+          client_pages?: { data?: MetaPageNode[]; paging?: { next?: string } };
+          owned_instagram_accounts?: { data?: MetaIgNode[]; paging?: { next?: string } };
+          client_instagram_accounts?: { data?: MetaIgNode[]; paging?: { next?: string } };
+          instagram_accounts?: { data?: MetaIgNode[]; paging?: { next?: string } };
+        };
+        try {
+          let bizRes = await fetchAllMetaGraphPages<BizIgNode>(
+            `https://graph.facebook.com/${META_GRAPH_API_VERSION}/me/businesses?fields=id,name,owned_pages{id,name,access_token,tasks,instagram_business_account{id,username},connected_instagram_account{id,username}},client_pages{id,name,access_token,tasks,instagram_business_account{id,username},connected_instagram_account{id,username}},owned_instagram_accounts{id,username},client_instagram_accounts{id,username},instagram_accounts{id,username}`,
+            accessToken,
+            5,
+          );
+          if (!bizRes.ok) {
+            bizRes = await fetchAllMetaGraphPages<BizIgNode>(
+              `https://graph.facebook.com/${META_GRAPH_API_VERSION}/me/businesses?fields=id,name`,
+              accessToken,
+              5,
+            );
+          }
+          if (bizRes.ok) {
+            for (const b of bizRes.items) {
+              const bizMeta = b.id
+                ? { businessId: b.id, ...(b.name ? { businessName: b.name } : {}) }
+                : {};
+              const pageBatches: MetaPageNode[] = [
+                ...(b.owned_pages?.data ?? []),
+                ...(b.client_pages?.data ?? []),
+              ];
+              const igBatches: MetaIgNode[] = [
+                ...(b.owned_instagram_accounts?.data ?? []),
+                ...(b.client_instagram_accounts?.data ?? []),
+                ...(b.instagram_accounts?.data ?? []),
+              ];
+
+              if (
+                b.id &&
+                !b.owned_pages &&
+                !b.client_pages &&
+                !b.owned_instagram_accounts &&
+                !b.client_instagram_accounts &&
+                !b.instagram_accounts
+              ) {
+                for (const pageEdge of ["owned_pages", "client_pages"]) {
+                  const ep = await fetchAllMetaGraphPages<MetaPageNode>(
+                    `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(b.id)}/${pageEdge}?fields=id,name,access_token,tasks,instagram_business_account{id,username},connected_instagram_account{id,username}`,
+                    accessToken,
+                    5,
+                  ).catch(() => ({ ok: false as const, items: [] as MetaPageNode[] }));
+                  if (ep.ok) pageBatches.push(...ep.items);
+                }
+                for (const igEdge of [
+                  "owned_instagram_accounts",
+                  "client_instagram_accounts",
+                  "instagram_accounts",
+                ]) {
+                  const eig = await fetchAllMetaGraphPages<MetaIgNode>(
+                    `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(b.id)}/${igEdge}?fields=id,username`,
+                    accessToken,
+                    5,
+                  ).catch(() => ({ ok: false as const, items: [] as MetaIgNode[] }));
+                  if (eig.ok) igBatches.push(...eig.items);
+                }
+              }
+
+              for (const p of pageBatches) {
+                if (!p.id) continue;
+                const enrichedPage: MetaPageNode = { ...p, ...bizMeta };
+                addDiscoveredPage(enrichedPage);
+                await enrichPageInstagram(enrichedPage);
+              }
+              for (const ig of igBatches) {
+                addAssignedIg(ig);
+              }
+            }
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+
+      // Refresh pagesWithId / linkedIgIds snapshot after fallbacks
+      pagesWithId.length = 0;
+      for (const p of pages) {
+        if (p.id) pagesWithId.push(p as MetaPageNode & { id: string });
+      }
+      for (const p of pagesWithId) {
+        const ig = p.instagram_business_account ?? p.connected_instagram_account;
+        if (ig?.id) linkedIgIds.add(ig.id);
       }
     }
 
@@ -2617,7 +2882,9 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
           : verifiedState.channel === "facebook"
             ? "Facebook sign-in completed, but Meta did not share any Facebook Page. Click Connect Facebook again, tap “Edit access” (or “Opt in to current Pages”), tick the checkbox beside your Facebook Page, and continue."
             : verifiedState.channel === "instagram"
-              ? "Meta sign-in completed, but no Instagram Professional account was returned. Make sure your Instagram account is switched to Business/Creator, linked to your Facebook Page, and ticked in Meta's permission screen."
+              ? pagesWithId.length > 0
+                ? `Meta sign-in completed and returned Facebook Page (${pagesWithId.map((p) => p.name || p.id).slice(0, 2).join(", ")}), but no Instagram Professional account is linked to it. Switch your Instagram account to Business/Creator, link it to that Facebook Page in Meta Business Suite or Instagram Settings, and reconnect.`
+                : "Meta sign-in completed, but Meta did not share any Facebook Page or Instagram Professional account. Click Connect Instagram again, tap “Edit access” in Meta's consent screen, and tick both your Instagram Business/Creator account and its linked Facebook Page."
               : verifiedState.channel === "whatsapp"
                 ? "Meta sign-in completed, but no WhatsApp Business phone number was found on your authorized WABA. Use WhatsApp Embedded Signup to verify a real phone number, or paste your Cloud API Phone Number ID and token."
                 : "Meta sign-in completed, but Meta returned 0 active Facebook Pages, Instagram accounts, or WhatsApp numbers. Try again and make sure your business asset checkboxes are ticked.";
@@ -3649,6 +3916,16 @@ export async function handleTikTokOAuthStart(request: Request): Promise<Response
 
   const reqUrl = new URL(request.url);
   const clientOrigin = reqUrl.searchParams.get("origin") || "";
+  if (clientOrigin && !isAllowedOAuthOrigin(clientOrigin)) {
+    return jsonResponse(
+      {
+        configured: false,
+        code: "invalid_origin",
+        error: "Origin is not allowlisted for TikTok OAuth.",
+      },
+      400,
+    );
+  }
   const rawType = (reqUrl.searchParams.get("accountType") || "business").trim().toLowerCase();
   if (rawType === "standard" || rawType === "personal") {
     return jsonResponse(
@@ -3663,7 +3940,7 @@ export async function handleTikTokOAuthStart(request: Request): Promise<Response
   const accountType: TikTokAccountType = "business";
   const forcePrompt = reqUrl.searchParams.get("forcePrompt") === "1";
   const returnOrigin = resolveOAuthBaseOrigin(request, clientOrigin);
-  const redirectUri = TIKTOK_REDIRECT_URI;
+  const redirectUri = resolveTikTokRedirectUri(returnOrigin);
 
   let state: string;
   try {
@@ -3680,7 +3957,13 @@ export async function handleTikTokOAuthStart(request: Request): Promise<Response
     throw err;
   }
 
-  const resolved = resolveTikTokAuthorizeUrl({ accountType, redirectUri, state, forcePrompt });
+  const resolved = resolveTikTokAuthorizeUrl({
+    accountType,
+    redirectUri,
+    returnOrigin,
+    state,
+    forcePrompt,
+  });
   if (!resolved.configured || !resolved.url) {
     return jsonResponse({
       configured: false,
@@ -3690,7 +3973,7 @@ export async function handleTikTokOAuthStart(request: Request): Promise<Response
     });
   }
 
-  const verifiedOutgoing = assertRegisteredTikTokRedirectUri(resolved.url, TIKTOK_REDIRECT_URI);
+  const verifiedOutgoing = assertRegisteredTikTokRedirectUri(resolved.url, redirectUri);
   if (!verifiedOutgoing.ok) {
     return jsonResponse({
       configured: false,
@@ -3733,8 +4016,12 @@ export async function handleTikTokOAuthCallback(request: Request): Promise<Respo
       targetOrigin: verifiedState.returnOrigin,
     });
 
-  if (verifiedState.redirectUri !== TIKTOK_REDIRECT_URI) {
-    return fail(`TikTok redirect_uri validation failed. Expected ${TIKTOK_REDIRECT_URI}.`);
+  const expectedCallbackUri = resolveTikTokRedirectUri(verifiedState.returnOrigin);
+  if (
+    !isAllowedTikTokCallbackUri(verifiedState.redirectUri) ||
+    verifiedState.redirectUri !== expectedCallbackUri
+  ) {
+    return fail(`TikTok redirect_uri validation failed. Expected ${expectedCallbackUri}.`);
   }
 
   const tiktokNonceCheck = await consumeOAuthStateNonce(verifiedState, tiktokStateParam);
@@ -3759,6 +4046,7 @@ export async function handleTikTokOAuthCallback(request: Request): Promise<Respo
       accountType,
       code,
       redirectUri: verifiedState.redirectUri,
+      returnOrigin: verifiedState.returnOrigin,
     });
 
     if (!exchanged.ok) {

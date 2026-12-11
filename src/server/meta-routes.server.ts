@@ -928,206 +928,228 @@ export async function handleMetaPlatformRoute(
       };
     };
 
-    if (fbAsset || igAsset || waAsset) {
-      const existingTenant = await getTenantChannels(user.id);
-      await upsertTenantChannels(user.id, (cur) => {
-        const next: typeof cur = {
-          ...cur,
-          ...(sessionMeta?.metaUserId ? { metaUserId: sessionMeta.metaUserId } : {}),
-        };
-        if (fbAsset && fbToken) {
-          const fbHealth = resolveHealthStatus(fbAsset, true);
-          const fbSnapshot = evaluateMetaChannelCapabilitySnapshot({
-            channel: "facebook",
-            provider: "meta",
-            assetId: fbAsset.assetId,
-            assetName: fbAsset.name,
-            tokenStatus: "valid",
-            tokenExpiresAt: fbAsset.tokenExpiresAt ?? sessionMeta?.tokenExpiresAt,
-            dataAccessExpiresAt: sessionMeta?.dataAccessExpiresAt,
-            grantedScopes: fbAsset.grantedScopes,
-            declinedScopes: fbAsset.declinedScopes,
-            assetTasks: fbAsset.tasks,
-            checkedAt: now,
-          });
-          next.facebook = {
-            connected: true,
-            connectionMode: "oauth",
-            pageId: fbAsset.assetId,
-            pageName: fbAsset.name,
-            ...(fbAsset.appId || sessionMeta?.appId || metaAppId
-              ? { appId: fbAsset.appId || sessionMeta?.appId || metaAppId }
-              : {}),
-            ...(fbAsset.configId || sessionMeta?.configId
-              ? { configId: fbAsset.configId || sessionMeta?.configId }
-              : {}),
-            ...(fbAsset.parentBusinessId ? { businessId: fbAsset.parentBusinessId } : {}),
-            tokenType: "facebook_page_token",
-            accessToken: fbToken,
-            capabilitiesSnapshot: fbSnapshot,
-            lastHealthCheck: {
-              status: fbHealth.status,
-              detail: fbHealth.detail,
-              checkedAt: now,
-            },
-            updatedAt: now,
+    try {
+      if (fbAsset || igAsset || waAsset) {
+        const existingTenant = await getTenantChannels(user.id);
+        await upsertTenantChannels(user.id, (cur) => {
+          const next: typeof cur = {
+            ...cur,
+            ...(sessionMeta?.metaUserId ? { metaUserId: sessionMeta.metaUserId } : {}),
           };
-        }
-        if (igAsset && igToken) {
-          const prevIg = existingTenant?.instagram;
-          const nextProvider: "meta" | "instagram_login" =
-            igAsset.provider === "instagram_direct" ? "instagram_login" : "meta";
-          const nextHistory: InstagramConnectionHistoryEntry[] = [
-            ...(prevIg?.connectionHistory ?? []),
-          ];
-          if (
-            prevIg?.connected &&
-            prevIg.accountId &&
-            (prevIg.accountId !== igAsset.assetId ||
-              (prevIg.authProvider || "meta") !== nextProvider)
-          ) {
-            nextHistory.push({
-              authProvider: prevIg.authProvider === "instagram_login" ? "instagram_login" : "meta",
-              accountId: prevIg.accountId,
-              handle: prevIg.handle,
-              ...(prevIg.linkedPageId ? { linkedPageId: prevIg.linkedPageId } : {}),
-              ...(prevIg.linkedPageName ? { linkedPageName: prevIg.linkedPageName } : {}),
-              connectedAt: prevIg.updatedAt || now,
-              replacedAt: now,
-              reason: "Replaced via merchant asset confirmation (history preserved)",
+          if (fbAsset && fbToken) {
+            const fbHealth = resolveHealthStatus(fbAsset, true);
+            const fbSnapshot = evaluateMetaChannelCapabilitySnapshot({
+              channel: "facebook",
+              provider: "meta",
+              assetId: fbAsset.assetId,
+              assetName: fbAsset.name,
+              tokenStatus: "valid",
+              tokenExpiresAt: fbAsset.tokenExpiresAt ?? sessionMeta?.tokenExpiresAt,
+              dataAccessExpiresAt: sessionMeta?.dataAccessExpiresAt,
+              grantedScopes: fbAsset.grantedScopes,
+              declinedScopes: fbAsset.declinedScopes,
+              assetTasks: fbAsset.tasks,
+              checkedAt: now,
             });
+            next.facebook = {
+              connected: true,
+              connectionMode: "oauth",
+              pageId: fbAsset.assetId,
+              pageName: fbAsset.name,
+              ...(fbAsset.appId || sessionMeta?.appId || metaAppId
+                ? { appId: fbAsset.appId || sessionMeta?.appId || metaAppId }
+                : {}),
+              ...(fbAsset.configId || sessionMeta?.configId
+                ? { configId: fbAsset.configId || sessionMeta?.configId }
+                : {}),
+              ...(fbAsset.parentBusinessId ? { businessId: fbAsset.parentBusinessId } : {}),
+              tokenType: "facebook_page_token",
+              accessToken: fbToken,
+              capabilitiesSnapshot: fbSnapshot,
+              lastHealthCheck: {
+                status: fbHealth.status,
+                detail: fbHealth.detail,
+                checkedAt: now,
+              },
+              updatedAt: now,
+            };
           }
-          const igHealth = resolveHealthStatus(igAsset, true);
-          const igSnapshot = evaluateMetaChannelCapabilitySnapshot({
-            channel: "instagram",
-            provider: nextProvider,
-            assetId: igAsset.assetId,
-            assetName: igAsset.handle || igAsset.name,
-            tokenStatus: "valid",
-            tokenExpiresAt: igAsset.tokenExpiresAt ?? sessionMeta?.tokenExpiresAt,
-            dataAccessExpiresAt: sessionMeta?.dataAccessExpiresAt,
-            grantedScopes: igAsset.grantedScopes,
-            declinedScopes: igAsset.declinedScopes,
-            assetTasks: igAsset.tasks,
-            checkedAt: now,
-          });
-          const resolvedTokenType =
-            nextProvider === "instagram_login"
-              ? ("instagram_user_token" as const)
-              : igAsset.linkedPageId
-                ? ("facebook_page_token" as const)
-                : sessionMeta?.tokenType === "system_user_token" ||
-                    igAsset.tokenType === "system_user_token"
-                  ? ("system_user_token" as const)
-                  : ("meta_user_token" as const);
-          next.instagram = {
-            connected: true,
-            connectionMode: "oauth",
-            authProvider: nextProvider,
-            accountId: igAsset.assetId,
-            handle: (igAsset.handle || "").replace(/^@/, ""),
-            ...(igAsset.linkedPageId ? { linkedPageId: igAsset.linkedPageId } : {}),
-            ...(igAsset.linkedPageName ? { linkedPageName: igAsset.linkedPageName } : {}),
-            ...(igAsset.appId || sessionMeta?.appId || metaAppId
-              ? { appId: igAsset.appId || sessionMeta?.appId || metaAppId }
-              : {}),
-            ...(igAsset.configId || sessionMeta?.configId
-              ? { configId: igAsset.configId || sessionMeta?.configId }
-              : {}),
-            tokenType: resolvedTokenType,
-            tokenRef: computeInstagramTokenRef(igToken, nextProvider),
-            grantedScopes: igAsset.grantedScopes,
-            ...(igAsset.tokenExpiresAt || sessionMeta?.tokenExpiresAt
-              ? { tokenExpiresAt: igAsset.tokenExpiresAt || sessionMeta?.tokenExpiresAt }
-              : {}),
-            ...(nextHistory.length > 0 ? { connectionHistory: nextHistory } : {}),
-            accessToken: igToken,
-            capabilitiesSnapshot: igSnapshot,
-            lastHealthCheck: {
-              status: igHealth.status,
-              detail: igHealth.detail,
+          if (igAsset && igToken) {
+            const prevIg = existingTenant?.instagram;
+            const nextProvider: "meta" | "instagram_login" =
+              igAsset.provider === "instagram_direct" ? "instagram_login" : "meta";
+            const nextHistory: InstagramConnectionHistoryEntry[] = [
+              ...(prevIg?.connectionHistory ?? []),
+            ];
+            if (
+              prevIg?.connected &&
+              prevIg.accountId &&
+              (prevIg.accountId !== igAsset.assetId ||
+                (prevIg.authProvider || "meta") !== nextProvider)
+            ) {
+              nextHistory.push({
+                authProvider: prevIg.authProvider === "instagram_login" ? "instagram_login" : "meta",
+                accountId: prevIg.accountId,
+                handle: prevIg.handle,
+                ...(prevIg.linkedPageId ? { linkedPageId: prevIg.linkedPageId } : {}),
+                ...(prevIg.linkedPageName ? { linkedPageName: prevIg.linkedPageName } : {}),
+                connectedAt: prevIg.updatedAt || now,
+                replacedAt: now,
+                reason: "Replaced via merchant asset confirmation (history preserved)",
+              });
+            }
+            const igHealth = resolveHealthStatus(igAsset, true);
+            const igSnapshot = evaluateMetaChannelCapabilitySnapshot({
+              channel: "instagram",
+              provider: nextProvider,
+              assetId: igAsset.assetId,
+              assetName: igAsset.handle || igAsset.name,
+              tokenStatus: "valid",
+              tokenExpiresAt: igAsset.tokenExpiresAt ?? sessionMeta?.tokenExpiresAt,
+              dataAccessExpiresAt: sessionMeta?.dataAccessExpiresAt,
+              grantedScopes: igAsset.grantedScopes,
+              declinedScopes: igAsset.declinedScopes,
+              assetTasks: igAsset.tasks,
               checkedAt: now,
-            },
-            updatedAt: now,
-          };
-        }
-        if (waAsset && waToken) {
-          const waHealth = resolveHealthStatus(waAsset, true);
-          const waSnapshot = evaluateMetaChannelCapabilitySnapshot({
-            channel: "whatsapp",
-            provider: "meta",
-            assetId: waAsset.assetId,
-            assetName: waAsset.verifiedName || waAsset.handle || waAsset.name,
-            tokenStatus: "valid",
-            tokenExpiresAt: waAsset.tokenExpiresAt ?? sessionMeta?.tokenExpiresAt,
-            dataAccessExpiresAt: sessionMeta?.dataAccessExpiresAt,
-            grantedScopes: waAsset.grantedScopes,
-            declinedScopes: waAsset.declinedScopes,
-            checkedAt: now,
-          });
-          next.whatsapp = {
-            connected: true,
-            connectionMode: "oauth",
-            phoneNumberId: waAsset.assetId,
-            ...(waAsset.wabaId ? { wabaId: waAsset.wabaId } : {}),
-            ...(waAsset.parentBusinessId ? { businessId: waAsset.parentBusinessId } : {}),
-            ...(waAsset.appId || sessionMeta?.appId || metaAppId
-              ? { appId: waAsset.appId || sessionMeta?.appId || metaAppId }
-              : {}),
-            ...(waAsset.configId || sessionMeta?.configId
-              ? { configId: waAsset.configId || sessionMeta?.configId }
-              : {}),
-            tokenType:
-              sessionMeta?.tokenType === "system_user_token"
-                ? "system_user_token"
-                : "meta_user_token",
-            displayPhone: waAsset.handle || waAsset.name,
-            accessToken: waToken,
-            capabilitiesSnapshot: waSnapshot,
-            lastHealthCheck: {
-              status: waHealth.status,
-              detail: waHealth.detail,
+            });
+            const resolvedTokenType =
+              nextProvider === "instagram_login"
+                ? ("instagram_user_token" as const)
+                : igAsset.linkedPageId
+                  ? ("facebook_page_token" as const)
+                  : sessionMeta?.tokenType === "system_user_token" ||
+                      igAsset.tokenType === "system_user_token"
+                    ? ("system_user_token" as const)
+                    : ("meta_user_token" as const);
+            next.instagram = {
+              connected: true,
+              connectionMode: "oauth",
+              authProvider: nextProvider,
+              accountId: igAsset.assetId,
+              handle: (igAsset.handle || "").replace(/^@/, ""),
+              ...(igAsset.linkedPageId ? { linkedPageId: igAsset.linkedPageId } : {}),
+              ...(igAsset.linkedPageName ? { linkedPageName: igAsset.linkedPageName } : {}),
+              ...(igAsset.appId || sessionMeta?.appId || metaAppId
+                ? { appId: igAsset.appId || sessionMeta?.appId || metaAppId }
+                : {}),
+              ...(igAsset.configId || sessionMeta?.configId
+                ? { configId: igAsset.configId || sessionMeta?.configId }
+                : {}),
+              tokenType: resolvedTokenType,
+              tokenRef: computeInstagramTokenRef(igToken, nextProvider),
+              grantedScopes: igAsset.grantedScopes,
+              ...(igAsset.tokenExpiresAt || sessionMeta?.tokenExpiresAt
+                ? { tokenExpiresAt: igAsset.tokenExpiresAt || sessionMeta?.tokenExpiresAt }
+                : {}),
+              ...(nextHistory.length > 0 ? { connectionHistory: nextHistory } : {}),
+              accessToken: igToken,
+              capabilitiesSnapshot: igSnapshot,
+              lastHealthCheck: {
+                status: igHealth.status,
+                detail: igHealth.detail,
+                checkedAt: now,
+              },
+              updatedAt: now,
+            };
+          }
+          if (waAsset && waToken) {
+            const waHealth = resolveHealthStatus(waAsset, true);
+            const waSnapshot = evaluateMetaChannelCapabilitySnapshot({
+              channel: "whatsapp",
+              provider: "meta",
+              assetId: waAsset.assetId,
+              assetName: waAsset.verifiedName || waAsset.handle || waAsset.name,
+              tokenStatus: "valid",
+              tokenExpiresAt: waAsset.tokenExpiresAt ?? sessionMeta?.tokenExpiresAt,
+              dataAccessExpiresAt: sessionMeta?.dataAccessExpiresAt,
+              grantedScopes: waAsset.grantedScopes,
+              declinedScopes: waAsset.declinedScopes,
               checkedAt: now,
-            },
-            updatedAt: now,
-          };
-        }
-        return next;
-      });
+            });
+            next.whatsapp = {
+              connected: true,
+              connectionMode: "oauth",
+              phoneNumberId: waAsset.assetId,
+              ...(waAsset.wabaId ? { wabaId: waAsset.wabaId } : {}),
+              ...(waAsset.parentBusinessId ? { businessId: waAsset.parentBusinessId } : {}),
+              ...(waAsset.appId || sessionMeta?.appId || metaAppId
+                ? { appId: waAsset.appId || sessionMeta?.appId || metaAppId }
+                : {}),
+              ...(waAsset.configId || sessionMeta?.configId
+                ? { configId: waAsset.configId || sessionMeta?.configId }
+                : {}),
+              tokenType:
+                sessionMeta?.tokenType === "system_user_token"
+                  ? "system_user_token"
+                  : "meta_user_token",
+              displayPhone: waAsset.handle || waAsset.name,
+              accessToken: waToken,
+              capabilitiesSnapshot: waSnapshot,
+              lastHealthCheck: {
+                status: waHealth.status,
+                detail: waHealth.detail,
+                checkedAt: now,
+              },
+              updatedAt: now,
+            };
+          }
+          return next;
+        });
 
-      if (waAsset?.handle) {
-        await updateStorefrontPhoneForUser(user.id, waAsset.handle);
+        if (waAsset?.handle) {
+          await updateStorefrontPhoneForUser(user.id, waAsset.handle);
+        }
       }
-    }
 
-    if (sessionMeta) {
-      await markMetaDiscoverySessionConfirmed({
-        userId: user.id,
-        sessionId: sessionMeta.id,
-        confirmedAssetIds: selected.map((a) => a.assetId),
+      if (sessionMeta) {
+        await markMetaDiscoverySessionConfirmed({
+          userId: user.id,
+          sessionId: sessionMeta.id,
+          confirmedAssetIds: selected.map((a) => a.assetId),
+        });
+      }
+
+      const overview = await getTenantMetaConnectionsOverview(user.id);
+      const healthProof = selected.map((a) => ({
+        assetId: a.assetId,
+        assetType: a.assetType,
+        name: a.name,
+        subscribed: Boolean(subscriptionResults[a.assetId]?.ok),
+        ...(subscriptionResults[a.assetId]?.error
+          ? { subscriptionError: subscriptionResults[a.assetId]?.error }
+          : {}),
+        declinedScopes: a.declinedScopes,
+        missingTasks: a.missingTasks ?? [],
+        checkedAt: now,
+      }));
+      return deps.jsonResponse({
+        ok: true,
+        ...(sessionMeta ? { sessionId: sessionMeta.id } : {}),
+        overview,
+        subscriptionResults,
+        healthProof,
       });
+    } catch (err) {
+      if ((err as { name?: string })?.name === "PostgresRequiredError") throw err;
+      const raw = err instanceof Error ? err.message : "Could not confirm Meta asset connection.";
+      const safe = redactSensitiveDiagnosticText(raw).slice(0, 220);
+      if (raw.includes("23505") || raw.toLowerCase().includes("duplicate key")) {
+        return deps.jsonResponse(
+          {
+            error: "One of these Meta assets is already connected to another Selliboo workspace.",
+            code: "meta_asset_conflict",
+          },
+          409,
+        );
+      }
+      return deps.jsonResponse(
+        {
+          error: `Could not complete Meta connection: ${safe}`,
+          code: "meta_persistence_failed",
+        },
+        500,
+      );
     }
-
-    const overview = await getTenantMetaConnectionsOverview(user.id);
-    const healthProof = selected.map((a) => ({
-      assetId: a.assetId,
-      assetType: a.assetType,
-      name: a.name,
-      subscribed: Boolean(subscriptionResults[a.assetId]?.ok),
-      ...(subscriptionResults[a.assetId]?.error
-        ? { subscriptionError: subscriptionResults[a.assetId]?.error }
-        : {}),
-      declinedScopes: a.declinedScopes,
-      missingTasks: a.missingTasks ?? [],
-      checkedAt: now,
-    }));
-    return deps.jsonResponse({
-      ok: true,
-      ...(sessionMeta ? { sessionId: sessionMeta.id } : {}),
-      overview,
-      subscriptionResults,
-      healthProof,
-    });
   }
 
   if (pathname === "/api/meta/webhooks/health" && method === "GET") {
@@ -1658,107 +1680,129 @@ export async function handleMetaPlatformRoute(
       checkedAt: now,
     });
 
-    await upsertDiscoveredMetaAssets({
-      userId: user.id,
-      provider: "whatsapp_embedded",
-      grantedScopes: token ? grantedWaScopes : [],
-      assets: [
-        {
-          id: `asset_wa_${resolvedPhoneNumberId}`,
+    try {
+      await upsertDiscoveredMetaAssets({
+        userId: user.id,
+        provider: "whatsapp_embedded",
+        grantedScopes: token ? grantedWaScopes : [],
+        assets: [
+          {
+            id: `asset_wa_${resolvedPhoneNumberId}`,
+            assetId: resolvedPhoneNumberId,
+            wabaId: resolvedWabaId,
+            assetType: "whatsapp_waba",
+            provider: "whatsapp_embedded",
+            name: d.wabaName || resolvedVerifiedName || `WABA ${resolvedWabaId}`,
+            handle: resolvedDisplayPhone || resolvedPhoneNumberId,
+            parentBusinessId: d.businessId || resolvedWabaId,
+            ...(metaAppId ? { appId: metaAppId } : {}),
+            ...(effectiveConfigId ? { configId: effectiveConfigId } : {}),
+            tokenType:
+              resolvedCfg.tokenType === "system_user_token" ? "system_user_token" : "meta_user_token",
+            tasks: ["MANAGE", "MESSAGING"],
+            selected: true,
+            state: fullyHealthy ? "subscribed_healthy" : "discovered",
+            coexistenceMode: d.coexistenceMode,
+            ...(resolvedVerifiedName ? { verifiedName: resolvedVerifiedName } : {}),
+            ...(resolvedQualityRating ? { qualityRating: resolvedQualityRating } : {}),
+            apiVersion: META_GRAPH_API_VERSION,
+            lastCheckedAt: now,
+            ...(token ? { rawToken: token } : {}),
+          },
+        ],
+      });
+
+      if (!token) {
+        await setAssetSubscriptionHealth({
+          userId: user.id,
           assetId: resolvedPhoneNumberId,
-          wabaId: resolvedWabaId,
           assetType: "whatsapp_waba",
-          provider: "whatsapp_embedded",
-          name: d.wabaName || resolvedVerifiedName || `WABA ${resolvedWabaId}`,
-          handle: resolvedDisplayPhone || resolvedPhoneNumberId,
-          parentBusinessId: d.businessId || resolvedWabaId,
+          providerKey: "whatsapp_waba",
+          targetId: resolvedWabaId,
+          subscriptionScope: "waba",
+          status: "failed",
+          subscribedFields: [],
+          desiredFields: subscriptionResult.subscribedFields,
+          actualFields: [],
+          healthy: false,
+          ...(subscriptionResult.error ? { lastError: subscriptionResult.error } : {}),
+        });
+      }
+
+      await upsertTenantChannels(user.id, (cur) => ({
+        ...cur,
+        whatsapp: {
+          connected: true,
+          connectionMode: "oauth",
+          phoneNumberId: resolvedPhoneNumberId,
+          wabaId: resolvedWabaId,
+          ...(d.businessId ? { businessId: d.businessId } : {}),
           ...(metaAppId ? { appId: metaAppId } : {}),
           ...(effectiveConfigId ? { configId: effectiveConfigId } : {}),
           tokenType:
             resolvedCfg.tokenType === "system_user_token" ? "system_user_token" : "meta_user_token",
-          tasks: ["MANAGE", "MESSAGING"],
-          selected: true,
-          state: fullyHealthy ? "subscribed_healthy" : "discovered",
           coexistenceMode: d.coexistenceMode,
-          ...(resolvedVerifiedName ? { verifiedName: resolvedVerifiedName } : {}),
-          ...(resolvedQualityRating ? { qualityRating: resolvedQualityRating } : {}),
-          apiVersion: META_GRAPH_API_VERSION,
-          lastCheckedAt: now,
-          ...(token ? { rawToken: token } : {}),
+          displayPhone: resolvedDisplayPhone || resolvedVerifiedName || resolvedPhoneNumberId,
+          ...(token ? { accessToken: token } : {}),
+          capabilitiesSnapshot: waSnapshot,
+          lastHealthCheck: {
+            status: fullyHealthy ? "healthy" : "warning",
+            detail: healthDetailParts.join(" · "),
+            checkedAt: now,
+          },
+          updatedAt: now,
         },
-      ],
-    });
+      }));
 
-    if (!token) {
-      await setAssetSubscriptionHealth({
-        userId: user.id,
-        assetId: resolvedPhoneNumberId,
-        assetType: "whatsapp_waba",
-        providerKey: "whatsapp_waba",
-        targetId: resolvedWabaId,
-        subscriptionScope: "waba",
-        status: "failed",
-        subscribedFields: [],
-        desiredFields: subscriptionResult.subscribedFields,
-        actualFields: [],
-        healthy: false,
-        ...(subscriptionResult.error ? { lastError: subscriptionResult.error } : {}),
-      });
-    }
+      if (resolvedDisplayPhone) {
+        await updateStorefrontPhoneForUser(user.id, resolvedDisplayPhone);
+      }
 
-    await upsertTenantChannels(user.id, (cur) => ({
-      ...cur,
-      whatsapp: {
-        connected: true,
-        connectionMode: "oauth",
-        phoneNumberId: resolvedPhoneNumberId,
-        wabaId: resolvedWabaId,
-        ...(d.businessId ? { businessId: d.businessId } : {}),
-        ...(metaAppId ? { appId: metaAppId } : {}),
-        ...(effectiveConfigId ? { configId: effectiveConfigId } : {}),
-        tokenType:
-          resolvedCfg.tokenType === "system_user_token" ? "system_user_token" : "meta_user_token",
+      const overview = await getTenantMetaConnectionsOverview(user.id);
+      return deps.jsonResponse({
+        ok: true,
         coexistenceMode: d.coexistenceMode,
-        displayPhone: resolvedDisplayPhone || resolvedVerifiedName || resolvedPhoneNumberId,
-        ...(token ? { accessToken: token } : {}),
-        capabilitiesSnapshot: waSnapshot,
-        lastHealthCheck: {
+        appId: metaAppId || null,
+        configId: effectiveConfigId || null,
+        wabaId: resolvedWabaId,
+        phoneNumberId: resolvedPhoneNumberId,
+        subscriptionResult,
+        registrationResult,
+        healthProof: {
           status: fullyHealthy ? "healthy" : "warning",
-          detail: healthDetailParts.join(" · "),
+          tokenPresent: Boolean(token),
+          phoneVerified: phoneCheck.ok,
+          ...(phoneCheck.error ? { phoneError: phoneCheck.error } : {}),
+          webhookSubscribed: subscriptionResult.ok,
+          ...(subscriptionResult.error ? { subscriptionError: subscriptionResult.error } : {}),
+          displayPhone: resolvedDisplayPhone || null,
+          verifiedName: resolvedVerifiedName || null,
+          qualityRating: resolvedQualityRating || null,
           checkedAt: now,
         },
-        updatedAt: now,
-      },
-    }));
-
-    if (resolvedDisplayPhone) {
-      await updateStorefrontPhoneForUser(user.id, resolvedDisplayPhone);
+        overview,
+      });
+    } catch (err) {
+      if ((err as { name?: string })?.name === "PostgresRequiredError") throw err;
+      const raw = err instanceof Error ? err.message : "Could not save WhatsApp Embedded Signup connection.";
+      const safe = redactSensitiveDiagnosticText(raw).slice(0, 220);
+      if (raw.includes("23505") || raw.toLowerCase().includes("duplicate key")) {
+        return deps.jsonResponse(
+          {
+            error: `WhatsApp phone number ${resolvedDisplayPhone || resolvedPhoneNumberId} is already connected to another Selliboo workspace.`,
+            code: "meta_asset_conflict",
+          },
+          409,
+        );
+      }
+      return deps.jsonResponse(
+        {
+          error: `Could not save WhatsApp connection: ${safe}`,
+          code: "wa_persistence_failed",
+        },
+        500,
+      );
     }
-
-    const overview = await getTenantMetaConnectionsOverview(user.id);
-    return deps.jsonResponse({
-      ok: true,
-      coexistenceMode: d.coexistenceMode,
-      appId: metaAppId || null,
-      configId: effectiveConfigId || null,
-      wabaId: resolvedWabaId,
-      phoneNumberId: resolvedPhoneNumberId,
-      subscriptionResult,
-      registrationResult,
-      healthProof: {
-        status: fullyHealthy ? "healthy" : "warning",
-        tokenPresent: Boolean(token),
-        phoneVerified: phoneCheck.ok,
-        ...(phoneCheck.error ? { phoneError: phoneCheck.error } : {}),
-        webhookSubscribed: subscriptionResult.ok,
-        ...(subscriptionResult.error ? { subscriptionError: subscriptionResult.error } : {}),
-        displayPhone: resolvedDisplayPhone || null,
-        verifiedName: resolvedVerifiedName || null,
-        qualityRating: resolvedQualityRating || null,
-        checkedAt: now,
-      },
-      overview,
-    });
   }
 
   // ── M02: Scoped Customer Profile Cache, Policy Window & Human Agent ────────
