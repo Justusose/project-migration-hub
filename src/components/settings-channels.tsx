@@ -565,6 +565,8 @@ export function ChannelsSubPage({
       rerequest?: boolean | undefined;
       confirmSwitch?: boolean | undefined;
       switchAccount?: boolean | undefined;
+      importExisting?: boolean | undefined;
+      coexistence?: boolean | undefined;
     },
   ) {
     const label =
@@ -1878,7 +1880,12 @@ export function ChannelsSubPage({
                 {canMetaOAuth ? (
                   <button
                     type="button"
-                    onClick={() => void handleOneClickMeta(modalChannel)}
+                    onClick={() =>
+                      void handleOneClickMeta(
+                        modalChannel,
+                        modalChannel === "whatsapp" ? { importExisting: true } : undefined,
+                      )
+                    }
                     disabled={oauthBusy !== null}
                     className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
                   >
@@ -1890,7 +1897,9 @@ export function ChannelsSubPage({
                     <span>
                       {oauthBusy === modalChannel
                         ? "Opening Meta…"
-                        : `Continue with ${modalChannel === "facebook" ? "Facebook" : "Meta"}`}
+                        : modalChannel === "whatsapp"
+                          ? "Import Existing WhatsApp WABA via Meta"
+                          : `Continue with ${modalChannel === "facebook" ? "Facebook" : "Meta"}`}
                     </span>
                   </button>
                 ) : (
@@ -3016,6 +3025,10 @@ export function ChannelsSubPage({
         onLaunchEmbeddedOAuth={() => {
           setEmbeddedSignupOpen(false);
           void handleOneClickMeta("whatsapp");
+        }}
+        onLaunchImportExistingOAuth={() => {
+          setEmbeddedSignupOpen(false);
+          void handleOneClickMeta("whatsapp", { importExisting: true });
         }}
         onToast={onToast}
       />

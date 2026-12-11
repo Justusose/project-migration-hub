@@ -1,7 +1,7 @@
 // Extracted from api.server.ts — behaviour unchanged.
 import { normalizeCustomerProvider } from "../../../lib/customer-identity";
 import { parseMetaAdAccountGraphNode, redactSensitiveDiagnosticText } from "../../../lib/meta-capabilities";
-import { MetaConfigValidationError, resolveMetaLoginConfig, type MetaLoginConfigDescriptor, type MetaLoginTokenType } from "../../../lib/meta-login-config";
+import { MetaConfigValidationError, isValidMetaLoginConfigId, resolveMetaLoginConfig, type MetaLoginConfigDescriptor, type MetaLoginTokenType } from "../../../lib/meta-login-config";
 import { META_GRAPH_API_VERSION, MetaScopeValidationError, buildMetaReconnectUrl, checkMetaCapabilityAccess, classifyMetaGraphError, evaluateMetaChannelCapabilitySnapshot, type MetaCapabilityId, type MetaChannelCapabilitySnapshot, validateMetaTokenFamily } from "../../../lib/meta-permissions";
 import { type ChannelHealthStatus, type TenantChannelsPublicStatus } from "../../../lib/storefront-types";
 import { createInstagramAdapter, sendFacebookPageMessengerMessage } from "../../instagram-adapters.server";
@@ -1113,6 +1113,12 @@ export async function handleMetaOAuthStart(request: Request): Promise<Response> 
   const switchAccount =
     reqUrl.searchParams.get("switch_account") === "1" ||
     reqUrl.searchParams.get("switch_account") === "true";
+  const importExisting =
+    reqUrl.searchParams.get("import_existing") === "1" ||
+    reqUrl.searchParams.get("import_existing") === "true";
+  const coexistenceParam =
+    reqUrl.searchParams.get("coexistence") !== "0" &&
+    reqUrl.searchParams.get("coexistence") !== "false";
   const requestedCapabilities = parseRequestedCapabilitiesParam(
     reqUrl.searchParams.get("capabilities"),
   );
@@ -1202,19 +1208,42 @@ export async function handleMetaOAuthStart(request: Request): Promise<Response> 
     );
   }
 
+  // When importing an already-existing WhatsApp Business Account (WABA), skip the Embedded
+  // Signup creation config unless a dedicated non-embedded META_WHATSAPP_IMPORT_CONFIG_ID is set,
+  // so Meta lets the merchant select their existing WABA instead of prompting to create a new number.
+  const appScopedImportCfg = /^\d{5,32}$/.test(metaAppId)
+    ? (process.env[`META_WHATSAPP_IMPORT_CONFIG_ID_${metaAppId}`] || "").trim()
+    : "";
+  const globalImportCfg = (process.env["META_WHATSAPP_IMPORT_CONFIG_ID"] || "").trim();
+  const rawImportCfg = appScopedImportCfg || globalImportCfg;
+  const importConfigId =
+    channel === "whatsapp" && importExisting && rawImportCfg && isValidMetaLoginConfigId(rawImportCfg)
+      ? rawImportCfg
+      : "";
+
+  const effectiveConfigId =
+    channel === "whatsapp" && importExisting ? importConfigId : configDesc.configId;
+  const effectiveTokenType: MetaLoginTokenType = effectiveConfigId
+    ? configDesc.tokenType
+    : "user_token";
+  const effectiveUsesEmbeddedSignup =
+    channel === "whatsapp" && importExisting ? false : configDesc.usesEmbeddedSignup;
+
   // Login for Business (config_id) pulls permissions from the Meta Dashboard configuration
-  // and does not emit scope=, so keep config_id active unless explicitly re-requesting declined scopes.
-  if (configDesc.configId && !rerequest) {
+  // and does not emit scope=, so keep config_id active unless explicitly re-requesting declined scopes
+  // or importing an existing WABA without an import config_id.
+  if (effectiveConfigId && !rerequest) {
     return await buildMetaUnifiedOAuthResponse({
       userId: user.id,
       channel,
       returnOrigin,
       redirectUri,
       metaAppId,
-      configId: configDesc.configId,
-      tokenType: configDesc.tokenType,
+      configId: effectiveConfigId,
+      tokenType: effectiveTokenType,
       flowIntent: configDesc.flowIntent,
-      usesEmbeddedSignup: configDesc.usesEmbeddedSignup,
+      usesEmbeddedSignup: effectiveUsesEmbeddedSignup,
+      coexistence: coexistenceParam,
       explicitSelection,
       confirmSwitch,
       switchAccount,
@@ -2184,6 +2213,38 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
             // Non-fatal
           }
         }
+
+        // System User / Business Login fallback for directly assigned WhatsApp Business Accounts
+        if (discoveredWabas.length === 0) {
+          try {
+            const assignedWabas = await fetchAllMetaGraphPages<
+              WaWabaNode & { owner_business_info?: { id?: string; name?: string } }
+            >(
+              `https://graph.facebook.com/${META_GRAPH_API_VERSION}/me/assigned_whatsapp_business_accounts?fields=id,name,owner_business_info{id,name},phone_numbers{id,display_phone_number,verified_name,quality_rating}`,
+              accessToken,
+              5,
+            );
+            if (assignedWabas.ok) {
+              for (const aw of assignedWabas.items) {
+                if (!aw.id || seenWabaIds.has(aw.id)) continue;
+                const ownerBizId = aw.owner_business_info?.id;
+                const ownerBizName = aw.owner_business_info?.name;
+                if (ownerBizId && !discoveredBusinesses.some((x) => x.id === ownerBizId)) {
+                  discoveredBusinesses.push({
+                    id: ownerBizId,
+                    name: ownerBizName || `Business ${ownerBizId}`,
+                  });
+                }
+                await pushWabaNode(
+                  aw,
+                  ownerBizId ? { id: ownerBizId, name: ownerBizName } : undefined,
+                );
+              }
+            }
+          } catch {
+            // Non-fatal
+          }
+        }
       } catch {
         // Non-fatal
       }
@@ -2886,7 +2947,7 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
                 ? `Meta sign-in completed and returned Facebook Page (${pagesWithId.map((p) => p.name || p.id).slice(0, 2).join(", ")}), but no Instagram Professional account is linked to it. Switch your Instagram account to Business/Creator, link it to that Facebook Page in Meta Business Suite or Instagram Settings, and reconnect.`
                 : "Meta sign-in completed, but Meta did not share any Facebook Page or Instagram Professional account. Click Connect Instagram again, tap “Edit access” in Meta's consent screen, and tick both your Instagram Business/Creator account and its linked Facebook Page."
               : verifiedState.channel === "whatsapp"
-                ? "Meta sign-in completed, but no WhatsApp Business phone number was found on your authorized WABA. Use WhatsApp Embedded Signup to verify a real phone number, or paste your Cloud API Phone Number ID and token."
+                ? "Meta sign-in completed, but no WhatsApp Business phone number was found on your authorized WABA. Use 'Existing WhatsApp Business App' in the WhatsApp setup modal to link your existing mobile number via QR, or enter your existing Phone Number ID, WABA ID, and Access Token directly."
                 : "Meta sign-in completed, but Meta returned 0 active Facebook Pages, Instagram accounts, or WhatsApp numbers. Try again and make sure your business asset checkboxes are ticked.";
     if (isBundleChannel && connectedFbName && !connectedIgHandle) {
       finalMessage +=

@@ -38,6 +38,7 @@ import {
   snapshotChannelCaches,
   syncChannelCachesFromMetaOverview,
 } from "@/lib/channel-cache-sync";
+import { connectTenantChannel } from "@/lib/storefront-sync";
 import type { MetaAssetRecord, MetaDiscoverySessionAsset } from "@/lib/meta-capabilities";
 
 /* -------------------------------------------------------------------------- */
@@ -442,12 +443,14 @@ export function WhatsAppEmbeddedSignupModal({
   onClose,
   onCompleted,
   onLaunchEmbeddedOAuth,
+  onLaunchImportExistingOAuth,
   onToast,
 }: {
   open: boolean;
   onClose: () => void;
   onCompleted: () => Promise<void>;
   onLaunchEmbeddedOAuth?: () => void;
+  onLaunchImportExistingOAuth?: () => void;
   onToast: (msg: string) => void;
 }) {
   const qc = useQueryClient();
@@ -457,15 +460,20 @@ export function WhatsAppEmbeddedSignupModal({
     enabled: open,
   });
 
+  const [setupPath, setSetupPath] = useState<"coexistence" | "existing_waba" | "cloud_api_verify">(
+    "coexistence",
+  );
   const [wabaId, setWabaId] = useState("");
   const [wabaName, setWabaName] = useState("");
   const [phoneNumberId, setPhoneNumberId] = useState("");
   const [displayPhone, setDisplayPhone] = useState("");
   const [verifiedName, setVerifiedName] = useState("");
   const [businessId, setBusinessId] = useState("");
+  const [accessToken, setAccessToken] = useState("");
   const [authCode, setAuthCode] = useState("");
   const [registerPin, setRegisterPin] = useState("");
   const [coexistenceMode, setCoexistenceMode] = useState(true);
+  const [showManualFields, setShowManualFields] = useState(false);
   const [saving, setSaving] = useState(false);
   const [sdkBusy, setSdkBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -483,6 +491,7 @@ export function WhatsAppEmbeddedSignupModal({
   useEffect(() => {
     if (signupConfig && !signupConfig.coexistenceEligible) {
       setCoexistenceMode(false);
+      setSetupPath((prev) => (prev === "coexistence" ? "existing_waba" : prev));
     }
   }, [signupConfig]);
 
@@ -542,6 +551,7 @@ export function WhatsAppEmbeddedSignupModal({
           );
         }
         setAuthCode("");
+        setAccessToken("");
         setRegisterPin("");
         setStatusNotice(null);
         onClose();
@@ -614,15 +624,17 @@ export function WhatsAppEmbeddedSignupModal({
       } else if (eventName === "CANCEL") {
         const step = String(eventData["current_step"] || "");
         setSdkBusy(false);
+        setShowManualFields(true);
         setStatusNotice(
           step
-            ? `Meta Embedded Signup paused at "${step}". You can retry or complete manually below.`
+            ? `Meta Embedded Signup paused at "${step}". To connect an existing WABA without creating a new number, switch to "Existing Meta WABA" below.`
             : "Meta Embedded Signup cancelled.",
         );
       } else if (eventName === "ERROR") {
         const msg = String(eventData["error_message"] || "Meta Embedded Signup reported an error.");
         setSdkBusy(false);
         setStatusNotice(null);
+        setShowManualFields(true);
         setErrorMsg(msg);
       }
     };
@@ -635,7 +647,25 @@ export function WhatsAppEmbeddedSignupModal({
 
   const coexistenceAllowed = signupConfig ? signupConfig.coexistenceEligible : true;
 
-  async function handleStartLiveEmbeddedSignup() {
+  function selectSetupPath(nextPath: "coexistence" | "existing_waba" | "cloud_api_verify") {
+    setSetupPath(nextPath);
+    setErrorMsg(null);
+    setStatusNotice(null);
+    if (nextPath === "coexistence") {
+      setCoexistenceMode(coexistenceAllowed);
+      setShowManualFields(false);
+    } else if (nextPath === "existing_waba") {
+      setCoexistenceMode(false);
+      setShowManualFields(true);
+    } else {
+      setCoexistenceMode(false);
+      setShowManualFields(false);
+    }
+  }
+
+  async function handleStartLiveEmbeddedSignup(useCoexistenceOverride?: boolean) {
+    const useCoex = useCoexistenceOverride ?? (setupPath === "coexistence" && coexistenceAllowed);
+    setCoexistenceMode(useCoex);
     setErrorMsg(null);
     setStatusNotice(null);
     if (!signupConfig?.appId || !signupConfig?.configId) {
@@ -648,10 +678,14 @@ export function WhatsAppEmbeddedSignupModal({
       }
       return;
     }
-    capturedRef.current = { coexistenceMode };
+    capturedRef.current = { coexistenceMode: useCoex };
     autoCompletingRef.current = false;
     setSdkBusy(true);
-    setStatusNotice("Opening Meta WhatsApp Embedded Signup window…");
+    setStatusNotice(
+      useCoex
+        ? "Opening Meta WhatsApp Business App onboarding (Coexistence)…"
+        : "Opening Meta WhatsApp phone verification wizard…",
+    );
     try {
       const fb = await loadFacebookSdk(signupConfig.appId, signupConfig.apiVersion);
       fb.login(
@@ -660,7 +694,7 @@ export function WhatsAppEmbeddedSignupModal({
           if (!code) {
             setSdkBusy(false);
             setStatusNotice((prev) =>
-              prev === "Opening Meta WhatsApp Embedded Signup window…"
+              prev?.startsWith("Opening Meta WhatsApp")
                 ? "Popup closed before authorization completed."
                 : prev,
             );
@@ -676,19 +710,20 @@ export function WhatsAppEmbeddedSignupModal({
             setSaving(true);
             try {
               const snap = capturedRef.current;
-              const useCoex = snap.coexistenceMode ?? coexistenceMode;
+              const finalCoex = snap.coexistenceMode ?? useCoex;
               const res = await completeWhatsAppEmbeddedSignupClient({
                 ...(snap.wabaId ? { wabaId: snap.wabaId } : {}),
                 ...(snap.phoneNumberId ? { phoneNumberId: snap.phoneNumberId } : {}),
                 ...(snap.businessId ? { businessId: snap.businessId } : {}),
                 ...(signupConfig.configId ? { configId: signupConfig.configId } : {}),
                 code,
-                coexistenceMode: useCoex,
+                coexistenceMode: finalCoex,
               });
               if (!res.ok) {
                 const msg = res.error || "Could not complete WhatsApp Embedded Signup.";
                 setErrorMsg(msg);
                 setStatusNotice(null);
+                setShowManualFields(true);
                 autoCompletingRef.current = false;
                 onToast(msg);
                 return;
@@ -703,6 +738,7 @@ export function WhatsAppEmbeddedSignupModal({
                   : "WhatsApp Cloud API WABA verified and webhook active.",
               );
               setAuthCode("");
+              setAccessToken("");
               setRegisterPin("");
               setStatusNotice(null);
               onClose();
@@ -714,7 +750,6 @@ export function WhatsAppEmbeddedSignupModal({
             }
           };
 
-          // Give WA_EMBEDDED_SIGNUP postMessage a brief 650ms window if authResponse returned first
           if (capturedRef.current.wabaId && capturedRef.current.phoneNumberId) {
             void finalizeAfterWait();
           } else {
@@ -729,9 +764,7 @@ export function WhatsAppEmbeddedSignupModal({
           override_response_type: true,
           extras: {
             setup: {},
-            ...(coexistenceMode && coexistenceAllowed
-              ? { featureType: "whatsapp_business_app_onboarding" }
-              : {}),
+            ...(useCoex ? { featureType: "whatsapp_business_app_onboarding" } : {}),
             sessionInfoVersion: "3",
           },
         },
@@ -739,9 +772,10 @@ export function WhatsAppEmbeddedSignupModal({
     } catch (err) {
       setSdkBusy(false);
       setStatusNotice(null);
+      setShowManualFields(true);
       setErrorMsg(
         err instanceof Error
-          ? `${err.message} You can still use "Import via Meta OAuth" or enter IDs below.`
+          ? `${err.message} You can still use "Import Existing WABA via Meta" or enter your existing IDs below.`
           : "Could not open Meta Embedded Signup popup.",
       );
     }
@@ -749,29 +783,72 @@ export function WhatsAppEmbeddedSignupModal({
 
   async function handleSubmit() {
     setErrorMsg(null);
-    if ((!wabaId.trim() || !phoneNumberId.trim()) && !authCode.trim()) {
-      const msg =
-        "Launch Meta Embedded Signup above, or enter both your WABA ID and Phone Number ID.";
-      setErrorMsg(msg);
-      onToast(msg);
-      return;
-    }
     if (registerPin.trim() && !/^\d{6}$/.test(registerPin.trim())) {
       const msg = "Cloud API registration PIN must be exactly 6 digits.";
       setErrorMsg(msg);
       return;
     }
+
+    const trimmedToken = accessToken.trim();
+    const trimmedPhoneId = phoneNumberId.trim();
+    const trimmedWabaId = wabaId.trim();
+    const trimmedCode = authCode.trim();
+
+    if (trimmedToken) {
+      if (!trimmedPhoneId || !trimmedWabaId) {
+        const msg =
+          "Enter both your existing WhatsApp Business Account ID (WABA ID) and Phone Number ID alongside your Access Token.";
+        setErrorMsg(msg);
+        onToast(msg);
+        return;
+      }
+      setSaving(true);
+      try {
+        const res = await connectTenantChannel("whatsapp", {
+          connectionMode: "manual",
+          phoneNumberId: trimmedPhoneId,
+          wabaId: trimmedWabaId,
+          accessToken: trimmedToken,
+          ...(displayPhone.trim() ? { displayPhone: displayPhone.trim() } : {}),
+          ...(registerPin.trim() ? { registerPin: registerPin.trim() } : {}),
+        });
+        if (res.error) {
+          setErrorMsg(res.error);
+          onToast(res.error);
+          return;
+        }
+        onToast("Connected existing WhatsApp Cloud API number.");
+        setAccessToken("");
+        setAuthCode("");
+        setRegisterPin("");
+        onClose();
+        invalidateChannelRelatedQueries(qc);
+        void onCompleted();
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+
+    if ((!trimmedWabaId || !trimmedPhoneId) && !trimmedCode) {
+      const msg =
+        "Launch a Meta onboarding option above, or enter your existing WABA ID, Phone Number ID, and Permanent Access Token.";
+      setErrorMsg(msg);
+      onToast(msg);
+      return;
+    }
+
     setSaving(true);
     try {
       const res = await completeWhatsAppEmbeddedSignupClient({
-        ...(wabaId.trim() ? { wabaId: wabaId.trim() } : {}),
+        ...(trimmedWabaId ? { wabaId: trimmedWabaId } : {}),
         ...(wabaName.trim() ? { wabaName: wabaName.trim() } : {}),
-        ...(phoneNumberId.trim() ? { phoneNumberId: phoneNumberId.trim() } : {}),
+        ...(trimmedPhoneId ? { phoneNumberId: trimmedPhoneId } : {}),
         ...(displayPhone.trim() ? { displayPhone: displayPhone.trim() } : {}),
         ...(verifiedName.trim() ? { verifiedName: verifiedName.trim() } : {}),
         ...(businessId.trim() ? { businessId: businessId.trim() } : {}),
         ...(signupConfig?.configId ? { configId: signupConfig.configId } : {}),
-        ...(authCode.trim() ? { code: authCode.trim() } : {}),
+        ...(trimmedCode ? { code: trimmedCode } : {}),
         ...(registerPin.trim() && !coexistenceMode ? { registerPin: registerPin.trim() } : {}),
         coexistenceMode,
       });
@@ -816,18 +893,18 @@ export function WhatsAppEmbeddedSignupModal({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="WhatsApp Embedded Signup and Coexistence"
+        aria-label="Connect Existing or New WhatsApp Number"
         onClick={(e) => e.stopPropagation()}
-        className="max-h-[90vh] w-full max-w-[560px] overflow-y-auto rounded-2xl border border-[#E5E2F5] bg-white p-6 shadow-xl"
+        className="max-h-[90vh] w-full max-w-[600px] overflow-y-auto rounded-2xl border border-[#E5E2F5] bg-white p-6 shadow-xl"
       >
         <div className="flex items-start justify-between gap-4 border-b border-[#F2EEFE] pb-3.5">
           <div>
             <h3 className="text-lg font-bold text-[#16132B]">
-              Connect Real WhatsApp Business Number
+              Connect WhatsApp Business Number
             </h3>
             <p className="mt-1 text-xs text-[#524E6E]">
-              Verify a live SIM phone number (SMS/Voice OTP) or scan QR to keep your existing
-              WhatsApp Business mobile app working alongside Selliboo Cloud API.
+              Connect an existing WhatsApp Business App number, import an existing Meta WhatsApp
+              Business Account (WABA), or register a carrier number on Cloud API.
             </p>
           </div>
           <button
@@ -840,30 +917,72 @@ export function WhatsAppEmbeddedSignupModal({
           </button>
         </div>
 
-        <div className="mt-4 space-y-3">
-          <div className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3.5 text-xs space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="mt-4 space-y-3.5">
+          {/* Setup path selector */}
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <button
+              type="button"
+              disabled={!coexistenceAllowed}
+              onClick={() => selectSetupPath("coexistence")}
+              className={`rounded-xl border p-3 text-left transition-colors ${
+                setupPath === "coexistence"
+                  ? "border-[#6039F5] bg-[#F7F6FC]"
+                  : "border-[#E5E2F5] bg-white hover:bg-[#FAF9FE]"
+              } ${!coexistenceAllowed ? "cursor-not-allowed opacity-50" : ""}`}
+            >
+              <p className="text-xs font-semibold text-[#16132B]">Existing WhatsApp App</p>
+              <p className="mt-0.5 text-[11px] leading-snug text-[#524E6E]">
+                Keep using WhatsApp Business mobile app + QR sync.
+              </p>
+            </button>
+            <button
+              type="button"
+              onClick={() => selectSetupPath("existing_waba")}
+              className={`rounded-xl border p-3 text-left transition-colors ${
+                setupPath === "existing_waba"
+                  ? "border-[#6039F5] bg-[#F7F6FC]"
+                  : "border-[#E5E2F5] bg-white hover:bg-[#FAF9FE]"
+              }`}
+            >
+              <p className="text-xs font-semibold text-[#16132B]">Existing Meta WABA</p>
+              <p className="mt-0.5 text-[11px] leading-snug text-[#524E6E]">
+                Import a phone number already inside WhatsApp Manager.
+              </p>
+            </button>
+            <button
+              type="button"
+              onClick={() => selectSetupPath("cloud_api_verify")}
+              className={`rounded-xl border p-3 text-left transition-colors ${
+                setupPath === "cloud_api_verify"
+                  ? "border-[#6039F5] bg-[#F7F6FC]"
+                  : "border-[#E5E2F5] bg-white hover:bg-[#FAF9FE]"
+              }`}
+            >
+              <p className="text-xs font-semibold text-[#16132B]">Verify SIM Number</p>
+              <p className="mt-0.5 text-[11px] leading-snug text-[#524E6E]">
+                Register a SIM or landline onto Cloud API via OTP.
+              </p>
+            </button>
+          </div>
+
+          {setupPath === "coexistence" && (
+            <div className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-4 text-xs space-y-2.5">
               <div>
                 <p className="font-semibold text-[#16132B]">
-                  {signupConfig?.hasEmbeddedConfigId
-                    ? `Embedded Signup Ready (${signupConfig.envVarUsed || "META_WHATSAPP_CONFIG_ID"})`
-                    : "Standard Meta OAuth & Manual WABA Setup"}
+                  Connect your existing WhatsApp Business mobile app
                 </p>
-                <p className="text-[11px] text-[#524E6E]">
-                  {signupConfig?.hasEmbeddedConfigId
-                    ? `Config ID: ${signupConfig.configId} · API ${signupConfig.apiVersion}`
-                    : "Set META_WHATSAPP_CONFIG_ID for Meta's guided SIM / QR onboarding popup, or import your existing WABA below."}
+                <p className="mt-1 text-[11px] leading-relaxed text-[#524E6E]">
+                  In Meta&apos;s popup, select <strong>Connect your existing WhatsApp Business app</strong> and
+                  scan the QR code from your phone. Your chats stay on your phone while Selliboo
+                  receives &amp; sends messages in sync.
                 </p>
               </div>
-            </div>
-
-            {signupConfig?.configured && (
               <div className="flex flex-wrap items-center gap-2">
-                {signupConfig.hasEmbeddedConfigId && (
+                {signupConfig?.hasEmbeddedConfigId ? (
                   <button
                     type="button"
                     disabled={sdkBusy || saving}
-                    onClick={() => void handleStartLiveEmbeddedSignup()}
+                    onClick={() => void handleStartLiveEmbeddedSignup(true)}
                     className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
                   >
                     {sdkBusy ? (
@@ -872,28 +991,127 @@ export function WhatsAppEmbeddedSignupModal({
                       <Sparkles size={13} />
                     )}
                     <span>
-                      {sdkBusy ? "Completing Meta Signup…" : "Launch Embedded Signup Wizard"}
+                      {sdkBusy
+                        ? "Completing Meta Signup…"
+                        : "Connect Existing WhatsApp Business App"}
                     </span>
                   </button>
+                ) : (
+                  onLaunchEmbeddedOAuth && (
+                    <button
+                      type="button"
+                      disabled={sdkBusy || saving}
+                      onClick={onLaunchEmbeddedOAuth}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+                    >
+                      <ExternalLink size={12} />
+                      <span>Connect Existing WhatsApp Business App</span>
+                    </button>
+                  )
                 )}
-                {onLaunchEmbeddedOAuth && (
+                {onLaunchImportExistingOAuth && (
                   <button
                     type="button"
                     disabled={sdkBusy || saving}
-                    onClick={onLaunchEmbeddedOAuth}
+                    onClick={onLaunchImportExistingOAuth}
                     className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#FAF9FE] disabled:opacity-60"
                   >
                     <ExternalLink size={12} />
-                    <span>
-                      {signupConfig.hasEmbeddedConfigId
-                        ? "Import via Meta OAuth"
-                        : "Connect via Meta OAuth"}
-                    </span>
+                    <span>Import Existing WABA Instead</span>
                   </button>
                 )}
               </div>
-            )}
-          </div>
+              <p className="text-[11px] leading-relaxed text-[#524E6E]">
+                Seeing <em>&ldquo;You don&apos;t have any existing phone numbers. Create a new one.&rdquo;</em> in
+                Meta&apos;s popup? Switch to{" "}
+                <button
+                  type="button"
+                  onClick={() => selectSetupPath("existing_waba")}
+                  className="font-semibold text-[#6039F5] underline"
+                >
+                  Existing Meta WABA
+                </button>{" "}
+                to import an existing WhatsApp Business Account without creating a new number, or enable
+                WhatsApp Business App onboarding on{" "}
+                <code className="font-mono">{signupConfig?.envVarUsed || "META_WHATSAPP_CONFIG_ID"}</code> in
+                Meta App Dashboard.
+              </p>
+            </div>
+          )}
+
+          {setupPath === "existing_waba" && (
+            <div className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-4 text-xs space-y-2.5">
+              <div>
+                <p className="font-semibold text-[#16132B]">
+                  Import an existing WhatsApp Business Account (no new number required)
+                </p>
+                <p className="mt-1 text-[11px] leading-relaxed text-[#524E6E]">
+                  Use Meta Business Login to select an existing WABA from your Business Portfolio, or
+                  paste your existing Phone Number ID, WABA ID, and Permanent Access Token below.
+                </p>
+              </div>
+              {onLaunchImportExistingOAuth && (
+                <button
+                  type="button"
+                  disabled={sdkBusy || saving}
+                  onClick={onLaunchImportExistingOAuth}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+                >
+                  <ExternalLink size={12} />
+                  <span>Import Existing WABA via Meta</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {setupPath === "cloud_api_verify" && (
+            <div className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-4 text-xs space-y-2.5">
+              <div>
+                <p className="font-semibold text-[#16132B]">
+                  Verify a carrier SIM or landline directly on WhatsApp Cloud API
+                </p>
+                <p className="mt-1 text-[11px] leading-relaxed text-[#524E6E]">
+                  In Meta&apos;s popup, select <strong>&ldquo;You don&apos;t have any existing phone numbers. Create a new one.&rdquo;</strong> and
+                  enter your existing carrier/SIM number in the phone box below it to verify by SMS or
+                  voice call (the number must not be active on the mobile WhatsApp app unless using
+                  Coexistence).
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {signupConfig?.hasEmbeddedConfigId ? (
+                  <button
+                    type="button"
+                    disabled={sdkBusy || saving}
+                    onClick={() => void handleStartLiveEmbeddedSignup(false)}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+                  >
+                    {sdkBusy ? (
+                      <Loader2 size={13} className="animate-spin" />
+                    ) : (
+                      <Sparkles size={13} />
+                    )}
+                    <span>
+                      {sdkBusy
+                        ? "Completing Verification…"
+                        : "Verify Carrier Number via Meta"}
+                    </span>
+                  </button>
+                ) : (
+                  onLaunchEmbeddedOAuth && (
+                    <button
+                      type="button"
+                      disabled={sdkBusy || saving}
+                      onClick={onLaunchEmbeddedOAuth}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+                    >
+                      <ExternalLink size={12} />
+                      <span>Open Meta Setup</span>
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
+          )}
 
           {statusNotice && (
             <div className="flex items-start gap-2 rounded-xl border border-[#DFD8FC] bg-[#F7F6FC] p-3 text-xs text-[#28234A]">
@@ -909,131 +1127,136 @@ export function WhatsAppEmbeddedSignupModal({
             </div>
           )}
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="block text-xs font-semibold text-[#16132B]">WABA ID *</label>
-              <input
-                type="text"
-                value={wabaId}
-                onChange={(e) => setWabaId(e.target.value)}
-                placeholder="e.g. 1094827462910"
-                className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 font-mono text-xs"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#16132B]">
-                Phone Number ID *
-              </label>
-              <input
-                type="text"
-                value={phoneNumberId}
-                onChange={(e) => setPhoneNumberId(e.target.value)}
-                placeholder="e.g. 3819204718293"
-                className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 font-mono text-xs"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#16132B]">
-                Display WhatsApp Number
-              </label>
-              <input
-                type="tel"
-                value={displayPhone}
-                onChange={(e) => setDisplayPhone(e.target.value)}
-                placeholder="+234 803 123 4567"
-                className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 text-xs"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#16132B]">
-                Verified Business Name
-              </label>
-              <input
-                type="text"
-                value={verifiedName}
-                onChange={(e) => setVerifiedName(e.target.value)}
-                placeholder="e.g. Adanna Skincare Lagos"
-                className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 text-xs"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#16132B]">
-                WABA Name (optional)
-              </label>
-              <input
-                type="text"
-                value={wabaName}
-                onChange={(e) => setWabaName(e.target.value)}
-                placeholder="Primary WABA"
-                className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 text-xs"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#16132B]">
-                Business Portfolio ID (optional)
-              </label>
-              <input
-                type="text"
-                value={businessId}
-                onChange={(e) => setBusinessId(e.target.value)}
-                placeholder="Meta Business ID"
-                className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 font-mono text-xs"
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-[#16132B]">
-                Embedded Signup Auth Code (optional — exchanged server-side)
-              </label>
-              <input
-                type="password"
-                value={authCode}
-                onChange={(e) => setAuthCode(e.target.value)}
-                autoComplete="off"
-                placeholder="Filled automatically by Meta wizard, or paste one-time code"
-                className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 font-mono text-xs"
-              />
-            </div>
+          <div className="border-t border-[#F2EEFE] pt-2">
+            <button
+              type="button"
+              onClick={() => setShowManualFields((v) => !v)}
+              className="text-xs font-semibold text-[#524E6E] hover:text-[#16132B]"
+            >
+              {showManualFields
+                ? "Hide direct WABA & Phone Number ID fields"
+                : "Enter existing WABA ID & Phone Number ID manually"}
+            </button>
           </div>
 
-          <label
-            className={`flex items-start gap-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3.5 text-xs ${
-              coexistenceAllowed ? "cursor-pointer" : "cursor-not-allowed opacity-60"
-            }`}
-          >
-            <input
-              type="checkbox"
-              disabled={!coexistenceAllowed}
-              checked={coexistenceMode}
-              onChange={(e) => setCoexistenceMode(e.target.checked)}
-              className="mt-0.5 h-4 w-4 accent-[#6039F5]"
-            />
-            <div>
-              <p className="font-semibold text-[#16132B]">
-                Enable WhatsApp Business App Coexistence mode
-              </p>
-              <p className="mt-0.5 text-[#524E6E]">
-                {coexistenceAllowed
-                  ? "Keeps your existing WhatsApp Business mobile app working alongside Selliboo Cloud API with echo/history sync enabled."
-                  : "Coexistence mode is disabled by your server configuration. Complete standard Cloud API registration instead."}
-              </p>
-            </div>
-          </label>
+          {showManualFields && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-semibold text-[#16132B]">WABA ID *</label>
+                  <input
+                    type="text"
+                    value={wabaId}
+                    onChange={(e) => setWabaId(e.target.value)}
+                    placeholder="e.g. 1094827462910"
+                    className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#16132B]">
+                    Phone Number ID *
+                  </label>
+                  <input
+                    type="text"
+                    value={phoneNumberId}
+                    onChange={(e) => setPhoneNumberId(e.target.value)}
+                    placeholder="e.g. 3819204718293"
+                    className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 font-mono text-xs"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-[#16132B]">
+                    Permanent Cloud API Access Token (for existing Meta WABAs)
+                  </label>
+                  <input
+                    type="password"
+                    value={accessToken}
+                    onChange={(e) => setAccessToken(e.target.value)}
+                    autoComplete="off"
+                    placeholder="System User token from Meta Business Settings (EAAG...)"
+                    className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#16132B]">
+                    Display WhatsApp Number
+                  </label>
+                  <input
+                    type="tel"
+                    value={displayPhone}
+                    onChange={(e) => setDisplayPhone(e.target.value)}
+                    placeholder="+234 803 123 4567"
+                    className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#16132B]">
+                    Verified Business Name
+                  </label>
+                  <input
+                    type="text"
+                    value={verifiedName}
+                    onChange={(e) => setVerifiedName(e.target.value)}
+                    placeholder="e.g. Adanna Skincare Lagos"
+                    className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#16132B]">
+                    WABA Name (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={wabaName}
+                    onChange={(e) => setWabaName(e.target.value)}
+                    placeholder="Primary WABA"
+                    className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#16132B]">
+                    Business Portfolio ID (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={businessId}
+                    onChange={(e) => setBusinessId(e.target.value)}
+                    placeholder="Meta Business ID"
+                    className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 font-mono text-xs"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-[#16132B]">
+                    Embedded Signup Auth Code (optional — if exchanging a one-time code)
+                  </label>
+                  <input
+                    type="password"
+                    value={authCode}
+                    onChange={(e) => setAuthCode(e.target.value)}
+                    autoComplete="off"
+                    placeholder="Filled automatically by Meta wizard, or paste one-time code"
+                    className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 font-mono text-xs"
+                  />
+                </div>
+              </div>
 
-          {!coexistenceMode && (
-            <div>
-              <label className="block text-xs font-semibold text-[#16132B]">
-                Cloud API 6-Digit Registration PIN (optional)
-              </label>
-              <input
-                type="password"
-                inputMode="numeric"
-                maxLength={6}
-                autoComplete="off"
-                value={registerPin}
-                onChange={(e) => setRegisterPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                placeholder="6-digit two-step verification PIN"
-                className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 font-mono text-xs"
-              />
+              {!coexistenceMode && (
+                <div>
+                  <label className="block text-xs font-semibold text-[#16132B]">
+                    Cloud API 6-Digit Registration PIN (optional)
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    autoComplete="off"
+                    value={registerPin}
+                    onChange={(e) => setRegisterPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    placeholder="6-digit two-step verification PIN"
+                    className="mt-1 w-full min-h-[40px] rounded-lg border border-[#7A7499] px-3 font-mono text-xs"
+                  />
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1046,15 +1269,17 @@ export function WhatsAppEmbeddedSignupModal({
           >
             Cancel
           </button>
-          <button
-            type="button"
-            disabled={saving || sdkBusy}
-            onClick={() => void handleSubmit()}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-5 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
-          >
-            {saving && <Loader2 size={14} className="animate-spin" />}
-            <span>Complete WABA Onboarding</span>
-          </button>
+          {showManualFields && (
+            <button
+              type="button"
+              disabled={saving || sdkBusy}
+              onClick={() => void handleSubmit()}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-5 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+            >
+              {saving && <Loader2 size={14} className="animate-spin" />}
+              <span>Save &amp; Verify Number</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

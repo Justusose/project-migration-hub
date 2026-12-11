@@ -1638,4 +1638,146 @@ describe("Real WhatsApp Business Number Connection & Verification", () => {
     expect(json.healthProof?.status).toBe("healthy");
     expect(json.healthProof?.displayPhone).toBe("+234 805 444 3322");
   });
+
+  it("emits WhatsApp Business App Coexistence extras on Embedded Signup start, and bypasses Embedded Signup config for import_existing=1", async () => {
+    process.env["META_WHATSAPP_CONFIG_ID"] = "555444333222111";
+    const userId = "u_wa_import_existing";
+    const supa = mockSupabaseForUser(userId);
+
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input);
+      const r = supa(url);
+      if (r) return r;
+      if (url.includes("/oauth/access_token")) {
+        return new Response(JSON.stringify({ access_token: "EAAG_import_wa_tok" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/debug_token")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              is_valid: true,
+              app_id: process.env["META_APP_ID"],
+              user_id: "meta_wa_import_u1",
+              scopes: [
+                "whatsapp_business_management",
+                "whatsapp_business_messaging",
+                "business_management",
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/me/permissions")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { permission: "whatsapp_business_management", status: "granted" },
+              { permission: "whatsapp_business_messaging", status: "granted" },
+              { permission: "business_management", status: "granted" },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/me?")) {
+        return new Response(JSON.stringify({ id: "meta_wa_import_u1", name: "Existing Biz" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/me/businesses")) {
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/me/assigned_whatsapp_business_accounts")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "waba_assigned_77",
+                name: "Existing Store WABA",
+                owner_business_info: { id: "biz_existing_77", name: "Existing Biz Portfolio" },
+                phone_numbers: {
+                  data: [
+                    {
+                      id: "phone_assigned_77",
+                      display_phone_number: "+234 809 111 2233",
+                      verified_name: "Existing Storefront",
+                      quality_rating: "GREEN",
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/waba_assigned_77/subscribed_apps")) {
+        return new Response(JSON.stringify({ success: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    // 1. Default Embedded Signup redirect includes Coexistence extras
+    const embeddedStart = await handleApiRequest(
+      makeAuthRequest(
+        "https://selliboo.com.ng/api/oauth/meta/start?channel=whatsapp&origin=https://selliboo.com.ng",
+      ),
+    );
+    expect(embeddedStart?.status).toBe(200);
+    const embeddedJson = (await embeddedStart!.json()) as { url: string; usesEmbeddedSignup?: boolean };
+    expect(embeddedJson.usesEmbeddedSignup).toBe(true);
+    const embeddedUrl = new URL(embeddedJson.url);
+    expect(embeddedUrl.searchParams.get("config_id")).toBe("555444333222111");
+    const extrasParsed = JSON.parse(embeddedUrl.searchParams.get("extras") || "{}") as {
+      featureType?: string;
+      sessionInfoVersion?: string;
+    };
+    expect(extrasParsed.featureType).toBe("whatsapp_business_app_onboarding");
+    expect(extrasParsed.sessionInfoVersion).toBe("3");
+
+    // 2. import_existing=1 skips Embedded Signup config_id so existing WABA can be imported directly
+    const importStart = await handleApiRequest(
+      makeAuthRequest(
+        "https://selliboo.com.ng/api/oauth/meta/start?channel=whatsapp&import_existing=1&origin=https://selliboo.com.ng",
+      ),
+    );
+    expect(importStart?.status).toBe(200);
+    const importJson = (await importStart!.json()) as {
+      url: string;
+      mode?: string;
+      usesEmbeddedSignup?: boolean;
+    };
+    expect(importJson.usesEmbeddedSignup).toBeFalsy();
+    const importUrl = new URL(importJson.url);
+    expect(importUrl.searchParams.get("config_id")).toBeNull();
+    expect(importUrl.searchParams.get("scope")).toContain("whatsapp_business_management");
+    const importState = importUrl.searchParams.get("state")!;
+
+    const cbRes = await handleApiRequest(
+      new Request(
+        `https://selliboo.com.ng/api/oauth/meta/callback?code=wa_import_code&state=${encodeURIComponent(importState)}`,
+      ),
+    );
+    expect(cbRes?.status).toBe(200);
+    const cbPayload = extractPostMessagePayload(await cbRes!.text());
+    expect(cbPayload.type).toBe("OJA_META_OAUTH_SUCCESS");
+
+    const stored = await getTenantChannels(userId);
+    expect(stored?.whatsapp?.connected).toBe(true);
+    expect(stored?.whatsapp?.wabaId).toBe("waba_assigned_77");
+    expect(stored?.whatsapp?.phoneNumberId).toBe("phone_assigned_77");
+    expect(stored?.whatsapp?.displayPhone).toBe("+234 809 111 2233");
+  });
 });
+

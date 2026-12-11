@@ -303,6 +303,7 @@ import {
 } from "../lib/meta-capabilities";
 import {
   MetaConfigValidationError,
+  isWhatsAppCoexistenceEligible,
   resolveMetaLoginConfig,
   summarizeMetaLoginConfigs,
   type MetaLoginConfigDescriptor,
@@ -1958,6 +1959,7 @@ export async function buildMetaUnifiedOAuthResponse(opts: {
   tokenType?: MetaLoginTokenType | undefined;
   flowIntent?: string | undefined;
   usesEmbeddedSignup?: boolean | undefined;
+  coexistence?: boolean | undefined;
   explicitSelection?: boolean | undefined;
   confirmSwitch?: boolean | undefined;
   switchAccount?: boolean | undefined;
@@ -1986,12 +1988,25 @@ export async function buildMetaUnifiedOAuthResponse(opts: {
     if (err instanceof OAuthSessionStoreUnavailableError) return oauthSessionUnavailableResponse();
     throw err;
   }
+  const includeCoexistence =
+    Boolean(opts.usesEmbeddedSignup) &&
+    opts.coexistence !== false &&
+    isWhatsAppCoexistenceEligible();
   const params = new URLSearchParams({
     client_id: opts.metaAppId,
     config_id: opts.configId,
     override_default_response_type: "true",
     response_type: "code",
     redirect_uri: opts.redirectUri,
+    ...(opts.usesEmbeddedSignup
+      ? {
+          extras: JSON.stringify({
+            setup: {},
+            ...(includeCoexistence ? { featureType: "whatsapp_business_app_onboarding" } : {}),
+            sessionInfoVersion: "3",
+          }),
+        }
+      : {}),
     ...(pkce
       ? {
           code_challenge: pkce.codeChallenge,
