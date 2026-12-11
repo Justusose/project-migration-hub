@@ -696,7 +696,7 @@ describe("Durable PostgreSQL Webhook Inbox, Deduplication, Leases & Dead-Letter 
     expect(attemptsRes?.status).toBe(200);
   });
 
-  it("configures Vercel Cron for /api/internal/webhooks/drain, removes setImmediate, enforces bounded batches, and persists worker execution telemetry", async () => {
+  it("configures Vercel Hobby daily fallback cron and Inngest minute-level drain for webhooks, removes setImmediate, enforces bounded batches, and persists worker execution telemetry", async () => {
     const repoRoot = path.resolve(process.cwd());
     const vercelCfg = JSON.parse(fs.readFileSync(path.join(repoRoot, "vercel.json"), "utf8")) as {
       crons?: Array<{ path?: string; schedule?: string }>;
@@ -705,10 +705,16 @@ describe("Durable PostgreSQL Webhook Inbox, Deduplication, Leases & Dead-Letter 
       expect.arrayContaining([
         expect.objectContaining({
           path: "/api/internal/webhooks/drain",
-          schedule: "* * * * *",
+          schedule: "0 0 * * *",
         }),
       ]),
     );
+
+    const inngestSrc = fs.readFileSync(
+      path.join(repoRoot, "src/server/scheduler-inngest.server.ts"),
+      "utf8",
+    );
+    expect(inngestSrc).toContain("webhook-queue-drain");
 
     const apiSrc = fs.readFileSync(path.join(repoRoot, "src/server/api.server.ts"), "utf8");
     expect(apiSrc).not.toMatch(/setImmediate\s*\(/);

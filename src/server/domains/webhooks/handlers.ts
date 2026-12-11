@@ -2163,7 +2163,12 @@ export async function handleWebhookDrain(request: Request): Promise<Response> {
   const limit = drainLimit(url.searchParams.get("limit"));
   try {
     const recovered = await recoverStuckWebhookJobs();
-    const drained = await drainWebhookQueue({ limit });
+    const drained = await drainWebhookQueue({
+      limit,
+      trigger: "cron",
+      recoverStuck: false,
+      recoveredCountOverride: recovered.recoveredIds.length,
+    });
     return jsonResponse({ ok: true, recovered, drained });
   } catch (err) {
     if (err instanceof WebhookDurabilityError) {

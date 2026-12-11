@@ -6,7 +6,7 @@
   "crons": [
     {
       "path": "/api/internal/webhooks/drain",
-      "schedule": "* * * * *"
+      "schedule": "0 0 * * *"
     }
   ]
 }
