@@ -1098,136 +1098,132 @@ export function TemplatesSubPage({
               <option value="granted">Opted In (Utility OK)</option>
               <option value="revoked">Opted Out (Blocked)</option>
             </select>
-              <button
-                type="button"
-                onClick={() => void handleSaveConsent()}
-                className="min-h-[38px] rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
-              >
-                Record
-              </button>
+            <button
+              type="button"
+              onClick={() => void handleSaveConsent()}
+              className="min-h-[38px] rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
+            >
+              Record
+            </button>
+          </div>
+        </div>
+
+        {/* Saved Messenger Utility Templates */}
+        {utilityData && utilityData.templates.length > 0 && (
+          <div className="space-y-2 border-t border-[#F2EEFE] pt-4">
+            <p className="text-xs font-bold uppercase tracking-wider text-[#524E6E]">
+              Saved Messenger Utility Templates ({utilityData.templates.length})
+            </p>
+            <div className="divide-y divide-[#F2EEFE] rounded-xl border border-[#E5E2F5]">
+              {utilityData.templates.map((tpl) => {
+                const elig = evaluateMessengerUtilityTemplateEligibility({ template: tpl });
+                const statusTone =
+                  tpl.status === "APPROVED" && elig.eligible
+                    ? "text-[#065F46]"
+                    : tpl.status === "PENDING" || tpl.status === "IN_APPEAL"
+                      ? "text-[#92400E]"
+                      : "text-[#B42318]";
+                return (
+                  <div key={tpl.id} className="px-3.5 py-2.5 text-xs space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-semibold text-[#16132B]">{tpl.name}</span>
+                        <span className="text-[#524E6E]">{tpl.language}</span>
+                      </div>
+                      <span className={`font-semibold ${statusTone}`}>
+                        {tpl.status}
+                        {tpl.metaTemplateId
+                          ? ` · Meta ID ${tpl.metaTemplateId}`
+                          : " · Unverified local"}
+                      </span>
+                    </div>
+                    <p className="text-[#28234A]">{tpl.bodyText}</p>
+                    {!elig.eligible && <p className="text-[11px] text-[#B42318]">{elig.reason}</p>}
+                  </div>
+                );
+              })}
             </div>
           </div>
+        )}
 
-          {/* Saved Messenger Utility Templates */}
-          {utilityData && utilityData.templates.length > 0 && (
-            <div className="space-y-2 border-t border-[#F2EEFE] pt-4">
-              <p className="text-xs font-bold uppercase tracking-wider text-[#524E6E]">
-                Saved Messenger Utility Templates ({utilityData.templates.length})
-              </p>
-              <div className="divide-y divide-[#F2EEFE] rounded-xl border border-[#E5E2F5]">
-                {utilityData.templates.map((tpl) => {
-                  const elig = evaluateMessengerUtilityTemplateEligibility({ template: tpl });
-                  const statusTone =
-                    tpl.status === "APPROVED" && elig.eligible
-                      ? "text-[#065F46]"
-                      : tpl.status === "PENDING" || tpl.status === "IN_APPEAL"
-                        ? "text-[#92400E]"
-                        : "text-[#B42318]";
-                  return (
-                    <div key={tpl.id} className="px-3.5 py-2.5 text-xs space-y-1">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono font-semibold text-[#16132B]">
-                            {tpl.name}
+        {/* Messenger Utility Dispatch History & Policy Decisions */}
+        {utilityData &&
+          ((utilityData.dispatches && utilityData.dispatches.length > 0) ||
+            (utilityData.policyDecisions && utilityData.policyDecisions.length > 0)) && (
+            <div className="grid grid-cols-1 gap-4 border-t border-[#F2EEFE] pt-4 lg:grid-cols-2">
+              <div className="space-y-2">
+                <p className="text-xs font-bold uppercase tracking-wider text-[#524E6E]">
+                  Notification Delivery History ({utilityData.dispatches?.length ?? 0})
+                </p>
+                <div className="divide-y divide-[#F2EEFE] rounded-xl border border-[#E5E2F5]">
+                  {(utilityData.dispatches ?? []).slice(0, 8).map((d) => {
+                    const statusLabel =
+                      d.deliveryStatus === "read"
+                        ? "Read (webhook)"
+                        : d.deliveryStatus === "delivered"
+                          ? "Delivered (webhook)"
+                          : d.deliveryStatus === "accepted"
+                            ? "Accepted by Meta (awaiting webhook)"
+                            : d.deliveryStatus === "failed"
+                              ? "Failed"
+                              : "Blocked";
+                    const statusCls =
+                      d.deliveryStatus === "delivered" || d.deliveryStatus === "read"
+                        ? "text-[#065F46]"
+                        : d.deliveryStatus === "accepted"
+                          ? "text-[#4C26DC]"
+                          : "text-[#B42318]";
+                    return (
+                      <div key={d.id} className="px-3 py-2 text-xs space-y-0.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-[#16132B]">
+                            {d.customerName} · {d.templateName}
                           </span>
-                          <span className="text-[#524E6E]">{tpl.language}</span>
+                          <span className={`font-semibold ${statusCls}`}>{statusLabel}</span>
                         </div>
-                        <span className={`font-semibold ${statusTone}`}>
-                          {tpl.status}
-                          {tpl.metaTemplateId ? ` · Meta ID ${tpl.metaTemplateId}` : " · Unverified local"}
+                        <p className="font-mono text-[11px] text-[#524E6E]">
+                          {d.providerMessageId
+                            ? `mid: ${d.providerMessageId}`
+                            : d.errorMessage || d.recipientIdMasked}
+                        </p>
+                      </div>
+                    );
+                  })}
+                  {(utilityData.dispatches?.length ?? 0) === 0 && (
+                    <p className="px-3 py-2.5 text-xs text-[#524E6E]">No dispatches yet.</p>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-xs font-bold uppercase tracking-wider text-[#524E6E]">
+                  Policy &amp; Compliance Audit ({utilityData.policyDecisions?.length ?? 0})
+                </p>
+                <div className="divide-y divide-[#F2EEFE] rounded-xl border border-[#E5E2F5]">
+                  {(utilityData.policyDecisions ?? []).slice(0, 8).map((p) => (
+                    <div key={p.id} className="px-3 py-2 text-xs space-y-0.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-semibold text-[#16132B]">{p.outcome}</span>
+                        <span
+                          className={`font-semibold ${p.allowed ? "text-[#065F46]" : "text-[#B42318]"}`}
+                        >
+                          {p.allowed ? "Allowed" : "Blocked"}
                         </span>
                       </div>
-                      <p className="text-[#28234A]">{tpl.bodyText}</p>
-                      {!elig.eligible && (
-                        <p className="text-[11px] text-[#B42318]">{elig.reason}</p>
-                      )}
+                      <p className="text-[11px] text-[#524E6E]">{p.reason}</p>
                     </div>
-                  );
-                })}
+                  ))}
+                  {(utilityData.policyDecisions?.length ?? 0) === 0 && (
+                    <p className="px-3 py-2.5 text-xs text-[#524E6E]">No policy events yet.</p>
+                  )}
+                </div>
               </div>
             </div>
           )}
-
-          {/* Messenger Utility Dispatch History & Policy Decisions */}
-          {utilityData &&
-            ((utilityData.dispatches && utilityData.dispatches.length > 0) ||
-              (utilityData.policyDecisions && utilityData.policyDecisions.length > 0)) && (
-              <div className="grid grid-cols-1 gap-4 border-t border-[#F2EEFE] pt-4 lg:grid-cols-2">
-                <div className="space-y-2">
-                  <p className="text-xs font-bold uppercase tracking-wider text-[#524E6E]">
-                    Notification Delivery History ({utilityData.dispatches?.length ?? 0})
-                  </p>
-                  <div className="divide-y divide-[#F2EEFE] rounded-xl border border-[#E5E2F5]">
-                    {(utilityData.dispatches ?? []).slice(0, 8).map((d) => {
-                      const statusLabel =
-                        d.deliveryStatus === "read"
-                          ? "Read (webhook)"
-                          : d.deliveryStatus === "delivered"
-                            ? "Delivered (webhook)"
-                            : d.deliveryStatus === "accepted"
-                              ? "Accepted by Meta (awaiting webhook)"
-                              : d.deliveryStatus === "failed"
-                                ? "Failed"
-                                : "Blocked";
-                      const statusCls =
-                        d.deliveryStatus === "delivered" || d.deliveryStatus === "read"
-                          ? "text-[#065F46]"
-                          : d.deliveryStatus === "accepted"
-                            ? "text-[#4C26DC]"
-                            : "text-[#B42318]";
-                      return (
-                        <div key={d.id} className="px-3 py-2 text-xs space-y-0.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold text-[#16132B]">
-                              {d.customerName} · {d.templateName}
-                            </span>
-                            <span className={`font-semibold ${statusCls}`}>{statusLabel}</span>
-                          </div>
-                          <p className="font-mono text-[11px] text-[#524E6E]">
-                            {d.providerMessageId
-                              ? `mid: ${d.providerMessageId}`
-                              : d.errorMessage || d.recipientIdMasked}
-                          </p>
-                        </div>
-                      );
-                    })}
-                    {(utilityData.dispatches?.length ?? 0) === 0 && (
-                      <p className="px-3 py-2.5 text-xs text-[#524E6E]">No dispatches yet.</p>
-                    )}
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <p className="text-xs font-bold uppercase tracking-wider text-[#524E6E]">
-                    Policy &amp; Compliance Audit ({utilityData.policyDecisions?.length ?? 0})
-                  </p>
-                  <div className="divide-y divide-[#F2EEFE] rounded-xl border border-[#E5E2F5]">
-                    {(utilityData.policyDecisions ?? []).slice(0, 8).map((p) => (
-                      <div key={p.id} className="px-3 py-2 text-xs space-y-0.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-mono font-semibold text-[#16132B]">
-                            {p.outcome}
-                          </span>
-                          <span
-                            className={`font-semibold ${p.allowed ? "text-[#065F46]" : "text-[#B42318]"}`}
-                          >
-                            {p.allowed ? "Allowed" : "Blocked"}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-[#524E6E]">{p.reason}</p>
-                      </div>
-                    ))}
-                    {(utilityData.policyDecisions?.length ?? 0) === 0 && (
-                      <p className="px-3 py-2.5 text-xs text-[#524E6E]">No policy events yet.</p>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
-        </div>
       </div>
-    );
-  }
+    </div>
+  );
+}
 
 /* -------------------------------------------------------------------------- */
 /* 4. Notifications Sub-Page                                                  */

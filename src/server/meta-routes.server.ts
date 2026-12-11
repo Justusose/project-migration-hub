@@ -262,7 +262,9 @@ const SendUtilityTemplateSchema = z.object({
   variables: z.array(z.string().trim().max(500)).max(20).default([]),
   buttonVariables: z.array(z.string().trim().max(500)).max(5).optional(),
   orderNumber: z.number().int().positive().optional(),
-  trigger: z.enum(["order_confirmed", "payment_confirmed", "dispatch_started", "delivered"]).optional(),
+  trigger: z
+    .enum(["order_confirmed", "payment_confirmed", "dispatch_started", "delivered"])
+    .optional(),
   requireExplicitConsent: z.boolean().optional(),
 });
 

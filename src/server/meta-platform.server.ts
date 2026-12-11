@@ -142,7 +142,10 @@ interface MetaPlatformStoreState {
   utilitySyncMeta?:
     | Record<
         string,
-        Record<string, { syncedAt: string; qualityByTemplateId?: Record<string, string> | undefined }>
+        Record<
+          string,
+          { syncedAt: string; qualityByTemplateId?: Record<string, string> | undefined }
+        >
       >
     | undefined;
   notificationRules: Record<string, UtilityNotificationRule[]>;
@@ -2065,7 +2068,8 @@ export async function updateMessengerTemplateReviewStatus(params: {
         const matchesName =
           Boolean(params.templateName) &&
           tpl.name.toLowerCase() === params.templateName!.trim().toLowerCase();
-        const matchesId = Boolean(params.metaTemplateId) && tpl.metaTemplateId === params.metaTemplateId;
+        const matchesId =
+          Boolean(params.metaTemplateId) && tpl.metaTemplateId === params.metaTemplateId;
         if (matchesPage && (matchesName || matchesId)) {
           count += 1;
           const next: MessengerUtilityTemplateRecord = {
@@ -2132,11 +2136,7 @@ export async function reconcileUtilityDispatchWebhook(params: {
   const midSet = new Set((params.mids ?? []).map((m) => m.trim()).filter(Boolean));
   const nowIso = new Date().toISOString();
   const nextStatus =
-    params.eventType === "read"
-      ? "read"
-      : params.eventType === "failure"
-        ? "failed"
-        : "delivered";
+    params.eventType === "read" ? "read" : params.eventType === "failure" ? "failed" : "delivered";
   const updatedRecords: MessengerUtilityDispatchRecord[] = [];
 
   for (const rec of existing) {
@@ -2158,9 +2158,7 @@ export async function reconcileUtilityDispatchWebhook(params: {
       deliveryStatus: nextStatus,
       delivered: nextStatus === "delivered" || nextStatus === "read" || rec.delivered,
       ...(nextStatus === "delivered" && !rec.deliveredAt ? { deliveredAt: nowIso } : {}),
-      ...(nextStatus === "read"
-        ? { deliveredAt: rec.deliveredAt || nowIso, readAt: nowIso }
-        : {}),
+      ...(nextStatus === "read" ? { deliveredAt: rec.deliveredAt || nowIso, readAt: nowIso } : {}),
       ...(nextStatus === "failed"
         ? {
             failedAt: nowIso,

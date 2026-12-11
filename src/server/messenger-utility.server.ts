@@ -261,7 +261,8 @@ export async function createOrSubmitMessengerUtilityTemplate(params: {
         );
       }
     } catch {
-      rejectionReason = "Meta Graph template submission could not be reached; saved locally as unverified PENDING.";
+      rejectionReason =
+        "Meta Graph template submission could not be reached; saved locally as unverified PENDING.";
     }
   }
 
@@ -293,7 +294,8 @@ export async function createOrSubmitMessengerUtilityTemplate(params: {
     allowed: true,
     reason: metaTemplateId
       ? `Submitted to Meta (id=${metaTemplateId}, status=${metaStatus}).`
-      : rejectionReason || "Saved locally as unverified PENDING (not eligible for live send until synced from Meta).",
+      : rejectionReason ||
+        "Saved locally as unverified PENDING (not eligible for live send until synced from Meta).",
   });
 
   return { ok: true, httpStatus: 201, template: saved.template };
@@ -485,9 +487,7 @@ export async function syncMessengerUtilityTemplates(
         const category = (item.category || "UTILITY").toUpperCase();
         const extracted = extractComponentsFromMetaTemplate(item.components);
         const qualityScore =
-          typeof item.quality_score === "string"
-            ? item.quality_score
-            : item.quality_score?.score;
+          typeof item.quality_score === "string" ? item.quality_score : item.quality_score?.score;
 
         let mappedStatus = normalizeMessengerTemplateStatus(item.status);
         let rejectionReason = item.rejected_reason?.trim() || undefined;

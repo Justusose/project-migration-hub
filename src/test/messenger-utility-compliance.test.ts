@@ -22,7 +22,10 @@ import {
   upsertDiscoveredMetaAssets,
   upsertMessengerUtilityTemplate,
 } from "../server/meta-platform.server";
-import { saveTenantExternalContactIdentity, upsertTenantChannels } from "../server/storefront-store.server";
+import {
+  saveTenantExternalContactIdentity,
+  upsertTenantChannels,
+} from "../server/storefront-store.server";
 
 const originalFetch = globalThis.fetch;
 const originalSecret = process.env["META_APP_SECRET"];
@@ -74,6 +77,7 @@ async function seedAuthorizedMessengerPage(params: {
       pageId: params.pageId,
       pageName: "Test Utility Page",
       accessToken: "EAA_PAGE_UTILITY_TOKEN",
+      updatedAt: now,
     },
   }));
   await upsertDiscoveredMetaAssets({
@@ -113,9 +117,9 @@ async function seedAuthorizedMessengerPage(params: {
 
 describe("Messenger Utility Messaging Compliance (pages_utility_messaging)", () => {
   it("enforces non-promotional content, contiguous parameter validation, Graph v21.0 UTILITY payload, and status ranking", () => {
-    expect(isStrictNonPromotionalUtilityContent("Flash sale! 50% off with coupon SAVE50").valid).toBe(
-      false,
-    );
+    expect(
+      isStrictNonPromotionalUtilityContent("Flash sale! 50% off with coupon SAVE50").valid,
+    ).toBe(false);
     expect(
       isStrictNonPromotionalUtilityContent(
         "Hi {{1}}, your order #{{2}} has been dispatched via rider.",
@@ -246,7 +250,10 @@ describe("Messenger Utility Messaging Compliance (pages_utility_messaging)", () 
           headers: { "content-type": "application/json" },
         });
       }
-      if (url.includes(`/${pageId}/message_templates`) && (!init?.method || init.method === "GET")) {
+      if (
+        url.includes(`/${pageId}/message_templates`) &&
+        (!init?.method || init.method === "GET")
+      ) {
         return new Response(
           JSON.stringify({
             data: [
@@ -361,7 +368,9 @@ describe("Messenger Utility Messaging Compliance (pages_utility_messaging)", () 
       }),
     );
     expect(unverifiedSend.status).toBe(403);
-    expect((await unverifiedSend.json()).policyDecision.outcome).toBe("blocked_unverified_template");
+    expect((await unverifiedSend.json()).policyDecision.outcome).toBe(
+      "blocked_unverified_template",
+    );
 
     // 3. PENDING, PAUSED, REJECTED templates are ALL blocked (0 Graph calls)
     for (const blockedName of [

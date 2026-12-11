@@ -529,7 +529,11 @@ export async function executeVerifiedWebhookJob(params: {
       new_category?: string;
       reason?: string;
     };
-    const newCategory = (tplVal.new_category || tplVal.message_template_category || "").toUpperCase();
+    const newCategory = (
+      tplVal.new_category ||
+      tplVal.message_template_category ||
+      ""
+    ).toUpperCase();
     const recategorizedNonUtility = Boolean(newCategory && newCategory !== "UTILITY");
     const status = recategorizedNonUtility
       ? "REJECTED"
@@ -551,8 +555,7 @@ export async function executeVerifiedWebhookJob(params: {
       action: "webhook_reconcile",
       templateName: tplVal.message_template_name,
       pageId: job.assetId,
-      outcome:
-        status === "APPROVED" ? "allowed_provider_accepted" : "blocked_unapproved_template",
+      outcome: status === "APPROVED" ? "allowed_provider_accepted" : "blocked_unapproved_template",
       allowed: status === "APPROVED",
       reason: `Webhook template status update: ${status}${reason ? ` (${reason})` : ""}.`,
     }).catch(() => undefined);

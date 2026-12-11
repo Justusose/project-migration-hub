@@ -17,11 +17,7 @@ export type MessengerUtilityTemplateStatus =
   | "UNKNOWN";
 
 export type MessengerUtilityDeliveryStatus =
-  | "blocked"
-  | "accepted"
-  | "delivered"
-  | "read"
-  | "failed";
+  "blocked" | "accepted" | "delivered" | "read" | "failed";
 
 export type MessengerUtilityPolicyDecisionOutcome =
   | "allowed_provider_accepted"
@@ -94,7 +90,8 @@ export interface MessengerUtilityPolicyDecisionRecord {
   id: string;
   userId: string;
   timestamp: string;
-  action: "template_create" | "template_sync" | "rule_update" | "live_dispatch" | "webhook_reconcile";
+  action:
+    "template_create" | "template_sync" | "rule_update" | "live_dispatch" | "webhook_reconcile";
   templateId?: string | undefined;
   templateName?: string | undefined;
   pageId?: string | undefined;
@@ -183,7 +180,9 @@ export function isStrictNonPromotionalUtilityContent(
   return { valid: true };
 }
 
-export function normalizeMessengerTemplateStatus(raw?: string | null): MessengerUtilityTemplateStatus {
+export function normalizeMessengerTemplateStatus(
+  raw?: string | null,
+): MessengerUtilityTemplateStatus {
   const upper = (raw || "").trim().toUpperCase();
   if (upper === "APPROVED" || upper === "ACTIVE") return "APPROVED";
   if (upper === "PENDING" || upper === "IN_REVIEW" || upper === "PENDING_DELETION") {
@@ -232,7 +231,9 @@ export function maskMessengerRecipientId(rawId?: string | null): string {
   return `${clean.slice(0, 4)}***${clean.slice(-4)}`;
 }
 
-export function isTemplateRemotelyVerified(tpl: Pick<MessengerUtilityTemplateLike, "metaTemplateId">): boolean {
+export function isTemplateRemotelyVerified(
+  tpl: Pick<MessengerUtilityTemplateLike, "metaTemplateId">,
+): boolean {
   return Boolean(tpl.metaTemplateId && tpl.metaTemplateId.trim().length >= 3);
 }
 
@@ -344,7 +345,10 @@ export function evaluateMessengerUtilityTemplateEligibility(params: {
 }
 
 export function validateMessengerUtilitySendParams(params: {
-  template: Pick<MessengerUtilityTemplateLike, "name" | "bodyText" | "buttonUrlPattern" | "language">;
+  template: Pick<
+    MessengerUtilityTemplateLike,
+    "name" | "bodyText" | "buttonUrlPattern" | "language"
+  >;
   variables: readonly string[];
   buttonVariables?: readonly string[] | undefined;
 }):

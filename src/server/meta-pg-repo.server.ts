@@ -2700,9 +2700,7 @@ export async function pgListUtilitySyncMeta(userId: string): Promise<{
   for (const row of data ?? []) {
     const assetId = String(row["asset_id"] ?? "");
     const payload = row["payload"] as
-      | { syncedAt?: string; qualityByTemplateId?: Record<string, string> }
-      | null
-      | undefined;
+      { syncedAt?: string; qualityByTemplateId?: Record<string, string> } | null | undefined;
     if (assetId && payload?.syncedAt) {
       byPageId[assetId] = {
         syncedAt: payload.syncedAt,
