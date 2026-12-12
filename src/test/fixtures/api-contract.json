@@ -23,6 +23,34 @@
   ],
   "type": "application/json"
  },
+ "GET /api/auth/tiktok/callback": {
+  "status": 400,
+  "code": null,
+  "keys": [],
+  "type": "text/html"
+ },
+ "POST /api/auth/tiktok/callback": {
+  "status": 404,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/auth/tiktok/callback/": {
+  "status": 400,
+  "code": null,
+  "keys": [],
+  "type": "text/html"
+ },
+ "POST /api/auth/tiktok/callback/": {
+  "status": 404,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
  "GET /api/channels": {
   "status": 401,
   "code": null,

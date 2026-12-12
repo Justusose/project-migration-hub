@@ -70,16 +70,16 @@ afterEach(() => {
 
 describe("TikTok Business-only OAuth, webhooks & comment sync", () => {
   it("enforces the fixed production redirect URI and verifies outgoing Business OAuth requests", () => {
-    expect(TIKTOK_REDIRECT_URI).toBe("https://selliboo.com.ng/api/oauth/tiktok/callback");
-    expect(TIKTOK_ACCOUNT_HOLDER_AUTH_URL).toBe("https://www.tiktok.com/v2/auth/authorize/");
+    expect(TIKTOK_REDIRECT_URI).toBe("https://selliboo.com.ng/api/auth/tiktok/callback");
+    expect(TIKTOK_ACCOUNT_HOLDER_AUTH_URL).toBe("https://www.tiktok.com/v2/auth/authorize");
 
     const valid = assertRegisteredTikTokRedirectUri(
-      `https://www.tiktok.com/v2/auth/authorize/?client_key=abc&redirect_uri=${encodeURIComponent(TIKTOK_REDIRECT_URI)}`,
+      `https://www.tiktok.com/v2/auth/authorize?client_key=abc&redirect_uri=${encodeURIComponent(TIKTOK_REDIRECT_URI)}`,
     );
     expect(valid.ok).toBe(true);
 
     const previewMismatch = assertRegisteredTikTokRedirectUri(
-      `https://www.tiktok.com/v2/auth/authorize/?client_key=abc&redirect_uri=${encodeURIComponent("https://preview.run.app/api/oauth/tiktok/callback")}`,
+      `https://www.tiktok.com/v2/auth/authorize?client_key=abc&redirect_uri=${encodeURIComponent("https://preview.run.app/api/auth/tiktok/callback")}`,
     );
     expect(previewMismatch.ok).toBe(false);
 
@@ -87,14 +87,25 @@ describe("TikTok Business-only OAuth, webhooks & comment sync", () => {
     process.env["TIKTOK_BUSINESS_APP_SECRET"] = "biz_sec_123";
     const rejectedResolve = resolveTikTokAuthorizeUrl({
       accountType: "business",
-      redirectUri: "https://preview.run.app/api/oauth/tiktok/callback",
+      redirectUri: "https://preview.run.app/api/auth/tiktok/callback",
       state: "s1",
     });
     expect(rejectedResolve.configured).toBe(false);
     expect(rejectedResolve.error).toContain(TIKTOK_REDIRECT_URI);
+
+    const defaultAuth = resolveTikTokAuthorizeUrl({
+      accountType: "business",
+      redirectUri: TIKTOK_REDIRECT_URI,
+      state: "s_default",
+    });
+    expect(defaultAuth.configured).toBe(true);
+    const defaultParsed = new URL(defaultAuth.url!);
+    expect(defaultParsed.searchParams.get("scope")).toBe(
+      "user.info.basic,biz.creator.info,biz.creator.insights,video.list,tto.campaign.link,user.info.username,user.info.stats,user.info.profile,user.account.type,user.insights,video.insights,comment.list,comment.list.manage,video.publish,video.upload,biz.spark.auth,discovery.search.words,biz.brand.insights",
+    );
   });
 
-  it("uses official TikTok Account Holder Authorization URL for Business Connect (never /portal/auth)", () => {
+  it("uses official TikTok Account Holder Authorization URL for Business Connect (never /portal/auth) and Advertiser portal URL for authMode=advertiser", () => {
     process.env["TIKTOK_BUSINESS_APP_ID"] = "biz_app_999";
     process.env["TIKTOK_BUSINESS_APP_SECRET"] = "biz_sec_999";
     process.env["TIKTOK_BUSINESS_AUTH_URL"] = "https://business-api.tiktok.com/portal/auth";
@@ -109,6 +120,7 @@ describe("TikTok Business-only OAuth, webhooks & comment sync", () => {
 
     expect(auth.configured).toBe(true);
     expect(auth.apiMode).toBe("business_v1_3");
+    expect(auth.authMode).toBe("account_holder");
     expect(auth.url).toContain(TIKTOK_ACCOUNT_HOLDER_AUTH_URL);
     expect(auth.url).not.toContain("portal/auth");
     const parsed = new URL(auth.url!);
@@ -117,6 +129,20 @@ describe("TikTok Business-only OAuth, webhooks & comment sync", () => {
     expect(parsed.searchParams.get("response_type")).toBe("code");
     expect(parsed.searchParams.get("scope")).toContain("video.publish");
     expect(parsed.searchParams.get("scope")).toContain("message.list.send");
+
+    const advAuth = resolveTikTokAuthorizeUrl({
+      accountType: "business",
+      authMode: "advertiser",
+      redirectUri: TIKTOK_REDIRECT_URI,
+      state: "signed_adv_state",
+    });
+    expect(advAuth.configured).toBe(true);
+    expect(advAuth.authMode).toBe("advertiser");
+    const advParsed = new URL(advAuth.url!);
+    expect(advParsed.origin + advParsed.pathname).toBe("https://business-api.tiktok.com/portal/auth");
+    expect(advParsed.searchParams.get("app_id")).toBe("biz_app_999");
+    expect(advParsed.searchParams.get("state")).toBe("signed_adv_state");
+    expect(advParsed.searchParams.get("redirect_uri")).toBe(TIKTOK_REDIRECT_URI);
   });
 
   it("rejects Personal / Creator OAuth attempts and returns 404 on legacy /api/tiktok/personal/* routes", async () => {
@@ -353,10 +379,115 @@ describe("TikTok Business-only OAuth, webhooks & comment sync", () => {
     expect(healthCheck.health.detail).toContain("@adanna.lagos");
   });
 
+  it("completes TikTok Business Advertiser OAuth end-to-end with auth_code", async () => {
+    process.env["SESSION_SECRET"] = "test_oauth_signing_secret_adv";
+    process.env["TIKTOK_BUSINESS_APP_ID"] = "7713497085747691521";
+    process.env["TIKTOK_BUSINESS_APP_SECRET"] = "adv_secret_live";
+
+    const exchangedBodies: Array<Record<string, unknown>> = [];
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/auth/v1/user")) {
+        return new Response(
+          JSON.stringify({ id: "tt_adv_user_e2e", email: "adv@selliboo.test" }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url === "https://business-api.tiktok.com/open_api/v1.3/oauth2/access_token/") {
+        exchangedBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            message: "OK",
+            data: {
+              access_token: "adv_tok_789",
+              advertiser_ids: ["7123456789012345678"],
+              scope: ["ad.management", "reporting"],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.startsWith("https://business-api.tiktok.com/open_api/v1.3/advertiser/info/")) {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              list: [{ advertiser_id: "7123456789012345678", name: "Selliboo Ads NG" }],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected fetch in advertiser e2e test: ${url}`);
+    }) as typeof globalThis.fetch;
+
+    const startAdvRes = await handleApiRequest(
+      new Request(
+        "https://selliboo.com.ng/api/oauth/tiktok/start?accountType=business&authMode=advertiser&origin=https://selliboo.com.ng",
+        { headers: { Authorization: "Bearer test_jwt_adv" } },
+      ),
+    );
+    expect(startAdvRes?.status).toBe(200);
+    const startAdvJson = (await startAdvRes!.json()) as {
+      configured: boolean;
+      authMode: string;
+      callbackUrl: string;
+      url: string;
+    };
+    expect(startAdvJson.configured).toBe(true);
+    expect(startAdvJson.authMode).toBe("advertiser");
+    expect(startAdvJson.callbackUrl).toBe("https://selliboo.com.ng/api/auth/tiktok/callback");
+
+    const advAuthUrl = new URL(startAdvJson.url);
+    expect(advAuthUrl.origin + advAuthUrl.pathname).toBe("https://business-api.tiktok.com/portal/auth");
+    expect(advAuthUrl.searchParams.get("app_id")).toBe("7713497085747691521");
+    expect(advAuthUrl.searchParams.get("redirect_uri")).toBe(
+      "https://selliboo.com.ng/api/auth/tiktok/callback",
+    );
+
+    const advState = advAuthUrl.searchParams.get("state")!;
+    const cbAdvRes = await handleApiRequest(
+      new Request(
+        `https://selliboo.com.ng/api/auth/tiktok/callback?auth_code=adv_auth_code_99&state=${encodeURIComponent(advState)}`,
+      ),
+    );
+    expect(cbAdvRes?.status).toBe(200);
+    const cbAdvHtml = await cbAdvRes!.text();
+    expect(cbAdvHtml).toContain("Selliboo Ads NG connected");
+    expect(exchangedBodies[0]).toEqual({
+      app_id: "7713497085747691521",
+      secret: "adv_secret_live",
+      auth_code: "adv_auth_code_99",
+    });
+
+    const chAdvRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/channels", {
+        headers: { Authorization: "Bearer test_jwt_adv" },
+      }),
+    );
+    const chAdvJson = (await chAdvRes!.json()) as {
+      channels: {
+        tiktok: {
+          connected: boolean;
+          authMode?: string;
+          openId: string;
+          advertiserIds?: string[];
+          displayName: string;
+        };
+      };
+    };
+    expect(chAdvJson.channels.tiktok.connected).toBe(true);
+    expect(chAdvJson.channels.tiktok.authMode).toBe("advertiser");
+    expect(chAdvJson.channels.tiktok.openId).toBe("7123456789012345678");
+    expect(chAdvJson.channels.tiktok.advertiserIds).toEqual(["7123456789012345678"]);
+    expect(chAdvJson.channels.tiktok.displayName).toBe("Selliboo Ads NG");
+  });
+
   it("formats actionable Business OAuth error messages", () => {
     expect(formatTikTokOAuthError("scope_not_authorized", "")).toContain("TikTok Business Account");
     expect(formatTikTokOAuthError("invalid_request", "redirect_uri mismatch")).toContain(
-      "/api/oauth/tiktok/callback",
+      "/api/auth/tiktok/callback",
     );
     expect(formatTikTokOAuthError("access_denied", "")).toContain("cancelled");
   });

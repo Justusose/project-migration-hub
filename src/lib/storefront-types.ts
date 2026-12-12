@@ -655,7 +655,9 @@ export interface TikTokPublicChannelSlot {
   connected: boolean;
   connectionMode?: "oauth" | "easy" | "manual" | undefined;
   accountType?: "business" | undefined;
+  authMode?: "account_holder" | "advertiser" | undefined;
   openId: string;
+  advertiserIds?: string[] | undefined;
   unionId?: string | undefined;
   displayName: string;
   username?: string | undefined;

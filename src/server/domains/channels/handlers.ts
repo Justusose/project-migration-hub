@@ -13,7 +13,7 @@ import { ensureMetaAssetWebhookSubscription } from "../../meta-webhook-lifecycle
 import { OAuthSessionStoreUnavailableError } from "../../oauth-sessions.server";
 import { matchesPlatformWhatsAppCredential } from "../../platform-whatsapp.server";
 import { computeInstagramTokenRef, disconnectInstagramByAccountId, disconnectMetaOAuthByMetaUserId, findOtherTenantUsingFacebookPage, findOtherTenantUsingInstagramAccount, findOtherTenantUsingWhatsAppPhone, getConnectedChannelAssetId, getTenantBusinessTikTok, getTenantChannels, isPersistentStorageConfigured, resolveTenantExternalContact, type InstagramConnectionHistoryEntry, type TenantInstagramChannel, type TenantSocialChannels, type TenantTikTokChannel, updateStorefrontPhoneForUser, upsertTenantChannels } from "../../storefront-store.server";
-import { TIKTOK_REDIRECT_URI, assertRegisteredTikTokRedirectUri, checkTikTokChannelHealth, exchangeTikTokOAuthCode, fetchTikTokUserProfile, formatTikTokOAuthError, isAllowedTikTokCallbackUri, resolveTikTokAuthorizeUrl, resolveTikTokRedirectUri, sendTikTokBusinessDirectMessage, type TikTokAccountType } from "../../tiktok.server";
+import { TIKTOK_REDIRECT_URI, assertRegisteredTikTokRedirectUri, checkTikTokChannelHealth, exchangeTikTokOAuthCode, fetchTikTokAdvertiserProfile, fetchTikTokUserProfile, formatTikTokOAuthError, isAllowedTikTokCallbackUri, resolveTikTokAuthorizeUrl, resolveTikTokRedirectUri, sendTikTokBusinessDirectMessage, type TikTokAccountType, type TikTokAuthMode } from "../../tiktok.server";
 import crypto from "node:crypto";
 import { verifySupabaseUser } from "../../shared/auth.server";
 import { jsonResponse, safeTimingEqual } from "../../shared/http.server";
@@ -1025,6 +1025,7 @@ export function verifyOAuthState(token: string): {
   userId: string;
   channel: string;
   accountType?: TikTokAccountType;
+  authMode?: TikTokAuthMode;
   capabilities?: string[];
   confirmSwitch?: boolean;
   configId?: string;
@@ -1049,6 +1050,7 @@ export function verifyOAuthState(token: string): {
       userId?: string;
       channel?: string;
       accountType?: TikTokAccountType;
+      authMode?: unknown;
       capabilities?: unknown;
       confirmSwitch?: unknown;
       configId?: unknown;
@@ -1076,11 +1078,16 @@ export function verifyOAuthState(token: string): {
       parsed.tokenType === "system_user_token" || parsed.tokenType === "user_token"
         ? parsed.tokenType
         : undefined;
+    const cleanAuthMode: TikTokAuthMode | undefined =
+      parsed.authMode === "advertiser" || parsed.authMode === "account_holder"
+        ? parsed.authMode
+        : undefined;
     return {
       ...(cleanNonce ? { nonce: cleanNonce } : {}),
       userId: parsed.userId,
       channel: parsed.channel || "all",
       ...(parsed.accountType ? { accountType: parsed.accountType } : {}),
+      ...(cleanAuthMode ? { authMode: cleanAuthMode } : {}),
       ...(cleanCaps && cleanCaps.length > 0 ? { capabilities: cleanCaps } : {}),
       ...(parsed.confirmSwitch === true ? { confirmSwitch: true } : {}),
       ...(cleanConfigId ? { configId: cleanConfigId } : {}),
@@ -3998,21 +4005,33 @@ export async function handleTikTokOAuthStart(request: Request): Promise<Response
       400,
     );
   }
+  const rawAuthMode = (reqUrl.searchParams.get("authMode") || "account_holder").trim().toLowerCase();
+  if (rawAuthMode !== "account_holder" && rawAuthMode !== "advertiser") {
+    return jsonResponse(
+      {
+        configured: false,
+        error: "Unsupported TikTok Business authMode. Use account_holder or advertiser.",
+      },
+      400,
+    );
+  }
   const accountType: TikTokAccountType = "business";
+  const authMode: TikTokAuthMode = rawAuthMode === "advertiser" ? "advertiser" : "account_holder";
   const forcePrompt = reqUrl.searchParams.get("forcePrompt") === "1";
   const returnOrigin = resolveOAuthBaseOrigin(request, clientOrigin);
   const redirectUri = resolveTikTokRedirectUri(returnOrigin);
 
   let state: string;
   try {
-  state = await signOAuthState({
-    userId: user.id,
-    channel: "tiktok",
-    accountType,
-    returnOrigin,
-    redirectUri,
-    exp: Date.now() + 15 * 60_000,
-  });
+    state = await signOAuthState({
+      userId: user.id,
+      channel: "tiktok",
+      accountType,
+      authMode,
+      returnOrigin,
+      redirectUri,
+      exp: Date.now() + 15 * 60_000,
+    });
   } catch (err) {
     if (err instanceof OAuthSessionStoreUnavailableError) return oauthSessionUnavailableResponse();
     throw err;
@@ -4020,6 +4039,7 @@ export async function handleTikTokOAuthStart(request: Request): Promise<Response
 
   const resolved = resolveTikTokAuthorizeUrl({
     accountType,
+    authMode,
     redirectUri,
     returnOrigin,
     state,
@@ -4029,6 +4049,7 @@ export async function handleTikTokOAuthStart(request: Request): Promise<Response
     return jsonResponse({
       configured: false,
       accountType,
+      authMode,
       callbackUrl: redirectUri,
       error: resolved.error || "TikTok Business connection is not configured yet.",
     });
@@ -4039,6 +4060,7 @@ export async function handleTikTokOAuthStart(request: Request): Promise<Response
     return jsonResponse({
       configured: false,
       accountType,
+      authMode,
       callbackUrl: redirectUri,
       error: verifiedOutgoing.error,
     });
@@ -4047,6 +4069,7 @@ export async function handleTikTokOAuthStart(request: Request): Promise<Response
   return jsonResponse({
     configured: true,
     accountType,
+    authMode,
     callbackUrl: redirectUri,
     url: resolved.url,
   });
@@ -4054,7 +4077,8 @@ export async function handleTikTokOAuthStart(request: Request): Promise<Response
 
 export async function handleTikTokOAuthCallback(request: Request): Promise<Response> {
   const reqUrl = new URL(request.url);
-  const code = reqUrl.searchParams.get("code") || "";
+  // Account Holder v2/auth/authorize sends ?code=..., Advertiser portal/auth sends ?auth_code=...
+  const code = (reqUrl.searchParams.get("code") || reqUrl.searchParams.get("auth_code") || "").trim();
   const errCode = reqUrl.searchParams.get("error") || "";
   const errDesc =
     reqUrl.searchParams.get("error_description") || reqUrl.searchParams.get("error_msg") || "";
@@ -4101,10 +4125,13 @@ export async function handleTikTokOAuthCallback(request: Request): Promise<Respo
   }
 
   const accountType: TikTokAccountType = "business";
+  const authMode: TikTokAuthMode =
+    verifiedState.authMode === "advertiser" ? "advertiser" : "account_holder";
 
   try {
     const exchanged = await exchangeTikTokOAuthCode({
       accountType,
+      authMode,
       code,
       redirectUri: verifiedState.redirectUri,
       returnOrigin: verifiedState.returnOrigin,
@@ -4116,22 +4143,38 @@ export async function handleTikTokOAuthCallback(request: Request): Promise<Respo
 
     const nowIso = new Date().toISOString();
 
-    const profile = await fetchTikTokUserProfile({
-      accessToken: exchanged.accessToken,
-      openId: exchanged.openId,
-      apiMode: "business_v1_3",
-      scopes: exchanged.scopes,
-    });
-    const displayName = profile.displayName || "TikTok Business Account";
+    let displayName: string;
+    let username: string | undefined;
+    if (authMode === "advertiser") {
+      const advProfile = await fetchTikTokAdvertiserProfile({
+        accessToken: exchanged.accessToken,
+        advertiserIds: exchanged.advertiserIds ?? [exchanged.openId],
+      });
+      displayName =
+        advProfile.displayName || `TikTok Business Advertiser (${exchanged.openId})`;
+    } else {
+      const profile = await fetchTikTokUserProfile({
+        accessToken: exchanged.accessToken,
+        openId: exchanged.openId,
+        apiMode: "business_v1_3",
+        scopes: exchanged.scopes,
+      });
+      displayName = profile.displayName || "TikTok Business Account";
+      username = profile.username || undefined;
+    }
 
     const businessChannel: TenantTikTokChannel = {
       connected: true,
       connectionMode: "oauth",
       accountType: "business",
+      authMode,
       apiMode: "business_v1_3",
       openId: exchanged.openId,
+      ...(exchanged.advertiserIds && exchanged.advertiserIds.length > 0
+        ? { advertiserIds: exchanged.advertiserIds }
+        : {}),
       displayName,
-      ...(profile.username ? { username: profile.username } : {}),
+      ...(username ? { username } : {}),
       ...(exchanged.scopes.length > 0 ? { scopes: exchanged.scopes } : {}),
       accessToken: exchanged.accessToken,
       ...(exchanged.refreshToken ? { refreshToken: exchanged.refreshToken } : {}),
@@ -4145,7 +4188,10 @@ export async function handleTikTokOAuthCallback(request: Request): Promise<Respo
         : {}),
       lastHealthCheck: {
         status: "healthy",
-        detail: `TikTok Business API verified (${displayName})`,
+        detail:
+          authMode === "advertiser"
+            ? `TikTok Business Advertiser API verified (${displayName})`
+            : `TikTok Business API verified (${displayName})`,
         checkedAt: nowIso,
       },
       updatedAt: nowIso,
@@ -4164,7 +4210,10 @@ export async function handleTikTokOAuthCallback(request: Request): Promise<Respo
     return oauthPopupHtml({
       ok: true,
       channel: "tiktok",
-      message: `${displayName} connected (Business API).`,
+      message:
+        authMode === "advertiser"
+          ? `${displayName} connected (Business Advertiser API).`
+          : `${displayName} connected (Business API).`,
       targetOrigin: verifiedState.returnOrigin,
       grantedScopes: exchanged.scopes,
     });

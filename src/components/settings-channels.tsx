@@ -80,17 +80,26 @@ const META_DEAUTHORIZE_URI = "https://selliboo.com.ng/api/oauth/meta/deauthorize
 const INSTAGRAM_DEAUTHORIZE_URI = "https://selliboo.com.ng/api/oauth/instagram/deauthorize";
 const META_DATA_DELETION_URI = "https://selliboo.com.ng/api/oauth/meta/data-deletion";
 const META_DATA_DELETION_INFO_URI = "https://selliboo.com.ng/data-deletion";
-const TIKTOK_PRODUCTION_REDIRECT_URI = "https://selliboo.com.ng/api/oauth/tiktok/callback";
+const TIKTOK_PRODUCTION_REDIRECT_URI = "https://selliboo.com.ng/api/auth/tiktok/callback";
 
 const TIKTOK_CAPABILITY_LABELS: Record<string, string> = {
   "user.info.basic": "Basic profile",
-  "user.info.profile": "Username & bio",
+  "user.info.username": "Username",
+  "user.info.profile": "Bio & profile",
   "user.info.stats": "Account stats",
+  "user.account.type": "Account type",
+  "user.insights": "Account insights",
   "biz.creator.info": "Business profile",
+  "biz.creator.insights": "Creator insights",
+  "biz.spark.auth": "Spark Ads auth",
+  "biz.brand.insights": "Brand insights",
+  "tto.campaign.link": "Campaign links",
+  "discovery.search.words": "Search discovery",
   "comment.list": "Read comments",
   "comment.list.manage": "Reply to comments",
   "message.list.send": "Business DMs",
   "video.list": "Video catalog",
+  "video.insights": "Video insights",
   "video.publish": "Publish videos",
   "video.upload": "Upload videos",
 };
@@ -741,7 +750,10 @@ export function ChannelsSubPage({
     }
   }
 
-  async function handleConnectTikTok(options?: { forcePrompt?: boolean }) {
+  async function handleConnectTikTok(options?: {
+    forcePrompt?: boolean;
+    authMode?: "account_holder" | "advertiser";
+  }) {
     oauthPopupSucceededRef.current = false;
     setBannerFeedback(null);
     onClearExternalFeedback?.();
@@ -2386,11 +2398,12 @@ export function ChannelsSubPage({
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <p className="text-sm font-semibold text-[#16132B]">
-                      TikTok Business Account (Business API)
+                      TikTok Business Account Holder (Recommended)
                     </p>
                     <p className="mt-1 text-xs leading-relaxed text-[#524E6E]">
                       Unlocks content publishing, live video syncing, automatic Social Leads comment
-                      capture, and Business DM replies directly inside Selliboo.
+                      capture, analytics insights, and Spark Ads authorization via TikTok Business
+                      API.
                     </p>
                   </div>
                   <span
@@ -2407,6 +2420,7 @@ export function ChannelsSubPage({
                   <p className="mt-2 text-xs font-semibold text-[#16132B]">
                     Currently connected: {businessTikTok.displayName}
                     {businessTikTok.username ? ` (@${businessTikTok.username})` : ""}
+                    {businessTikTok.authMode === "advertiser" ? " · Advertiser API" : ""}
                   </p>
                 )}
                 <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -2414,9 +2428,10 @@ export function ChannelsSubPage({
                     type="button"
                     disabled={tiktokBusy}
                     onClick={() =>
-                      void handleConnectTikTok(
-                        businessTikTok?.connected ? { forcePrompt: true } : undefined,
-                      )
+                      void handleConnectTikTok({
+                        authMode: "account_holder",
+                        ...(businessTikTok?.connected ? { forcePrompt: true } : {}),
+                      })
                     }
                     className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
                   >
@@ -2438,6 +2453,30 @@ export function ChannelsSubPage({
                       Open Social Studio
                     </Link>
                   )}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[#E5E2F5] bg-white p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-semibold text-[#16132B]">
+                      TikTok Business Advertiser Authorization
+                    </p>
+                    <p className="mt-1 text-xs leading-relaxed text-[#524E6E]">
+                      Authorize a TikTok Ads Manager advertiser account directly via TikTok
+                      Business Portal (optional for advertiser campaign reporting).
+                    </p>
+                  </div>
+                </div>
+                <div className="mt-3">
+                  <button
+                    type="button"
+                    disabled={tiktokBusy}
+                    onClick={() => void handleConnectTikTok({ authMode: "advertiser" })}
+                    className="inline-flex min-h-[38px] items-center justify-center gap-2 rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60"
+                  >
+                    <span>Authorize Business Advertiser</span>
+                  </button>
                 </div>
               </div>
 

@@ -232,8 +232,10 @@ export interface TenantTikTokChannel {
   connected: boolean;
   connectionMode?: "oauth" | "easy" | "manual" | undefined;
   accountType?: "business" | undefined;
+  authMode?: "account_holder" | "advertiser" | undefined;
   apiMode?: "business_v1_3" | undefined;
   openId: string;
+  advertiserIds?: string[] | undefined;
   unionId?: string | undefined;
   displayName: string;
   username?: string | undefined;

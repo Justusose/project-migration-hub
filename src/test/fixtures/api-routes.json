@@ -13,6 +13,22 @@
 },
 {
 "method": "GET",
+"path": "/api/auth/tiktok/callback"
+},
+{
+"method": "POST",
+"path": "/api/auth/tiktok/callback"
+},
+{
+"method": "GET",
+"path": "/api/auth/tiktok/callback/"
+},
+{
+"method": "POST",
+"path": "/api/auth/tiktok/callback/"
+},
+{
+"method": "GET",
 "path": "/api/channels"
 },
 {

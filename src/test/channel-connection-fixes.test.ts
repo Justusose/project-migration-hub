@@ -387,14 +387,14 @@ describe("Channel connection regressions (FB 23502, IG discovery, WA 500 JSON, T
 
   it("supports configured TIKTOK_REDIRECT_URI and matching APP_URL while blocking untrusted origins", async () => {
     const previewOrigin = "https://ais-dev-vm6ujksretmwore7u66sno-445708670824.europe-west2.run.app";
-    const previewCallback = `${previewOrigin}/api/oauth/tiktok/callback`;
+    const previewCallback = `${previewOrigin}/api/auth/tiktok/callback`;
 
     expect(isAllowedTikTokCallbackUri(TIKTOK_REDIRECT_URI)).toBe(true);
     expect(isAllowedTikTokCallbackUri(previewCallback)).toBe(true);
-    expect(isAllowedTikTokCallbackUri("https://evil.example/api/oauth/tiktok/callback")).toBe(false);
+    expect(isAllowedTikTokCallbackUri("https://evil.example/api/auth/tiktok/callback")).toBe(false);
 
     process.env["APP_URL"] = previewOrigin;
-    expect(resolveTikTokRedirectUri(previewOrigin)).toBe(previewCallback);
+    expect(resolveTikTokRedirectUri(previewOrigin)).toBe(TIKTOK_REDIRECT_URI);
     expect(resolveTikTokRedirectUri("https://www.selliboo.com.ng")).toBe(TIKTOK_REDIRECT_URI);
 
     process.env["TIKTOK_REDIRECT_URI"] = previewCallback;

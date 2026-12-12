@@ -396,16 +396,16 @@ describe("OAuth & channel connection regressions", () => {
     expect(cfg.businessAppSecret).toBe("tt_secret_fallback_456");
     expect(cfg.businessScopes).toBe("user.info.basic,video.list");
 
-    process.env["TIKTOK_BUSINESS_AUTH_URL"] = "https://www.tiktok.com/v2/auth/authorize/";
+    process.env["TIKTOK_BUSINESS_AUTH_URL"] = "https://www.tiktok.com/v2/auth/authorize";
     const valid = resolveTikTokAuthorizeUrl({ state: "st_1" });
     expect(valid.configured).toBe(true);
-    expect(valid.url).toContain("https://www.tiktok.com/v2/auth/authorize/");
+    expect(valid.url).toContain("https://www.tiktok.com/v2/auth/authorize");
 
     process.env["TIKTOK_BUSINESS_AUTH_URL"] = "https://business-api.tiktok.com/portal/auth";
     const blocked = resolveTikTokAuthorizeUrl({ state: "st_2" });
     expect(blocked.configured).toBe(true);
     expect(blocked.url).not.toContain("/portal/auth");
-    expect(blocked.url).toContain("https://www.tiktok.com/v2/auth/authorize/");
+    expect(blocked.url).toContain("https://www.tiktok.com/v2/auth/authorize");
   });
 
   it("refuses ephemeral /tmp JSON webhook storage when VERCEL=1 and fails closed without PostgreSQL", async () => {
@@ -1234,7 +1234,7 @@ describe("distributed OAuth replay protection", () => {
     const cb = () =>
       handleApiRequest(
         new Request(
-          `https://selliboo.com.ng/api/oauth/tiktok/callback?error=access_denied&state=${encodeURIComponent(state)}`,
+          `https://selliboo.com.ng/api/auth/tiktok/callback?error=access_denied&state=${encodeURIComponent(state)}`,
         ),
       );
     expect(await (await cb())!.text()).not.toContain("already been used");

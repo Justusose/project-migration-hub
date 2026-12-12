@@ -66,7 +66,7 @@ describe("API contract (unauthenticated + malformed input)", () => {
   }, 120_000);
 
   it("never serves a private route to an anonymous caller", async () => {
-    const PUBLIC = /^\/api\/(health|public|webhooks|oauth|storefront\/sample-x|documents\/sample-x|payments\/verify$|platform\/(plans|status)|internal)/;
+    const PUBLIC = /^\/api\/(health|public|webhooks|oauth|auth\/tiktok\/callback|storefront\/sample-x|documents\/sample-x|payments\/verify$|platform\/(plans|status)|internal)/;
     for (const r of ROUTES) {
       if (PUBLIC.test(r.path)) continue;
       const s = await shapeOf(r);

@@ -407,6 +407,7 @@ import {
   TIKTOK_REDIRECT_URI,
   verifyTikTokBusinessWebhookSignature,
   type TikTokAccountType,
+  type TikTokAuthMode,
 } from "./tiktok.server";
 
 
@@ -1356,7 +1357,9 @@ function toPublicTikTokSlot(ch?: TenantTikTokChannel): TikTokPublicChannelSlot {
     connected,
     ...(ch?.connectionMode ? { connectionMode: ch.connectionMode } : {}),
     ...(ch?.accountType ? { accountType: ch.accountType } : {}),
+    ...(ch?.authMode ? { authMode: ch.authMode } : {}),
     openId: ch?.openId ?? "",
+    ...(ch?.advertiserIds && ch.advertiserIds.length > 0 ? { advertiserIds: ch.advertiserIds } : {}),
     ...(ch?.unionId ? { unionId: ch.unionId } : {}),
     displayName: ch?.displayName ?? "",
     ...(ch?.username ? { username: ch.username } : {}),
@@ -1378,10 +1381,15 @@ function toPublicTikTokSlot(ch?: TenantTikTokChannel): TikTokPublicChannelSlot {
               status: "warning",
               detail: "Handle linked · Connect TikTok Business OAuth for live auto-sync",
             }
-          : {
-              status: "healthy",
-              detail: "TikTok Business API connected · publishing, comments & Business DMs active",
-            }))
+          : ch?.authMode === "advertiser"
+            ? {
+                status: "healthy",
+                detail: "TikTok Business Advertiser API connected",
+              }
+            : {
+                status: "healthy",
+                detail: "TikTok Business API connected · publishing, comments & Business DMs active",
+              }))
       : { status: "disconnected", detail: "Not connected" },
   };
 }
@@ -1768,6 +1776,7 @@ export async function signOAuthState(
     userId: string;
     channel: string;
     accountType?: TikTokAccountType;
+    authMode?: TikTokAuthMode;
     capabilities?: string[];
     confirmSwitch?: boolean;
     configId?: string;
@@ -2844,7 +2853,10 @@ async function handleApiRequestInner(request: Request): Promise<Response | null>
   }
 
   if (
-    (pathname === "/api/oauth/tiktok/callback" || pathname === "/api/oauth/tiktok/callback/") &&
+    (pathname === "/api/auth/tiktok/callback" ||
+      pathname === "/api/auth/tiktok/callback/" ||
+      pathname === "/api/oauth/tiktok/callback" ||
+      pathname === "/api/oauth/tiktok/callback/") &&
     method === "GET"
   ) {
     return (await channelsDomain()).handleTikTokOAuthCallback(request);

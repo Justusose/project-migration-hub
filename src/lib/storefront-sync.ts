@@ -844,10 +844,11 @@ export async function startInstagramOAuth(options?: {
 
 export async function startTikTokOAuth(
   accountType: "business" = "business",
-  options?: { forcePrompt?: boolean },
+  options?: { forcePrompt?: boolean; authMode?: "account_holder" | "advertiser" },
 ): Promise<{
   configured: boolean;
   accountType?: "business" | undefined;
+  authMode?: "account_holder" | "advertiser" | undefined;
   url?: string | undefined;
   callbackUrl?: string | undefined;
   error?: string | undefined;
@@ -856,6 +857,9 @@ export async function startTikTokOAuth(
   if (!token) return { configured: false, error: "Sign in to connect channels." };
   const origin = typeof window !== "undefined" ? window.location.origin : "";
   const params = new URLSearchParams({ origin, accountType });
+  if (options?.authMode) {
+    params.set("authMode", options.authMode);
+  }
   if (options?.forcePrompt) {
     params.set("forcePrompt", "1");
   }
@@ -865,6 +869,7 @@ export async function startTikTokOAuth(
   return parseOAuthStartResponse<{
     configured: boolean;
     accountType?: "business";
+    authMode?: "account_holder" | "advertiser";
     url?: string;
     callbackUrl?: string;
     error?: string;
