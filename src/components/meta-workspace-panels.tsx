@@ -444,6 +444,7 @@ export function WhatsAppEmbeddedSignupModal({
   onCompleted,
   onLaunchEmbeddedOAuth,
   onLaunchImportExistingOAuth,
+  onLaunchQuickConnect,
   onToast,
 }: {
   open: boolean;
@@ -451,6 +452,7 @@ export function WhatsAppEmbeddedSignupModal({
   onCompleted: () => Promise<void>;
   onLaunchEmbeddedOAuth?: () => void;
   onLaunchImportExistingOAuth?: () => void;
+  onLaunchQuickConnect?: () => void;
   onToast: (msg: string) => void;
 }) {
   const qc = useQueryClient();
@@ -624,18 +626,20 @@ export function WhatsAppEmbeddedSignupModal({
       } else if (eventName === "CANCEL") {
         const step = String(eventData["current_step"] || "");
         setSdkBusy(false);
-        setShowManualFields(true);
         setStatusNotice(
           step
-            ? `Meta Embedded Signup paused at "${step}". To connect an existing WABA without creating a new number, switch to "Existing Meta WABA" below.`
-            : "Meta Embedded Signup cancelled.",
+            ? `Meta setup paused at "${step}". If Meta asked for a new number or showed error #3441107 on your WhatsApp Business app number, use Quick Connect below to connect your existing number right away.`
+            : "Meta Embedded Signup cancelled. You can use Quick Connect below to add your existing WhatsApp number immediately.",
         );
       } else if (eventName === "ERROR") {
         const msg = String(eventData["error_message"] || "Meta Embedded Signup reported an error.");
         setSdkBusy(false);
         setStatusNotice(null);
-        setShowManualFields(true);
-        setErrorMsg(msg);
+        setErrorMsg(
+          msg.includes("3441107") || msg.toLowerCase().includes("partner")
+            ? "Meta has not enabled WhatsApp Business App Coexistence on this Meta App yet (#3441107). Use Quick Connect below to add your mobile WhatsApp Business number immediately, or connect a number not active on the WhatsApp Business app."
+            : msg,
+        );
       }
     };
 
@@ -653,13 +657,8 @@ export function WhatsAppEmbeddedSignupModal({
     setStatusNotice(null);
     if (nextPath === "coexistence") {
       setCoexistenceMode(coexistenceAllowed);
-      setShowManualFields(false);
-    } else if (nextPath === "existing_waba") {
-      setCoexistenceMode(false);
-      setShowManualFields(true);
     } else {
       setCoexistenceMode(false);
-      setShowManualFields(false);
     }
   }
 
@@ -723,7 +722,6 @@ export function WhatsAppEmbeddedSignupModal({
                 const msg = res.error || "Could not complete WhatsApp Embedded Signup.";
                 setErrorMsg(msg);
                 setStatusNotice(null);
-                setShowManualFields(true);
                 autoCompletingRef.current = false;
                 onToast(msg);
                 return;
@@ -772,10 +770,9 @@ export function WhatsAppEmbeddedSignupModal({
     } catch (err) {
       setSdkBusy(false);
       setStatusNotice(null);
-      setShowManualFields(true);
       setErrorMsg(
         err instanceof Error
-          ? `${err.message} You can still use "Import Existing WABA via Meta" or enter your existing IDs below.`
+          ? `${err.message} You can still connect your number immediately with Quick Connect or "Import Existing WABA via Meta".`
           : "Could not open Meta Embedded Signup popup.",
       );
     }
@@ -1009,6 +1006,16 @@ export function WhatsAppEmbeddedSignupModal({
                     </button>
                   )
                 )}
+                {onLaunchQuickConnect && (
+                  <button
+                    type="button"
+                    disabled={sdkBusy || saving}
+                    onClick={onLaunchQuickConnect}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#FAF9FE] disabled:opacity-60"
+                  >
+                    <span>Use Number Without Migrating</span>
+                  </button>
+                )}
                 {onLaunchImportExistingOAuth && (
                   <button
                     type="button"
@@ -1017,24 +1024,16 @@ export function WhatsAppEmbeddedSignupModal({
                     className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#FAF9FE] disabled:opacity-60"
                   >
                     <ExternalLink size={12} />
-                    <span>Import Existing WABA Instead</span>
+                    <span>Import Existing WABA</span>
                   </button>
                 )}
               </div>
               <p className="text-[11px] leading-relaxed text-[#524E6E]">
-                Seeing <em>&ldquo;You don&apos;t have any existing phone numbers. Create a new one.&rdquo;</em> in
-                Meta&apos;s popup? Switch to{" "}
-                <button
-                  type="button"
-                  onClick={() => selectSetupPath("existing_waba")}
-                  className="font-semibold text-[#6039F5] underline"
-                >
-                  Existing Meta WABA
-                </button>{" "}
-                to import an existing WhatsApp Business Account without creating a new number, or enable
-                WhatsApp Business App onboarding on{" "}
-                <code className="font-mono">{signupConfig?.envVarUsed || "META_WHATSAPP_CONFIG_ID"}</code> in
-                Meta App Dashboard.
+                If Meta shows <em>&ldquo;This partner&apos;s app isn&apos;t set up yet to connect WhatsApp Business app numbers (#3441107)&rdquo;</em>,
+                Meta still needs WhatsApp Business App Coexistence approved on the partner Meta App.
+                Click <strong>Use Number Without Migrating</strong> above to connect your existing number right
+                now while keeping your WhatsApp Business app untouched, or use a SIM number not yet on
+                the WhatsApp Business app under <strong>Verify SIM Number</strong>.
               </p>
             </div>
           )}
@@ -1046,21 +1045,34 @@ export function WhatsAppEmbeddedSignupModal({
                   Import an existing WhatsApp Business Account (no new number required)
                 </p>
                 <p className="mt-1 text-[11px] leading-relaxed text-[#524E6E]">
-                  Use Meta Business Login to select an existing WABA from your Business Portfolio, or
-                  paste your existing Phone Number ID, WABA ID, and Permanent Access Token below.
+                  Use Meta Business Login to select an existing Cloud API WABA from your Business
+                  Portfolio. If your number only lives on the mobile WhatsApp Business app right now,
+                  use <strong>Use Number Without Migrating</strong> instead.
                 </p>
               </div>
-              {onLaunchImportExistingOAuth && (
-                <button
-                  type="button"
-                  disabled={sdkBusy || saving}
-                  onClick={onLaunchImportExistingOAuth}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
-                >
-                  <ExternalLink size={12} />
-                  <span>Import Existing WABA via Meta</span>
-                </button>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {onLaunchImportExistingOAuth && (
+                  <button
+                    type="button"
+                    disabled={sdkBusy || saving}
+                    onClick={onLaunchImportExistingOAuth}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+                  >
+                    <ExternalLink size={12} />
+                    <span>Import Existing WABA via Meta</span>
+                  </button>
+                )}
+                {onLaunchQuickConnect && (
+                  <button
+                    type="button"
+                    disabled={sdkBusy || saving}
+                    onClick={onLaunchQuickConnect}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#FAF9FE] disabled:opacity-60"
+                  >
+                    <span>Use Number Without Migrating</span>
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -1115,15 +1127,41 @@ export function WhatsAppEmbeddedSignupModal({
 
           {statusNotice && (
             <div className="flex items-start gap-2 rounded-xl border border-[#DFD8FC] bg-[#F7F6FC] p-3 text-xs text-[#28234A]">
-              <Loader2 size={15} className="mt-0.5 shrink-0 animate-spin text-[#6039F5]" />
-              <span>{statusNotice}</span>
+              {sdkBusy && <Loader2 size={15} className="mt-0.5 shrink-0 animate-spin text-[#6039F5]" />}
+              <div className="space-y-2">
+                <span>{statusNotice}</span>
+                {!sdkBusy && onLaunchQuickConnect && (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={onLaunchQuickConnect}
+                      className="inline-flex min-h-[32px] items-center rounded-lg bg-[#6039F5] px-3 text-xs font-semibold text-white hover:bg-[#4C26DC]"
+                    >
+                      Use Number Without Migrating (Quick Connect)
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
           {errorMsg && (
             <div className="flex items-start gap-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] p-3 text-xs text-[#991B1B]">
               <XCircle size={15} className="mt-0.5 shrink-0" />
-              <span>{errorMsg}</span>
+              <div className="space-y-2">
+                <span>{errorMsg}</span>
+                {onLaunchQuickConnect && (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={onLaunchQuickConnect}
+                      className="inline-flex min-h-[32px] items-center rounded-lg bg-[#6039F5] px-3 text-xs font-semibold text-white hover:bg-[#4C26DC]"
+                    >
+                      Use Number Without Migrating (Quick Connect)
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 

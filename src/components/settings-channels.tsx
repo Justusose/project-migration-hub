@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Copy,
   ExternalLink,
   Globe,
   History,
@@ -56,9 +55,7 @@ import {
 import { supabase } from "@/integrations/supabase/client";
 import { Link } from "@tanstack/react-router";
 import {
-  IgConversionsApiCard,
   MetaAssetPickerModal,
-  MetaDiagnosticsDrawer,
   WhatsAppEmbeddedSignupModal,
 } from "@/components/meta-workspace-panels";
 
@@ -73,14 +70,6 @@ interface PendingIgSwitch {
   capabilities?: readonly MetaCapabilityId[] | undefined;
   rerequest?: boolean | undefined;
 }
-
-const META_PRODUCTION_REDIRECT_URI = "https://selliboo.com.ng/api/oauth/meta/callback";
-const INSTAGRAM_PRODUCTION_REDIRECT_URI = "https://selliboo.com.ng/api/oauth/instagram/callback";
-const META_DEAUTHORIZE_URI = "https://selliboo.com.ng/api/oauth/meta/deauthorize";
-const INSTAGRAM_DEAUTHORIZE_URI = "https://selliboo.com.ng/api/oauth/instagram/deauthorize";
-const META_DATA_DELETION_URI = "https://selliboo.com.ng/api/oauth/meta/data-deletion";
-const META_DATA_DELETION_INFO_URI = "https://selliboo.com.ng/data-deletion";
-const TIKTOK_PRODUCTION_REDIRECT_URI = "https://selliboo.com.ng/api/auth/tiktok/callback";
 
 const TIKTOK_CAPABILITY_LABELS: Record<string, string> = {
   "user.info.basic": "Basic profile",
@@ -296,17 +285,13 @@ export function ChannelsSubPage({
   const [disconnectTarget, setDisconnectTarget] = useState<DisconnectKey | null>(null);
   const [tiktokModalOpen, setTiktokModalOpen] = useState(false);
   const [showTools, setShowTools] = useState(false);
-  const [showMetaUrls, setShowMetaUrls] = useState(false);
-  const [showTikTokUrls, setShowTikTokUrls] = useState(false);
   const [tiktokBusy, setTiktokBusy] = useState(false);
   const [tiktokConfigNotice, setTiktokConfigNotice] = useState<string | null>(null);
   const [bannerFeedback, setBannerFeedback] = useState<ChannelBannerFeedback | null>(null);
   const [saving, setSaving] = useState(false);
-  const [showAdvanced, setShowAdvanced] = useState(false);
   const [assetPickerOpen, setAssetPickerOpen] = useState(false);
   const [pendingDiscoverySessionId, setPendingDiscoverySessionId] = useState<string | null>(null);
   const [embeddedSignupOpen, setEmbeddedSignupOpen] = useState(false);
-  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
 
   // P01 Permissions drawer state
   const [permissionsChannel, setPermissionsChannel] = useState<SocialKey | null>(null);
@@ -314,32 +299,15 @@ export function ChannelsSubPage({
   const [loadingPermissions, setLoadingPermissions] = useState(false);
   const [selectedReconnectCaps, setSelectedReconnectCaps] = useState<MetaCapabilityId[]>([]);
 
-  // P02 Dual Instagram manual mode & explicit switch confirmation state
-  const [igManualProvider, setIgManualProvider] = useState<MetaAuthProvider>("meta");
-  const [igLinkedPageId, setIgLinkedPageId] = useState("");
-  const [igLinkedPageName, setIgLinkedPageName] = useState("");
+  // P02 Dual Instagram switch confirmation state
   const [pendingIgSwitch, setPendingIgSwitch] = useState<PendingIgSwitch | null>(null);
 
   const [modalError, setModalError] = useState<string | null>(null);
 
-  // Easy-connect + optional developer override fields
+  // Easy-connect fields
   const [waPhone, setWaPhone] = useState("");
-  const [waPhoneNumberId, setWaPhoneNumberId] = useState("");
-  const [waWabaId, setWaWabaId] = useState("");
-  const [waRegisterPin, setWaRegisterPin] = useState("");
-  const [waAccessToken, setWaAccessToken] = useState("");
-  const [waVerifyToken, setWaVerifyToken] = useState("");
-  const [waAppSecret, setWaAppSecret] = useState("");
-
   const [igHandle, setIgHandle] = useState("");
-  const [igAccountId, setIgAccountId] = useState("");
-  const [igAccessToken, setIgAccessToken] = useState("");
-  const [igVerifyToken, setIgVerifyToken] = useState("");
-
   const [fbPageName, setFbPageName] = useState("");
-  const [fbPageId, setFbPageId] = useState("");
-  const [fbAccessToken, setFbAccessToken] = useState("");
-  const [fbVerifyToken, setFbVerifyToken] = useState("");
 
   const effectiveChannels = permissionsData ?? channelsStatus;
 
@@ -488,35 +456,13 @@ export function ChannelsSubPage({
 
   const openModal = (ch: SocialKey) => {
     setModalError(null);
-    setShowAdvanced(
-      ch === "whatsapp" &&
-        Boolean(channelsStatus?.whatsapp.phoneNumberId) &&
-        channelsStatus?.whatsapp.connectionMode === "manual",
-    );
     setModalChannel(ch);
     if (ch === "whatsapp") {
       setWaPhone(channelsStatus?.whatsapp.displayPhone || defaultPhone || "");
-      setWaPhoneNumberId(channelsStatus?.whatsapp.phoneNumberId || "");
-      setWaWabaId(channelsStatus?.whatsapp.wabaId || "");
-      setWaRegisterPin("");
-      setWaAccessToken("");
-      setWaVerifyToken("");
-      setWaAppSecret("");
     } else if (ch === "instagram") {
       setIgHandle(channelsStatus?.instagram.handle ? `@${channelsStatus.instagram.handle}` : "");
-      setIgAccountId(channelsStatus?.instagram.accountId || "");
-      setIgManualProvider(
-        channelsStatus?.instagram.authProvider === "instagram_login" ? "instagram_login" : "meta",
-      );
-      setIgLinkedPageId(channelsStatus?.instagram.linkedPageId || "");
-      setIgLinkedPageName(channelsStatus?.instagram.linkedPageName || "");
-      setIgAccessToken("");
-      setIgVerifyToken("");
     } else {
       setFbPageName(channelsStatus?.facebook.pageName || "");
-      setFbPageId(channelsStatus?.facebook.pageId || "");
-      setFbAccessToken("");
-      setFbVerifyToken("");
     }
   };
 
@@ -769,7 +715,6 @@ export function ChannelsSubPage({
         popup?.close();
         setTiktokBusy(false);
         setTiktokModalOpen(true);
-        setShowTikTokUrls(true);
         const msg =
           res.error ||
           "Automatic TikTok sign-in isn't enabled on this server yet. Add TIKTOK_BUSINESS_APP_ID and TIKTOK_BUSINESS_APP_SECRET in server environment variables.";
@@ -812,88 +757,24 @@ export function ChannelsSubPage({
   async function handleSaveConnection(confirmSwitch = false) {
     if (!modalChannel) return;
     setModalError(null);
-    if (
-      modalChannel === "whatsapp" &&
-      waRegisterPin.trim() &&
-      !/^\d{6}$/.test(waRegisterPin.trim())
-    ) {
-      const msg = "Cloud API registration PIN must be exactly 6 digits.";
-      setModalError(msg);
-      onToast(msg);
-      return;
-    }
-    if (modalChannel === "whatsapp") {
-      const isManualCloud = Boolean(
-        waPhoneNumberId.trim() || waAccessToken.trim() || waWabaId.trim(),
-      );
-      if (isManualCloud) {
-        if (!waPhoneNumberId.trim()) {
-          const msg = "Enter your Meta Phone Number ID to connect WhatsApp Cloud API.";
-          setModalError(msg);
-          onToast(msg);
-          return;
-        }
-        if (!waWabaId.trim()) {
-          const msg =
-            "Enter your WhatsApp Business Account ID (WABA). Each merchant workspace requires its own isolated Phone Number ID, WABA ID, and Access Token.";
-          setModalError(msg);
-          onToast(msg);
-          return;
-        }
-        const keepingExistingToken =
-          Boolean(channelsStatus?.whatsapp.hasAccessToken) &&
-          waPhoneNumberId.trim() === (channelsStatus?.whatsapp.phoneNumberId || "").trim() &&
-          waWabaId.trim() === (channelsStatus?.whatsapp.wabaId || "").trim();
-        if (!waAccessToken.trim() && !keepingExistingToken) {
-          const msg =
-            "Enter the Cloud API Access Token belonging to this Phone Number ID and WABA ID.";
-          setModalError(msg);
-          onToast(msg);
-          return;
-        }
-      }
-    }
     setSaving(true);
     try {
       let payload: Record<string, string | boolean>;
       if (modalChannel === "whatsapp") {
-        const isManualCloud = Boolean(
-          waPhoneNumberId.trim() || waAccessToken.trim() || waWabaId.trim(),
-        );
         payload = {
           displayPhone: waPhone.trim(),
-          phoneNumberId: waPhoneNumberId.trim(),
-          ...(waWabaId.trim() ? { wabaId: waWabaId.trim() } : {}),
-          ...(waRegisterPin.trim() ? { registerPin: waRegisterPin.trim() } : {}),
-          connectionMode: isManualCloud ? "manual" : "easy",
-          ...(waAccessToken.trim() ? { accessToken: waAccessToken.trim() } : {}),
-          ...(waVerifyToken.trim() ? { verifyToken: waVerifyToken.trim() } : {}),
-          ...(waAppSecret.trim() ? { appSecret: waAppSecret.trim() } : {}),
+          connectionMode: "easy",
         };
       } else if (modalChannel === "instagram") {
-        const isManual = Boolean(igAccountId.trim() || igAccessToken.trim());
         payload = {
           handle: igHandle.trim().replace(/^@/, ""),
-          accountId: igAccountId.trim(),
-          connectionMode: isManual ? "manual" : "easy",
-          ...(isManual ? { authProvider: igManualProvider } : {}),
-          ...(isManual && igManualProvider === "meta" && igLinkedPageId.trim()
-            ? { linkedPageId: igLinkedPageId.trim() }
-            : {}),
-          ...(isManual && igManualProvider === "meta" && igLinkedPageName.trim()
-            ? { linkedPageName: igLinkedPageName.trim() }
-            : {}),
+          connectionMode: "easy",
           ...(confirmSwitch ? { confirmSwitch: true } : {}),
-          ...(igAccessToken.trim() ? { accessToken: igAccessToken.trim() } : {}),
-          ...(igVerifyToken.trim() ? { verifyToken: igVerifyToken.trim() } : {}),
         };
       } else {
         payload = {
           pageName: fbPageName.trim(),
-          pageId: fbPageId.trim(),
-          connectionMode: fbPageId.trim() || fbAccessToken.trim() ? "manual" : "easy",
-          ...(fbAccessToken.trim() ? { accessToken: fbAccessToken.trim() } : {}),
-          ...(fbVerifyToken.trim() ? { verifyToken: fbVerifyToken.trim() } : {}),
+          connectionMode: "easy",
         };
       }
 
@@ -902,7 +783,7 @@ export function ChannelsSubPage({
         setPendingIgSwitch({
           kind: "manual",
           currentProvider: res.currentProvider ?? "meta",
-          targetProvider: res.targetProvider ?? igManualProvider,
+          targetProvider: res.targetProvider ?? "meta",
           currentHandle: res.currentHandle ?? channelsStatus?.instagram.handle,
         });
         return;
@@ -1015,12 +896,6 @@ export function ChannelsSubPage({
       ? channelsStatus.tiktok
       : undefined);
 
-  const origin = typeof window !== "undefined" ? window.location.origin : "";
-  const activeWebhookUrl =
-    modalChannel === "whatsapp"
-      ? `${origin}${channelsStatus?.whatsapp.webhookPath || "/api/webhooks/whatsapp"}`
-      : `${origin}${channelsStatus?.instagram.webhookPath || "/api/webhooks/meta"}`;
-
   const connectedCount = [
     channelsStatus?.whatsapp.connected,
     channelsStatus?.instagram.connected,
@@ -1108,19 +983,6 @@ export function ChannelsSubPage({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => void handleOneClickMeta("all")}
-                disabled={oauthBusy !== null}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60"
-              >
-                {oauthBusy === "all" ? (
-                  <Loader2 size={13} className="animate-spin" aria-hidden="true" />
-                ) : (
-                  <Sparkles size={13} aria-hidden="true" />
-                )}
-                <span>{oauthBusy === "all" ? "Connecting…" : "Connect all Meta bundle"}</span>
-              </button>
-              <button
-                type="button"
                 onClick={() => void handleOneClickMeta("facebook", { switchAccount: true })}
                 disabled={oauthBusy !== null}
                 className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60"
@@ -1147,21 +1009,6 @@ export function ChannelsSubPage({
               >
                 <span>Choose Meta assets</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setDiagnosticsOpen(true)}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
-              >
-                <span>Webhook diagnostics</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowMetaUrls((v) => !v)}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
-              >
-                <span>Callback URLs</span>
-                {showMetaUrls ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-              </button>
               <Link
                 to="/ads-manager"
                 className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
@@ -1176,78 +1023,6 @@ export function ChannelsSubPage({
                 <span>Social Studio</span>
               </Link>
             </div>
-
-            {showMetaUrls && (
-              <div className="space-y-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-4">
-                <p className="text-xs leading-relaxed text-[#28234A]">
-                  Paste these callback URLs inside your Meta App Dashboard (with{" "}
-                  <strong>HTTPS</strong> enforced and{" "}
-                  <code className="rounded bg-white px-1 py-0.5 font-mono text-[11px]">
-                    selliboo.com.ng
-                  </code>{" "}
-                  in App Domains).
-                </p>
-                <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-                  {[
-                    {
-                      label: "Facebook / Meta Callback URL",
-                      value: channelsStatus?.metaRedirectUri || META_PRODUCTION_REDIRECT_URI,
-                      toast: "Meta OAuth Redirect URI copied",
-                    },
-                    {
-                      label: "Direct Instagram Callback URL",
-                      value:
-                        channelsStatus?.instagramRedirectUri || INSTAGRAM_PRODUCTION_REDIRECT_URI,
-                      toast: "Instagram OAuth Redirect URI copied",
-                    },
-                    {
-                      label: "Deauthorize Callback URL (Meta)",
-                      value: META_DEAUTHORIZE_URI,
-                      toast: "Meta Deauthorize URL copied",
-                    },
-                    {
-                      label: "Deauthorize Callback URL (Instagram)",
-                      value: INSTAGRAM_DEAUTHORIZE_URI,
-                      toast: "Instagram Deauthorize URL copied",
-                    },
-                    {
-                      label: "Data Deletion Request URL (API)",
-                      value: META_DATA_DELETION_URI,
-                      toast: "Meta Data Deletion API URL copied",
-                    },
-                    {
-                      label: "Data Deletion Instructions URL",
-                      value: META_DATA_DELETION_INFO_URI,
-                      toast: "Data Deletion Instructions URL copied",
-                    },
-                  ].map((row) => (
-                    <div key={row.label}>
-                      <span className="block text-[11px] font-semibold text-[#28234A]">
-                        {row.label}
-                      </span>
-                      <div className="mt-1 flex items-center gap-2">
-                        <code className="flex-1 truncate rounded border border-[#E5E2F5] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#16132B]">
-                          {row.value}
-                        </code>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (navigator.clipboard) {
-                              void navigator.clipboard.writeText(row.value);
-                              onToast(row.toast);
-                            }
-                          }}
-                          className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B]"
-                        >
-                          <Copy size={12} />
-                          <span>Copy</span>
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
           </div>
         )}
       </div>
@@ -1680,7 +1455,6 @@ export function ChannelsSubPage({
                   type="button"
                   onClick={() => {
                     setTiktokConfigNotice(null);
-                    setShowTikTokUrls(false);
                     setTiktokModalOpen(true);
                   }}
                   className="min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-sm font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
@@ -1701,7 +1475,6 @@ export function ChannelsSubPage({
                   type="button"
                   onClick={() => {
                     setTiktokConfigNotice(null);
-                    setShowTikTokUrls(false);
                     setTiktokModalOpen(true);
                   }}
                   className="min-h-[40px] rounded-lg px-3 text-xs font-semibold text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B] whitespace-nowrap"
@@ -1716,7 +1489,6 @@ export function ChannelsSubPage({
                       void handleConnectTikTok();
                     } else {
                       setTiktokConfigNotice(null);
-                      setShowTikTokUrls(true);
                       setTiktokModalOpen(true);
                     }
                   }}
@@ -2039,285 +1811,6 @@ export function ChannelsSubPage({
                   />
                 </div>
               )}
-
-              {/* Optional Collapsible Advanced Developer Section */}
-              <div className="border-t border-[#E5E2F5] pt-3">
-                <button
-                  type="button"
-                  onClick={() => setShowAdvanced((v) => !v)}
-                  className="flex w-full items-center justify-between py-1.5 text-left text-xs font-semibold text-[#524E6E] hover:text-[#16132B]"
-                >
-                  <span>Advanced: Manual Meta Developer API credentials (optional)</span>
-                  {showAdvanced ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                </button>
-
-                {showAdvanced && (
-                  <div className="mt-3 space-y-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3.5">
-                    <div>
-                      <span className="block text-xs font-semibold text-[#28234A]">
-                        Fixed Meta OAuth Redirect URI
-                      </span>
-                      <div className="mt-1 flex items-center gap-2">
-                        <code className="flex-1 truncate rounded bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#16132B] border border-[#E5E2F5]">
-                          {channelsStatus?.metaRedirectUri || META_PRODUCTION_REDIRECT_URI}
-                        </code>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (navigator.clipboard) {
-                              void navigator.clipboard.writeText(
-                                channelsStatus?.metaRedirectUri || META_PRODUCTION_REDIRECT_URI,
-                              );
-                              onToast("Meta Redirect URI copied");
-                            }
-                          }}
-                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B]"
-                        >
-                          <Copy size={13} />
-                          <span>Copy</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    <div>
-                      <span className="block text-xs font-semibold text-[#28234A]">
-                        Dedicated business webhook URL
-                      </span>
-                      <div className="mt-1 flex items-center gap-2">
-                        <code className="flex-1 truncate rounded bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#16132B] border border-[#E5E2F5]">
-                          {activeWebhookUrl}
-                        </code>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (navigator.clipboard) {
-                              void navigator.clipboard.writeText(activeWebhookUrl);
-                              onToast("Webhook URL copied");
-                            }
-                          }}
-                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B]"
-                        >
-                          <Copy size={13} />
-                          <span>Copy</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {modalChannel === "whatsapp" && (
-                      <>
-                        <p className="text-[11px] leading-relaxed text-[#524E6E]">
-                          Connect a real WhatsApp Business number via Meta Cloud API using your
-                          store&apos;s own isolated Phone Number ID, WABA ID, and Access Token.
-                          Selliboo verifies that all three credentials belong to your merchant
-                          workspace before enabling Cloud API messaging.
-                        </p>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                          <div>
-                            <label className="block text-xs font-semibold text-[#28234A]">
-                              Meta Phone Number ID
-                            </label>
-                            <input
-                              type="text"
-                              placeholder="Required — from WhatsApp Manager"
-                              value={waPhoneNumberId}
-                              onChange={(e) => setWaPhoneNumberId(e.target.value)}
-                              className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 font-mono text-xs"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-xs font-semibold text-[#28234A]">
-                              WhatsApp Business Account ID (WABA)
-                            </label>
-                            <input
-                              type="text"
-                              placeholder="Required — merchant WABA ID"
-                              value={waWabaId}
-                              onChange={(e) => setWaWabaId(e.target.value)}
-                              className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 font-mono text-xs"
-                            />
-                          </div>
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-[#28234A]">
-                            Permanent Cloud API Access Token
-                          </label>
-                          <input
-                            type="password"
-                            placeholder={
-                              channelsStatus?.whatsapp.hasAccessToken
-                                ? "Saved on server — leave blank to keep"
-                                : "Required for live Cloud API messaging"
-                            }
-                            value={waAccessToken}
-                            onChange={(e) => setWaAccessToken(e.target.value)}
-                            className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-[#28234A]">
-                            6-Digit Number Registration PIN (optional)
-                          </label>
-                          <input
-                            type="password"
-                            inputMode="numeric"
-                            maxLength={6}
-                            autoComplete="off"
-                            placeholder="Only if number is still Pending registration"
-                            value={waRegisterPin}
-                            onChange={(e) =>
-                              setWaRegisterPin(e.target.value.replace(/\D/g, "").slice(0, 6))
-                            }
-                            className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 font-mono text-xs"
-                          />
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                          <div>
-                            <label className="block text-xs font-semibold text-[#28234A]">
-                              Custom Verify Token
-                            </label>
-                            <input
-                              type="text"
-                              placeholder="Optional"
-                              value={waVerifyToken}
-                              onChange={(e) => setWaVerifyToken(e.target.value)}
-                              className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-xs font-semibold text-[#28234A]">
-                              Custom Meta App Secret
-                            </label>
-                            <input
-                              type="password"
-                              placeholder="Optional"
-                              value={waAppSecret}
-                              onChange={(e) => setWaAppSecret(e.target.value)}
-                              className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs"
-                            />
-                          </div>
-                        </div>
-                      </>
-                    )}
-
-                    {modalChannel === "instagram" && (
-                      <>
-                        <div>
-                          <label className="block text-xs font-semibold text-[#28234A]">
-                            Connection Provider Mode
-                          </label>
-                          <select
-                            value={igManualProvider}
-                            onChange={(e) =>
-                              setIgManualProvider(
-                                e.target.value === "instagram_login" ? "instagram_login" : "meta",
-                              )
-                            }
-                            className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs text-[#16132B]"
-                          >
-                            <option value="meta">
-                              Facebook Login (graph.facebook.com — EAA token)
-                            </option>
-                            <option value="instagram_login">
-                              Direct Instagram Login (graph.instagram.com — IGAA token)
-                            </option>
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-[#28234A]">
-                            Instagram Account ID
-                          </label>
-                          <input
-                            type="text"
-                            placeholder="Optional"
-                            value={igAccountId}
-                            onChange={(e) => setIgAccountId(e.target.value)}
-                            className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 font-mono text-xs"
-                          />
-                        </div>
-                        {igManualProvider === "meta" && (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                            <div>
-                              <label className="block text-xs font-semibold text-[#28234A]">
-                                Linked Facebook Page ID
-                              </label>
-                              <input
-                                type="text"
-                                placeholder="Distinct from IG ID"
-                                value={igLinkedPageId}
-                                onChange={(e) => setIgLinkedPageId(e.target.value)}
-                                className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 font-mono text-xs"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-xs font-semibold text-[#28234A]">
-                                Linked Page Name
-                              </label>
-                              <input
-                                type="text"
-                                placeholder="Optional"
-                                value={igLinkedPageName}
-                                onChange={(e) => setIgLinkedPageName(e.target.value)}
-                                className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs"
-                              />
-                            </div>
-                          </div>
-                        )}
-                        <div>
-                          <label className="block text-xs font-semibold text-[#28234A]">
-                            Instagram Access Token
-                          </label>
-                          <input
-                            type="password"
-                            placeholder={
-                              channelsStatus?.instagram.hasAccessToken
-                                ? "Saved — leave blank to keep"
-                                : igManualProvider === "instagram_login"
-                                  ? "IGAA… token"
-                                  : "EAA… Page token"
-                            }
-                            value={igAccessToken}
-                            onChange={(e) => setIgAccessToken(e.target.value)}
-                            className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs"
-                          />
-                        </div>
-                      </>
-                    )}
-
-                    {modalChannel === "facebook" && (
-                      <>
-                        <div>
-                          <label className="block text-xs font-semibold text-[#28234A]">
-                            Facebook Page ID
-                          </label>
-                          <input
-                            type="text"
-                            placeholder="Optional"
-                            value={fbPageId}
-                            onChange={(e) => setFbPageId(e.target.value)}
-                            className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 font-mono text-xs"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-[#28234A]">
-                            Page Access Token
-                          </label>
-                          <input
-                            type="password"
-                            placeholder={
-                              channelsStatus?.facebook.hasAccessToken
-                                ? "Saved — leave blank to keep"
-                                : "Optional"
-                            }
-                            value={fbAccessToken}
-                            onChange={(e) => setFbAccessToken(e.target.value)}
-                            className="mt-1 w-full min-h-[40px] rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs"
-                          />
-                        </div>
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
             </div>
 
             <div className="mt-6 flex flex-wrap justify-end gap-2.5 border-t border-[#F2EEFE] pt-4">
@@ -2493,76 +1986,6 @@ export function ChannelsSubPage({
                     Business API: <strong>TIKTOK_BUSINESS_APP_ID</strong> &amp;{" "}
                     <strong>TIKTOK_BUSINESS_APP_SECRET</strong>
                   </p>
-                </div>
-              )}
-            </div>
-
-            {/* Portal Callback & Webhook URLs */}
-            <div className="mt-4 border-t border-[#E5E2F5] pt-3">
-              <button
-                type="button"
-                onClick={() => setShowTikTokUrls((v) => !v)}
-                className="flex w-full items-center justify-between py-1.5 text-left text-xs font-semibold text-[#524E6E] hover:text-[#16132B]"
-              >
-                <span>TikTok Business Portal Redirect / Webhook URLs</span>
-                {showTikTokUrls ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-              </button>
-
-              {showTikTokUrls && (
-                <div className="mt-3 space-y-3 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3.5">
-                  <div>
-                    <span className="block text-xs font-semibold text-[#28234A]">
-                      Active OAuth Redirect / Callback URI (must match TikTok Developer Portal)
-                    </span>
-                    <div className="mt-1 flex items-center gap-2">
-                      <code className="flex-1 truncate rounded border border-[#E5E2F5] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#16132B]">
-                        {channelsStatus?.tiktokRedirectUri || TIKTOK_PRODUCTION_REDIRECT_URI}
-                      </code>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const targetUri =
-                            channelsStatus?.tiktokRedirectUri || TIKTOK_PRODUCTION_REDIRECT_URI;
-                          if (navigator.clipboard) {
-                            void navigator.clipboard.writeText(targetUri);
-                            onToast("TikTok Callback URL copied");
-                          }
-                        }}
-                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B]"
-                      >
-                        <Copy size={13} />
-                        <span>Copy</span>
-                      </button>
-                    </div>
-                    <p className="mt-1 text-[11px] text-[#524E6E]">
-                      Register this exact URL under <strong>Redirect URI</strong> in TikTok Developer
-                      Portal (or set <code>TIKTOK_REDIRECT_URI</code> in deployment Secrets).
-                    </p>
-                  </div>
-
-                  <div>
-                    <span className="block text-xs font-semibold text-[#28234A]">
-                      TikTok Business Events Webhook URL
-                    </span>
-                    <div className="mt-1 flex items-center gap-2">
-                      <code className="flex-1 truncate rounded border border-[#E5E2F5] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#16132B]">
-                        {`${origin}/api/webhooks/tiktok`}
-                      </code>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (navigator.clipboard) {
-                            void navigator.clipboard.writeText(`${origin}/api/webhooks/tiktok`);
-                            onToast("TikTok Webhook URL copied");
-                          }
-                        }}
-                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B]"
-                      >
-                        <Copy size={13} />
-                        <span>Copy</span>
-                      </button>
-                    </div>
-                  </div>
                 </div>
               )}
             </div>
@@ -3033,10 +2456,7 @@ export function ChannelsSubPage({
         </div>
       )}
 
-      {/* Instagram Conversions API (shown inside Advanced tools so main page stays focused) */}
-      {showTools && <IgConversionsApiCard onToast={onToast} />}
-
-      {/* Meta 29 Asset Picker, Embedded Signup & Diagnostics Modals */}
+      {/* Meta 29 Asset Picker & Embedded Signup Modals */}
       <MetaAssetPickerModal
         open={assetPickerOpen}
         sessionId={pendingDiscoverySessionId}
@@ -3069,13 +2489,9 @@ export function ChannelsSubPage({
           setEmbeddedSignupOpen(false);
           void handleOneClickMeta("whatsapp", { importExisting: true });
         }}
-        onToast={onToast}
-      />
-      <MetaDiagnosticsDrawer
-        open={diagnosticsOpen}
-        onClose={() => setDiagnosticsOpen(false)}
-        onChanged={async () => {
-          void onRefresh();
+        onLaunchQuickConnect={() => {
+          setEmbeddedSignupOpen(false);
+          openModal("whatsapp");
         }}
         onToast={onToast}
       />
