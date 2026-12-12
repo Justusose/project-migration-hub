@@ -560,6 +560,11 @@ describe("TikTok Business-only OAuth, webhooks & comment sync", () => {
     expect(bizSync.comments).toHaveLength(1);
     expect(bizSync.comments[0]?.commentId).toBe("c_top_1");
     expect(bizSync.comments[0]?.commentText).toBe("I'm interested, what's the price?");
+    const commentVideoListUrl = fetchMock.mock.calls.find((c) =>
+      String(c[0]).includes("/business/video/list/"),
+    )?.[0] as string;
+    expect(commentVideoListUrl).not.toContain("cover_image_url");
+    expect(commentVideoListUrl).toContain("thumbnail_url");
   });
 
   it("syncs TikTok Business comments on /api/social-leads?sync=1 without double-counting noise and hydrates thin comment.update webhooks", async () => {
@@ -1014,6 +1019,12 @@ describe("Manage Accounts / Socials CRUD API (/api/social-content)", () => {
     expect(publishJson.item.channelResults["facebook"]?.remotePostId).toBe("fb_vid_post_1");
     expect(publishJson.item.channelResults["instagram"]?.remotePostId).toBe("ig_media_900");
     expect(publishJson.item.channelResults["tiktok"]?.remotePostId).toBe("tt_share_777");
+    const ttVideoPublishCall = calls.find((c) => c.url.endsWith("/business/video/publish/"));
+    const ttVideoPayload = JSON.parse(ttVideoPublishCall?.body || "{}") as {
+      post_info?: Record<string, unknown>;
+    };
+    expect(ttVideoPayload.post_info?.["is_brand_organic"]).toBe(false);
+    expect(ttVideoPayload.post_info?.["is_branded_content"]).toBe(false);
 
     // 4. Update live Facebook caption & return honest notice for IG/TikTok
     const editLiveRes = await handleApiRequest(
@@ -1053,6 +1064,9 @@ describe("Manage Accounts / Socials CRUD API (/api/social-content)", () => {
     expect(syncJson.items.some((i) => i.caption.includes("Synced TikTok Business Video"))).toBe(
       true,
     );
+    const ttVideoListCall = calls.find((c) => c.url.includes("/business/video/list/"));
+    expect(ttVideoListCall?.url).not.toContain("cover_image_url");
+    expect(ttVideoListCall?.url).toContain("thumbnail_url");
 
     // 6. Delete post + live Facebook post
     const delRes = await handleApiRequest(
@@ -1366,9 +1380,13 @@ describe("Manage Accounts / Socials CRUD API (/api/social-content)", () => {
     );
     expect(igCarouselCall?.body?.["children"]).toEqual(["ig_child_1", "ig_child_2", "ig_child_3"]);
 
-    // Verify TikTok Business received all 3 photo_images
+    // Verify TikTok Business received all 3 photo_images + required brand flags
     const ttPhotoCall = calls.find((c) => c.url.endsWith("/business/photo/publish/"));
     expect(ttPhotoCall?.body?.["photo_images"]).toEqual(photos);
+    expect(ttPhotoCall?.body?.["photo_cover_index"]).toBe(0);
+    const ttPhotoPostInfo = ttPhotoCall?.body?.["post_info"] as Record<string, unknown> | undefined;
+    expect(ttPhotoPostInfo?.["is_brand_organic"]).toBe(false);
+    expect(ttPhotoPostInfo?.["is_branded_content"]).toBe(false);
   });
 });
 

@@ -1495,6 +1495,48 @@ describe("Dual Instagram Authorization & Provider Isolation (P02)", () => {
         expect(errorPublishCalls).toBe(1);
         expect(errRes.error).toContain("Image format not supported");
         expect(errRes.error).toContain("JPEG or PNG");
+
+        // Verify pure IN_PROGRESS timeout explains waiting & retrying rather than blaming file format
+        globalThis.fetch = vi.fn(async (input) => {
+          const url = String(input);
+          if (url.endsWith("/media")) {
+            return new Response(JSON.stringify({ id: "ctr_img_slow" }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          }
+          if (url.includes("/ctr_img_slow?fields=status_code,status")) {
+            return new Response(JSON.stringify({ status_code: "IN_PROGRESS" }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          }
+          if (url.endsWith("/media_publish")) {
+            return new Response(
+              JSON.stringify({
+                error: {
+                  message: "Media ID is not available",
+                  error_user_msg: "The media is not ready for publishing, please wait for a moment",
+                  code: 9007,
+                  error_subcode: 2207027,
+                },
+              }),
+              { status: 400, headers: { "content-type": "application/json" } },
+            );
+          }
+          throw new Error(`Unexpected fetch: ${url}`);
+        });
+
+        const slowPromise = adapter.publishMedia({
+          caption: "Slow processing",
+          mediaType: "image",
+          mediaUrls: ["https://cdn.example.com/slow.jpg"],
+        });
+        await vi.runAllTimersAsync();
+        const slowRes = await slowPromise;
+        expect(slowRes.ok).toBe(false);
+        expect(slowRes.error).toContain("still processing this media");
+        expect(slowRes.error).not.toContain("aspect ratio");
       } finally {
         vi.useRealTimers();
       }

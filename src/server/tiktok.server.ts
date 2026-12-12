@@ -954,7 +954,6 @@ export async function fetchTikTokBusinessVideos(
         "caption",
         "share_url",
         "thumbnail_url",
-        "cover_image_url",
         "create_time",
         "video_views",
         "likes",
@@ -1052,6 +1051,8 @@ export async function publishTikTokBusinessVideo(params: {
   disableComment?: boolean | undefined;
   disableDuet?: boolean | undefined;
   disableStitch?: boolean | undefined;
+  isBrandOrganic?: boolean | undefined;
+  isBrandedContent?: boolean | undefined;
 }): Promise<{
   ok: boolean;
   shareId?: string | undefined;
@@ -1096,6 +1097,8 @@ export async function publishTikTokBusinessVideo(params: {
             disable_comment: Boolean(params.disableComment),
             disable_duet: Boolean(params.disableDuet),
             disable_stitch: Boolean(params.disableStitch),
+            is_brand_organic: Boolean(params.isBrandOrganic),
+            is_branded_content: Boolean(params.isBrandedContent),
           },
         }),
       },
@@ -1142,6 +1145,9 @@ export async function publishTikTokBusinessPhoto(params: {
   photoUrls: string[];
   caption?: string | undefined;
   disableComment?: boolean | undefined;
+  photoCoverIndex?: number | undefined;
+  isBrandOrganic?: boolean | undefined;
+  isBrandedContent?: boolean | undefined;
 }): Promise<{
   ok: boolean;
   shareId?: string | undefined;
@@ -1181,10 +1187,13 @@ export async function publishTikTokBusinessPhoto(params: {
         body: JSON.stringify({
           business_id: freshChannel.openId,
           photo_images: params.photoUrls,
+          photo_cover_index: params.photoCoverIndex ?? 0,
           post_info: {
             caption: (params.caption || "").slice(0, 2200),
             disable_comment: Boolean(params.disableComment),
             auto_add_music: true,
+            is_brand_organic: Boolean(params.isBrandOrganic),
+            is_branded_content: Boolean(params.isBrandedContent),
           },
         }),
       },
@@ -1544,7 +1553,6 @@ export async function fetchTikTokBusinessRecentComments(channel: TenantTikTokCha
         "caption",
         "create_time",
         "thumbnail_url",
-        "cover_image_url",
         "video_views",
       ]),
     );

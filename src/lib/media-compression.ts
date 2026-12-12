@@ -255,9 +255,7 @@ export async function compressSocialPhoto(file: File): Promise<CompressedMediaRe
     if (
       file.size <= 220 * 1024 &&
       file.size <= bestBlob.size &&
-      (passthroughMime === "image/jpeg" ||
-        passthroughMime === "image/jpg" ||
-        passthroughMime === "image/png")
+      (passthroughMime === "image/jpeg" || passthroughMime === "image/jpg")
     ) {
       const base64Data = await blobToDataUrl(file);
       return {
@@ -480,4 +478,32 @@ export async function compressProductVideo(
     video.src = "";
     URL.revokeObjectURL(objectUrl);
   }
+}
+
+/**
+ * Prepares social post videos without re-encoding standard MP4/MOV files into
+ * muted WebM — Instagram Reels, Facebook, and TikTok require MP4/MOV with intact audio.
+ */
+export async function compressSocialVideo(
+  file: File,
+  onProgress?: (percent: number) => void,
+): Promise<CompressedMediaResult> {
+  const MAX_SOCIAL_VIDEO_BYTES = 18 * 1024 * 1024;
+  const mime = (file.type || "").toLowerCase();
+  if (mime === "video/mp4" || mime === "video/quicktime" || mime === "video/x-m4v") {
+    if (file.size > MAX_SOCIAL_VIDEO_BYTES) {
+      throw new Error(
+        "Video exceeds 18 MB upload limit for social publishing. Trim or export an MP4 under 18 MB.",
+      );
+    }
+    onProgress?.(100);
+    const base64Data = await blobToDataUrl(file);
+    return {
+      base64Data,
+      mimeType: mime === "video/x-m4v" ? "video/mp4" : mime,
+      originalBytes: file.size,
+      compressedBytes: file.size,
+    };
+  }
+  return compressProductVideo(file, onProgress);
 }

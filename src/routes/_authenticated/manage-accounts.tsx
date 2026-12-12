@@ -33,8 +33,8 @@ import { SchedulerPanel } from "@/components/scheduler-panel";
 import { localInputToUtc } from "@/lib/scheduler";
 import { ResilientImage } from "@/components/resilient-image";
 import {
-  compressProductVideo,
   compressSocialPhoto,
+  compressSocialVideo,
   formatBytesLabel,
 } from "@/lib/media-compression";
 import {
@@ -547,7 +547,7 @@ function SocialStudioPage() {
       const videoFile = validVideos[0]!;
       setProgress({ current: 1, total: 1 });
       try {
-        const compressed = await compressProductVideo(videoFile);
+        const compressed = await compressSocialVideo(videoFile);
         const uploaded = await uploadSocialMedia({
           kind: "video",
           mimeType: compressed.mimeType,

@@ -729,7 +729,7 @@ class BaseInstagramAdapter implements InstagramProviderAdapter {
         };
 
         let { res: carouselRes, json: carouselJson } = await createCarouselContainer();
-        for (const delayMs of [1200, 2000, 3000]) {
+        for (const delayMs of [1500, 2500, 3500, 4500, 5000, 5000]) {
           if (carouselRes.ok && carouselJson.id) break;
           if (!isInstagramContainerNotReadyError(carouselJson.error)) break;
           await new Promise((r) => setTimeout(r, delayMs));
@@ -742,13 +742,13 @@ class BaseInstagramAdapter implements InstagramProviderAdapter {
             capability: capId,
             fallbackAction: "Reconnect Instagram with consent to grant publishing permissions.",
           });
+          const carouselDetail = carouselJson.error?.error_user_msg?.trim();
           return {
             ok: false,
             error: isInstagramContainerNotReadyError(carouselJson.error)
-              ? formatInstagramContainerError(
-                  carouselJson.error?.error_user_msg,
-                  "Instagram is still processing one of the carousel images.",
-                )
+              ? carouselDetail
+                ? `Instagram is still processing one of the carousel images (${carouselDetail}). Wait a few seconds and click Publish again.`
+                : "Instagram is still processing one of the carousel images. Wait a few seconds and try publishing again."
               : carouselJson.error?.message ||
                 "Instagram could not create the multi-photo carousel container.",
             ...(carouselJson.error ? { graphError: carouselJson.error } : {}),
@@ -846,8 +846,8 @@ class BaseInstagramAdapter implements InstagramProviderAdapter {
       if (!publishRes.ok && isInstagramContainerNotReadyError(publishJson.error)) {
         const retryDelaysMs =
           params.mediaType === "video"
-            ? [1500, 2500, 3500, 4500, 5000, 6000, 6000, 6000]
-            : [1200, 1800, 2500, 3000, 3500, 4000];
+            ? [1500, 2500, 3500, 4500, 5000, 6000, 6000, 6000, 6000, 6000]
+            : [1200, 2000, 3000, 3500, 4000, 4500, 5000, 5000, 5000];
 
         for (let i = 0; i < retryDelaysMs.length; i++) {
           const delayMs = retryDelaysMs[i]!;
@@ -883,11 +883,11 @@ class BaseInstagramAdapter implements InstagramProviderAdapter {
           capability: capId,
           fallbackAction: "Reconnect Instagram with consent to grant publishing permissions.",
         });
+        const pendingDetail = publishJson.error?.error_user_msg?.trim();
         const friendlyError = isInstagramContainerNotReadyError(publishJson.error)
-          ? formatInstagramContainerError(
-              publishJson.error?.error_user_msg,
-              "Instagram is still processing this media and wasn't ready to publish it yet.",
-            )
+          ? pendingDetail
+            ? `Instagram is still processing this media (${pendingDetail}). Wait a few seconds and click Publish again.`
+            : "Instagram is still processing this media and wasn't ready to publish it yet. Wait a few seconds and try again."
           : publishJson.error?.message ||
             "Instagram created the media container but publish failed.";
         return {
