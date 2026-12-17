@@ -22,13 +22,15 @@ import {
   computeResponseStats,
   formatDurationMinutes,
   ORDER_STATUS_LABEL,
+  resolveThreadCustomerClient,
   THREAD_STATUS_LABEL,
 } from "@/lib/inbox-helpers";
 import { fetchConversationPolicy, fetchScopedContactProfile } from "@/lib/meta-sync";
 import {
   fetchInboxWorkspace,
+  linkInboxCustomer,
   saveThreadMeta,
-  sendWhatsAppOrBuildLink,
+  sendInboxMessage,
 } from "@/lib/storefront-sync";
 import {
   isPaidRevenueStatus,
@@ -146,11 +148,22 @@ function InboxCustomerPage() {
   const threadStatus: ThreadStatusLabel =
     meta?.statusLabel ?? (convo?.mode === "you" ? "needs_action" : "handled");
 
-  const customerRecord = useMemo(() => {
-    if (!convo) return undefined;
-    const key = convo.customer_name.trim().toLowerCase();
-    return customers.find((c) => c.name.trim().toLowerCase() === key);
-  }, [convo, customers]);
+  const customerResolution = useMemo(() => {
+    if (!convo) {
+      return {
+        customer: null,
+        ambiguousMatches: [] as (typeof customers)[number][],
+        matchedBy: "none" as const,
+      };
+    }
+    return resolveThreadCustomerClient({
+      customerName: convo.customer_name,
+      boundCustomerId: meta?.customerId,
+      customers,
+    });
+  }, [convo, meta?.customerId, customers]);
+
+  const customerRecord = customerResolution.customer;
 
   const customerOrders = useMemo(() => {
     if (!convo) return [];
@@ -296,37 +309,26 @@ function InboxCustomerPage() {
     setSendingPayLinkOrderId(ord.id);
     try {
       const baseMsg = `Hello ${convo.customer_name}, here is your payment link for Order #${ord.order_number} (${ord.items}, ${naira(ord.total)}).`;
-      const { data, error } = await sendWhatsAppOrBuildLink({
-        customerName: convo.customer_name,
-        customerPhone: phone || undefined,
+      const res = await sendInboxMessage({
+        conversationId: convo.id,
+        body: baseMsg,
+        attachPaystackLink: true,
         orderNumber: ord.order_number,
         itemsSummary: ord.items,
         amount: ord.total,
-        attachPaystackLink: true,
-        message: baseMsg,
       });
-      if (error || !data) {
-        say(error || "Could not prepare payment link");
+      if (!res.ok) {
+        say(res.error || "Could not prepare payment link");
         return;
       }
 
-      await supabase.from("messages").insert({
-        conversation_id: convo.id,
-        sender: "you",
-        body: data.finalMessage,
-      });
-      await supabase
-        .from("conversations")
-        .update({ mode: "oja", updated_at: new Date().toISOString() })
-        .eq("id", convo.id);
-
-      if (data.whatsappUrl && !data.sentViaCloudApi) {
-        setLastWaUrl(data.whatsappUrl);
+      if (res.whatsappUrl && !res.sentExternally) {
+        setLastWaUrl(res.whatsappUrl);
       }
       refreshAll();
       say(
-        data.sentViaCloudApi
-          ? "Paystack link sent on WhatsApp & logged"
+        res.sentExternally
+          ? `Paystack link sent via ${convo.channel} & logged`
           : "Paystack link added to chat — tap Open WhatsApp if needed",
       );
     } finally {
@@ -547,6 +549,37 @@ function InboxCustomerPage() {
                 </select>
               </label>
             </div>
+
+            {customerResolution.matchedBy === "ambiguous" && (
+              <div className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB] p-3 space-y-2">
+                <p className="text-xs font-semibold text-[#92400E]">
+                  Multiple CRM customers match &ldquo;{convo.customer_name}&rdquo;. Select the exact profile:
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {customerResolution.ambiguousMatches.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={async () => {
+                        const res = await linkInboxCustomer({
+                          conversationId: convo.id,
+                          customerId: m.id,
+                        });
+                        if (res.ok) {
+                          refreshAll();
+                          say("Linked customer profile");
+                        } else {
+                          say(res.error || "Could not link customer");
+                        }
+                      }}
+                      className="rounded-lg border border-[#F59E0B]/40 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#16132B] hover:bg-[#FEF3C7]"
+                    >
+                      {m.name} {m.phone ? `(${m.phone})` : "(no phone)"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="border-t border-[#F1EFF9] pt-3">
               <div className="flex items-center justify-between gap-2">

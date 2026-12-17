@@ -435,6 +435,7 @@ export async function sendMerchantWhatsAppCloudText(
 ): Promise<{
   sent: boolean;
   cloudApiConfigured: boolean;
+  wabaMessageId?: string | undefined;
   error?: string | undefined;
   code?: string | undefined;
   missingPermissions?: string[] | undefined;
@@ -501,10 +502,17 @@ export async function sendMerchantWhatsAppCloudText(
       },
     );
     const waJson = (await waRes.json()) as {
+      messages?: Array<{ id?: string }>;
       error?: { code?: number; error_subcode?: number; message?: string };
     };
     if (waRes.ok) {
-      return { sent: true, cloudApiConfigured: true, waDigits };
+      const wabaMessageId = waJson.messages?.[0]?.id?.trim() || undefined;
+      return {
+        sent: true,
+        cloudApiConfigured: true,
+        ...(wabaMessageId ? { wabaMessageId } : {}),
+        waDigits,
+      };
     }
     if (waJson.error) {
       await recordMetaGraphErrorIntoSnapshot({
@@ -539,6 +547,208 @@ export async function sendMerchantWhatsAppCloudText(
       sent: false,
       cloudApiConfigured: true,
       error: "Could not reach WhatsApp Cloud API.",
+      waDigits,
+    };
+  }
+}
+
+/**
+ * Uploads an image or audio file to WhatsApp Cloud Media API using the merchant's
+ * own verified credential set and dispatches it to the recipient phone number.
+ */
+export async function sendMerchantWhatsAppCloudMedia(params: {
+  userId: string;
+  customerPhone: string;
+  kind: "image" | "audio";
+  mimeType: string;
+  bytes: Buffer;
+  filename?: string | undefined;
+  caption?: string | undefined;
+}): Promise<{
+  sent: boolean;
+  cloudApiConfigured: boolean;
+  wabaMessageId?: string | undefined;
+  error?: string | undefined;
+  code?: string | undefined;
+  missingPermissions?: string[] | undefined;
+  declinedPermissions?: string[] | undefined;
+  reconnectUrl?: string | undefined;
+  blocked?: boolean | undefined;
+  waDigits: string;
+}> {
+  const waDigits = normalizeNigerianWhatsApp(params.customerPhone);
+  const credRes = await resolveAuthorizedMerchantWhatsAppCredentials(params.userId, {
+    requireMessagingCapability: true,
+  });
+
+  if (!credRes.ok) {
+    if (credRes.blocked) {
+      return {
+        sent: false,
+        cloudApiConfigured: false,
+        blocked: true,
+        error: credRes.error,
+        code: credRes.code,
+        ...(credRes.missingPermissions ? { missingPermissions: credRes.missingPermissions } : {}),
+        ...(credRes.declinedPermissions
+          ? { declinedPermissions: credRes.declinedPermissions }
+          : {}),
+        ...(credRes.reconnectUrl ? { reconnectUrl: credRes.reconnectUrl } : {}),
+        waDigits,
+      };
+    }
+    return {
+      sent: false,
+      cloudApiConfigured: false,
+      ...(credRes.code === "wa_credential_set_incomplete"
+        ? {
+            code: credRes.code,
+            error: credRes.error,
+            ...(credRes.reconnectUrl ? { reconnectUrl: credRes.reconnectUrl } : {}),
+          }
+        : {}),
+      waDigits,
+    };
+  }
+
+  if (!waDigits) {
+    return {
+      sent: false,
+      cloudApiConfigured: true,
+      error: "Add the customer's WhatsApp phone number to send media.",
+      waDigits,
+    };
+  }
+
+  const { accessToken, phoneNumberId } = credRes.credentials;
+  const cleanMime = params.mimeType.split(";")[0]?.trim().toLowerCase() ||
+    (params.kind === "image" ? "image/jpeg" : "audio/ogg");
+
+  try {
+    const form = new FormData();
+    form.append("messaging_product", "whatsapp");
+    form.append("type", cleanMime);
+    form.append(
+      "file",
+      new Blob([new Uint8Array(params.bytes)], { type: cleanMime }),
+      params.filename || (params.kind === "image" ? "photo.jpg" : "voice-note.ogg"),
+    );
+
+    const uploadRes = await fetch(
+      `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(phoneNumberId)}/media`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: form,
+      },
+    );
+    const uploadJson = (await uploadRes.json().catch(() => ({}))) as {
+      id?: string;
+      error?: { code?: number; error_subcode?: number; message?: string };
+    };
+    if (!uploadRes.ok || !uploadJson.id) {
+      if (uploadJson.error) {
+        await recordMetaGraphErrorIntoSnapshot({
+          userId: params.userId,
+          channel: "whatsapp",
+          error: uploadJson.error,
+        });
+      }
+      const classified = uploadJson.error ? classifyMetaGraphError(uploadJson.error) : null;
+      return {
+        sent: false,
+        cloudApiConfigured: true,
+        error: redactSensitiveDiagnosticText(
+          uploadJson.error?.message || "WhatsApp Cloud API could not upload this media file.",
+        ),
+        ...(classified?.isPermissionError || classified?.tokenStatus
+          ? {
+              code:
+                classified.tokenStatus === "revoked"
+                  ? "meta_token_revoked"
+                  : classified.tokenStatus === "expired"
+                    ? "meta_token_expired"
+                    : "meta_permission_missing",
+              missingPermissions: classified.missingPermissions,
+              reconnectUrl: buildMetaReconnectUrl("whatsapp", ["wa_messaging"]),
+            }
+          : {}),
+        waDigits,
+      };
+    }
+
+    const mediaPayload =
+      params.kind === "image"
+        ? {
+            id: uploadJson.id,
+            ...(params.caption?.trim() ? { caption: params.caption.trim().slice(0, 1024) } : {}),
+          }
+        : { id: uploadJson.id };
+
+    const msgRes = await fetch(
+      `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(phoneNumberId)}/messages`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          messaging_product: "whatsapp",
+          to: waDigits,
+          type: params.kind,
+          [params.kind]: mediaPayload,
+        }),
+      },
+    );
+    const msgJson = (await msgRes.json().catch(() => ({}))) as {
+      messages?: Array<{ id?: string }>;
+      error?: { code?: number; error_subcode?: number; message?: string };
+    };
+    if (msgRes.ok) {
+      const wabaMessageId = msgJson.messages?.[0]?.id?.trim() || undefined;
+      return {
+        sent: true,
+        cloudApiConfigured: true,
+        ...(wabaMessageId ? { wabaMessageId } : {}),
+        waDigits,
+      };
+    }
+    if (msgJson.error) {
+      await recordMetaGraphErrorIntoSnapshot({
+        userId: params.userId,
+        channel: "whatsapp",
+        error: msgJson.error,
+      });
+    }
+    const classified = msgJson.error ? classifyMetaGraphError(msgJson.error) : null;
+    return {
+      sent: false,
+      cloudApiConfigured: true,
+      error: redactSensitiveDiagnosticText(
+        msgJson.error?.message || "WhatsApp Cloud API could not deliver this media message.",
+      ),
+      ...(classified?.isPermissionError || classified?.tokenStatus
+        ? {
+            code:
+              classified.tokenStatus === "revoked"
+                ? "meta_token_revoked"
+                : classified.tokenStatus === "expired"
+                  ? "meta_token_expired"
+                  : "meta_permission_missing",
+            missingPermissions: classified.missingPermissions,
+            reconnectUrl: buildMetaReconnectUrl("whatsapp", ["wa_messaging"]),
+          }
+        : {}),
+      waDigits,
+    };
+  } catch {
+    return {
+      sent: false,
+      cloudApiConfigured: true,
+      error: "Could not reach WhatsApp Cloud API to send media.",
       waDigits,
     };
   }

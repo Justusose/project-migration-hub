@@ -1,4 +1,4 @@
-import type { ThreadStatusLabel } from "@/lib/storefront-types";
+import type { InboxWhisperNote, ThreadStatusLabel } from "@/lib/storefront-types";
 
 export const ORDER_STATUS_LABEL: Record<string, string> = {
   awaiting: "Awaiting payment",
@@ -134,6 +134,37 @@ export function getChannelAccent(channel: string): {
   }
 }
 
+export function resolveThreadCustomerClient<T extends { id: string; name: string; phone: string }>(params: {
+  customerName: string;
+  boundCustomerId?: string | undefined;
+  customers: T[];
+}): {
+  customer: T | null;
+  ambiguousMatches: T[];
+  matchedBy: "id" | "unique_name" | "ambiguous" | "none";
+} {
+  if (params.boundCustomerId) {
+    const exact = params.customers.find((c) => c.id === params.boundCustomerId);
+    if (exact) {
+      return { customer: exact, ambiguousMatches: [], matchedBy: "id" };
+    }
+  }
+
+  const key = params.customerName.trim().toLowerCase();
+  if (!key) {
+    return { customer: null, ambiguousMatches: [], matchedBy: "none" };
+  }
+
+  const nameMatches = params.customers.filter((c) => c.name.trim().toLowerCase() === key);
+  if (nameMatches.length === 1) {
+    return { customer: nameMatches[0]!, ambiguousMatches: [], matchedBy: "unique_name" };
+  }
+  if (nameMatches.length > 1) {
+    return { customer: null, ambiguousMatches: nameMatches, matchedBy: "ambiguous" };
+  }
+  return { customer: null, ambiguousMatches: [], matchedBy: "none" };
+}
+
 export interface GroupedDayMessages<T extends { created_at: string }> {
   dayKey: string;
   dayLabel: string;
@@ -161,4 +192,30 @@ export function groupMessagesByDay<T extends { created_at: string }>(
     }
   }
   return groups;
+}
+
+export type InboxTimelineEntry<T extends { id: string; created_at: string }> =
+  | { kind: "message"; id: string; created_at: string; message: T }
+  | { kind: "whisper"; id: string; created_at: string; note: InboxWhisperNote };
+
+export function buildGroupedInboxTimeline<T extends { id: string; created_at: string }>(
+  messages: T[],
+  whisperNotes: InboxWhisperNote[],
+): GroupedDayMessages<InboxTimelineEntry<T>>[] {
+  const combined: InboxTimelineEntry<T>[] = [
+    ...messages.map((m) => ({
+      kind: "message" as const,
+      id: m.id,
+      created_at: m.created_at,
+      message: m,
+    })),
+    ...whisperNotes.map((n) => ({
+      kind: "whisper" as const,
+      id: n.id,
+      created_at: n.createdAt,
+      note: n,
+    })),
+  ].sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+
+  return groupMessagesByDay(combined);
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -10,11 +10,14 @@ import {
   ExternalLink,
   FileText,
   Image as ImageIcon,
+  Lock,
   MessageSquare,
   MessageSquarePlus,
   Mic,
+  PanelRight,
   Plus,
   RefreshCw,
+  RotateCw,
   Search,
   Send,
   Settings,
@@ -28,19 +31,26 @@ import {
   Zap,
 } from "lucide-react";
 import { AppShell, Empty, naira, useProfile } from "@/components/app-shell";
+import { InboxCrmPanel, type CrmOrderRow } from "@/components/inbox-crm-panel";
 import { AuthenticatedImage, VoiceNotePlayer } from "@/components/inbox-media";
 import { CustomerAvatar, OptionMenu, ResponsiveSheet } from "@/components/inbox-ui";
+import {
+  WhatsAppDeliveryStatusLabel,
+  WhatsAppTemplateSendModal,
+} from "@/components/whatsapp-template-send-modal";
 import { supabase } from "@/integrations/supabase/client";
 import { buildCatalogQuoteText, computePriceRange } from "@/lib/catalog";
+import { formatIdentityDisambiguationTag } from "@/lib/customer-identity";
 import {
+  buildGroupedInboxTimeline,
   computeResponseStats,
   fileToBase64,
   formatBubbleTime,
   formatDurationMinutes,
   formatRelativeTime,
   formatSecondsClock,
-  groupMessagesByDay,
   ORDER_STATUS_LABEL,
+  resolveThreadCustomerClient,
   THREAD_STATUS_LABEL,
 } from "@/lib/inbox-helpers";
 import {
@@ -53,27 +63,27 @@ import {
   evaluateMessengerUtilityTemplateEligibility,
   extractMessengerTemplatePlaceholders,
 } from "@/lib/messenger-utility";
-import { formatIdentityDisambiguationTag } from "@/lib/customer-identity";
 import {
-  WhatsAppDeliveryStatusLabel,
-  WhatsAppTemplateSendModal,
-} from "@/components/whatsapp-template-send-modal";
-import {
+  addInboxWhisperNote,
   checkWhatsAppWindowStatus,
+  deleteInboxWhisperNote,
   fetchCatalogWorkspace,
   fetchInboxWorkspace,
   fetchWhatsAppDispatches,
+  linkInboxCustomer,
   reconcilePendingStorefrontItems,
   requestSuggestedReply,
   resolveSuggestedReply,
+  retryInboxMessage,
   saveThreadMeta,
-  sendChannelReply,
-  sendWhatsAppOrBuildLink,
+  sendInboxMessage,
   uploadInboxMedia,
 } from "@/lib/storefront-sync";
 import {
   normalizeNigerianWhatsApp,
   parseInboxMessageBody,
+  type InboxDeliveryStatus,
+  type InboxMessageDelivery,
   type InboxQuickReply,
   type InboxStaffMember,
   type ThreadStatusLabel,
@@ -90,13 +100,13 @@ export const Route = createFileRoute("/_authenticated/inbox")({
       {
         name: "description",
         content:
-          "Reply to customers on WhatsApp, Instagram, and Facebook in a fast, WhatsApp-style inbox alongside their orders.",
+          "Real-time omnichannel inbox for WhatsApp, Instagram, Facebook, and TikTok alongside orders and Paystack links.",
       },
       { property: "og:title", content: "Inbox · selliboo" },
       {
         property: "og:description",
         content:
-          "Reply to customers on WhatsApp, Instagram, and Facebook in a fast, WhatsApp-style inbox alongside their orders.",
+          "Real-time omnichannel inbox for WhatsApp, Instagram, Facebook, and TikTok alongside orders and Paystack links.",
       },
     ],
   }),
@@ -104,6 +114,36 @@ export const Route = createFileRoute("/_authenticated/inbox")({
 });
 
 type FilterTab = "all" | "needs" | "WhatsApp" | "Instagram" | "Facebook" | "TikTok";
+type ComposerMode = "you" | "whisper" | "customer";
+
+function DeliveryStatusIcon({
+  delivery,
+}: {
+  delivery?: InboxMessageDelivery | undefined;
+}) {
+  if (!delivery) {
+    return <Check size={12} className="text-white/75" aria-hidden="true" />;
+  }
+  const st: InboxDeliveryStatus = delivery.status;
+  if (st === "queued") {
+    return <Clock size={12} className="text-white/75" aria-label="Queued" />;
+  }
+  if (st === "failed") {
+    return <AlertTriangle size={12} className="text-[#FCA5A5]" aria-label="Delivery failed" />;
+  }
+  if (st === "sent") {
+    return <Check size={12} className="text-white/85" aria-label="Sent" />;
+  }
+  if (st === "delivered") {
+    return <CheckCheck size={12} className="text-white/95" aria-label="Delivered" />;
+  }
+  return (
+    <span className="inline-flex items-center gap-0.5" aria-label="Read by customer">
+      <CheckCheck size={12} className="text-[#93C5FD]" aria-hidden="true" />
+      <span className="text-[9px] font-semibold text-[#DBEAFE]">Read</span>
+    </span>
+  );
+}
 
 function InboxPage() {
   const { chat: routeChatId } = Route.useSearch();
@@ -115,19 +155,29 @@ function InboxPage() {
   const [assigneeFilter, setAssigneeFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [desktopSelectedId, setDesktopSelectedId] = useState<string>("");
+  const [crmPanelOpen, setCrmPanelOpen] = useState(true);
+  const [mobileCrmOpen, setMobileCrmOpen] = useState(false);
 
+  // Pagination & realtime status
+  const [convoLimit, setConvoLimit] = useState(50);
+  const [threadMsgLimit, setThreadMsgLimit] = useState(60);
+  const [realtimeDegraded, setRealtimeDegraded] = useState(false);
+
+  // Composer & actions
   const [draft, setDraft] = useState("");
-  const [composerMode, setComposerMode] = useState<"you" | "customer">("you");
+  const [composerMode, setComposerMode] = useState<ComposerMode>("you");
   const [toast, setToast] = useState("");
   const [syncing, setSyncing] = useState(false);
   const [sending, setSending] = useState(false);
+  const [retryingMsgId, setRetryingMsgId] = useState<string | null>(null);
   const [suggestingAi, setSuggestingAi] = useState(false);
   const [lastWaUrl, setLastWaUrl] = useState<string | null>(null);
   const [zoomedImageUrl, setZoomedImageUrl] = useState<string | null>(null);
+  const [sendingPayLinkOrderId, setSendingPayLinkOrderId] = useState<string | null>(null);
   const [replyPermissionError, setReplyPermissionError] = useState<{
-    channel: "whatsapp" | "instagram" | "facebook";
+    channel: "whatsapp" | "instagram" | "facebook" | "tiktok";
     error: string;
-    missingPermissions?: string[] | undefined;
+    reconnectUrl?: string | undefined;
   } | null>(null);
 
   // Composer "+" attachment tray + focused sheets
@@ -135,7 +185,6 @@ function InboxPage() {
   const [quickSheetOpen, setQuickSheetOpen] = useState(false);
   const [quickSearch, setQuickSearch] = useState("");
   const [quoteSheetOpen, setQuoteSheetOpen] = useState(false);
-  const [assignSheetOpen, setAssignSheetOpen] = useState(false);
   const [staffFilterSheetOpen, setStaffFilterSheetOpen] = useState(false);
 
   // Catalog Quote builder state
@@ -168,46 +217,50 @@ function InboxPage() {
   const [utilitySending, setUtilitySending] = useState(false);
   const [waTemplateModalOpen, setWaTemplateModalOpen] = useState(false);
 
-  const say = (msg: string) => {
+  const say = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => setToast((cur) => (cur === msg ? "" : cur)), 3200);
-  };
+  }, []);
 
-  // Queries
+  // Paginated Conversations Query
   const { data: convs = [], isLoading: convsLoading } = useQuery({
-    queryKey: ["conversations"],
-    refetchInterval: 15000,
+    queryKey: ["conversations", convoLimit],
+    refetchInterval: realtimeDegraded ? 20000 : false,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("conversations")
         .select("*")
-        .order("updated_at", { ascending: false });
+        .order("updated_at", { ascending: false })
+        .limit(convoLimit);
       if (error) throw error;
       return data;
     },
   });
 
-  const { data: allMessages = [] } = useQuery({
-    queryKey: ["allInboxMessages"],
-    refetchInterval: 15000,
+  // Recent preview messages across visible conversations (capped for speed)
+  const { data: previewMessages = [] } = useQuery({
+    queryKey: ["allInboxMessages", convoLimit],
+    refetchInterval: realtimeDegraded ? 20000 : false,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("messages")
         .select("id,conversation_id,sender,body,created_at")
-        .order("created_at", { ascending: true });
+        .order("created_at", { ascending: false })
+        .limit(300);
       if (error) throw error;
-      return data;
+      return [...data].reverse();
     },
   });
 
   const { data: allOrders = [] } = useQuery({
     queryKey: ["orders"],
-    refetchInterval: 15000,
+    refetchInterval: realtimeDegraded ? 25000 : false,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("orders")
         .select("*")
-        .order("created_at", { ascending: false });
+        .order("created_at", { ascending: false })
+        .limit(250);
       if (error) throw error;
       return data;
     },
@@ -222,15 +275,26 @@ function InboxPage() {
     },
   });
 
+  const { data: legacyProducts = [] } = useQuery({
+    queryKey: ["products"],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("products")
+        .select("id,name,price")
+        .order("created_at");
+      if (error) throw error;
+      return data;
+    },
+  });
+
   const { data: workspaceData } = useQuery({
     queryKey: ["inboxWorkspace"],
-    refetchInterval: 15000,
+    refetchInterval: realtimeDegraded ? 20000 : false,
     queryFn: fetchInboxWorkspace,
   });
 
   const { data: catalogData } = useQuery({
     queryKey: ["catalogWorkspace"],
-    refetchInterval: 30000,
     queryFn: fetchCatalogWorkspace,
   });
 
@@ -244,26 +308,18 @@ function InboxPage() {
     [catalogData?.deliveryAreas],
   );
 
-  const msgsByConvo = useMemo(() => {
-    const map = new Map<string, typeof allMessages>();
-    for (const m of allMessages) {
+  const previewMsgsByConvo = useMemo(() => {
+    const map = new Map<string, typeof previewMessages>();
+    for (const m of previewMessages) {
       const list = map.get(m.conversation_id) ?? [];
       list.push(m);
       map.set(m.conversation_id, list);
     }
     return map;
-  }, [allMessages]);
-
-  const customerByLowerName = useMemo(() => {
-    const map = new Map<string, (typeof customers)[number]>();
-    for (const c of customers) {
-      map.set(c.name.trim().toLowerCase(), c);
-    }
-    return map;
-  }, [customers]);
+  }, [previewMessages]);
 
   const ordersByLowerName = useMemo(() => {
-    const map = new Map<string, typeof allOrders>();
+    const map = new Map<string, CrmOrderRow[]>();
     for (const o of allOrders) {
       const key = o.customer_name.trim().toLowerCase();
       const list = map.get(key) ?? [];
@@ -279,7 +335,15 @@ function InboxPage() {
     [workspace?.quickReplies],
   );
 
-  // Enrich + sort conversations strictly by Needs Action first, then Waiting customer, then Handled
+  const staffWorkload = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const c of convs) {
+      const staffId = workspace?.threadMeta[c.id]?.assignedToId;
+      if (staffId) counts.set(staffId, (counts.get(staffId) ?? 0) + 1);
+    }
+    return counts;
+  }, [convs, workspace?.threadMeta]);
+
   const enrichedThreads = useMemo(() => {
     const priority: Record<ThreadStatusLabel, number> = {
       needs_action: 0,
@@ -298,11 +362,17 @@ function InboxPage() {
         const meta = workspace?.threadMeta[c.id];
         const status: ThreadStatusLabel =
           meta?.statusLabel ?? (c.mode === "you" ? "needs_action" : "handled");
-        const threadMsgs = msgsByConvo.get(c.id) ?? [];
-        const lastMsg = threadMsgs[threadMsgs.length - 1];
-        const cust = customerByLowerName.get(c.customer_name.trim().toLowerCase());
+        const previewMsgs = previewMsgsByConvo.get(c.id) ?? [];
+        const lastMsg = previewMsgs[previewMsgs.length - 1];
+        const lastDelivery = lastMsg ? meta?.messageDeliveries?.[lastMsg.id] : undefined;
+        const custResolution = resolveThreadCustomerClient({
+          customerName: c.customer_name,
+          boundCustomerId: meta?.customerId,
+          customers,
+        });
+        const cust = custResolution.customer;
         const custOrders = ordersByLowerName.get(c.customer_name.trim().toLowerCase()) ?? [];
-        const stats = computeResponseStats(threadMsgs);
+        const stats = computeResponseStats(previewMsgs);
         const dupKey = `${c.channel.toLowerCase()}:${c.customer_name.trim().toLowerCase()}`;
         const hasDuplicateName = (nameCounts.get(dupKey) ?? 0) > 1;
         const disambiguationTag = hasDuplicateName
@@ -312,9 +382,11 @@ function InboxPage() {
           convo: c,
           meta,
           status,
-          threadMsgs,
+          previewMsgs,
           lastMsg,
+          lastDelivery,
           customer: cust,
+          customerResolution: custResolution,
           orders: custOrders,
           disambiguationTag,
           stats,
@@ -325,7 +397,7 @@ function InboxPage() {
         if (diff !== 0) return diff;
         return new Date(b.convo.updated_at).getTime() - new Date(a.convo.updated_at).getTime();
       });
-  }, [convs, workspace, msgsByConvo, customerByLowerName, ordersByLowerName]);
+  }, [convs, workspace, previewMsgsByConvo, customers, ordersByLowerName]);
 
   const needsActionCount = useMemo(
     () => enrichedThreads.filter((t) => t.status === "needs_action").length,
@@ -359,7 +431,7 @@ function InboxPage() {
       const inName = t.convo.customer_name.toLowerCase().includes(q);
       const inPhone = (t.customer?.phone || "").toLowerCase().includes(q);
       const inChannel = t.convo.channel.toLowerCase().includes(q);
-      const inMsgs = t.threadMsgs.some((m) => m.body.toLowerCase().includes(q));
+      const inMsgs = t.previewMsgs.some((m) => m.body.toLowerCase().includes(q));
       const inOrders = t.orders.some(
         (o) => String(o.order_number).includes(q) || o.items.toLowerCase().includes(q),
       );
@@ -367,8 +439,6 @@ function InboxPage() {
     });
   }, [enrichedThreads, filterTab, assigneeFilter, searchQuery]);
 
-  // On mobile (< md), chat pane opens ONLY when routeChatId is present in URL (?chat=<id>).
-  // On desktop/tablet (md+), fall back cleanly to desktopSelectedId or top thread so the workspace feels ready.
   const effectiveSelectedId = routeChatId || desktopSelectedId;
   const activeThread = useMemo(() => {
     return (
@@ -381,8 +451,40 @@ function InboxPage() {
   }, [filteredThreads, enrichedThreads, effectiveSelectedId]);
 
   const activeConvo = activeThread?.convo ?? null;
-  const activeMsgs = useMemo(() => activeThread?.threadMsgs ?? [], [activeThread?.threadMsgs]);
-  const groupedDays = useMemo(() => groupMessagesByDay(activeMsgs), [activeMsgs]);
+  const activeConvoId = activeConvo?.id ?? null;
+
+  // Paginated windowed query for the active conversation timeline
+  const { data: activeThreadMsgs = [] } = useQuery({
+    queryKey: ["threadMessages", activeConvoId, threadMsgLimit],
+    enabled: Boolean(activeConvoId),
+    refetchInterval: realtimeDegraded ? 15000 : false,
+    queryFn: async () => {
+      if (!activeConvoId) return [];
+      const { data, error } = await supabase
+        .from("messages")
+        .select("id,conversation_id,sender,body,created_at")
+        .eq("conversation_id", activeConvoId)
+        .order("created_at", { ascending: false })
+        .limit(threadMsgLimit);
+      if (error) throw error;
+      return [...data].reverse();
+    },
+  });
+
+  const activeMsgs = useMemo(
+    () => (activeThreadMsgs.length > 0 ? activeThreadMsgs : (activeThread?.previewMsgs ?? [])),
+    [activeThreadMsgs, activeThread?.previewMsgs],
+  );
+  const activeStats = useMemo(() => computeResponseStats(activeMsgs), [activeMsgs]);
+  const activeWhisperNotes = useMemo(
+    () => activeThread?.meta?.whisperNotes ?? [],
+    [activeThread?.meta?.whisperNotes],
+  );
+  const groupedTimeline = useMemo(
+    () => buildGroupedInboxTimeline(activeMsgs, activeWhisperNotes),
+    [activeMsgs, activeWhisperNotes],
+  );
+
   const activePhone = activeThread?.customer?.phone || "";
   const activeWaDigits = normalizeNigerianWhatsApp(activePhone);
   const activeOrders = activeThread?.orders ?? [];
@@ -390,12 +492,13 @@ function InboxPage() {
     ? workspace?.pendingSuggestions[activeConvo.id]
     : undefined;
 
-  const activeConvoId = activeConvo?.id ?? null;
-
   const lastCustomerMsgAt = useMemo(() => {
     const custMsgs = activeMsgs.filter((m) => m.sender === "customer");
-    return custMsgs.length > 0 ? custMsgs[custMsgs.length - 1]?.created_at : undefined;
-  }, [activeMsgs]);
+    return (
+      (custMsgs.length > 0 ? custMsgs[custMsgs.length - 1]?.created_at : undefined) ||
+      activeThread?.meta?.lastCustomerMessageAt
+    );
+  }, [activeMsgs, activeThread?.meta?.lastCustomerMessageAt]);
 
   const isMetaInboxChannel =
     activeConvo?.channel === "Facebook" ||
@@ -440,7 +543,6 @@ function InboxPage() {
       activeThread?.customer?.id,
     ],
     enabled: Boolean(activeConvo && activeConvo.channel === "WhatsApp"),
-    refetchInterval: 20000,
     queryFn: () =>
       checkWhatsAppWindowStatus({
         ...(activePhone ? { phone: activePhone } : {}),
@@ -453,7 +555,6 @@ function InboxPage() {
   const { data: waDispatchesData, refetch: refetchWaDispatches } = useQuery({
     queryKey: ["waInboxDispatches", activeConvoId],
     enabled: Boolean(activeConvo && activeConvo.channel === "WhatsApp"),
-    refetchInterval: 20000,
     queryFn: () =>
       fetchWhatsAppDispatches({
         ...(activeConvo?.id ? { conversationId: activeConvo.id } : {}),
@@ -467,22 +568,84 @@ function InboxPage() {
     (!waWindowData.window.windowOpen || waWindowData.consent.withdrawn),
   );
 
-  // Reset transient per-thread state & scroll feed to bottom when switching chats or messages arrive
+  const refreshAll = useCallback(() => {
+    void qc.invalidateQueries({ queryKey: ["conversations"] });
+    void qc.invalidateQueries({ queryKey: ["allInboxMessages"] });
+    void qc.invalidateQueries({ queryKey: ["threadMessages"] });
+    void qc.invalidateQueries({ queryKey: ["inboxWorkspace"] });
+    void qc.invalidateQueries({ queryKey: ["orders"] });
+    void qc.invalidateQueries({ queryKey: ["customerPhones"] });
+    void qc.invalidateQueries({ queryKey: ["dashboard"] });
+    void qc.invalidateQueries({ queryKey: ["inboxNeedsCount"] });
+  }, [qc]);
+
+  // Real-time Supabase Postgres Changes Push + Visibility Focus Resync
+  useEffect(() => {
+    let debounceTimer: number | null = null;
+    const scheduleRefresh = () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        refreshAll();
+      }, 150);
+    };
+
+    const channel = supabase
+      .channel("selliboo-inbox-live")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "conversations" },
+        scheduleRefresh,
+      )
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "messages" },
+        scheduleRefresh,
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "orders" },
+        scheduleRefresh,
+      )
+      .subscribe((status) => {
+        if (status === "SUBSCRIBED") {
+          setRealtimeDegraded(false);
+        } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+          setRealtimeDegraded(true);
+        }
+      });
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        refreshAll();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    return () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      void supabase.removeChannel(channel);
+    };
+  }, [refreshAll]);
+
+  // Reset per-thread transient UI state when switching chats
   useEffect(() => {
     setLastWaUrl(null);
     setReplyPermissionError(null);
     setToolsTrayOpen(false);
+    setThreadMsgLimit(60);
+    setComposerMode((prev) => (prev === "customer" ? "you" : prev));
   }, [activeConvoId]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [activeConvoId, activeMsgs.length]);
+  }, [activeConvoId, activeMsgs.length, activeWhisperNotes.length]);
 
   useEffect(() => {
     const el = draftTextareaRef.current;
     if (!el) return;
     el.style.height = "auto";
-    const maxHeight = Math.max(260, Math.floor(window.innerHeight * 0.6));
+    const maxHeight = Math.max(220, Math.floor(window.innerHeight * 0.45));
     const nextHeight = Math.min(el.scrollHeight, maxHeight);
     el.style.height = `${Math.max(44, nextHeight)}px`;
     el.style.overflowY = el.scrollHeight > maxHeight ? "auto" : "hidden";
@@ -497,16 +660,6 @@ function InboxPage() {
     const id = window.setInterval(() => setRecordSeconds((s) => s + 1), 1000);
     return () => window.clearInterval(id);
   }, [recordingAudio]);
-
-  const refreshAll = () => {
-    void qc.invalidateQueries({ queryKey: ["conversations"] });
-    void qc.invalidateQueries({ queryKey: ["allInboxMessages"] });
-    void qc.invalidateQueries({ queryKey: ["inboxWorkspace"] });
-    void qc.invalidateQueries({ queryKey: ["orders"] });
-    void qc.invalidateQueries({ queryKey: ["customerPhones"] });
-    void qc.invalidateQueries({ queryKey: ["dashboard"] });
-    void qc.invalidateQueries({ queryKey: ["inboxNeedsCount"] });
-  };
 
   function openConversation(convoId: string) {
     setDesktopSelectedId(convoId);
@@ -545,12 +698,140 @@ function InboxPage() {
     refreshAll();
     const staffNameFound = staffList.find((s) => s.id === assignedToId)?.name;
     say(staffNameFound ? `Assigned to ${staffNameFound}` : "Conversation unassigned");
-    setAssignSheetOpen(false);
+  }
+
+  async function handleSavePhone(nextPhone: string) {
+    if (!activeConvo) return;
+    const targetCust = activeThread?.customer;
+    if (targetCust) {
+      await supabase.from("customers").update({ phone: nextPhone }).eq("id", targetCust.id);
+    } else {
+      const { data: created } = await supabase
+        .from("customers")
+        .insert({ name: activeConvo.customer_name, phone: nextPhone, channel: activeConvo.channel })
+        .select("id")
+        .single();
+      if (created?.id) {
+        await linkInboxCustomer({ conversationId: activeConvo.id, customerId: created.id });
+      }
+    }
+    refreshAll();
+    say("Phone number saved");
+  }
+
+  async function handleLinkCustomer(customerId: string) {
+    if (!activeConvo) return;
+    const res = await linkInboxCustomer({ conversationId: activeConvo.id, customerId });
+    if (!res.ok) {
+      say(res.error || "Could not link customer");
+      return;
+    }
+    refreshAll();
+    say("Customer profile linked");
+  }
+
+  async function handleSaveInternalNote(note: string) {
+    if (!activeConvo) return;
+    const res = await saveThreadMeta({
+      conversationId: activeConvo.id,
+      internalNote: note,
+    });
+    if (res.error) {
+      say(res.error);
+      return;
+    }
+    refreshAll();
+    say("Pinned note saved");
+  }
+
+  async function handleOrderStatusChange(orderId: string, status: string) {
+    const { error } = await supabase.from("orders").update({ status }).eq("id", orderId);
+    if (error) {
+      say(error.message);
+      return;
+    }
+    refreshAll();
+    say(`Order marked ${ORDER_STATUS_LABEL[status] || status}`);
+  }
+
+  async function handleCreateOrder(payload: {
+    itemLabel: string;
+    qty: number;
+    unitPrice: number;
+  }): Promise<boolean> {
+    if (!activeConvo) return false;
+    const { data: latest } = await supabase
+      .from("orders")
+      .select("order_number")
+      .order("order_number", { ascending: false })
+      .limit(1);
+    const nextNum = (latest?.[0]?.order_number ?? 1000) + 1;
+    const total = payload.unitPrice * payload.qty;
+
+    const { error } = await supabase.from("orders").insert({
+      order_number: nextNum,
+      customer_name: activeConvo.customer_name,
+      items: `${payload.qty} × ${payload.itemLabel}`,
+      total,
+      status: "awaiting",
+      channel: activeConvo.channel,
+    });
+    if (error) {
+      say(error.message);
+      return false;
+    }
+    refreshAll();
+    say(`Order #${nextNum} created`);
+    return true;
+  }
+
+  async function handleSendPaystackLink(ord: CrmOrderRow) {
+    if (!activeConvo) return;
+    setSendingPayLinkOrderId(ord.id);
+    try {
+      const baseMsg = `Hello ${activeConvo.customer_name}, here is your payment link for Order #${ord.order_number} (${ord.items}, ${naira(ord.total)}).`;
+      const res = await sendInboxMessage({
+        conversationId: activeConvo.id,
+        body: baseMsg,
+        plainText: baseMsg,
+        sender: "you",
+        customerPhone: activePhone || undefined,
+        customerId: activeThread?.customer?.id,
+        customerIdentityId: activeThread?.meta?.customerIdentityId,
+        attachPaystackLink: true,
+        orderNumber: ord.order_number,
+        itemsSummary: ord.items,
+        amount: ord.total,
+      });
+
+      if (!res.ok) {
+        if (res.code === "WHATSAPP_24H_WINDOW_CLOSED") {
+          say(res.error || "24h WhatsApp window closed — use an approved template.");
+          setWaTemplateModalOpen(true);
+          return;
+        }
+        say(res.error || "Could not prepare Paystack link");
+        return;
+      }
+
+      if (res.whatsappUrl) setLastWaUrl(res.whatsappUrl);
+      refreshAll();
+      void refetchWaWindow();
+      if (res.replyError) {
+        say(res.replyError);
+      } else if (res.paymentUrl) {
+        say(`Paystack link sent on ${activeConvo.channel}`);
+      } else {
+        say("Message logged (verify Paystack configuration if link was omitted)");
+      }
+    } finally {
+      setSendingPayLinkOrderId(null);
+    }
   }
 
   async function sendMessageBody(
     messageBody: string,
-    modeOverride?: "you" | "customer",
+    modeOverride?: ComposerMode,
     plainTextForExternal?: string,
   ) {
     if (!activeConvo) return;
@@ -560,9 +841,31 @@ function InboxPage() {
       return;
     }
 
-    const activeSender = modeOverride ?? composerMode;
+    const activeMode = modeOverride ?? composerMode;
+
+    // Whisper note mode: private internal timeline note, never sent externally
+    if (activeMode === "whisper") {
+      setSending(true);
+      try {
+        const res = await addInboxWhisperNote({
+          conversationId: activeConvo.id,
+          body: trimmed,
+        });
+        if (!res.ok) {
+          say(res.error || "Could not save whisper note");
+          return;
+        }
+        setDraft("");
+        refreshAll();
+        say("Whisper note added");
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+
     if (
-      activeSender === "you" &&
+      activeMode === "you" &&
       activeConvo.channel === "WhatsApp" &&
       waWindowData?.cloudApiConfigured
     ) {
@@ -579,143 +882,114 @@ function InboxPage() {
 
     setSending(true);
     try {
-      const textToSend = (plainTextForExternal ?? trimmed).trim();
       setReplyPermissionError(null);
+      const res = await sendInboxMessage({
+        conversationId: activeConvo.id,
+        body: trimmed,
+        plainText: (plainTextForExternal ?? trimmed).trim(),
+        sender: activeMode,
+        customerPhone: activePhone || undefined,
+        customerId: activeThread?.customer?.id,
+        customerIdentityId: activeThread?.meta?.customerIdentityId,
+      });
 
-      if (
-        activeSender === "you" &&
-        activeConvo.channel === "WhatsApp" &&
-        activePhone &&
-        textToSend
-      ) {
-        const waRes = await sendWhatsAppOrBuildLink({
-          customerName: activeConvo.customer_name,
-          customerPhone: activePhone,
-          message: textToSend,
-          conversationId: activeConvo.id,
-          ...(activeThread?.customer?.id ? { customerId: activeThread.customer.id } : {}),
-          ...(activeThread?.meta?.customerIdentityId
-            ? { customerIdentityId: activeThread.meta.customerIdentityId }
-            : {}),
-        });
-        if (waRes.code === "WHATSAPP_24H_WINDOW_CLOSED") {
+      if (!res.ok) {
+        if (res.code === "WHATSAPP_24H_WINDOW_CLOSED") {
           void refetchWaWindow();
           setLastWaUrl(null);
-          say(waRes.error || "24h window closed — send an approved WhatsApp template.");
+          say(res.error || "24h window closed — send an approved WhatsApp template.");
           setWaTemplateModalOpen(true);
           return;
         }
-        if (waRes.code === "WHATSAPP_CONSENT_WITHDRAWN") {
+        if (res.code === "WHATSAPP_CONSENT_WITHDRAWN") {
           void refetchWaWindow();
           setLastWaUrl(null);
-          say(waRes.error || "Customer opted out of WhatsApp messages.");
+          say(res.error || "Customer opted out of WhatsApp messages.");
           return;
         }
-        if (waRes.error && waRes.reconnectUrl) {
+        if (res.reconnectUrl || res.code) {
+          const ch =
+            activeConvo.channel === "Instagram" ||
+            activeConvo.channel === "Facebook" ||
+            activeConvo.channel === "TikTok"
+              ? (activeConvo.channel.toLowerCase() as "instagram" | "facebook" | "tiktok")
+              : "whatsapp";
           setReplyPermissionError({
-            channel: "whatsapp",
-            error: waRes.error,
-            missingPermissions: waRes.missingPermissions,
+            channel: ch,
+            error: res.error || "Channel permissions need attention.",
+            reconnectUrl: res.reconnectUrl,
           });
-          setLastWaUrl(null);
-          say(waRes.error);
-          return;
         }
-
-        const { error: msgInsertErr } = await supabase.from("messages").insert({
-          conversation_id: activeConvo.id,
-          sender: activeSender,
-          body: trimmed,
-        });
-        if (msgInsertErr) {
-          say("Could not save: " + msgInsertErr.message);
-          return;
-        }
-        await supabase
-          .from("conversations")
-          .update({ mode: "oja", updated_at: new Date().toISOString() })
-          .eq("id", activeConvo.id);
-        await saveThreadMeta({ conversationId: activeConvo.id, statusLabel: "waiting_customer" });
-        setDraft("");
-        refreshAll();
-        void refetchWaWindow();
-        if (waRes.data?.sentViaCloudApi) {
-          setLastWaUrl(null);
-          say("Sent on WhatsApp");
-        } else {
-          setLastWaUrl(waRes.data?.whatsappUrl ?? null);
-          say(
-            waRes.data?.cloudApiError
-              ? "Saved. Tap Open WhatsApp to send."
-              : "Saved — tap Open WhatsApp to send.",
-          );
-        }
-        return;
-      }
-
-      const { error } = await supabase.from("messages").insert({
-        conversation_id: activeConvo.id,
-        sender: activeSender,
-        body: trimmed,
-      });
-      if (error) {
-        say("Could not save: " + error.message);
-        return;
-      }
-
-      const nextStatus: ThreadStatusLabel =
-        activeSender === "customer" ? "needs_action" : "waiting_customer";
-      await supabase
-        .from("conversations")
-        .update({
-          mode: activeSender === "customer" ? "you" : "oja",
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", activeConvo.id);
-      await saveThreadMeta({ conversationId: activeConvo.id, statusLabel: nextStatus });
-
-      if (
-        activeSender === "you" &&
-        (activeConvo.channel === "Instagram" ||
-          activeConvo.channel === "Facebook" ||
-          activeConvo.channel === "TikTok")
-      ) {
-        const res = await sendChannelReply({
-          channel: activeConvo.channel,
-          customerName: activeConvo.customer_name,
-          conversationId: activeConvo.id,
-          ...(activeThread?.meta?.customerIdentityId
-            ? { customerIdentityId: activeThread.meta.customerIdentityId }
-            : {}),
-          message: textToSend,
-        });
-        setDraft("");
-        setLastWaUrl(null);
-        refreshAll();
-        if (!res.delivered && (res.error || res.reconnectUrl)) {
-          if (activeConvo.channel === "Instagram" || activeConvo.channel === "Facebook") {
-            const permCh = activeConvo.channel === "Instagram" ? "instagram" : "facebook";
-            setReplyPermissionError({
-              channel: permCh,
-              error: res.error || `${activeConvo.channel} messaging permission needs attention.`,
-              missingPermissions: res.missingPermissions,
-            });
-          }
-          say(res.error || "Could not deliver reply automatically.");
-        } else {
-          say(res.delivered ? `Sent on ${activeConvo.channel}` : res.reason || "Reply saved");
-        }
+        say(res.error || "Could not send message.");
         return;
       }
 
       setDraft("");
-      setLastWaUrl(null);
+      setLastWaUrl(res.whatsappUrl ?? null);
       refreshAll();
       void refetchWaWindow();
-      say("Message saved");
+
+      if (activeMode === "customer") {
+        say("Logged customer message");
+        return;
+      }
+
+      if (res.delivery?.status === "failed") {
+        if (res.delivery.reconnectChannel && (res.replyError || res.reconnectUrl)) {
+          setReplyPermissionError({
+            channel: res.delivery.reconnectChannel,
+            error: res.replyError || "Channel delivery failed.",
+            reconnectUrl: res.reconnectUrl,
+          });
+        }
+        say(res.replyError || "Saved in Inbox, but external delivery failed — tap Retry.");
+      } else if (res.whatsappUrl) {
+        say("Saved — tap Open WhatsApp to send.");
+      } else {
+        say(activeConvo.channel === "Website" ? "Message saved" : `Sent on ${activeConvo.channel}`);
+      }
     } finally {
       setSending(false);
     }
+  }
+
+  async function handleRetryMessage(messageId: string) {
+    if (!activeConvo) return;
+    setRetryingMsgId(messageId);
+    try {
+      const res = await retryInboxMessage({
+        conversationId: activeConvo.id,
+        messageId,
+      });
+      if (!res.ok) {
+        if (res.code === "WHATSAPP_24H_WINDOW_CLOSED") {
+          setWaTemplateModalOpen(true);
+        }
+        say(res.error || "Retry failed.");
+        return;
+      }
+      if (res.whatsappUrl) setLastWaUrl(res.whatsappUrl);
+      refreshAll();
+      void refetchWaWindow();
+      if (res.delivery?.status === "failed") {
+        say(res.replyError || "Delivery still failed — check channel settings.");
+      } else {
+        say(`Delivered to ${activeConvo.channel}`);
+      }
+    } finally {
+      setRetryingMsgId(null);
+    }
+  }
+
+  async function handleDeleteWhisper(noteId: string) {
+    if (!activeConvo) return;
+    const res = await deleteInboxWhisperNote({ conversationId: activeConvo.id, noteId });
+    if (!res.ok) {
+      say(res.error || "Could not delete note");
+      return;
+    }
+    refreshAll();
+    say("Whisper note removed");
   }
 
   async function handleGenerateAiDraft() {
@@ -788,9 +1062,10 @@ function InboxPage() {
         say(uploaded.error || "Could not upload image");
         return;
       }
-      const caption = draft.trim();
+      const caption = composerMode === "whisper" ? "" : draft.trim();
       const fullBody = caption ? `${uploaded.token}\n${caption}` : uploaded.token;
-      await sendMessageBody(fullBody, composerMode, caption || "[Image attached in selliboo]");
+      const sendAs = composerMode === "whisper" ? "you" : composerMode;
+      await sendMessageBody(fullBody, sendAs, caption);
     } finally {
       setUploadingMedia(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
@@ -812,11 +1087,16 @@ function InboxPage() {
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mimeType = MediaRecorder.isTypeSupported("audio/webm")
-        ? "audio/webm"
-        : MediaRecorder.isTypeSupported("audio/mp4")
-          ? "audio/mp4"
-          : "audio/ogg";
+      // Prefer WhatsApp-compatible codecs (OGG/Opus or MP4/AAC) before falling back to WebM
+      const candidates = [
+        "audio/ogg;codecs=opus",
+        "audio/ogg",
+        "audio/mp4",
+        "audio/webm;codecs=opus",
+        "audio/webm",
+      ];
+      const mimeType =
+        candidates.find((c) => MediaRecorder.isTypeSupported(c)) || "audio/ogg";
       const recorder = new MediaRecorder(stream, { mimeType });
       audioChunksRef.current = [];
 
@@ -837,7 +1117,8 @@ function InboxPage() {
             label: "Voice note",
           });
           if (uploaded.token) {
-            await sendMessageBody(uploaded.token, composerMode, "[Voice note]");
+            const sendAs = composerMode === "whisper" ? "you" : composerMode;
+            await sendMessageBody(uploaded.token, sendAs, "");
           } else {
             say(uploaded.error || "Could not save voice note");
           }
@@ -961,7 +1242,7 @@ function InboxPage() {
   }, [quickReplies, quickSearch]);
 
   const liveDraftWaUrl =
-    activeWaDigits && draft.trim()
+    activeWaDigits && draft.trim() && composerMode === "you"
       ? `https://wa.me/${activeWaDigits}?text=${encodeURIComponent(draft.trim())}`
       : null;
 
@@ -986,6 +1267,34 @@ function InboxPage() {
       metaPolicyData.policy.blockedReason),
   );
 
+  const crmPanelProps = activeConvo && activeThread
+    ? {
+        convo: activeConvo,
+        meta: activeThread.meta,
+        threadStatus: activeThread.status,
+        customer: activeThread.customer,
+        customerResolution: activeThread.customerResolution,
+        allCustomers: customers,
+        orders: activeOrders,
+        catalogProducts,
+        legacyProducts,
+        staffList,
+        staffWorkload,
+        stats: activeStats,
+        isMetaChannel: Boolean(isMetaInboxChannel),
+        metaPolicy: metaPolicyData?.policy ?? null,
+        sendingPayLinkOrderId,
+        onSavePhone: handleSavePhone,
+        onLinkCustomer: handleLinkCustomer,
+        onStatusChange: handleSetThreadStatus,
+        onAssignStaff: handleAssignStaff,
+        onSaveInternalNote: handleSaveInternalNote,
+        onCreateOrder: handleCreateOrder,
+        onOrderStatusChange: handleOrderStatusChange,
+        onSendPaystackLink: handleSendPaystackLink,
+      }
+    : null;
+
   return (
     <AppShell title="Inbox" fullBleed>
       <div className="flex h-[calc(100dvh-56px)] flex-col bg-[#F7F6FC] lg:h-dvh">
@@ -998,16 +1307,27 @@ function InboxPage() {
           </div>
         )}
 
-        {/* Responsive WhatsApp-style Split Workspace: Fullscreen mobile Chats OR Chat Thread, 2-Pane Desktop */}
-        <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[330px_1fr] lg:grid-cols-[360px_1fr]">
-          {/* VIEW 1: Dedicated Chats List */}
+        {realtimeDegraded && (
+          <div className="z-20 border-b border-[#F4B63F] bg-[#FFFBEB] px-4 py-1.5 text-center text-[11px] font-medium text-[#7A4A00]">
+            Live sync reconnecting — checking for new messages automatically.
+          </div>
+        )}
+
+        {/* Responsive Split Workspace: Mobile 1-view | Tablet 2-pane | Desktop 3-pane (collapsible CRM) */}
+        <div
+          className={`grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[310px_1fr] ${
+            crmPanelOpen && activeConvo
+              ? "xl:grid-cols-[320px_1fr_340px]"
+              : "xl:grid-cols-[320px_1fr]"
+          }`}
+        >
+          {/* PANE 1: Conversations Queue */}
           <section
             aria-label="Chats"
             className={`${
               showMobileThread ? "hidden md:flex" : "flex"
             } min-h-0 flex-col border-r border-[#E5E2F5] bg-white`}
           >
-            {/* Clean WhatsApp-style Chats Header */}
             <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[#F1EFF9] px-4">
               <div className="min-w-0">
                 <div className="flex items-baseline gap-2">
@@ -1090,7 +1410,6 @@ function InboxPage() {
               </div>
             </header>
 
-            {/* Search & Compact Channel Filter */}
             <div className="shrink-0 space-y-2.5 border-b border-[#F1EFF9] px-3.5 py-2.5">
               <div className="relative">
                 <Search
@@ -1163,7 +1482,6 @@ function InboxPage() {
               )}
             </div>
 
-            {/* Thread List */}
             <div className="flex-1 overflow-y-auto divide-y divide-[#F5F3FB]">
               {convsLoading ? (
                 <div className="p-4 space-y-3">
@@ -1184,108 +1502,132 @@ function InboxPage() {
                     : "No chats here yet. Tap the new chat icon above or connect a channel in Settings."}
                 </Empty>
               ) : (
-                filteredThreads.map((t) => {
-                  const isSelected =
-                    activeConvo?.id === t.convo.id &&
-                    (showMobileThread || Boolean(desktopSelectedId || !routeChatId));
-                  const parsedPreview = t.lastMsg ? parseInboxMessageBody(t.lastMsg.body) : null;
-                  const basePreview = parsedPreview
-                    ? parsedPreview.text ||
-                      (parsedPreview.media[0]?.kind === "audio"
-                        ? "Voice note"
-                        : parsedPreview.media[0]?.kind === "image"
-                          ? "Photo"
-                          : "Message")
-                    : "No messages yet";
-                  const previewPrefix = t.lastMsg && t.lastMsg.sender !== "customer" ? "You: " : "";
-                  const assignedMember = t.meta?.assignedToId
-                    ? staffList.find((s) => s.id === t.meta?.assignedToId)
-                    : undefined;
+                <>
+                  {filteredThreads.map((t) => {
+                    const isSelected =
+                      activeConvo?.id === t.convo.id &&
+                      (showMobileThread || Boolean(desktopSelectedId || !routeChatId));
+                    const parsedPreview = t.lastMsg ? parseInboxMessageBody(t.lastMsg.body) : null;
+                    const basePreview = parsedPreview
+                      ? parsedPreview.text ||
+                        (parsedPreview.media[0]?.kind === "audio"
+                          ? "Voice note"
+                          : parsedPreview.media[0]?.kind === "image"
+                            ? "Photo"
+                            : "Message")
+                      : "No messages yet";
+                    const previewPrefix =
+                      t.lastMsg && t.lastMsg.sender !== "customer" ? "You: " : "";
+                    const assignedMember = t.meta?.assignedToId
+                      ? staffList.find((s) => s.id === t.meta?.assignedToId)
+                      : undefined;
+                    const hasFailedLast = t.lastDelivery?.status === "failed";
 
-                  return (
-                    <button
-                      key={t.convo.id}
-                      type="button"
-                      aria-current={isSelected ? "true" : undefined}
-                      onClick={() => openConversation(t.convo.id)}
-                      className={`flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors hover:bg-[#F9F8FD] ${
-                        isSelected ? "md:bg-[#F2EEFE]" : "bg-white"
-                      }`}
-                    >
-                      <CustomerAvatar name={t.convo.customer_name} channel={t.convo.channel} />
+                    return (
+                      <button
+                        key={t.convo.id}
+                        type="button"
+                        aria-current={isSelected ? "true" : undefined}
+                        onClick={() => openConversation(t.convo.id)}
+                        className={`flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors hover:bg-[#F9F8FD] ${
+                          isSelected ? "md:bg-[#F2EEFE]" : "bg-white"
+                        }`}
+                      >
+                        <CustomerAvatar name={t.convo.customer_name} channel={t.convo.channel} />
 
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="truncate text-[15px] font-semibold text-[#16132B]">
-                            {t.convo.customer_name}
-                            {t.disambiguationTag ? (
-                              <span className="ml-1.5 font-mono text-[11px] font-normal text-[#524E6E]">
-                                {t.disambiguationTag}
-                              </span>
-                            ) : null}
-                          </span>
-                          <span
-                            className={`font-mono text-[11px] tabular-nums shrink-0 ${
-                              t.status === "needs_action"
-                                ? "font-semibold text-[#6039F5]"
-                                : "text-[#524E6E]"
-                            }`}
-                          >
-                            {formatRelativeTime(t.convo.updated_at)}
-                          </span>
-                        </div>
-
-                        <div className="mt-0.5 flex items-center justify-between gap-2">
-                          <p
-                            className={`truncate text-[13px] ${
-                              t.status === "needs_action"
-                                ? "font-medium text-[#16132B]"
-                                : "text-[#524E6E]"
-                            }`}
-                          >
-                            {previewPrefix}
-                            {basePreview}
-                          </p>
-
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            {t.status === "needs_action" ? (
-                              <span
-                                aria-label="Needs reply"
-                                className="h-2.5 w-2.5 rounded-full bg-[#6039F5]"
-                              />
-                            ) : (
-                              <CheckCheck
-                                size={14}
-                                aria-hidden="true"
-                                className={
-                                  t.status === "handled" ? "text-[#16A34A]" : "text-[#9B95B8]"
-                                }
-                              />
-                            )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="truncate text-[14px] font-semibold text-[#16132B]">
+                              {t.convo.customer_name}
+                              {t.disambiguationTag ? (
+                                <span className="ml-1.5 font-mono text-[11px] font-normal text-[#524E6E]">
+                                  {t.disambiguationTag}
+                                </span>
+                              ) : null}
+                            </span>
+                            <span
+                              className={`font-mono text-[11px] tabular-nums shrink-0 ${
+                                t.status === "needs_action"
+                                  ? "font-semibold text-[#6039F5]"
+                                  : "text-[#524E6E]"
+                              }`}
+                            >
+                              {formatRelativeTime(t.convo.updated_at)}
+                            </span>
                           </div>
-                        </div>
 
-                        {(assignedMember || t.orders.length > 0) && (
-                          <p className="mt-1 truncate text-[11px] text-[#7A7499]">
-                            {[
-                              assignedMember ? assignedMember.name : null,
-                              t.orders.length > 0
-                                ? `${t.orders.length} ${t.orders.length === 1 ? "order" : "orders"}`
-                                : null,
-                            ]
-                              .filter(Boolean)
-                              .join(" · ")}
-                          </p>
-                        )}
-                      </div>
-                    </button>
-                  );
-                })
+                          <div className="mt-0.5 flex items-center justify-between gap-2">
+                            <p
+                              className={`truncate text-[13px] ${
+                                hasFailedLast
+                                  ? "font-medium text-[#B42318]"
+                                  : t.status === "needs_action"
+                                    ? "font-medium text-[#16132B]"
+                                    : "text-[#524E6E]"
+                              }`}
+                            >
+                              {previewPrefix}
+                              {basePreview}
+                            </p>
+
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {hasFailedLast ? (
+                                <AlertTriangle
+                                  size={13}
+                                  className="text-[#B42318]"
+                                  aria-label="Failed delivery"
+                                />
+                              ) : t.status === "needs_action" ? (
+                                <span
+                                  aria-label="Needs reply"
+                                  className="h-2.5 w-2.5 rounded-full bg-[#6039F5]"
+                                />
+                              ) : (
+                                <CheckCheck
+                                  size={14}
+                                  aria-hidden="true"
+                                  className={
+                                    t.status === "handled" ? "text-[#16A34A]" : "text-[#9B95B8]"
+                                  }
+                                />
+                              )}
+                            </div>
+                          </div>
+
+                          {(assignedMember || t.orders.length > 0) && (
+                            <p className="mt-1 truncate text-[11px] text-[#7A7499]">
+                              {[
+                                assignedMember ? assignedMember.name : null,
+                                t.orders.length > 0
+                                  ? `${t.orders.length} ${t.orders.length === 1 ? "order" : "orders"}`
+                                  : null,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </p>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+
+                  {convs.length >= convoLimit && (
+                    <div className="p-3 text-center">
+                      <button
+                        type="button"
+                        onClick={() => setConvoLimit((n) => n + 50)}
+                        className="text-xs font-semibold text-[#6039F5] hover:underline"
+                      >
+                        Load older chats
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </section>
 
-          {/* VIEW 2: Dedicated WhatsApp-Style Chat Thread */}
+          {/* PANE 2: Active Thread & Composer */}
           <section
             aria-label="Active conversation"
             className={`${
@@ -1299,8 +1641,8 @@ function InboxPage() {
                 </div>
                 <p className="mt-3 text-base font-bold text-[#16132B]">Select a conversation</p>
                 <p className="mt-1 max-w-sm text-sm text-[#524E6E]">
-                  Pick a customer on the left or start a new chat to reply on WhatsApp, Instagram,
-                  or Facebook.
+                  Pick a customer on the left or start a new chat to reply across your connected
+                  channels.
                 </p>
                 <Link to="/inbox/new" className="btn btn-primary btn-sm mt-4 gap-1.5">
                   <MessageSquarePlus size={15} aria-hidden="true" />
@@ -1309,7 +1651,6 @@ function InboxPage() {
               </div>
             ) : (
               <>
-                {/* WhatsApp-Style Chat Header: Back + Clickable Contact Info + Orders Icon + Option Menu */}
                 <header className="flex h-14 sm:h-16 shrink-0 items-center justify-between gap-2 border-b border-[#E5E2F5] bg-white px-2.5 sm:px-4">
                   <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2.5">
                     <button
@@ -1321,10 +1662,10 @@ function InboxPage() {
                       <ArrowLeft size={20} aria-hidden="true" />
                     </button>
 
-                    <Link
-                      to="/inbox/customer"
-                      search={{ chat: activeConvo.id }}
-                      className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl px-1.5 py-1 text-left transition-colors hover:bg-[#F7F6FC] no-underline"
+                    <button
+                      type="button"
+                      onClick={() => setMobileCrmOpen(true)}
+                      className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl px-1.5 py-1 text-left transition-colors hover:bg-[#F7F6FC] xl:cursor-default xl:hover:bg-transparent"
                     >
                       <CustomerAvatar
                         name={activeConvo.customer_name}
@@ -1345,26 +1686,26 @@ function InboxPage() {
                           <span aria-hidden="true" className="mx-1 text-[#9B95B8]">
                             ·
                           </span>
-                          <span>
+                          <span className="tabular-nums">
                             {assignedStaffName
                               ? assignedStaffName
-                              : activeThread.stats.avgReplyMin !== null
-                                ? `Avg ${formatDurationMinutes(activeThread.stats.avgReplyMin)}`
-                                : "Tap for contact & orders"}
+                              : activeStats.avgReplyMin !== null
+                                ? `Avg ${formatDurationMinutes(activeStats.avgReplyMin)}`
+                                : THREAD_STATUS_LABEL[activeThread.status]}
                           </span>
                         </p>
                       </div>
-                    </Link>
+                    </button>
                   </div>
 
-                  {/* Minimal Header Icons + Option Menu */}
-                  <div className="flex shrink-0 items-center gap-0.5">
-                    <Link
-                      to="/inbox/customer"
-                      search={{ chat: activeConvo.id }}
+                  <div className="flex shrink-0 items-center gap-1">
+                    {/* Mobile & tablet CRM Sheet Trigger */}
+                    <button
+                      type="button"
                       aria-label={`Customer profile and orders (${activeOrders.length})`}
                       title="Customer info & orders"
-                      className="relative inline-flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded-xl text-[#16132B] transition-colors hover:bg-[#F7F6FC]"
+                      onClick={() => setMobileCrmOpen(true)}
+                      className="relative inline-flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded-xl text-[#16132B] transition-colors hover:bg-[#F7F6FC] xl:hidden"
                     >
                       <ShoppingBag size={18} aria-hidden="true" />
                       {activeOrders.length > 0 && (
@@ -1372,14 +1713,30 @@ function InboxPage() {
                           {activeOrders.length}
                         </span>
                       )}
-                    </Link>
+                    </button>
+
+                    {/* Desktop CRM Panel Collapse/Expand Toggle */}
+                    <button
+                      type="button"
+                      aria-label={crmPanelOpen ? "Hide CRM panel" : "Show CRM panel"}
+                      aria-pressed={crmPanelOpen}
+                      title={crmPanelOpen ? "Hide CRM & orders" : "Show CRM & orders"}
+                      onClick={() => setCrmPanelOpen((v) => !v)}
+                      className={`hidden xl:inline-flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
+                        crmPanelOpen
+                          ? "bg-[#F2EEFE] text-[#4C26DC]"
+                          : "text-[#524E6E] hover:bg-[#F7F6FC] hover:text-[#16132B]"
+                      }`}
+                    >
+                      <PanelRight size={18} aria-hidden="true" />
+                    </button>
 
                     <OptionMenu
                       label="Conversation options"
                       items={[
                         {
-                          id: "customer-info",
-                          label: `Customer info & orders (${activeOrders.length})`,
+                          id: "customer-page",
+                          label: `Full customer page (${activeOrders.length})`,
                           icon: <ShoppingBag size={15} />,
                           onSelect: () => {
                             void navigate({
@@ -1416,14 +1773,6 @@ function InboxPage() {
                           },
                         },
                         {
-                          id: "assign-staff",
-                          label: assignedStaffName
-                            ? `Assigned: ${assignedStaffName}`
-                            : "Assign to staff",
-                          icon: <Users size={15} />,
-                          onSelect: () => setAssignSheetOpen(true),
-                        },
-                        {
                           id: "ai-draft",
                           label: suggestingAi ? "Drafting reply…" : "Draft AI reply",
                           icon: <Sparkles size={15} />,
@@ -1433,12 +1782,14 @@ function InboxPage() {
                           },
                         },
                         {
-                          id: "toggle-mode",
+                          id: "toggle-customer-log",
                           label:
-                            composerMode === "you" ? "Log customer message" : "Switch to My reply",
+                            composerMode === "customer"
+                              ? "Switch to My reply"
+                              : "Log customer message manually",
                           icon: <MessageSquare size={15} />,
                           onSelect: () =>
-                            setComposerMode((m) => (m === "you" ? "customer" : "you")),
+                            setComposerMode((m) => (m === "customer" ? "you" : "customer")),
                         },
                         ...(activeConvo.channel === "Facebook" ||
                         activeConvo.channel === "Instagram"
@@ -1486,7 +1837,6 @@ function InboxPage() {
                   </div>
                 </header>
 
-                {/* Contextual Meta Policy Strip (only appears when restricted or outside 24h window) */}
                 {policyRestricted && metaPolicyData?.policy && (
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E2F5] bg-[#FAF9FE] px-4 py-2 text-xs">
                     <div className="min-w-0 text-[#28234A]">
@@ -1541,35 +1891,91 @@ function InboxPage() {
                   </div>
                 )}
 
-                {/* WhatsApp-Style Message Feed */}
+                {/* Chronological Message + Whisper Timeline */}
                 <div className="flex-1 overflow-y-auto px-3 py-4 sm:px-6 space-y-5">
-                  {activeMsgs.length === 0 ? (
-                    <div className="mx-auto my-10 max-w-xs rounded-2xl bg-white/90 px-4 py-4 text-center text-xs text-[#524E6E] border border-[#E5E2F5]">
+                  {activeThreadMsgs.length >= threadMsgLimit && (
+                    <div className="text-center">
+                      <button
+                        type="button"
+                        onClick={() => setThreadMsgLimit((n) => n + 60)}
+                        className="rounded-lg border border-[#E5E2F5] bg-white px-3 py-1.5 text-xs font-semibold text-[#6039F5] hover:bg-[#FAF9FE]"
+                      >
+                        Load earlier messages
+                      </button>
+                    </div>
+                  )}
+
+                  {activeMsgs.length === 0 && activeWhisperNotes.length === 0 ? (
+                    <div className="mx-auto my-10 max-w-xs rounded-2xl border border-[#E5E2F5] bg-white/90 px-4 py-4 text-center text-xs text-[#524E6E]">
                       No messages yet with {activeConvo.customer_name}. Send your first message
                       below.
                     </div>
                   ) : (
-                    groupedDays.map((group) => (
+                    groupedTimeline.map((group) => (
                       <div key={group.dayKey} className="space-y-2.5">
                         <div className="flex justify-center">
-                          <span className="rounded-lg bg-white/85 px-2.5 py-1 text-[11px] font-medium text-[#524E6E] border border-[#E5E2F5]/70">
+                          <span className="rounded-lg border border-[#E5E2F5]/70 bg-white/85 px-2.5 py-1 text-[11px] font-medium text-[#524E6E]">
                             {group.dayLabel}
                           </span>
                         </div>
 
-                        {group.items.map((m) => {
+                        {group.items.map((entry) => {
+                          if (entry.kind === "whisper") {
+                            const note = entry.note;
+                            return (
+                              <div key={note.id} className="flex justify-center">
+                                <div className="w-full max-w-[90%] sm:max-w-[75%] rounded-2xl border border-[#E9DFC0] bg-[#FFFDF4] px-3.5 py-2.5 text-xs text-[#4A3B12]">
+                                  <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#7A5E14]">
+                                    <span className="inline-flex items-center gap-1.5">
+                                      <Lock size={11} aria-hidden="true" />
+                                      <span>Whisper note</span>
+                                      <span aria-hidden="true" className="opacity-60">
+                                        ·
+                                      </span>
+                                      <span>{note.authorLabel}</span>
+                                    </span>
+                                    <div className="flex items-center gap-2">
+                                      <span className="font-mono text-[10px] tabular-nums opacity-80">
+                                        {formatBubbleTime(note.createdAt)}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        aria-label="Delete whisper note"
+                                        onClick={() => void handleDeleteWhisper(note.id)}
+                                        className="rounded p-0.5 text-[#7A5E14] hover:bg-[#F5EBCB]"
+                                      >
+                                        <X size={12} />
+                                      </button>
+                                    </div>
+                                  </div>
+                                  <p className="mt-1 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-[#2D240B]">
+                                    {note.body}
+                                  </p>
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          const m = entry.message;
                           const isCust = m.sender === "customer";
                           const parsed = parseInboxMessageBody(m.body);
+                          const delivery = !isCust
+                            ? activeThread.meta?.messageDeliveries?.[m.id]
+                            : undefined;
+                          const isFailed = delivery?.status === "failed";
+
                           return (
                             <div
                               key={m.id}
-                              className={`flex ${isCust ? "justify-start" : "justify-end"}`}
+                              className={`flex flex-col ${isCust ? "items-start" : "items-end"}`}
                             >
                               <div
                                 className={`max-w-[84%] sm:max-w-[70%] px-3.5 py-2 text-[14px] leading-relaxed shadow-2xs space-y-2 ${
                                   isCust
                                     ? "rounded-2xl rounded-tl-sm border border-[#E5E2F5] bg-white text-[#16132B]"
-                                    : "rounded-2xl rounded-tr-sm bg-[#6039F5] text-white"
+                                    : isFailed
+                                      ? "rounded-2xl rounded-tr-sm border border-[#FCA5A5] bg-[#5230D8] text-white"
+                                      : "rounded-2xl rounded-tr-sm bg-[#6039F5] text-white"
                                 }`}
                               >
                                 {parsed.media.map((item, idx) =>
@@ -1596,14 +2002,47 @@ function InboxPage() {
                                 )}
 
                                 <div
-                                  className={`flex items-center justify-end gap-1 font-mono text-[10px] tabular-nums ${
-                                    isCust ? "text-[#7A7499]" : "text-white/80"
+                                  className={`flex items-center justify-end gap-1.5 font-mono text-[10px] tabular-nums ${
+                                    isCust ? "text-[#7A7499]" : "text-white/85"
                                   }`}
                                 >
                                   <span>{formatBubbleTime(m.created_at)}</span>
-                                  {!isCust && <CheckCheck size={12} aria-hidden="true" />}
+                                  {!isCust && <DeliveryStatusIcon delivery={delivery} />}
                                 </div>
                               </div>
+
+                              {isFailed && delivery && (
+                                <div className="mt-1 flex max-w-[84%] sm:max-w-[70%] flex-wrap items-center gap-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 py-1.5 text-[11px] text-[#991B1B]">
+                                  <span className="min-w-0 flex-1">
+                                    {delivery.errorMessage || "Delivery failed"}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={retryingMsgId === m.id}
+                                    onClick={() => void handleRetryMessage(m.id)}
+                                    className="inline-flex items-center gap-1 rounded-md bg-[#B42318] px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-[#991B1B] disabled:opacity-60"
+                                  >
+                                    <RotateCw
+                                      size={11}
+                                      className={retryingMsgId === m.id ? "animate-spin" : ""}
+                                      aria-hidden="true"
+                                    />
+                                    <span>{retryingMsgId === m.id ? "Retrying…" : "Retry"}</span>
+                                  </button>
+                                  {delivery.reconnectChannel && (
+                                    <Link
+                                      to="/settings"
+                                      search={{
+                                        tab: "channels",
+                                        reconnect: delivery.reconnectChannel,
+                                      }}
+                                      className="font-semibold underline"
+                                    >
+                                      Settings
+                                    </Link>
+                                  )}
+                                </div>
+                              )}
                             </div>
                           );
                         })}
@@ -1626,6 +2065,7 @@ function InboxPage() {
                           type="button"
                           onClick={() => {
                             setDraft(activePendingSuggestion.draft);
+                            setComposerMode("you");
                             void handleDismissSuggestion();
                           }}
                           className="min-h-[32px] rounded-lg border border-[#D9B978] bg-white px-2.5 text-xs font-semibold text-[#5C3D0A]"
@@ -1656,7 +2096,7 @@ function InboxPage() {
                   </div>
                 )}
 
-                {/* WhatsApp-Simple Bottom Composer */}
+                {/* Bottom Composer */}
                 <div className="shrink-0 border-t border-[#E5E2F5] bg-white px-3 py-2.5 sm:px-5 sm:py-3">
                   {activeConvo.channel === "WhatsApp" &&
                     (waWindowData || latestConvoWaDispatch) && (
@@ -1665,12 +2105,11 @@ function InboxPage() {
                           {waWindowData?.cloudApiConfigured ? (
                             waWindowData.consent.withdrawn ? (
                               <span className="font-semibold text-[#B42318]">
-                                Customer opted out of WhatsApp messages (consent withdrawn)
+                                Customer opted out of WhatsApp messages
                               </span>
                             ) : waWindowData.window.windowOpen ? (
                               <span className="font-medium text-[#15803D] tabular-nums">
-                                24h customer-service window open ·{" "}
-                                {waWindowData.window.hoursRemaining}h remaining
+                                24h window open · {waWindowData.window.hoursRemaining}h left
                               </span>
                             ) : (
                               <span className="font-semibold text-[#8A5300]">
@@ -1716,22 +2155,13 @@ function InboxPage() {
                           className="mt-0.5 shrink-0 text-[#B42318]"
                           aria-hidden="true"
                         />
-                        <div className="min-w-0">
-                          <p className="font-semibold">{replyPermissionError.error}</p>
-                          {replyPermissionError.missingPermissions &&
-                            replyPermissionError.missingPermissions.length > 0 && (
-                              <p className="mt-0.5 font-mono text-[11px]">
-                                Missing: {replyPermissionError.missingPermissions.join(", ")}
-                              </p>
-                            )}
-                        </div>
+                        <p className="font-semibold min-w-0">{replyPermissionError.error}</p>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <Link
                           to="/settings"
                           search={{
                             tab: "channels",
-                            permissions: replyPermissionError.channel,
                             reconnect: replyPermissionError.channel,
                           }}
                           className="rounded-lg border border-[#FECACA] bg-white px-2.5 py-1 font-semibold text-[#B42318] whitespace-nowrap"
@@ -1740,7 +2170,7 @@ function InboxPage() {
                         </Link>
                         <button
                           type="button"
-                          aria-label="Dismiss permission warning"
+                          aria-label="Dismiss warning"
                           onClick={() => setReplyPermissionError(null)}
                           className="p-1 text-[#991B1B]"
                         >
@@ -1750,20 +2180,50 @@ function InboxPage() {
                     </div>
                   )}
 
-                  {composerMode === "customer" && (
-                    <div className="mb-2 flex items-center justify-between rounded-xl bg-[#FFFBEB] px-3 py-1.5 text-xs text-[#7A4A00]">
-                      <span className="font-semibold">
-                        Logging what {activeConvo.customer_name} sent
-                      </span>
+                  {/* Mode Switcher: Reply vs Whisper Note */}
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <div
+                      role="group"
+                      aria-label="Composer mode"
+                      className="inline-flex rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-0.5"
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={composerMode === "you"}
+                        onClick={() => setComposerMode("you")}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                          composerMode === "you"
+                            ? "bg-white text-[#16132B] shadow-2xs"
+                            : "text-[#524E6E] hover:text-[#16132B]"
+                        }`}
+                      >
+                        Reply to customer
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={composerMode === "whisper"}
+                        onClick={() => setComposerMode("whisper")}
+                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                          composerMode === "whisper"
+                            ? "bg-[#FFFDF4] text-[#7A5E14] shadow-2xs"
+                            : "text-[#524E6E] hover:text-[#16132B]"
+                        }`}
+                      >
+                        <Lock size={10} aria-hidden="true" />
+                        <span>Whisper note</span>
+                      </button>
+                    </div>
+
+                    {composerMode === "customer" && (
                       <button
                         type="button"
                         onClick={() => setComposerMode("you")}
-                        className="font-bold underline"
+                        className="text-[11px] font-semibold text-[#92400E] hover:underline"
                       >
-                        Switch to My reply
+                        Logging inbound · Switch back
                       </button>
-                    </div>
-                  )}
+                    )}
+                  </div>
 
                   {composerMode === "you" && (liveDraftWaUrl || lastWaUrl) && (
                     <div className="mb-2 flex items-center justify-between rounded-xl bg-[#ECFDF5] px-3 py-1.5 text-xs text-[#065F46]">
@@ -1785,14 +2245,13 @@ function InboxPage() {
                     </div>
                   )}
 
-                  {/* Clean "+" Attachment & Tools Popover Grid */}
                   {toolsTrayOpen && (
                     <div className="mb-2.5 grid grid-cols-2 gap-2 rounded-2xl border border-[#E5E2F5] bg-[#FAF9FE] p-2.5 sm:grid-cols-4">
                       <button
                         type="button"
                         disabled={uploadingMedia || recordingAudio}
                         onClick={() => fileInputRef.current?.click()}
-                        className="flex min-h-[54px] items-center gap-2.5 rounded-xl bg-white px-3 py-2 text-left text-xs font-semibold text-[#16132B] border border-[#E5E2F5] hover:border-[#6039F5]"
+                        className="flex min-h-[54px] items-center gap-2.5 rounded-xl border border-[#E5E2F5] bg-white px-3 py-2 text-left text-xs font-semibold text-[#16132B] hover:border-[#6039F5]"
                       >
                         <ImageIcon
                           size={16}
@@ -1808,7 +2267,7 @@ function InboxPage() {
                           setToolsTrayOpen(false);
                           setQuoteSheetOpen(true);
                         }}
-                        className="flex min-h-[54px] items-center gap-2.5 rounded-xl bg-white px-3 py-2 text-left text-xs font-semibold text-[#16132B] border border-[#E5E2F5] hover:border-[#6039F5]"
+                        className="flex min-h-[54px] items-center gap-2.5 rounded-xl border border-[#E5E2F5] bg-white px-3 py-2 text-left text-xs font-semibold text-[#16132B] hover:border-[#6039F5]"
                       >
                         <FileText
                           size={16}
@@ -1824,7 +2283,7 @@ function InboxPage() {
                           setToolsTrayOpen(false);
                           setQuickSheetOpen(true);
                         }}
-                        className="flex min-h-[54px] items-center gap-2.5 rounded-xl bg-white px-3 py-2 text-left text-xs font-semibold text-[#16132B] border border-[#E5E2F5] hover:border-[#6039F5]"
+                        className="flex min-h-[54px] items-center gap-2.5 rounded-xl border border-[#E5E2F5] bg-white px-3 py-2 text-left text-xs font-semibold text-[#16132B] hover:border-[#6039F5]"
                       >
                         <Zap size={16} className="shrink-0 text-[#D97706]" aria-hidden="true" />
                         <span>Quick replies</span>
@@ -1834,7 +2293,7 @@ function InboxPage() {
                         type="button"
                         disabled={suggestingAi}
                         onClick={() => void handleGenerateAiDraft()}
-                        className="flex min-h-[54px] items-center gap-2.5 rounded-xl bg-white px-3 py-2 text-left text-xs font-semibold text-[#16132B] border border-[#E5E2F5] hover:border-[#6039F5] disabled:opacity-50"
+                        className="flex min-h-[54px] items-center gap-2.5 rounded-xl border border-[#E5E2F5] bg-white px-3 py-2 text-left text-xs font-semibold text-[#16132B] hover:border-[#6039F5] disabled:opacity-50"
                       >
                         <Sparkles
                           size={16}
@@ -1851,7 +2310,7 @@ function InboxPage() {
                             setToolsTrayOpen(false);
                             setWaTemplateModalOpen(true);
                           }}
-                          className="flex min-h-[54px] items-center gap-2.5 rounded-xl bg-white px-3 py-2 text-left text-xs font-semibold text-[#16132B] border border-[#E5E2F5] hover:border-[#6039F5]"
+                          className="flex min-h-[54px] items-center gap-2.5 rounded-xl border border-[#E5E2F5] bg-white px-3 py-2 text-left text-xs font-semibold text-[#16132B] hover:border-[#6039F5]"
                         >
                           <FileText
                             size={16}
@@ -1903,17 +2362,19 @@ function InboxPage() {
                     ) : (
                       <textarea
                         ref={draftTextareaRef}
-                        aria-label="Message"
+                        aria-label={composerMode === "whisper" ? "Whisper note" : "Message"}
                         rows={1}
                         disabled={isWhatsAppCloudRestricted && composerMode === "you"}
                         placeholder={
-                          isWhatsAppCloudRestricted && composerMode === "you"
-                            ? waWindowData?.consent.withdrawn
-                              ? "Customer opted out of WhatsApp messages"
-                              : "Outside 24h window — use Send WhatsApp template above"
-                            : composerMode === "you"
-                              ? `Message ${activeConvo.customer_name}…`
-                              : `Log what ${activeConvo.customer_name} sent…`
+                          composerMode === "whisper"
+                            ? "Write an internal whisper note (never sent to customer)…"
+                            : isWhatsAppCloudRestricted && composerMode === "you"
+                              ? waWindowData?.consent.withdrawn
+                                ? "Customer opted out of WhatsApp messages"
+                                : "Outside 24h window — use Send WhatsApp template above"
+                              : composerMode === "customer"
+                                ? `Log what ${activeConvo.customer_name} sent…`
+                                : `Message ${activeConvo.customer_name}…`
                         }
                         value={draft}
                         onChange={(e) => setDraft(e.target.value)}
@@ -1923,7 +2384,11 @@ function InboxPage() {
                             void sendMessageBody(draft);
                           }
                         }}
-                        className="min-h-[44px] flex-1 resize-none rounded-2xl border border-[#DCD7F0] bg-[#F7F6FC] px-4 py-2.5 text-sm leading-relaxed text-[#16132B] placeholder:text-[#524E6E] focus:border-[#6039F5] focus:bg-white focus:outline-none disabled:opacity-60"
+                        className={`min-h-[44px] flex-1 resize-none rounded-2xl border px-4 py-2.5 text-sm leading-relaxed focus:outline-none disabled:opacity-60 ${
+                          composerMode === "whisper"
+                            ? "border-[#E9DFC0] bg-[#FFFDF4] text-[#2D240B] placeholder:text-[#7A5E14] focus:border-[#B79438]"
+                            : "border-[#DCD7F0] bg-[#F7F6FC] text-[#16132B] placeholder:text-[#524E6E] focus:border-[#6039F5] focus:bg-white"
+                        }`}
                       />
                     )}
 
@@ -1936,17 +2401,27 @@ function InboxPage() {
                       >
                         <Square size={16} aria-hidden="true" />
                       </button>
-                    ) : draft.trim().length > 0 || sending || uploadingMedia ? (
+                    ) : draft.trim().length > 0 ||
+                      sending ||
+                      uploadingMedia ||
+                      composerMode === "whisper" ? (
                       <button
                         type="button"
-                        aria-label="Send message"
+                        aria-label={
+                          composerMode === "whisper" ? "Save whisper note" : "Send message"
+                        }
                         disabled={
                           sending ||
                           uploadingMedia ||
+                          !draft.trim() ||
                           (isWhatsAppCloudRestricted && composerMode === "you")
                         }
                         onClick={() => void sendMessageBody(draft)}
-                        className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#6039F5] text-white shadow-xs transition-colors hover:bg-[#4C26DC] disabled:opacity-60"
+                        className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white shadow-xs transition-colors disabled:opacity-50 ${
+                          composerMode === "whisper"
+                            ? "bg-[#926912] hover:bg-[#73520C]"
+                            : "bg-[#6039F5] hover:bg-[#4C26DC]"
+                        }`}
                       >
                         <Send size={18} aria-hidden="true" />
                       </button>
@@ -1966,10 +2441,32 @@ function InboxPage() {
               </>
             )}
           </section>
+
+          {/* PANE 3: Desktop Collapsible CRM & Orders Sidebar */}
+          {crmPanelOpen && crmPanelProps && (
+            <aside
+              aria-label="Customer CRM and orders"
+              className="hidden xl:block min-h-0 overflow-y-auto border-l border-[#E5E2F5] bg-[#F7F6FC] p-4"
+            >
+              <InboxCrmPanel {...crmPanelProps} />
+            </aside>
+          )}
         </div>
       </div>
 
-      {/* Focused Bottom Sheets & Dialogs */}
+      {/* Mobile / Tablet CRM Sheet */}
+      {crmPanelProps && (
+        <ResponsiveSheet
+          open={mobileCrmOpen}
+          title={activeConvo?.customer_name || "Customer info"}
+          subtitle="Profile, orders, Paystack links & assignments"
+          onClose={() => setMobileCrmOpen(false)}
+        >
+          <InboxCrmPanel {...crmPanelProps} />
+        </ResponsiveSheet>
+      )}
+
+      {/* Quick Replies Sheet */}
       <ResponsiveSheet
         open={quickSheetOpen}
         title="Quick replies"
@@ -2027,6 +2524,7 @@ function InboxPage() {
         </div>
       </ResponsiveSheet>
 
+      {/* Catalog Quote Sheet */}
       <ResponsiveSheet
         open={quoteSheetOpen}
         title="Insert catalog quote"
@@ -2174,60 +2672,7 @@ function InboxPage() {
         )}
       </ResponsiveSheet>
 
-      <ResponsiveSheet
-        open={assignSheetOpen}
-        title="Assign conversation"
-        subtitle={activeConvo ? `Choose who handles ${activeConvo.customer_name}` : undefined}
-        onClose={() => setAssignSheetOpen(false)}
-      >
-        <div className="space-y-2">
-          <button
-            type="button"
-            onClick={() => void handleAssignStaff("")}
-            className={`flex min-h-[46px] w-full items-center justify-between rounded-xl border px-3.5 text-sm font-medium ${
-              !activeThread?.meta?.assignedToId
-                ? "border-[#6039F5] bg-[#F2EEFE] text-[#4C26DC]"
-                : "border-[#E5E2F5] bg-white text-[#16132B]"
-            }`}
-          >
-            <span>Unassigned</span>
-            {!activeThread?.meta?.assignedToId && <Check size={16} />}
-          </button>
-
-          {staffList.map((st) => {
-            const active = activeThread?.meta?.assignedToId === st.id;
-            return (
-              <button
-                key={st.id}
-                type="button"
-                onClick={() => void handleAssignStaff(st.id)}
-                className={`flex min-h-[48px] w-full items-center justify-between rounded-xl border px-3.5 text-left ${
-                  active
-                    ? "border-[#6039F5] bg-[#F2EEFE] text-[#4C26DC]"
-                    : "border-[#E5E2F5] bg-white text-[#16132B]"
-                }`}
-              >
-                <span>
-                  <span className="block text-sm font-semibold">{st.name}</span>
-                  <span className="block text-xs text-[#524E6E]">{st.role}</span>
-                </span>
-                {active && <Check size={16} />}
-              </button>
-            );
-          })}
-
-          <div className="pt-2 text-center">
-            <Link
-              to="/inbox/team"
-              className="inline-flex min-h-[38px] items-center gap-1.5 text-xs font-semibold text-[#6039F5] hover:underline"
-            >
-              <Users size={14} aria-hidden="true" />
-              <span>Manage team members</span>
-            </Link>
-          </div>
-        </div>
-      </ResponsiveSheet>
-
+      {/* Filter Chats by Staff Sheet */}
       <ResponsiveSheet
         open={staffFilterSheetOpen}
         title="Filter chats by staff"
@@ -2265,12 +2710,13 @@ function InboxPage() {
         </div>
       </ResponsiveSheet>
 
+      {/* Human Agent 7-Day Sheet */}
       <ResponsiveSheet
         open={Boolean(humanAgentSheetOpen && activeConvo)}
         title="Human Agent manual reply"
         subtitle={
           activeConvo
-            ? `Manual support reply within 7 days for ${activeConvo.customer_name} (no AI or automated broadcasts)`
+            ? `Manual support reply within 7 days for ${activeConvo.customer_name}`
             : undefined
         }
         onClose={() => setHumanAgentSheetOpen(false)}
@@ -2318,6 +2764,7 @@ function InboxPage() {
         </div>
       </ResponsiveSheet>
 
+      {/* Messenger Utility Update Sheet */}
       <ResponsiveSheet
         open={Boolean(utilitySheetOpen && activeConvo)}
         title="Send Messenger Utility Update"
@@ -2439,6 +2886,7 @@ function InboxPage() {
           />
         </div>
       )}
+
       {activeConvo && (
         <WhatsAppTemplateSendModal
           open={waTemplateModalOpen}

@@ -93,6 +93,10 @@
 },
 {
 "method": "POST",
+"path": "/api/inbox/link-customer"
+},
+{
+"method": "POST",
 "path": "/api/inbox/media"
 },
 {
@@ -101,7 +105,19 @@
 },
 {
 "method": "POST",
+"path": "/api/inbox/new-chat"
+},
+{
+"method": "POST",
 "path": "/api/inbox/quick-replies"
+},
+{
+"method": "POST",
+"path": "/api/inbox/retry"
+},
+{
+"method": "POST",
+"path": "/api/inbox/send"
 },
 {
 "method": "POST",
@@ -118,6 +134,10 @@
 {
 "method": "POST",
 "path": "/api/inbox/thread-meta"
+},
+{
+"method": "POST",
+"path": "/api/inbox/whisper"
 },
 {
 "method": "GET",
@@ -302,6 +322,10 @@
 {
 "method": "GET",
 "path": "/api/platform/status"
+},
+{
+"method": "GET",
+"path": "/api/public/inbox-media/sample-x"
 },
 {
 "method": "GET",

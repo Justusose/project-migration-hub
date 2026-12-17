@@ -57,12 +57,19 @@ function InboxTeamPage() {
   );
 
   const assignmentCounts = useMemo(() => {
-    const counts = new Map<string, number>();
+    const counts = new Map<string, { total: number; open: number }>();
     let unassigned = 0;
     for (const c of convs) {
-      const assignedId = threadMeta[c.id]?.assignedToId;
+      const meta = threadMeta[c.id];
+      const assignedId = meta?.assignedToId;
+      const status = meta?.statusLabel ?? (c.mode === "you" ? "needs_action" : "handled");
+      const isOpen = status !== "handled";
       if (assignedId) {
-        counts.set(assignedId, (counts.get(assignedId) ?? 0) + 1);
+        const cur = counts.get(assignedId) ?? { total: 0, open: 0 };
+        counts.set(assignedId, {
+          total: cur.total + 1,
+          open: cur.open + (isOpen ? 1 : 0),
+        });
       } else {
         unassigned++;
       }
@@ -123,7 +130,7 @@ function InboxTeamPage() {
   return (
     <AppShell
       title="Team & assignments"
-      intro="Add staff members so you can assign chats and keep customer replies organized."
+      intro="Organize staff assignment labels to route chats and track open workload across your Inbox."
       compactHeader
       inlineHeaderAction
       headerAction={
@@ -150,7 +157,7 @@ function InboxTeamPage() {
         {/* Compact Metrics */}
         <section aria-label="Team summary" className="grid grid-cols-3 gap-2.5">
           <div className="rounded-xl border border-[#E5E2F5] bg-white px-3.5 py-3">
-            <p className="text-[11px] font-semibold text-[#524E6E]">Team members</p>
+            <p className="text-[11px] font-semibold text-[#524E6E]">Team labels</p>
             <p className="mt-0.5 text-lg font-bold text-[#16132B] tabular-nums">
               {isLoading ? "—" : staffList.length}
             </p>
@@ -170,9 +177,14 @@ function InboxTeamPage() {
         {/* Add Team Member Form */}
         <form
           onSubmit={(e) => void handleAddStaff(e)}
-          className="rounded-2xl border border-[#E5E2F5] bg-white p-4 sm:p-5 space-y-3"
+          className="space-y-3 rounded-2xl border border-[#E5E2F5] bg-white p-4 sm:p-5"
         >
-          <h2 className="text-sm font-bold text-[#16132B]">Add team member</h2>
+          <div>
+            <h2 className="text-sm font-bold text-[#16132B]">Add team label</h2>
+            <p className="mt-0.5 text-xs text-[#524E6E]">
+              Team labels are managed by you (single-owner workspace) to track assignment and workload.
+            </p>
+          </div>
           <div className="grid gap-3 sm:grid-cols-2">
             <input
               type="text"
@@ -198,7 +210,7 @@ function InboxTeamPage() {
             className="btn btn-primary w-full gap-2 sm:w-auto"
           >
             <UserPlus size={15} aria-hidden="true" />
-            <span>{saving ? "Adding…" : "Add team member"}</span>
+            <span>{saving ? "Adding…" : "Add team label"}</span>
           </button>
         </form>
 
@@ -208,11 +220,11 @@ function InboxTeamPage() {
           className="overflow-hidden rounded-2xl border border-[#E5E2F5] bg-white"
         >
           <div className="border-b border-[#F1EFF9] px-4 py-3 sm:px-5">
-            <h2 className="text-sm font-bold text-[#16132B]">Active team ({staffList.length})</h2>
+            <h2 className="text-sm font-bold text-[#16132B]">Active labels ({staffList.length})</h2>
           </div>
 
           {isLoading ? (
-            <div className="p-4 space-y-2.5">
+            <div className="space-y-2.5 p-4">
               {[1, 2].map((i) => (
                 <div key={i} className="h-14 animate-pulse rounded-xl bg-[#F7F6FC]" />
               ))}
@@ -220,15 +232,15 @@ function InboxTeamPage() {
           ) : staffList.length === 0 ? (
             <div className="p-8 text-center">
               <Users size={26} className="mx-auto text-[#6039F5]" aria-hidden="true" />
-              <p className="mt-2.5 text-sm font-semibold text-[#16132B]">No team members yet</p>
+              <p className="mt-2.5 text-sm font-semibold text-[#16132B]">No team labels yet</p>
               <p className="mt-1 text-xs text-[#524E6E]">
-                Add sales or dispatch teammates above to assign chats inside Inbox.
+                Add sales or dispatch labels above to assign chats inside Inbox.
               </p>
             </div>
           ) : (
             <div className="divide-y divide-[#F1EFF9]">
               {staffList.map((member) => {
-                const count = assignmentCounts.counts.get(member.id) ?? 0;
+                const stats = assignmentCounts.counts.get(member.id) ?? { total: 0, open: 0 };
                 return (
                   <div
                     key={member.id}
@@ -251,7 +263,7 @@ function InboxTeamPage() {
                             ·
                           </span>
                           <span className="font-mono tabular-nums">
-                            {count} {count === 1 ? "chat" : "chats"}
+                            {stats.open} open · {stats.total} total
                           </span>
                         </p>
                       </div>

@@ -1,10 +1,11 @@
-import { useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, MessageSquarePlus, Phone, Send } from "lucide-react";
+import { ArrowLeft, MessageSquarePlus, Phone, Send, UserCheck } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { supabase } from "@/integrations/supabase/client";
 import { getChannelAccent } from "@/lib/inbox-helpers";
+import { createNewInboxChat } from "@/lib/storefront-sync";
 
 export const Route = createFileRoute("/_authenticated/inbox_/new")({
   head: () => ({
@@ -12,7 +13,7 @@ export const Route = createFileRoute("/_authenticated/inbox_/new")({
       { title: "New Chat · Inbox · selliboo" },
       {
         name: "description",
-        content: "Start a new WhatsApp, Instagram, Facebook, or Website customer chat in Inbox.",
+        content: "Start a new WhatsApp, Instagram, Facebook, TikTok, or Website customer chat in Inbox.",
       },
     ],
   }),
@@ -21,18 +22,22 @@ export const Route = createFileRoute("/_authenticated/inbox_/new")({
 
 const CHANNEL_OPTIONS = [
   { id: "WhatsApp", label: "WhatsApp", note: "Send or open directly in WhatsApp" },
-  { id: "Instagram", label: "Instagram", note: "Log & reply to IG DM conversations" },
+  { id: "Instagram", label: "Instagram", note: "Reply to IG DM conversations" },
   { id: "Facebook", label: "Facebook", note: "Messenger customer conversations" },
+  { id: "TikTok", label: "TikTok", note: "TikTok Business DM conversations" },
   { id: "Website", label: "Website", note: "Storefront inquiries & walk-ins" },
 ] as const;
+
+type NewChatChannel = (typeof CHANNEL_OPTIONS)[number]["id"];
 
 function NewInboxChatPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
 
+  const [existingCustomerId, setExistingCustomerId] = useState("");
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
-  const [channel, setChannel] = useState<string>("WhatsApp");
+  const [channel, setChannel] = useState<NewChatChannel>("WhatsApp");
   const [firstMsg, setFirstMsg] = useState("");
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -40,11 +45,29 @@ function NewInboxChatPage() {
   const { data: customers = [] } = useQuery({
     queryKey: ["customerPhones"],
     queryFn: async () => {
-      const { data, error } = await supabase.from("customers").select("id,name,phone,notes");
+      const { data, error } = await supabase
+        .from("customers")
+        .select("id,name,phone,notes")
+        .order("name", { ascending: true });
       if (error) throw error;
       return data;
     },
   });
+
+  const sortedCustomers = useMemo(
+    () => [...customers].sort((a, b) => a.name.localeCompare(b.name)),
+    [customers],
+  );
+
+  function handleSelectExistingCustomer(customerId: string) {
+    setExistingCustomerId(customerId);
+    if (!customerId) return;
+    const found = sortedCustomers.find((c) => c.id === customerId);
+    if (found) {
+      setName(found.name);
+      if (found.phone) setPhone(found.phone);
+    }
+  }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -57,44 +80,26 @@ function NewInboxChatPage() {
     setSaving(true);
     setErrorMsg(null);
     try {
-      const { data, error } = await supabase
-        .from("conversations")
-        .insert({ customer_name: cleanName, channel, mode: "you" })
-        .select()
-        .single();
+      const res = await createNewInboxChat({
+        customerName: cleanName,
+        phone: phone.trim() || undefined,
+        channel,
+        firstMessage: firstMsg.trim() || undefined,
+        existingCustomerId: existingCustomerId || undefined,
+      });
 
-      if (error || !data) {
-        setErrorMsg(error?.message || "Could not create conversation.");
+      if (!res.ok || !res.conversation) {
+        setErrorMsg(res.error || "Could not create conversation.");
         return;
-      }
-
-      if (firstMsg.trim()) {
-        await supabase.from("messages").insert({
-          conversation_id: data.id,
-          sender: "customer",
-          body: firstMsg.trim(),
-        });
-      }
-
-      if (phone.trim()) {
-        const existing = customers.find(
-          (c) => c.name.trim().toLowerCase() === cleanName.toLowerCase(),
-        );
-        if (existing) {
-          await supabase.from("customers").update({ phone: phone.trim() }).eq("id", existing.id);
-        } else {
-          await supabase
-            .from("customers")
-            .insert({ name: cleanName, phone: phone.trim(), channel });
-        }
       }
 
       await qc.invalidateQueries({ queryKey: ["conversations"] });
       await qc.invalidateQueries({ queryKey: ["allInboxMessages"] });
+      await qc.invalidateQueries({ queryKey: ["inboxWorkspace"] });
       await qc.invalidateQueries({ queryKey: ["customerPhones"] });
       await qc.invalidateQueries({ queryKey: ["inboxNeedsCount"] });
 
-      void navigate({ to: "/inbox", search: { chat: data.id } });
+      void navigate({ to: "/inbox", search: { chat: res.conversation.id } });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Could not create conversation.");
     } finally {
@@ -105,7 +110,7 @@ function NewInboxChatPage() {
   return (
     <AppShell
       title="New chat"
-      intro="Start a new customer conversation or log an incoming inquiry into your Inbox."
+      intro="Start a new customer conversation or send the first outbound reply from your Inbox."
       compactHeader
       inlineHeaderAction
       headerAction={
@@ -122,7 +127,7 @@ function NewInboxChatPage() {
       <div className="mx-auto max-w-xl">
         <form
           onSubmit={(e) => void handleSubmit(e)}
-          className="rounded-2xl border border-[#E5E2F5] bg-white p-5 sm:p-6 space-y-5"
+          className="space-y-5 rounded-2xl border border-[#E5E2F5] bg-white p-5 sm:p-6"
         >
           <div className="flex items-center gap-3 border-b border-[#F1EFF9] pb-4">
             <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#F2EEFE] text-[#6039F5]">
@@ -131,7 +136,7 @@ function NewInboxChatPage() {
             <div>
               <h2 className="text-base font-bold text-[#16132B]">Customer conversation</h2>
               <p className="text-xs text-[#524E6E]">
-                Choose a channel and jump straight into the chat screen.
+                Link an existing CRM profile or add a new customer and jump straight into chat.
               </p>
             </div>
           </div>
@@ -145,6 +150,29 @@ function NewInboxChatPage() {
             </div>
           )}
 
+          {sortedCustomers.length > 0 && (
+            <label className="block space-y-1.5">
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-[#16132B]">
+                <UserCheck size={13} className="text-[#6039F5]" aria-hidden="true" />
+                <span>Existing customer (optional)</span>
+              </span>
+              <select
+                aria-label="Pick existing CRM customer"
+                value={existingCustomerId}
+                onChange={(e) => handleSelectExistingCustomer(e.target.value)}
+                className="field"
+              >
+                <option value="">Create new customer profile</option>
+                {sortedCustomers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                    {c.phone ? ` · ${c.phone}` : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
           <label className="block space-y-1.5">
             <span className="text-xs font-semibold text-[#16132B]">Customer name</span>
             <input
@@ -153,7 +181,15 @@ function NewInboxChatPage() {
               autoFocus
               placeholder="e.g. Chidi Okonkwo"
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                setName(e.target.value);
+                if (existingCustomerId) {
+                  const chosen = sortedCustomers.find((c) => c.id === existingCustomerId);
+                  if (chosen && chosen.name !== e.target.value) {
+                    setExistingCustomerId("");
+                  }
+                }
+              }}
               className="field"
             />
           </label>
@@ -212,11 +248,11 @@ function NewInboxChatPage() {
 
           <label className="block space-y-1.5">
             <span className="text-xs font-semibold text-[#16132B]">
-              Customer&apos;s first message (optional)
+              First outbound message (optional)
             </span>
             <textarea
               rows={3}
-              placeholder="Paste or type what they asked so it appears in the thread…"
+              placeholder="Write a welcome or follow-up message to send immediately on this channel…"
               value={firstMsg}
               onChange={(e) => setFirstMsg(e.target.value)}
               className="field"

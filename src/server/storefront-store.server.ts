@@ -27,10 +27,13 @@ import {
   sanitizePublicPixels,
   type AbandonedBagRecord,
   type ChannelHealthStatus,
+  type InboxDeliveryStatus,
+  type InboxMessageDelivery,
   type InboxQuickReply,
   type InboxStaffMember,
   type InboxSuggestedReply,
   type InboxThreadMeta,
+  type InboxWhisperNote,
   type OrderPipelineRecord,
   type PaymentRecord,
   type PendingStorefrontInquiry,
@@ -2787,6 +2790,145 @@ export function updateTenantThreadMeta(
     await writeStoreFile(data);
     return next;
   });
+}
+
+export async function recordInboxMessageDelivery(
+  userId: string,
+  conversationId: string,
+  delivery: InboxMessageDelivery,
+  threadPatch?: Partial<InboxThreadMeta>,
+): Promise<InboxThreadMeta> {
+  const currentWs = await getTenantInboxWorkspace(userId);
+  const currentThread = currentWs.threadMeta[conversationId];
+  const existingMap = currentThread?.messageDeliveries ?? {};
+  // Keep latest 150 message delivery entries per thread to keep JSONB payload compact.
+  const trimmedEntries = Object.entries({
+    ...existingMap,
+    [delivery.messageId]: delivery,
+  }).slice(-150);
+  return updateTenantThreadMeta(userId, conversationId, {
+    ...threadPatch,
+    messageDeliveries: Object.fromEntries(trimmedEntries),
+  });
+}
+
+export async function appendInboxWhisperNote(
+  userId: string,
+  conversationId: string,
+  note: InboxWhisperNote,
+): Promise<InboxThreadMeta> {
+  const currentWs = await getTenantInboxWorkspace(userId);
+  const existing = currentWs.threadMeta[conversationId]?.whisperNotes ?? [];
+  const nextNotes = [...existing, note].slice(-100);
+  return updateTenantThreadMeta(userId, conversationId, {
+    whisperNotes: nextNotes,
+  });
+}
+
+export async function deleteInboxWhisperNote(
+  userId: string,
+  conversationId: string,
+  noteId: string,
+): Promise<InboxThreadMeta> {
+  const currentWs = await getTenantInboxWorkspace(userId);
+  const existing = currentWs.threadMeta[conversationId]?.whisperNotes ?? [];
+  const nextNotes = existing.filter((n) => n.id !== noteId);
+  return updateTenantThreadMeta(userId, conversationId, {
+    whisperNotes: nextNotes,
+  });
+}
+
+export async function reconcileInboxMessageDeliveryReceipt(params: {
+  userId: string;
+  provider: "whatsapp" | "instagram" | "facebook";
+  status: InboxDeliveryStatus;
+  timestampIso: string;
+  providerMessageIds?: string[] | undefined;
+  watermarkMs?: number | undefined;
+  senderScopedId?: string | undefined;
+  errorCode?: string | undefined;
+  errorMessage?: string | undefined;
+}): Promise<{ updated: number }> {
+  const ws = await getTenantInboxWorkspace(params.userId);
+  const idsSet = new Set((params.providerMessageIds ?? []).map((id) => id.trim()).filter(Boolean));
+  const rankMap: Record<InboxDeliveryStatus, number> = {
+    queued: 0,
+    failed: 1,
+    sent: 2,
+    delivered: 3,
+    read: 4,
+  };
+  let updated = 0;
+
+  for (const thread of Object.values(ws.threadMeta)) {
+    const deliveries = thread.messageDeliveries;
+    if (!deliveries) continue;
+
+    const matchesSender = Boolean(
+      params.senderScopedId &&
+        thread.externalCustomerId &&
+        thread.externalCustomerId === params.senderScopedId &&
+        thread.provider === params.provider,
+    );
+
+    let threadChanged = false;
+    const nextDeliveries: Record<string, InboxMessageDelivery> = { ...deliveries };
+
+    for (const [msgId, rec] of Object.entries(deliveries)) {
+      if (rec.provider !== params.provider) continue;
+      const matchesById = Boolean(rec.providerMessageId && idsSet.has(rec.providerMessageId));
+      const sentMs = rec.sentAt ? Date.parse(rec.sentAt) : NaN;
+      const matchesByWatermark = Boolean(
+        !matchesById &&
+          matchesSender &&
+          typeof params.watermarkMs === "number" &&
+          Number.isFinite(params.watermarkMs) &&
+          Number.isFinite(sentMs) &&
+          sentMs <= params.watermarkMs,
+      );
+      if (!matchesById && !matchesByWatermark) continue;
+
+      const allowAdvance =
+        params.status === "failed"
+          ? rec.status === "queued" || rec.status === "sent"
+          : rankMap[params.status] > rankMap[rec.status];
+      if (!allowAdvance) continue;
+
+      threadChanged = true;
+      updated++;
+      nextDeliveries[msgId] = {
+        ...rec,
+        status: params.status,
+        ...(params.status === "failed"
+          ? {
+              ...(params.errorCode ? { errorCode: params.errorCode } : {}),
+              ...(params.errorMessage ? { errorMessage: params.errorMessage } : {}),
+            }
+          : {
+              errorCode: undefined,
+              errorMessage: undefined,
+            }),
+        ...(params.status === "delivered"
+          ? { deliveredAt: rec.deliveredAt || params.timestampIso }
+          : {}),
+        ...(params.status === "read"
+          ? {
+              deliveredAt: rec.deliveredAt || params.timestampIso,
+              readAt: rec.readAt || params.timestampIso,
+            }
+          : {}),
+        updatedAt: params.timestampIso,
+      };
+    }
+
+    if (threadChanged) {
+      await updateTenantThreadMeta(params.userId, thread.conversationId, {
+        messageDeliveries: nextDeliveries,
+      });
+    }
+  }
+
+  return { updated };
 }
 
 export function saveTenantQuickReplies(

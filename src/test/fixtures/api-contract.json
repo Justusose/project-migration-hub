@@ -182,6 +182,14 @@
   ],
   "type": "application/json"
  },
+ "POST /api/inbox/link-customer": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
  "POST /api/inbox/media": {
   "status": 401,
   "code": null,
@@ -198,7 +206,31 @@
   ],
   "type": "application/json"
  },
+ "POST /api/inbox/new-chat": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
  "POST /api/inbox/quick-replies": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/inbox/retry": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/inbox/send": {
   "status": 401,
   "code": null,
   "keys": [
@@ -231,6 +263,14 @@
   "type": "application/json"
  },
  "POST /api/inbox/thread-meta": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
+ },
+ "POST /api/inbox/whisper": {
   "status": 401,
   "code": null,
   "keys": [
@@ -606,6 +646,14 @@
    "pauseAiAutoReplies",
    "pausePaystackCheckouts",
    "pauseSocialPublishing"
+  ],
+  "type": "application/json"
+ },
+ "GET /api/public/inbox-media/sample-x": {
+  "status": 401,
+  "code": null,
+  "keys": [
+   "error"
   ],
   "type": "application/json"
  },

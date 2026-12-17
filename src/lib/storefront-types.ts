@@ -862,7 +862,35 @@ export interface InboxQuickReply {
   id: string;
   title: string;
   body: string;
-  channel?: "all" | "WhatsApp" | "Instagram" | "Facebook" | undefined;
+  channel?: "all" | "WhatsApp" | "Instagram" | "Facebook" | "TikTok" | undefined;
+}
+
+export type InboxDeliveryStatus = "queued" | "sent" | "delivered" | "read" | "failed";
+
+export interface InboxMessageDelivery {
+  messageId: string;
+  conversationId: string;
+  status: InboxDeliveryStatus;
+  provider: "whatsapp" | "instagram" | "facebook" | "tiktok" | "website" | "manual";
+  providerMessageId?: string | undefined;
+  mediaId?: string | undefined;
+  mediaKind?: "image" | "audio" | undefined;
+  errorCode?: string | undefined;
+  errorMessage?: string | undefined;
+  reconnectChannel?: "whatsapp" | "instagram" | "facebook" | "tiktok" | undefined;
+  attemptCount: number;
+  retryText?: string | undefined;
+  sentAt?: string | undefined;
+  deliveredAt?: string | undefined;
+  readAt?: string | undefined;
+  updatedAt: string;
+}
+
+export interface InboxWhisperNote {
+  id: string;
+  body: string;
+  authorLabel: string;
+  createdAt: string;
 }
 
 export interface InboxSuggestedReply {
@@ -879,12 +907,17 @@ export interface InboxThreadMeta {
   internalNote: string;
   assignedToId?: string | undefined;
   statusLabel?: ThreadStatusLabel | undefined;
+  /** Linked Selliboo CRM customer UUID for collision-free order/phone lookup. */
+  customerId?: string | undefined;
   /** Immutable customer identity bound to this conversation thread. */
   customerIdentityId?: string | undefined;
-  provider?: "whatsapp" | "instagram" | "facebook" | "tiktok" | undefined;
+  provider?: "whatsapp" | "instagram" | "facebook" | "tiktok" | "website" | undefined;
   assetId?: string | undefined;
   externalCustomerId?: string | undefined;
   customerHandle?: string | undefined;
+  lastCustomerMessageAt?: string | undefined;
+  whisperNotes?: InboxWhisperNote[] | undefined;
+  messageDeliveries?: Record<string, InboxMessageDelivery> | undefined;
   updatedAt?: string | undefined;
 }
 

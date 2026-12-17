@@ -13,6 +13,7 @@ import type {
   BillingWorkspaceState,
   BusinessProfileSettings,
   DeliveryAreaItem,
+  InboxMessageDelivery,
   InboxQuickReply,
   InboxStaffMember,
   InboxSuggestedReply,
@@ -533,6 +534,188 @@ export async function fetchAuthenticatedMediaBlobUrl(url: string): Promise<strin
   if (!res.ok) return null;
   const blob = await res.blob();
   return URL.createObjectURL(blob);
+}
+
+export interface InboxSendResponse {
+  ok: boolean;
+  message?: {
+    id: string;
+    conversation_id: string;
+    sender: string;
+    body: string;
+    created_at: string;
+  } | undefined;
+  delivery?: InboxMessageDelivery | undefined;
+  threadMeta?: InboxThreadMeta | undefined;
+  whatsappUrl?: string | null | undefined;
+  paymentUrl?: string | null | undefined;
+  replyError?: string | undefined;
+  replyCode?: string | undefined;
+  reconnectUrl?: string | undefined;
+  error?: string | undefined;
+  code?: string | undefined;
+}
+
+export async function sendInboxMessage(payload: {
+  conversationId: string;
+  body: string;
+  plainText?: string | undefined;
+  sender?: "you" | "customer" | undefined;
+  customerPhone?: string | undefined;
+  customerId?: string | undefined;
+  customerIdentityId?: string | undefined;
+  attachPaystackLink?: boolean | undefined;
+  orderNumber?: number | undefined;
+  itemsSummary?: string | undefined;
+  amount?: number | undefined;
+}): Promise<InboxSendResponse> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, error: "Sign in to send messages." };
+  const res = await withImpersonationFetch("/api/inbox/send", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json().catch(() => ({}))) as Partial<InboxSendResponse>;
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: json.error || `Could not send message (HTTP ${res.status}).`,
+      ...(json.code ? { code: json.code } : {}),
+      ...(json.reconnectUrl ? { reconnectUrl: json.reconnectUrl } : {}),
+    };
+  }
+  return {
+    ok: true,
+    ...json,
+  };
+}
+
+export async function retryInboxMessage(payload: {
+  conversationId: string;
+  messageId: string;
+}): Promise<InboxSendResponse> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, error: "Sign in to retry message." };
+  const res = await withImpersonationFetch("/api/inbox/retry", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json().catch(() => ({}))) as Partial<InboxSendResponse>;
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: json.error || `Could not retry message (HTTP ${res.status}).`,
+      ...(json.code ? { code: json.code } : {}),
+      ...(json.reconnectUrl ? { reconnectUrl: json.reconnectUrl } : {}),
+    };
+  }
+  return {
+    ok: true,
+    ...json,
+  };
+}
+
+export async function addInboxWhisperNote(payload: {
+  conversationId: string;
+  body: string;
+}): Promise<{ ok: boolean; threadMeta?: InboxThreadMeta | undefined; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, error: "Sign in to save whisper notes." };
+  const res = await withImpersonationFetch("/api/inbox/whisper", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ action: "add", ...payload }),
+  });
+  const json = (await res.json().catch(() => ({}))) as { threadMeta?: InboxThreadMeta; error?: string };
+  if (!res.ok) return { ok: false, error: json.error || "Could not save whisper note." };
+  return { ok: true, threadMeta: json.threadMeta };
+}
+
+export async function deleteInboxWhisperNote(payload: {
+  conversationId: string;
+  noteId: string;
+}): Promise<{ ok: boolean; threadMeta?: InboxThreadMeta | undefined; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, error: "Sign in to remove whisper note." };
+  const res = await withImpersonationFetch("/api/inbox/whisper", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ action: "delete", ...payload }),
+  });
+  const json = (await res.json().catch(() => ({}))) as { threadMeta?: InboxThreadMeta; error?: string };
+  if (!res.ok) return { ok: false, error: json.error || "Could not remove whisper note." };
+  return { ok: true, threadMeta: json.threadMeta };
+}
+
+export async function linkInboxCustomer(payload: {
+  conversationId: string;
+  customerId: string;
+}): Promise<{ ok: boolean; threadMeta?: InboxThreadMeta | undefined; error?: string | undefined }> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, error: "Sign in to link customer." };
+  const res = await withImpersonationFetch("/api/inbox/link-customer", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json().catch(() => ({}))) as { threadMeta?: InboxThreadMeta; error?: string };
+  if (!res.ok) return { ok: false, error: json.error || "Could not link customer." };
+  return { ok: true, threadMeta: json.threadMeta };
+}
+
+export async function createNewInboxChat(payload: {
+  customerName: string;
+  phone?: string | undefined;
+  channel: "WhatsApp" | "Instagram" | "Facebook" | "TikTok" | "Website";
+  firstMessage?: string | undefined;
+  existingCustomerId?: string | undefined;
+}): Promise<{
+  ok: boolean;
+  conversation?: { id: string; customer_name: string; channel: string } | undefined;
+  whatsappUrl?: string | null | undefined;
+  replyError?: string | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, error: "Sign in to start a chat." };
+  const res = await withImpersonationFetch("/api/inbox/new-chat", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json().catch(() => ({}))) as {
+    conversation?: { id: string; customer_name: string; channel: string };
+    whatsappUrl?: string | null;
+    replyError?: string;
+    error?: string;
+  };
+  if (!res.ok) return { ok: false, error: json.error || `Could not start chat (HTTP ${res.status}).` };
+  return {
+    ok: true,
+    conversation: json.conversation,
+    whatsappUrl: json.whatsappUrl,
+    replyError: json.replyError,
+  };
 }
 
 export interface SettingsWorkspaceResponse {

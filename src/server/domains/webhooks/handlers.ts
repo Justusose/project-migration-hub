@@ -36,8 +36,10 @@ import {
   getTenantBusinessTikTok,
   getTenantChannels,
   isWorkspaceSuspended,
+  reconcileInboxMessageDeliveryReceipt,
   saveTenantExternalContactIdentity,
   type TenantSocialChannels,
+  updateTenantThreadMeta,
   upsertTenantChannels,
 } from "../../storefront-store.server";
 import {
@@ -271,6 +273,12 @@ export async function executeVerifiedWebhookJob(params: {
       };
       inquiry.syncedToSupabase = await tryMirrorInquiryToSupabaseAdmin(inquiry);
       await addPendingInquiry(inquiry);
+      if (inquiry.conversationId) {
+        await updateTenantThreadMeta(job.tenantUserId, inquiry.conversationId, {
+          lastCustomerMessageAt: inquiry.createdAt,
+          statusLabel: "needs_action",
+        }).catch(() => undefined);
+      }
       ingested = 1;
     }
     await recordInboundWebhookAssetEvent({
@@ -300,6 +308,46 @@ export async function executeVerifiedWebhookJob(params: {
         userId: job.tenantUserId,
         statuses,
       }).catch(() => undefined);
+
+      for (const st of statuses) {
+        const wamid = typeof st["id"] === "string" ? st["id"].trim() : "";
+        const rawStatus = typeof st["status"] === "string" ? st["status"].trim().toLowerCase() : "";
+        const mappedStatus =
+          rawStatus === "sent" || rawStatus === "delivered" || rawStatus === "read" || rawStatus === "failed"
+            ? rawStatus
+            : null;
+        if (!wamid || !mappedStatus) continue;
+        const tsNum =
+          typeof st["timestamp"] === "string"
+            ? Number.parseInt(st["timestamp"], 10)
+            : typeof st["timestamp"] === "number"
+              ? st["timestamp"]
+              : NaN;
+        const timestampIso = Number.isFinite(tsNum)
+          ? new Date(tsNum * 1000).toISOString()
+          : new Date().toISOString();
+        const errs = Array.isArray(st["errors"]) ? (st["errors"] as Array<Record<string, unknown>>) : [];
+        const firstErr = errs[0];
+        const errorCode =
+          firstErr && (typeof firstErr["code"] === "number" || typeof firstErr["code"] === "string")
+            ? String(firstErr["code"])
+            : undefined;
+        const errorMessage =
+          firstErr && typeof firstErr["title"] === "string"
+            ? firstErr["title"]
+            : firstErr && typeof firstErr["message"] === "string"
+              ? firstErr["message"]
+              : undefined;
+        await reconcileInboxMessageDeliveryReceipt({
+          userId: job.tenantUserId,
+          provider: "whatsapp",
+          status: mappedStatus,
+          timestampIso,
+          providerMessageIds: [wamid],
+          errorCode,
+          errorMessage,
+        }).catch(() => undefined);
+      }
     }
 
     if (
@@ -388,6 +436,22 @@ export async function executeVerifiedWebhookJob(params: {
       }
     }
 
+    if (ev.delivery) {
+      const deliveryTs =
+        typeof ev.delivery.watermark === "number" && Number.isFinite(ev.delivery.watermark)
+          ? new Date(ev.delivery.watermark).toISOString()
+          : new Date().toISOString();
+      await reconcileInboxMessageDeliveryReceipt({
+        userId: job.tenantUserId,
+        provider: storeChannelKey,
+        status: "delivered",
+        timestampIso: deliveryTs,
+        providerMessageIds: ev.delivery.mids,
+        watermarkMs: ev.delivery.watermark,
+        senderScopedId: senderId || undefined,
+      }).catch(() => undefined);
+    }
+
     if (!isInstagram && ev.delivery) {
       const recipientHash = senderId
         ? sha256Hex(`${job.assetId}:${senderId}`).slice(0, 32)
@@ -411,6 +475,21 @@ export async function executeVerifiedWebhookJob(params: {
           dispatchId: rec.updatedRecords[0]?.id,
         }).catch(() => undefined);
       }
+    }
+
+    if (ev.read) {
+      const readTs =
+        typeof ev.read.watermark === "number" && Number.isFinite(ev.read.watermark)
+          ? new Date(ev.read.watermark).toISOString()
+          : new Date().toISOString();
+      await reconcileInboxMessageDeliveryReceipt({
+        userId: job.tenantUserId,
+        provider: storeChannelKey,
+        status: "read",
+        timestampIso: readTs,
+        watermarkMs: ev.read.watermark,
+        senderScopedId: senderId || undefined,
+      }).catch(() => undefined);
     }
 
     if (!isInstagram && ev.read) {
@@ -513,6 +592,12 @@ export async function executeVerifiedWebhookJob(params: {
         };
         inquiry.syncedToSupabase = await tryMirrorInquiryToSupabaseAdmin(inquiry);
         await addPendingInquiry(inquiry);
+        if (inquiry.conversationId) {
+          await updateTenantThreadMeta(job.tenantUserId, inquiry.conversationId, {
+            lastCustomerMessageAt: inquiry.createdAt,
+            statusLabel: "needs_action",
+          }).catch(() => undefined);
+        }
         ingested = 1;
       }
     }
@@ -2145,6 +2230,12 @@ export async function handleTikTokWebhookPost(request: Request): Promise<Respons
   };
   inquiry.syncedToSupabase = await tryMirrorInquiryToSupabaseAdmin(inquiry);
   await addPendingInquiry(inquiry);
+  if (inquiry.conversationId) {
+    await updateTenantThreadMeta(matched.userId, inquiry.conversationId, {
+      lastCustomerMessageAt: inquiry.createdAt,
+      statusLabel: "needs_action",
+    }).catch(() => undefined);
+  }
   return jsonResponse({ ok: true, ingested: 1 });
 }
 
