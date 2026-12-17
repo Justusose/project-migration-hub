@@ -238,7 +238,6 @@ function buildDefaultApprovalRegistry(): Record<string, Meta29ApprovalEntry> {
   for (const cap of META_29_CAPABILITIES) {
     const isDevDefault =
       cap.code === "public_profile" ||
-      cap.code === "email" ||
       cap.code === "pages_show_list" ||
       cap.code === "instagram_basic";
     out[cap.code] = {

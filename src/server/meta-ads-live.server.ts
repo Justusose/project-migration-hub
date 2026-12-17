@@ -410,29 +410,15 @@ export async function verifyServerSpendAuthorization(params: {
   }
 
   if (params.partnershipGrantId && params.action === "create_paused") {
-    const pGate = await checkUserMetaCapabilityGate({
-      userId: params.userId,
-      assetType: "facebook_page",
-      requiredScopes: ["facebook_branded_content_ads_brand"],
-    });
-    if (!pGate.gate.allowed && pGate.gate.error) {
-      return {
-        ok: false,
-        statusCode: 403,
-        error: pGate.gate.error,
-      };
-    }
-    const eligibility = await checkPartnershipBoostEligibility({
-      userId: params.userId,
-      grantId: params.partnershipGrantId,
-    });
-    if (!eligibility.eligible && eligibility.error) {
-      return {
-        ok: false,
-        statusCode: 403,
-        error: eligibility.error,
-      };
-    }
+    return {
+      ok: false,
+      statusCode: 403,
+      error: buildStructuredMetaError(
+        "FEATURE_NOT_APPROVED",
+        "Creator Partnership Ads are excluded from this workspace configuration.",
+        "Launch standard brand campaigns using your connected Facebook Page and Instagram Business Account.",
+      ),
+    };
   }
 
   if (params.action === "activate" || params.action === "update_budget") {

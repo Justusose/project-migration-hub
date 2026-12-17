@@ -3589,70 +3589,29 @@ export async function handleMetaPlatformRoute(
     });
   }
 
-  // ── M08: Branded Content Partnerships ──────────────────────────────────────
+  // ── Creator Partnerships disabled (Branded Content scopes excluded) ─────────
   if (pathname === "/api/meta/partnerships" && method === "GET") {
-    const grants = await listPartnershipGrantsForUser(user.id);
-    return deps.jsonResponse({ grants });
+    return deps.jsonResponse({ grants: [] });
   }
 
   if (pathname === "/api/meta/partnerships/request" && method === "POST") {
-    let rawBody: unknown;
-    try {
-      rawBody = await request.json();
-    } catch {
-      return deps.jsonResponse({ error: "Invalid JSON payload." }, 400);
-    }
-    const parsed = RequestPartnershipSchema.safeParse(rawBody);
-    if (!parsed.success) {
-      return deps.jsonResponse({ error: "Invalid partnership grant request." }, 400);
-    }
-    const gate = await checkUserMetaCapabilityGate({
-      userId: user.id,
-      assetType: "facebook_page",
-      requiredScopes: ["facebook_branded_content_ads_brand"],
-    });
-    if (!gate.gate.allowed && gate.gate.error) {
-      return deps.jsonResponse(
-        { error: gate.gate.error.message, structuredError: gate.gate.error },
-        403,
-      );
-    }
-    const channels = await getTenantChannels(user.id);
-    const brandPageId = channels?.facebook?.pageId || gate.asset?.assetId || "page_unlinked";
-    const d = parsed.data;
-    const grant = await upsertPartnershipGrantRecord({
-      userId: user.id,
-      brandPageId,
-      brandPageName: channels?.facebook?.pageName || "Connected Facebook Page",
-      creatorId: d.creatorId || d.creatorHandle.replace(/^@/, ""),
-      creatorHandle: d.creatorHandle.startsWith("@") ? d.creatorHandle : `@${d.creatorHandle}`,
-      contentId: d.contentId,
-      captionPreview: d.captionPreview,
-      ...(d.permalink ? { permalinkUrl: d.permalink } : {}),
-      grantStatus: "pending",
-      allowlistStatus: brandPageId !== "page_unlinked" ? "eligible" : "not_allowlisted",
-    });
-    return deps.jsonResponse({ ok: true, grant }, 201);
+    return deps.jsonResponse(
+      {
+        error:
+          "Creator Partnership Authorization is excluded from Selliboo's current Meta integration.",
+      },
+      410,
+    );
   }
 
   if (pathname === "/api/meta/partnerships/status" && method === "POST") {
-    let rawBody: unknown;
-    try {
-      rawBody = await request.json();
-    } catch {
-      return deps.jsonResponse({ error: "Invalid JSON payload." }, 400);
-    }
-    const parsed = UpdatePartnershipStatusSchema.safeParse(rawBody);
-    if (!parsed.success) {
-      return deps.jsonResponse({ error: "Invalid partnership status action." }, 400);
-    }
-    const updated = await updatePartnershipGrantStatus({
-      userId: user.id,
-      grantId: parsed.data.grantId,
-      grantStatus: parsed.data.action === "revoke" ? "revoked" : "active",
-    });
-    if (!updated) return deps.jsonResponse({ error: "Partnership grant not found." }, 404);
-    return deps.jsonResponse({ ok: true, grant: updated });
+    return deps.jsonResponse(
+      {
+        error:
+          "Creator Partnership Authorization is excluded from Selliboo's current Meta integration.",
+      },
+      410,
+    );
   }
 
   // ── M09: Instagram Business Messaging Conversions API ──────────────────────

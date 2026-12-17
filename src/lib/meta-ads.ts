@@ -533,7 +533,6 @@ export function buildMetaAdCreativeCreatePayload(params: {
   return {
     name: `${params.name.trim()} Creative`,
     object_story_spec: objectStorySpec,
-    ...(params.partnershipContentId ? { branded_content_sponsor_page_id: params.pageId } : {}),
   };
 }
 

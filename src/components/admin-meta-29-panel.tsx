@@ -131,6 +131,9 @@ export function AdminMeta29Panel() {
   });
 
   const readyCount = items.filter((i) => i.score.ready).length;
+  const permissionCount = items.filter((i) => i.spec.kind === "permission").length;
+  const featureCount = items.filter((i) => i.spec.kind === "feature").length;
+  const tierCount = items.filter((i) => i.spec.kind === "access_tier").length;
   const approvedLiveCount = items.filter(
     (i) => i.entry.externalMetaStatus === "approved_live",
   ).length;
@@ -145,13 +148,13 @@ export function AdminMeta29Panel() {
             <div className="flex items-center gap-2">
               <ShieldCheck className="h-5 w-5 text-[#6039F5]" />
               <h2 className="text-lg font-bold text-[#16132B]">
-                Meta 29 Capabilities App Review & Readiness Registry
+                Meta App Review &amp; Readiness Registry ({items.length} Capabilities)
               </h2>
             </div>
             <p className="mt-1 text-sm text-[#524E6E]">
-              Live tracking across all 25 Graph/WhatsApp/Marketing permissions, 3 App Features, and
-              1 Marketing API Access Tier. No secret tokens ever appear in exported evidence
-              bundles.
+              Live tracking across {permissionCount} Graph/WhatsApp/Marketing permissions,{" "}
+              {featureCount} App Features, and {tierCount} Marketing API Access Tier. No secret
+              tokens ever appear in exported evidence bundles.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -196,7 +199,7 @@ export function AdminMeta29Panel() {
           <div className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3">
             <p className="text-xs font-medium text-[#524E6E]">Tracked Capabilities</p>
             <p className="mt-1 text-xl font-bold text-[#16132B] tabular-nums">
-              {items.length} / 29
+              {items.length} / {items.length}
             </p>
           </div>
           <div className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3">
@@ -301,9 +304,9 @@ export function AdminMeta29Panel() {
           onChange={(e) => setKindFilter(e.target.value)}
         >
           <option value="all">All Kinds</option>
-          <option value="permission">Permissions (25)</option>
-          <option value="feature">App Features (3)</option>
-          <option value="access_tier">Access Tier (1)</option>
+          <option value="permission">Permissions ({permissionCount})</option>
+          <option value="feature">App Features ({featureCount})</option>
+          <option value="access_tier">Access Tier ({tierCount})</option>
         </select>
 
         <select

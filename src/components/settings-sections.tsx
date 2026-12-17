@@ -554,9 +554,9 @@ export function BusinessProfileSubPage({
           <div>
             <h2 className="text-lg font-bold text-[#16132B]">Linked Facebook Identity</h2>
             <p className="mt-1 text-sm text-[#524E6E]">
-              Optional <code className="font-mono text-xs">public_profile</code> &amp;{" "}
-              <code className="font-mono text-xs">email</code> login association. Works cleanly even
-              if email sharing is declined in Facebook Login.
+              Optional <code className="font-mono text-xs">public_profile</code> account association.
+              Selliboo manages sign-in with your own workspace email and does not request Meta{" "}
+              <code className="font-mono text-xs">email</code> permission.
             </p>
           </div>
           {metaOverview?.linkedIdentity ? (
@@ -587,9 +587,8 @@ export function BusinessProfileSubPage({
               <span className="font-mono">{metaOverview.linkedIdentity.metaUserId}</span>)
             </p>
             <p className="text-[#524E6E]">
-              {metaOverview.linkedIdentity.emailDeclined
-                ? "Email permission was declined during login — Selliboo safely keeps your primary workspace email without prompting repeatedly."
-                : `Verified email: ${metaOverview.linkedIdentity.email || "—"}`}
+              Linked with Facebook <code className="font-mono">public_profile</code> only. Your
+              Selliboo account email stays managed independently.
             </p>
           </div>
         )}

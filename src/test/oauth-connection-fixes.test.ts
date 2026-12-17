@@ -325,13 +325,19 @@ describe("OAuth & channel connection regressions", () => {
     expect(new URL(allJson.url!).searchParams.get("config_id")).toBe("777666555444333");
   });
 
-  it("accepts valid extended Meta env scopes while still rejecting unknown, feature, and cross-provider values", () => {
+  it("accepts valid extended Meta env scopes while still rejecting unknown, feature, excluded, and cross-provider values", () => {
     expect(
       parseValidatedMetaScopes({
         configKey: "all",
-        rawValue: "public_profile,email,pages_show_list,leads_retrieval,ads_read",
+        rawValue: "public_profile,pages_read_engagement,pages_show_list,leads_retrieval,ads_read",
       }),
-    ).toEqual(["public_profile", "email", "pages_show_list", "leads_retrieval", "ads_read"]);
+    ).toEqual([
+      "public_profile",
+      "pages_read_engagement",
+      "pages_show_list",
+      "leads_retrieval",
+      "ads_read",
+    ]);
 
     expect(
       parseValidatedMetaScopes({
@@ -340,6 +346,12 @@ describe("OAuth & channel connection regressions", () => {
       }),
     ).toEqual(["pages_show_list", "business_management"]);
 
+    expect(() =>
+      parseValidatedMetaScopes({ configKey: "all", rawValue: "email" }),
+    ).toThrow(MetaScopeValidationError);
+    expect(() =>
+      parseValidatedMetaScopes({ configKey: "all", rawValue: "facebook_branded_content_ads_brand" }),
+    ).toThrow(MetaScopeValidationError);
     expect(() =>
       parseValidatedMetaScopes({ configKey: "all", rawValue: "totally_invalid_scope" }),
     ).toThrow(MetaScopeValidationError);
@@ -676,9 +688,9 @@ describe("OAuth & channel connection regressions", () => {
     expect(ch?.instagram?.accessToken).toBe("pg_restored_ig_tok");
   });
 
-  it("strips legacy Ads-only scopes from META_FACEBOOK_SCOPES while still rejecting unknown tokens", async () => {
+  it("strips legacy Ads-only scopes from META_FACEBOOK_SCOPES while rejecting excluded tokens", async () => {
     process.env["META_FACEBOOK_SCOPES"] =
-      "pages_show_list,pages_read_engagement,pages_messaging,ads_read,ads_management,facebook_branded_content_ads_brand";
+      "pages_show_list,pages_read_engagement,pages_messaging,ads_read,ads_management";
     globalThis.fetch = vi.fn(async (input) => {
       const r = mockSupabaseForUser("u_legacy_fb_scopes")(String(input));
       if (r) return r;
@@ -696,6 +708,13 @@ describe("OAuth & channel connection regressions", () => {
     expect(scopes).not.toContain("ads_read");
     expect(scopes).not.toContain("ads_management");
     expect(scopes).not.toContain("facebook_branded_content_ads_brand");
+
+    process.env["META_FACEBOOK_SCOPES"] =
+      "pages_show_list,pages_messaging,facebook_branded_content_ads_brand";
+    const blockedRes = await handleApiRequest(
+      makeAuthRequest("https://selliboo.com.ng/api/oauth/meta/start?channel=facebook"),
+    );
+    expect(blockedRes?.status).toBe(400);
   });
 
   it("marks instagramOAuthAvailable false when INSTAGRAM_APP_ID equals META_APP_ID so UI uses Meta Instagram OAuth", async () => {

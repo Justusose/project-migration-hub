@@ -58,11 +58,7 @@ export function resolveValidatedMetaEnvScopes(
       // Ads scopes are requested incrementally inside Ads Manager (channel=ads),
       // so strip them cleanly if left over from an older bundled env var while
       // still rejecting any unknown, feature-name, or cross-provider scope tokens.
-      const adsOnlyScopes = new Set([
-        "ads_read",
-        "ads_management",
-        "facebook_branded_content_ads_brand",
-      ]);
+      const adsOnlyScopes = new Set(["ads_read", "ads_management"]);
       const kept = envOverride
         .split(",")
         .map((s) => s.trim())

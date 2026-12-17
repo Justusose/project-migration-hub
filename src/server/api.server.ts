@@ -1849,13 +1849,13 @@ export function isAllowedMetaCallbackUri(rawUri: string): boolean {
   }
 }
 
-const DEFAULT_META_IDENTITY_SCOPES = "public_profile,email";
+const DEFAULT_META_IDENTITY_SCOPES = "public_profile";
 const DEFAULT_META_ADS_SCOPES =
-  "ads_read,ads_management,pages_manage_ads,business_management,facebook_branded_content_ads_brand";
+  "ads_read,ads_management,pages_manage_ads,business_management";
 const DEFAULT_META_LEADS_SCOPES =
   "leads_retrieval,pages_show_list,pages_read_engagement,pages_read_user_content,pages_manage_engagement";
 const DEFAULT_META_FULL_29_SCOPES =
-  "public_profile,email,pages_show_list,pages_read_engagement,pages_messaging,pages_manage_posts,pages_read_user_content,pages_manage_engagement,pages_utility_messaging,pages_manage_ads,read_insights,leads_retrieval,instagram_basic,instagram_manage_messages,instagram_content_publish,instagram_manage_comments,instagram_manage_insights,instagram_manage_events,whatsapp_business_management,whatsapp_business_messaging,business_management,ads_read,ads_management,facebook_branded_content_ads_brand";
+  "public_profile,pages_show_list,pages_read_engagement,pages_messaging,pages_manage_posts,pages_read_user_content,pages_manage_engagement,pages_utility_messaging,pages_manage_ads,read_insights,leads_retrieval,instagram_basic,instagram_manage_messages,instagram_content_publish,instagram_manage_comments,instagram_manage_insights,instagram_manage_events,whatsapp_business_management,whatsapp_business_messaging,business_management,ads_read,ads_management";
 
 export function parseRequestedCapabilitiesParam(raw: string | null): string[] | undefined {
   if (!raw) return undefined;

@@ -162,7 +162,7 @@ export const META_29_CAPABILITIES: readonly Meta29CapabilitySpec[] = [
     requiredTasks: ["MODERATE", "ANALYZE"],
     surfaceRoute: "/manage-accounts",
     businessPurpose:
-      "Syncs published Facebook Page posts, engagement metrics, and Branded Content allowlist eligibility.",
+      "Syncs published Facebook Page posts and aggregate Page engagement metrics.",
     dataAndPolicySummary:
       "Fetches Page posts and aggregate counts scoped strictly to the tenant's selected Page.",
     reviewerSteps: [
@@ -362,44 +362,6 @@ export const META_29_CAPABILITIES: readonly Meta29CapabilitySpec[] = [
   },
   {
     index: 17,
-    code: "facebook_branded_content_ads_brand",
-    label: "Branded Content Ads (Brand)",
-    kind: "permission",
-    wave: "Wave 3",
-    module: "M08",
-    dependsOn: ["pages_show_list", "pages_read_engagement", "ads_management"],
-    requiredTasks: ["ADVERTISE", "MODERATE"],
-    surfaceRoute: "/ads-manager",
-    businessPurpose:
-      "Lets brand Pages manage creator partnership permissions, verify allowlist status, and launch paused Partnership Ads.",
-    dataAndPolicySummary:
-      "Blocks partnership ad boosting unless an active creator grant & brand allowlist eligibility check pass.",
-    reviewerSteps: [
-      "Open Ads Manager → Partnerships tab.",
-      "Inspect tagged partner posts, request/revoke permission, and test paused Partnership Ad wizard.",
-    ],
-  },
-  {
-    index: 18,
-    code: "email",
-    label: "Email (Optional Sign-In)",
-    kind: "permission",
-    wave: "Wave 2",
-    module: "M10",
-    dependsOn: ["public_profile"],
-    requiredTasks: [],
-    surfaceRoute: "/signin",
-    businessPurpose:
-      "Allows optional pre-filling or conflict-checked identity linking during 'Continue with Facebook' sign-in.",
-    dataAndPolicySummary:
-      "Never requested during business asset OAuth; declined email gracefully falls back without blocking login.",
-    reviewerSteps: [
-      "Open Sign In or Settings → Profile → Linked Identity.",
-      "Test Facebook Identity linking including conflict re-auth and declined-email fallback.",
-    ],
-  },
-  {
-    index: 19,
     code: "pages_manage_engagement",
     label: "Pages Manage Engagement",
     kind: "permission",
@@ -418,7 +380,7 @@ export const META_29_CAPABILITIES: readonly Meta29CapabilitySpec[] = [
     ],
   },
   {
-    index: 20,
+    index: 18,
     code: "pages_manage_posts",
     label: "Pages Manage Posts",
     kind: "permission",
@@ -437,7 +399,7 @@ export const META_29_CAPABILITIES: readonly Meta29CapabilitySpec[] = [
     ],
   },
   {
-    index: 21,
+    index: 19,
     code: "pages_manage_ads",
     label: "Pages Manage Ads",
     kind: "permission",
@@ -456,7 +418,7 @@ export const META_29_CAPABILITIES: readonly Meta29CapabilitySpec[] = [
     ],
   },
   {
-    index: 22,
+    index: 20,
     code: "leads_retrieval",
     label: "Leads Retrieval",
     kind: "permission",
@@ -475,7 +437,7 @@ export const META_29_CAPABILITIES: readonly Meta29CapabilitySpec[] = [
     ],
   },
   {
-    index: 23,
+    index: 21,
     code: "whatsapp_business_messaging",
     label: "WhatsApp Business Messaging",
     kind: "permission",
@@ -494,7 +456,7 @@ export const META_29_CAPABILITIES: readonly Meta29CapabilitySpec[] = [
     ],
   },
   {
-    index: 24,
+    index: 22,
     code: "public_profile",
     label: "Public Profile (Optional Sign-In)",
     kind: "permission",
@@ -504,16 +466,16 @@ export const META_29_CAPABILITIES: readonly Meta29CapabilitySpec[] = [
     requiredTasks: [],
     surfaceRoute: "/signin",
     businessPurpose:
-      "Supports optional 'Continue with Facebook' sign-in and account linking without touching business asset permissions.",
+      "Supports optional Facebook identity association without touching business asset permissions or requesting email.",
     dataAndPolicySummary:
-      "Stores only OAuth subject ID, display name, and optional avatar in linked_identity; safely unlinkable.",
+      "Stores only OAuth subject ID and display name in linked_identity; safely unlinkable.",
     reviewerSteps: [
-      "Open Sign In (/signin) or Settings → Profile.",
-      "Link and unlink a Facebook identity cleanly while retaining primary email access.",
+      "Open Settings → Profile → Linked Facebook Identity.",
+      "Link and unlink a Facebook identity cleanly while retaining primary Selliboo email access.",
     ],
   },
   {
-    index: 25,
+    index: 23,
     code: "whatsapp_business_management",
     label: "WhatsApp Business Management",
     kind: "permission",
@@ -532,7 +494,7 @@ export const META_29_CAPABILITIES: readonly Meta29CapabilitySpec[] = [
     ],
   },
   {
-    index: 26,
+    index: 24,
     code: "Human Agent",
     label: "Human Agent Window Extension",
     kind: "feature",
@@ -551,7 +513,7 @@ export const META_29_CAPABILITIES: readonly Meta29CapabilitySpec[] = [
     ],
   },
   {
-    index: 27,
+    index: 25,
     code: "Page Mentions",
     label: "Page Mentions",
     kind: "feature",
@@ -570,7 +532,7 @@ export const META_29_CAPABILITIES: readonly Meta29CapabilitySpec[] = [
     ],
   },
   {
-    index: 28,
+    index: 26,
     code: "Business Asset User Profile Access",
     label: "Business Asset User Profile Access",
     kind: "feature",
@@ -589,7 +551,7 @@ export const META_29_CAPABILITIES: readonly Meta29CapabilitySpec[] = [
     ],
   },
   {
-    index: 29,
+    index: 27,
     code: "Marketing API Access Tier",
     label: "Marketing API Access Tier",
     kind: "access_tier",

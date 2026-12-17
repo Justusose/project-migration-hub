@@ -297,9 +297,29 @@ export const DASHBOARD_FEATURE_NAMES = [
   "Page Public Content Access",
   "Page Public Metadata Access",
   "Instagram Public Content Access",
+  "Creator Partnership Authorization",
   "Business Asset User Profile Access",
   "Live Video API",
 ] as const;
+
+export const EXCLUDED_META_SCOPES = [
+  "email",
+  "facebook_branded_content_ads_brand",
+  "instagram_branded_content_ads_brand",
+  "instagram_branded_content_brand",
+  "instagram_branded_content_creator",
+  "instagram_creator_marketplace_discovery",
+  "facebook_creator_marketplace_discovery",
+  "instagram_creator_marketplace_messaging",
+  "user_friends",
+  "user_birthday",
+  "user_location",
+  "user_photos",
+  "user_videos",
+  "user_posts",
+] as const;
+
+const EXCLUDED_META_SCOPE_SET = new Set<string>(EXCLUDED_META_SCOPES);
 
 const NORMALIZED_DASHBOARD_FEATURE_SET = new Set(
   DASHBOARD_FEATURE_NAMES.flatMap((name) => [
@@ -376,7 +396,6 @@ export const EXTENDED_ENV_ALLOWLIST_SCOPES_BY_CONFIG: Record<
   facebook: [
     ...ALLOWLISTED_SCOPES_BY_CONFIG.facebook,
     "public_profile",
-    "email",
     "business_management",
     "pages_utility_messaging",
     "pages_manage_ads",
@@ -392,14 +411,12 @@ export const EXTENDED_ENV_ALLOWLIST_SCOPES_BY_CONFIG: Record<
     "pages_manage_engagement",
     "read_insights",
     "public_profile",
-    "email",
     "instagram_manage_events",
   ],
-  whatsapp: [...ALLOWLISTED_SCOPES_BY_CONFIG.whatsapp, "public_profile", "email"],
+  whatsapp: [...ALLOWLISTED_SCOPES_BY_CONFIG.whatsapp, "public_profile"],
   all: [
     ...ALLOWLISTED_SCOPES_BY_CONFIG.all,
     "public_profile",
-    "email",
     "pages_utility_messaging",
     "pages_manage_ads",
     "read_insights",
@@ -407,7 +424,6 @@ export const EXTENDED_ENV_ALLOWLIST_SCOPES_BY_CONFIG: Record<
     "instagram_manage_events",
     "ads_read",
     "ads_management",
-    "facebook_branded_content_ads_brand",
   ],
   instagram_login: [...ALLOWLISTED_SCOPES_BY_CONFIG.instagram_login],
 };
@@ -606,7 +622,7 @@ export function parseValidatedMetaScopes(params: {
         continue;
       }
 
-      if (!allowlist.has(token)) {
+      if (EXCLUDED_META_SCOPE_SET.has(token) || !allowlist.has(token)) {
         unknownHits.push(token);
         continue;
       }

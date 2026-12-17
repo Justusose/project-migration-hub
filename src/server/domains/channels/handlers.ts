@@ -1549,20 +1549,18 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
     let connectedIgHandle = "";
     let connectedWaPhone = "";
 
-    // Resolve Meta user ID & granted/declined permissions
+    // Resolve Meta user ID
     let metaUserId = "";
     let fbName = "";
-    let fbEmail = "";
     try {
-      const meRes = await fetch("https://graph.facebook.com/v21.0/me?fields=id,name,email", {
+      const meRes = await fetch("https://graph.facebook.com/v21.0/me?fields=id,name", {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
       await recordMetaResponseRateHeaders(meRes.headers);
       if (meRes.ok) {
-        const meJson = (await meRes.json()) as { id?: string; name?: string; email?: string };
+        const meJson = (await meRes.json()) as { id?: string; name?: string };
         metaUserId = (meJson.id || "").trim();
         fbName = (meJson.name || "").trim();
-        fbEmail = (meJson.email || "").trim();
       }
     } catch {
       // Non-fatal
@@ -1588,8 +1586,7 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
         userId: verifiedState.userId,
         metaUserId,
         displayName: fbName || "Facebook User",
-        email: fbEmail || undefined,
-        emailDeclined: !fbEmail || declinedScopesList.includes("email"),
+        emailDeclined: false,
       });
       if (!linked.ok) {
         return oauthPopupHtml({
@@ -1603,9 +1600,7 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
         ok: true,
         channel: "identity",
         grantedScopes: grantedScopesList,
-        message: fbEmail
-          ? `Linked Facebook account (${fbName || fbEmail}) to your Selliboo workspace.`
-          : `Linked Facebook account (${fbName || metaUserId}) without email permission — you can enter or confirm your workspace email anytime.`,
+        message: `Linked Facebook account (${fbName || metaUserId}) to your Selliboo workspace.`,
         targetOrigin: verifiedState.returnOrigin,
       });
     }

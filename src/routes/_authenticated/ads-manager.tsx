@@ -26,7 +26,6 @@ import {
   ShieldCheck,
   Star,
   Trash2,
-  Users,
   Wallet,
   X,
 } from "lucide-react";
@@ -37,15 +36,12 @@ import {
   createPausedAdCampaignClient,
   disconnectMetaAdAccountClient,
   fetchMetaAdsWorkspace,
-  fetchPartnershipsClient,
   mutateAdEntityClient,
-  requestPartnershipGrantClient,
   resumePartialCampaignClient,
   rollbackPartialCampaignClient,
   setDefaultMetaAdAccountClient,
   syncMetaAdAccountsClient,
   syncMetaAdsHierarchyClient,
-  updatePartnershipGrantStatusClient,
 } from "@/lib/meta-sync";
 import {
   buildMetaAdsManagerUrl,
@@ -58,7 +54,6 @@ import {
   getMetaCurrencyMinorFactor,
   majorBudgetToMinor,
   minorBudgetToMajor,
-  type BrandedContentGrantRecord,
   type MetaAdAccountRecord,
   type MetaAdAuditAction,
   type MetaAdCallToActionType,
@@ -85,7 +80,7 @@ export const Route = createFileRoute("/_authenticated/ads-manager")({
       {
         name: "description",
         content:
-          "Manage Meta ad accounts and direct Meta billing, create PAUSED campaigns with spend safeguards, and run Creator Partnership ads.",
+          "Manage Meta ad accounts and direct Meta billing and create PAUSED business campaigns with spend safeguards.",
       },
     ],
   }),
@@ -159,7 +154,7 @@ function formatObjectiveLabel(objective: MetaCampaignEntity["objective"]): strin
 }
 
 function AdsManagerPage() {
-  const [tab, setTab] = useState<"campaigns" | "reporting" | "partnerships">("campaigns");
+  const [tab, setTab] = useState<"campaigns" | "reporting">("campaigns");
   const [accountsDrawerOpen, setAccountsDrawerOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -178,7 +173,6 @@ function AdsManagerPage() {
   const [audits, setAudits] = useState<MetaAdAuditAction[]>([]);
   const [rateLimit, setRateLimit] = useState<MetaRateLimitSnapshot | null>(null);
   const [marketingTier, setMarketingTier] = useState<"development" | "standard">("development");
-  const [partnerships, setPartnerships] = useState<BrandedContentGrantRecord[]>([]);
   const [expandedCampaignIds, setExpandedCampaignIds] = useState<Record<string, boolean>>({});
   const [syncingCampaigns, setSyncingCampaigns] = useState(false);
 
@@ -218,20 +212,11 @@ function AdsManagerPage() {
   const [wDestinationUrl, setWDestinationUrl] = useState("https://selliboo.com.ng");
   const [wMediaUrl, setWMediaUrl] = useState("");
   const [wCtaType, setWCtaType] = useState<MetaAdCallToActionType>("SHOP_NOW");
-  const [wPartnershipId, setWPartnershipId] = useState("");
 
   // Spend confirmation modal
   const [spendConfirm, setSpendConfirm] = useState<SpendConfirmState | null>(null);
   const [budgetDraft, setBudgetDraft] = useState(5000);
   const [ackSpend, setAckSpend] = useState(false);
-
-  // Creator partnership request form
-  const [partnershipModalOpen, setPartnershipModalOpen] = useState(false);
-  const [pCreatorHandle, setPCreatorHandle] = useState("");
-  const [pContentId, setPContentId] = useState("");
-  const [pPlatform, setPPlatform] = useState<"facebook" | "instagram">("facebook");
-  const [pCaptionPreview, setPCaptionPreview] = useState("");
-  const [pPermalink, setPPermalink] = useState("");
 
   function showToast(msg: string) {
     setToastMsg(msg);
@@ -267,13 +252,7 @@ function AdsManagerPage() {
   }
 
   useEffect(() => {
-    if (
-      !accountsDrawerOpen &&
-      !showWizard &&
-      !spendConfirm &&
-      !disconnectTarget &&
-      !partnershipModalOpen
-    ) {
+    if (!accountsDrawerOpen && !showWizard && !spendConfirm && !disconnectTarget) {
       return;
     }
     const onKey = (e: KeyboardEvent) => {
@@ -282,20 +261,16 @@ function AdsManagerPage() {
         setShowWizard(false);
         setSpendConfirm(null);
         setDisconnectTarget(null);
-        setPartnershipModalOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [accountsDrawerOpen, showWizard, spendConfirm, disconnectTarget, partnershipModalOpen]);
+  }, [accountsDrawerOpen, showWizard, spendConfirm, disconnectTarget]);
 
   const refresh = useCallback(async (opts?: { silent?: boolean }) => {
     if (!opts?.silent) setLoading(true);
     try {
-      const [adsRes, partRes] = await Promise.all([
-        fetchMetaAdsWorkspace(),
-        fetchPartnershipsClient(),
-      ]);
+      const adsRes = await fetchMetaAdsWorkspace();
       if (adsRes.ok && adsRes.data) {
         setAdAccounts(adsRes.data.adAccounts);
         setAssets(adsRes.data.assets ?? []);
@@ -330,9 +305,6 @@ function AdsManagerPage() {
         }
       } else if (adsRes.error) {
         setErrorMsg(adsRes.error);
-      }
-      if (partRes.ok && partRes.data) {
-        setPartnerships(partRes.data.grants);
       }
     } finally {
       if (!opts?.silent) setLoading(false);
@@ -667,7 +639,6 @@ function AdsManagerPage() {
       destinationUrl: wDestinationUrl.trim(),
       ...(wMediaUrl.trim() ? { mediaUrl: wMediaUrl.trim() } : {}),
       callToActionType: wCtaType,
-      ...(wPartnershipId ? { partnershipGrantId: wPartnershipId } : {}),
     };
 
     const preflight = validateMetaAdCreationPolicy({
@@ -699,7 +670,6 @@ function AdsManagerPage() {
       }
       setShowWizard(false);
       setWCampaignName("");
-      setWPartnershipId("");
       await refresh();
       if (res.data?.campaign) {
         setExpandedCampaignIds((prev) => ({ ...prev, [res.data!.campaign!.id]: true }));
@@ -782,61 +752,6 @@ function AdsManagerPage() {
     }
   }
 
-  async function handleRequestPartnership(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    clearError();
-    try {
-      const res = await requestPartnershipGrantClient({
-        contentId: pContentId.trim(),
-        platform: pPlatform,
-        creatorHandle: pCreatorHandle.trim(),
-        captionPreview: pCaptionPreview.trim(),
-        ...(pPermalink.trim() ? { permalink: pPermalink.trim() } : {}),
-      });
-      if (!res.ok) {
-        setErrorMsg(
-          res.structuredError?.remediation || res.error || "Could not request partnership grant.",
-        );
-        return;
-      }
-      setPContentId("");
-      setPCreatorHandle("");
-      setPCaptionPreview("");
-      setPPermalink("");
-      setPartnershipModalOpen(false);
-      await refresh();
-      showToast("Creator partnership permission requested.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handlePartnershipStatus(grantId: string, action: "approve_sandbox" | "revoke") {
-    setBusy(true);
-    clearError();
-    try {
-      const res = await updatePartnershipGrantStatusClient(grantId, action);
-      if (!res.ok) {
-        setErrorMsg(res.error || "Could not update partnership status.");
-        return;
-      }
-      await refresh();
-      showToast(
-        action === "revoke"
-          ? "Partnership grant revoked."
-          : "Partnership grant approved for sandbox.",
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const eligibleGrants = useMemo(
-    () =>
-      partnerships.filter((g) => g.grantStatus === "active" && g.allowlistStatus === "eligible"),
-    [partnerships],
-  );
   const defaultAdAccount = useMemo(
     () => adAccounts.find((a) => a.selected) ?? adAccounts[0],
     [adAccounts],
@@ -934,7 +849,7 @@ function AdsManagerPage() {
   return (
     <AppShell
       title="Ads Manager"
-      intro="Manage connected Meta ad accounts and direct billing, launch PAUSED campaigns safely, and boost Creator Partnerships."
+      intro="Manage connected Meta ad accounts and direct billing, and launch PAUSED business campaigns safely."
       inlineHeaderAction
       compactHeader
       headerAction={
@@ -1229,10 +1144,10 @@ function AdsManagerPage() {
         </div>
       </section>
 
-      {/* Clean 3-Tab Navigation (Campaigns, Reporting & Creator Partnerships) + Quick Links */}
+      {/* Clean 2-Tab Navigation (Campaigns & Reporting) + Quick Links */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E5E2F5] bg-white p-1.5">
         <div
-          className="grid w-full grid-cols-3 items-center gap-1 sm:flex sm:w-auto"
+          className="grid w-full grid-cols-2 items-center gap-1 sm:flex sm:w-auto"
           role="tablist"
           aria-label="Ads Manager sections"
         >
@@ -1263,20 +1178,6 @@ function AdsManagerPage() {
           >
             <BarChart3 size={14} aria-hidden="true" />
             <span>Reporting</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "partnerships"}
-            onClick={() => setTab("partnerships")}
-            className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-3.5 text-xs font-bold transition-colors whitespace-nowrap sm:min-h-[36px] sm:rounded-lg ${
-              tab === "partnerships"
-                ? "bg-[#16132B] text-white"
-                : "text-[#524E6E] hover:text-[#16132B]"
-            }`}
-          >
-            <Users size={14} aria-hidden="true" />
-            <span>Partnerships ({partnerships.length})</span>
           </button>
         </div>
 
@@ -2171,218 +2072,6 @@ function AdsManagerPage() {
         />
       )}
 
-      {/* Creator Partnerships View */}
-      {tab === "partnerships" && (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between gap-2 rounded-2xl border border-[#E5E2F5] bg-white px-4 py-3">
-            <div className="min-w-0">
-              <h2 className="text-sm font-bold text-[#16132B]">Creator Partnerships</h2>
-              <p className="truncate text-xs text-[#524E6E]">
-                Manage creator ad boost permissions and launch Partnership Ads.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setPartnershipModalOpen(true)}
-              aria-label="Request partnership permission"
-              className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] whitespace-nowrap shrink-0"
-            >
-              <Plus size={15} aria-hidden="true" />
-              <span>Request</span>
-            </button>
-          </div>
-
-          {partnerships.length === 0 ? (
-            <div className="rounded-2xl border border-[#E5E2F5] bg-white p-8 text-center">
-              <Users size={28} className="mx-auto text-[#6039F5]" aria-hidden="true" />
-              <p className="mt-3 text-sm font-bold text-[#16132B]">
-                No creator partnership grants yet
-              </p>
-              <p className="mx-auto mt-1 max-w-md text-xs text-[#524E6E]">
-                Request ad boost access from a creator&apos;s tagged Facebook or Instagram post
-                before launching Partnership Ads.
-              </p>
-              <button
-                type="button"
-                onClick={() => setPartnershipModalOpen(true)}
-                className="btn btn-primary btn-sm mt-4 gap-1.5 text-xs"
-              >
-                <Plus size={14} aria-hidden="true" />
-                <span>Request Permission</span>
-              </button>
-            </div>
-          ) : (
-            <>
-              {/* Mobile Partnership Cards (< md) */}
-              <div className="space-y-2.5 md:hidden">
-                {partnerships.map((g) => (
-                  <article
-                    key={g.id}
-                    className="rounded-2xl border border-[#E5E2F5] bg-white p-4 space-y-2.5"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="truncate text-sm font-bold text-[#16132B]">
-                            {g.creatorHandle}
-                          </span>
-                          <span
-                            className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
-                              g.grantStatus === "active"
-                                ? "bg-[#ECFDF3] text-[#166534]"
-                                : g.grantStatus === "revoked"
-                                  ? "bg-[#FEF3F2] text-[#B42318]"
-                                  : "bg-[#FEF3C7] text-[#92400E]"
-                            }`}
-                          >
-                            {g.grantStatus}
-                          </span>
-                        </div>
-                        <p className="mt-0.5 font-mono text-[11px] text-[#524E6E]">
-                          {g.contentId} · {g.brandPageName}
-                        </p>
-                      </div>
-                    </div>
-
-                    <p className="line-clamp-2 text-xs text-[#524E6E]">{g.captionPreview}</p>
-
-                    <div className="flex items-center justify-end gap-2 border-t border-[#F1EFF9] pt-2.5">
-                      {g.grantStatus !== "active" && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handlePartnershipStatus(g.id, "approve_sandbox")}
-                          aria-label={`Sandbox approve ${g.creatorHandle}`}
-                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#E5E2F5] bg-white px-3 text-xs font-semibold text-[#16132B]"
-                        >
-                          <CheckCircle2 size={14} className="text-[#166534]" aria-hidden="true" />
-                          <span>Approve</span>
-                        </button>
-                      )}
-                      {g.grantStatus === "active" && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => {
-                            setWPartnershipId(g.id);
-                            openNewCampaignWizard();
-                            setTab("campaigns");
-                          }}
-                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#6039F5] px-3 text-xs font-semibold text-white"
-                        >
-                          <Megaphone size={14} aria-hidden="true" />
-                          <span>Boost PAUSED</span>
-                        </button>
-                      )}
-                      {g.grantStatus !== "revoked" && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handlePartnershipStatus(g.id, "revoke")}
-                          aria-label={`Revoke ${g.creatorHandle}`}
-                          title="Revoke"
-                          className="inline-flex h-[38px] w-[38px] items-center justify-center rounded-xl border border-[#FECDCA] bg-[#FEF3F2] text-[#B42318]"
-                        >
-                          <Ban size={14} aria-hidden="true" />
-                        </button>
-                      )}
-                    </div>
-                  </article>
-                ))}
-              </div>
-
-              {/* Tablet & Desktop Partnerships Table (md+) */}
-              <div className="hidden overflow-x-auto rounded-2xl border border-[#E5E2F5] bg-white md:block">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Creator & Content</th>
-                      <th>Status & Allowlist</th>
-                      <th className="text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {partnerships.map((g) => (
-                      <tr key={g.id} className="hover:bg-[#FAF9FE]">
-                        <td>
-                          <div className="font-semibold text-[#16132B]">{g.creatorHandle}</div>
-                          <div className="font-mono text-[11px] text-[#524E6E]">
-                            {g.contentId} · {g.brandPageName}
-                          </div>
-                          <p className="mt-1 max-w-xl truncate text-xs text-[#524E6E]">
-                            {g.captionPreview}
-                          </p>
-                        </td>
-                        <td>
-                          <span
-                            className={`inline-block rounded-md px-2 py-0.5 text-[11px] font-bold ${
-                              g.grantStatus === "active"
-                                ? "bg-[#ECFDF3] text-[#166534]"
-                                : g.grantStatus === "revoked"
-                                  ? "bg-[#FEF3F2] text-[#B42318]"
-                                  : "bg-[#FEF3C7] text-[#92400E]"
-                            }`}
-                          >
-                            {g.grantStatus} · {g.allowlistStatus}
-                          </span>
-                        </td>
-                        <td className="whitespace-nowrap text-right">
-                          <div className="inline-flex items-center gap-1.5">
-                            {g.grantStatus !== "active" && (
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() =>
-                                  void handlePartnershipStatus(g.id, "approve_sandbox")
-                                }
-                                aria-label={`Sandbox approve ${g.creatorHandle}`}
-                                title="Sandbox Approve"
-                                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E2F5] bg-white text-[#166534] hover:bg-[#ECFDF3]"
-                              >
-                                <CheckCircle2 size={15} aria-hidden="true" />
-                              </button>
-                            )}
-                            {g.grantStatus === "active" && (
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => {
-                                  setWPartnershipId(g.id);
-                                  openNewCampaignWizard();
-                                  setTab("campaigns");
-                                }}
-                                aria-label={`Boost ${g.creatorHandle} as PAUSED campaign`}
-                                title="Boost as PAUSED"
-                                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#6039F5] px-3 text-xs font-semibold text-white hover:bg-[#4C26DC]"
-                              >
-                                <Megaphone size={14} aria-hidden="true" />
-                                <span>Boost</span>
-                              </button>
-                            )}
-                            {g.grantStatus !== "revoked" && (
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => void handlePartnershipStatus(g.id, "revoke")}
-                                aria-label={`Revoke ${g.creatorHandle}`}
-                                title="Revoke"
-                                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#FECDCA] bg-white text-[#B42318] hover:bg-[#FEF3F2]"
-                              >
-                                <Ban size={14} aria-hidden="true" />
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )}
-        </div>
-      )}
-
       {/* RIGHT DRAWER: Ad Accounts & Direct Meta Billing */}
       {accountsDrawerOpen && (
         <div
@@ -3135,24 +2824,6 @@ function AdsManagerPage() {
 
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                    Creator Partnership Post (Optional)
-                  </label>
-                  <select
-                    value={wPartnershipId}
-                    onChange={(e) => setWPartnershipId(e.target.value)}
-                    className="field text-sm"
-                  >
-                    <option value="">None (Standard Brand Ad)</option>
-                    {eligibleGrants.map((g) => (
-                      <option key={g.id} value={g.id}>
-                        {g.creatorHandle} · {g.contentId}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#16132B]">
                     Ad Headline
                   </label>
                   <input
@@ -3218,110 +2889,6 @@ function AdsManagerPage() {
                 className="btn btn-primary btn-sm"
               >
                 {busy ? "Creating on Meta…" : "Create Hierarchy as PAUSED"}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* MODAL / SHEET: Request Creator Partnership Permission */}
-      {partnershipModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#16132B]/45 p-4 backdrop-blur-[2px]"
-          onClick={() => setPartnershipModalOpen(false)}
-        >
-          <form
-            onSubmit={handleRequestPartnership}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl space-y-3.5"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-bold text-[#16132B]">Request Partnership Permission</h2>
-              <button
-                type="button"
-                onClick={() => setPartnershipModalOpen(false)}
-                aria-label="Close partnership modal"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E2F5] bg-[#FAF9FE] text-[#524E6E]"
-              >
-                <X size={15} aria-hidden="true" />
-              </button>
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                Creator Handle
-              </label>
-              <input
-                required
-                placeholder="@creator_handle"
-                value={pCreatorHandle}
-                onChange={(e) => setPCreatorHandle(e.target.value)}
-                className="field text-sm"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-[#16132B]">Platform</label>
-                <select
-                  value={pPlatform}
-                  onChange={(e) => setPPlatform(e.target.value as "facebook" | "instagram")}
-                  className="field text-sm"
-                >
-                  <option value="facebook">Facebook</option>
-                  <option value="instagram">Instagram</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                  Content / Post ID
-                </label>
-                <input
-                  required
-                  placeholder="post_123456"
-                  value={pContentId}
-                  onChange={(e) => setPContentId(e.target.value)}
-                  className="field text-sm"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                Caption Preview
-              </label>
-              <input
-                required
-                placeholder="Summer haul featuring @yourshop"
-                value={pCaptionPreview}
-                onChange={(e) => setPCaptionPreview(e.target.value)}
-                className="field text-sm"
-              />
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                Permalink URL (optional)
-              </label>
-              <input
-                type="url"
-                placeholder="https://www.facebook.com/..."
-                value={pPermalink}
-                onChange={(e) => setPPermalink(e.target.value)}
-                className="field text-sm"
-              />
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setPartnershipModalOpen(false)}
-                className="btn btn-ghost btn-sm"
-              >
-                Cancel
-              </button>
-              <button type="submit" disabled={busy} className="btn btn-primary btn-sm">
-                {busy ? "Sending…" : "Send Request"}
               </button>
             </div>
           </form>

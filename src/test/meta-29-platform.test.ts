@@ -93,12 +93,16 @@ afterEach(async () => {
   }
 });
 
-describe("Selliboo Meta 29 Capabilities, Security Gates & Workflows", () => {
-  it("tracks all 29 Meta capabilities across Waves 1-4 and defines all 25 Postgres tables", () => {
-    expect(META_29_CAPABILITIES).toHaveLength(29);
-    expect(META_29_CAPABILITIES.filter((c) => c.kind === "permission")).toHaveLength(25);
+describe("Selliboo Meta Capabilities, Security Gates & Workflows", () => {
+  it("tracks all 27 required Meta capabilities across Waves 1-4 (excluding branded content & email) and defines all 25 Postgres tables", () => {
+    expect(META_29_CAPABILITIES).toHaveLength(27);
+    expect(META_29_CAPABILITIES.filter((c) => c.kind === "permission")).toHaveLength(23);
     expect(META_29_CAPABILITIES.filter((c) => c.kind === "feature")).toHaveLength(3);
     expect(META_29_CAPABILITIES.filter((c) => c.kind === "access_tier")).toHaveLength(1);
+    expect(META_29_CAPABILITIES.some((c) => c.code === "facebook_branded_content_ads_brand")).toBe(
+      false,
+    );
+    expect(META_29_CAPABILITIES.some((c) => c.code === "email")).toBe(false);
     expect(META_POSTGRES_TABLE_NAMES.length).toBeGreaterThanOrEqual(25);
     for (const tbl of META_POSTGRES_TABLE_NAMES) {
       expect(META_PLATFORM_POSTGRES_SCHEMA_SQL).toContain(tbl);
@@ -555,7 +559,7 @@ describe("Selliboo Meta 29 Capabilities, Security Gates & Workflows", () => {
       reviewerNotes: "Token leak check: EAAG1234567890abcdef and Bearer secret_jwt_token_99999",
     });
     const registry = await getMeta29ApprovalRegistry();
-    expect(registry).toHaveLength(29);
+    expect(registry).toHaveLength(27);
 
     const bundle = await buildSanitizedMeta29EvidenceBundle();
     const rawJson = JSON.stringify(bundle);
@@ -566,16 +570,47 @@ describe("Selliboo Meta 29 Capabilities, Security Gates & Workflows", () => {
 
     const rl = parseMetaRateLimitHeaders(
       new Headers({
-        "x-app-usage": JSON.stringify({ call_count: 96, total_cputime: 40, total_time: 22 }),
+        "x-app-usage": JSON.stringify({ call_count: 96, total_cputime: 20, total_time: 15 }),
       }),
     );
     expect(rl.callCountPct).toBe(96);
     expect(rl.throttledUntil).toBeTruthy();
 
-    // Verify optional Meta OAuth scope bundle helpers
-    expect(resolveMetaOAuthScopes("identity")).toContain("public_profile");
+    // Verify optional Meta OAuth scope bundle helpers and ensure excluded scopes/features never leak
+    expect(resolveMetaOAuthScopes("identity")).toBe("public_profile");
     expect(resolveMetaOAuthScopes("ads")).toContain("ads_management");
     expect(resolveMetaOAuthScopes("leads")).toContain("leads_retrieval");
+    const allResolved = [
+      resolveMetaOAuthScopes("identity"),
+      resolveMetaOAuthScopes("ads"),
+      resolveMetaOAuthScopes("leads"),
+      resolveMetaOAuthScopes("full_29"),
+      resolveMetaOAuthScopes("facebook"),
+      resolveMetaOAuthScopes("instagram"),
+      resolveMetaOAuthScopes("whatsapp"),
+      resolveMetaOAuthScopes("all"),
+    ].join(",");
+    for (const excluded of [
+      "Creator Partnership Authorization",
+      "instagram_branded_content_ads_brand",
+      "instagram_branded_content_brand",
+      "instagram_branded_content_creator",
+      "facebook_branded_content_ads_brand",
+      "instagram_creator_marketplace_discovery",
+      "facebook_creator_marketplace_discovery",
+      "instagram_creator_marketplace_messaging",
+      "Page Public Content Access",
+      "Page Public Metadata Access",
+      "user_friends",
+      "user_birthday",
+      "user_location",
+      "user_photos",
+      "user_videos",
+      "user_posts",
+      "email",
+    ]) {
+      expect(allResolved.split(",").map((s) => s.trim())).not.toContain(excluded);
+    }
 
     // Messenger Utility template persistence rejects promotional language and stores transactional templates
     const promoRes = await upsertMessengerUtilityTemplate({
