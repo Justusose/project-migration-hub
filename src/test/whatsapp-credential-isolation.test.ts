@@ -29,7 +29,10 @@ const TRACKED_ENV_KEYS = [
   "PLATFORM_WHATSAPP_WABA_ID",
   "META_APP_ID",
   "META_APP_SECRET",
+  "META_VERIFY_TOKEN",
   "WHATSAPP_APP_SECRET",
+  "WHATSAPP_VERIFY_TOKEN",
+  "WHATSAPP_USE_META_APP_SECRET",
 ] as const;
 
 const savedEnv: Partial<Record<(typeof TRACKED_ENV_KEYS)[number], string | undefined>> = {};
@@ -1211,5 +1214,155 @@ describe("WhatsApp merchant credential isolation", () => {
 
     const refreshed = await getTenantChannels(merchantId);
     expect(refreshed?.whatsapp?.wabaId).toBe(realWabaId);
+  });
+
+  it("verifies GET /api/webhooks/whatsapp/app/:metaAppId using META_VERIFY_TOKEN while keeping unscoped GET isolated", async () => {
+    process.env["META_APP_ID"] = "444555666777888";
+    process.env["META_VERIFY_TOKEN"] = "meta-verify-app-scoped-only";
+    delete process.env["WHATSAPP_VERIFY_TOKEN"];
+    delete process.env["WHATSAPP_USE_META_APP_SECRET"];
+
+    // 1. Unscoped /api/webhooks/whatsapp must still fail closed (503) without WHATSAPP_VERIFY_TOKEN
+    const unscopedRes = await callApi(
+      new Request(
+        "https://selliboo.test/api/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=meta-verify-app-scoped-only&hub.challenge=chal_unscoped",
+      ),
+    );
+    expect(unscopedRes.status).toBe(503);
+
+    // 2. App-scoped /api/webhooks/whatsapp/app/:metaAppId succeeds with META_VERIFY_TOKEN
+    const scopedOkRes = await callApi(
+      new Request(
+        "https://selliboo.test/api/webhooks/whatsapp/app/444555666777888?hub.mode=subscribe&hub.verify_token=meta-verify-app-scoped-only&hub.challenge=chal_scoped_ok",
+      ),
+    );
+    expect(scopedOkRes.status).toBe(200);
+    expect(await scopedOkRes.text()).toBe("chal_scoped_ok");
+
+    // 3. Mismatched token still returns 403
+    const scopedBadRes = await callApi(
+      new Request(
+        "https://selliboo.test/api/webhooks/whatsapp/app/444555666777888?hub.mode=subscribe&hub.verify_token=wrong-token&hub.challenge=chal_bad",
+      ),
+    );
+    expect(scopedBadRes.status).toBe(403);
+  });
+
+  it("ingests inbound WhatsApp messages on /api/webhooks/meta when META_APP_ID is unset and tolerates numeric timestamps / nullable fields", async () => {
+    const merchantId = uid("m_wa_no_env_appid");
+    const phoneId = uid("ph_no_env_appid");
+    const wabaId = uid("waba_no_env_appid");
+    const slug = uid("shop-no-env-appid").toLowerCase();
+
+    delete process.env["META_APP_ID"];
+    process.env["META_APP_SECRET"] = "meta-secret-without-env-appid";
+    process.env["META_VERIFY_TOKEN"] = "meta-verify-without-env-appid";
+
+    await upsertStorefront({
+      userId: merchantId,
+      slug,
+      businessName: "No AppId Store",
+      businessType: "fashion",
+      headline: "No AppId Store",
+      about: "Test storefront",
+      deliveryNote: "Same day",
+      whatsappPhone: "+2347046683389",
+      published: true,
+      products: [],
+      sections: [],
+    });
+    await upsertTenantChannels(merchantId, (cur) => ({
+      ...cur,
+      whatsapp: {
+        connected: true,
+        connectionMode: "oauth",
+        appId: "999000111222333",
+        displayPhone: "+2347046683389",
+        phoneNumberId: phoneId,
+        wabaId,
+        accessToken: "merchant_wa_tok_no_env",
+        updatedAt: new Date().toISOString(),
+      },
+    }));
+
+    const payload = JSON.stringify({
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          id: wabaId,
+          changes: [
+            {
+              field: "messages",
+              value: {
+                messaging_product: "whatsapp",
+                metadata: {
+                  phone_number_id: phoneId,
+                  display_phone_number: "+2347046683389",
+                },
+                contacts: [{ wa_id: "2348090001122", profile: { name: "Chika Buyer" } }],
+                messages: [
+                  {
+                    id: `wamid.num.${crypto.randomUUID()}`,
+                    from: "2348090001122",
+                    timestamp: Math.floor(Date.now() / 1000),
+                    type: "text",
+                    text: { body: "Do you deliver to Abuja?" },
+                    interactive: null,
+                  },
+                ],
+                statuses: null,
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const sig = `sha256=${crypto
+      .createHmac("sha256", "meta-secret-without-env-appid")
+      .update(Buffer.from(payload, "utf8"))
+      .digest("hex")}`;
+
+    const graphCalls: RecordedGraphCall[] = [];
+    installMockFetch(merchantId, graphCalls);
+
+    const res = await callApi(
+      new Request("https://selliboo.test/api/webhooks/meta", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-hub-signature-256": sig,
+        },
+        body: payload,
+      }),
+    );
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as { ingested: number; ignored: number };
+    expect(json.ingested).toBe(1);
+    expect(json.ignored).toBe(0);
+
+    const pending = await getPendingItemsForUser(merchantId);
+    expect(pending.inquiries).toHaveLength(1);
+    expect(pending.inquiries[0]?.customerName).toBe("Chika Buyer");
+    expect(pending.inquiries[0]?.body).toBe("Do you deliver to Abuja?");
+
+    // Verify /api/meta/webhooks/health exposes safe readiness + tenant delivery diagnostics without secrets
+    const healthRes = await callApi(
+      makeAuthRequest("https://selliboo.test/api/meta/webhooks/health"),
+    );
+    expect(healthRes.status).toBe(200);
+    const healthRaw = await healthRes.text();
+    expect(healthRaw).not.toContain("meta-secret-without-env-appid");
+    expect(healthRaw).not.toContain("meta-verify-without-env-appid");
+    const healthJson = JSON.parse(healthRaw) as {
+      whatsappDiagnostics?: {
+        appScopedReady: boolean;
+        metaUnifiedReady: boolean;
+        anyInboundReady: boolean;
+        recentTenantEvents: Array<{ eventType: string; status: string }>;
+      };
+    };
+    expect(healthJson.whatsappDiagnostics?.metaUnifiedReady).toBe(true);
+    expect(healthJson.whatsappDiagnostics?.anyInboundReady).toBe(true);
+    expect(healthJson.whatsappDiagnostics?.recentTenantEvents.length).toBeGreaterThanOrEqual(1);
   });
 });

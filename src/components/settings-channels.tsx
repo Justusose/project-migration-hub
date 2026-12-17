@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -58,7 +58,7 @@ import {
   MetaAssetPickerModal,
   WhatsAppEmbeddedSignupModal,
 } from "@/components/meta-workspace-panels";
-import { repairMetaSubscriptions } from "@/lib/meta-sync";
+import { fetchMetaWebhookHealth, repairMetaSubscriptions } from "@/lib/meta-sync";
 
 type SocialKey = "whatsapp" | "instagram" | "facebook";
 type DisconnectKey = SocialKey | "tiktok_business";
@@ -322,6 +322,14 @@ export function ChannelsSubPage({
   const [fbPageName, setFbPageName] = useState("");
 
   const effectiveChannels = permissionsData ?? channelsStatus;
+
+  const { data: waWebhookHealth, isFetching: loadingWaWebhookHealth } = useQuery({
+    queryKey: ["metaWebhookHealth"],
+    queryFn: fetchMetaWebhookHealth,
+    enabled:
+      modalChannel === "whatsapp" &&
+      Boolean(channelsStatus?.whatsapp.connected && channelsStatus.whatsapp.phoneNumberId),
+  });
 
   const loadPermissionsSnapshot = async (silent = false) => {
     if (!silent) setLoadingPermissions(true);
@@ -806,6 +814,7 @@ export function ChannelsSubPage({
         setPermissionsData(res.channels);
         syncChannelCachesFromStatus(qc, res.channels);
         invalidateChannelRelatedQueries(qc);
+        void qc.invalidateQueries({ queryKey: ["metaWebhookHealth"] });
         const waStatus = res.channels.whatsapp.health?.status;
         onToast(
           waStatus === "healthy"
@@ -1914,10 +1923,27 @@ export function ChannelsSubPage({
                 </div>
 
                 {modalChannel === "whatsapp" && channelsStatus.whatsapp.phoneNumberId && (
-                  <div className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3 text-xs leading-relaxed text-[#524E6E] space-y-1.5">
-                    <p className="font-semibold text-[#16132B]">
-                      Inbound WhatsApp Webhook Setup (Meta App Dashboard)
-                    </p>
+                  <div className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3 text-xs leading-relaxed text-[#524E6E] space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="font-semibold text-[#16132B]">
+                        Inbound WhatsApp Webhook Setup (Meta App Dashboard)
+                      </p>
+                      {loadingWaWebhookHealth ? (
+                        <span className="text-[11px] text-[#524E6E]">Checking server…</span>
+                      ) : waWebhookHealth?.whatsappDiagnostics ? (
+                        waWebhookHealth.whatsappDiagnostics.anyInboundReady ? (
+                          <span className="inline-flex items-center gap-1 rounded-md border border-[#ABEFC6] bg-[#ECFDF3] px-1.5 py-0.5 text-[11px] font-semibold text-[#027A48]">
+                            <CheckCircle2 size={11} aria-hidden="true" />
+                            <span>Server ready</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-md border border-[#FECDCA] bg-[#FEF3F2] px-1.5 py-0.5 text-[11px] font-semibold text-[#B42318]">
+                            <AlertTriangle size={11} aria-hidden="true" />
+                            <span>Server secret missing</span>
+                          </span>
+                        )
+                      ) : null}
+                    </div>
                     <p>
                       To receive customer messages in Inbox, ensure your Meta App&apos;s{" "}
                       <strong>WhatsApp → Configuration → Webhook</strong> is subscribed to the{" "}
@@ -1927,28 +1953,96 @@ export function ChannelsSubPage({
                       field and points to:
                     </p>
                     <p className="break-all rounded-lg border border-[#E5E2F5] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#16132B]">
-                      {typeof window !== "undefined" ? window.location.origin : ""}
-                      {channelsStatus.whatsapp.connectionMode === "oauth" &&
-                      channelsStatus.whatsapp.appId
-                        ? `/api/webhooks/whatsapp/app/${channelsStatus.whatsapp.appId}`
-                        : "/api/webhooks/whatsapp"}
+                      {waWebhookHealth?.whatsappDiagnostics?.recommendedCallbackUrl ||
+                        `${typeof window !== "undefined" ? window.location.origin : ""}${
+                          channelsStatus.whatsapp.connectionMode === "oauth" &&
+                          channelsStatus.whatsapp.appId
+                            ? `/api/webhooks/whatsapp/app/${channelsStatus.whatsapp.appId}`
+                            : "/api/webhooks/whatsapp"
+                        }`}
                     </p>
                     <p className="text-[11px]">
                       Unified Meta apps can also use{" "}
                       <code className="rounded bg-white px-1 py-0.5 font-mono">
                         /api/webhooks/meta
                       </code>
-                      . Make sure your server sets{" "}
+                      . Make sure your deployment sets{" "}
+                      <code className="rounded bg-white px-1 py-0.5 font-mono">
+                        META_VERIFY_TOKEN
+                      </code>{" "}
+                      &amp;{" "}
+                      <code className="rounded bg-white px-1 py-0.5 font-mono">
+                        META_APP_SECRET
+                      </code>{" "}
+                      (or{" "}
                       <code className="rounded bg-white px-1 py-0.5 font-mono">
                         WHATSAPP_VERIFY_TOKEN
                       </code>{" "}
-                      and{" "}
+                      &amp;{" "}
                       <code className="rounded bg-white px-1 py-0.5 font-mono">
                         WHATSAPP_APP_SECRET
-                      </code>{" "}
-                      (or <code className="rounded bg-white px-1 py-0.5 font-mono">META_APP_SECRET</code>
+                      </code>
                       ).
                     </p>
+
+                    {waWebhookHealth?.whatsappDiagnostics && (
+                      <div className="space-y-1 border-t border-[#E5E2F5] pt-2 text-[11px]">
+                        {waWebhookHealth.whatsappDiagnostics.missingServerEnv.length > 0 && (
+                          <p className="font-medium text-[#B42318]">
+                            Missing server env variable(s):{" "}
+                            <span className="font-mono">
+                              {waWebhookHealth.whatsappDiagnostics.missingServerEnv.join(", ")}
+                            </span>
+                            . Until configured, Meta webhook requests will fail verification or
+                            signature checks.
+                          </p>
+                        )}
+
+                        {(() => {
+                          const waSub = waWebhookHealth.subscriptions.find(
+                            (s) => s.providerKey === "whatsapp_waba",
+                          );
+                          const rej = waWebhookHealth.whatsappDiagnostics.recentGlobalRejects;
+                          const totalRejects =
+                            rej.missingSecretCount +
+                            rej.signatureErrorCount +
+                            rej.invalidSchemaCount;
+                          return (
+                            <>
+                              {waSub?.lastEventAt ? (
+                                <p className="text-[#027A48]">
+                                  Last inbound WhatsApp webhook:{" "}
+                                  {new Date(waSub.lastEventAt).toLocaleString()} (
+                                  {waSub.eventCount ?? 1} event
+                                  {(waSub.eventCount ?? 1) === 1 ? "" : "s"} recorded).
+                                </p>
+                              ) : (
+                                <p className="text-[#8A5300]">
+                                  No inbound WhatsApp webhook events have reached this server yet
+                                  for WABA{" "}
+                                  <span className="font-mono">
+                                    {channelsStatus.whatsapp.wabaId ||
+                                      channelsStatus.whatsapp.phoneNumberId}
+                                  </span>
+                                  .
+                                </p>
+                              )}
+                              {totalRejects > 0 && (
+                                <p className="text-[#B42318]">
+                                  Recent webhook rejections (last 24h):{" "}
+                                  {rej.signatureErrorCount > 0 &&
+                                    `${rej.signatureErrorCount} invalid signature (check App Secret) `}
+                                  {rej.missingSecretCount > 0 &&
+                                    `${rej.missingSecretCount} missing server secret `}
+                                  {rej.invalidSchemaCount > 0 &&
+                                    `${rej.invalidSchemaCount} payload schema error`}
+                                </p>
+                              )}
+                            </>
+                          );
+                        })()}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

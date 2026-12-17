@@ -33,7 +33,7 @@ import {
   type ResolvedWebhookSubscriptionSpec,
   type SubscribedAppsReadbackResult,
 } from "../lib/meta-webhook-subscriptions";
-import { recordWebhookEvent } from "./enterprise-store.server";
+import { listWebhookEvents, recordWebhookEvent } from "./enterprise-store.server";
 import {
   disconnectTenantMetaAssets,
   findOtherTenantsDependingOnMetaAsset,
@@ -1375,6 +1375,29 @@ export async function safeUnsubscribeMetaAssetOnDisconnect(params: {
   };
 }
 
+export interface WhatsAppWebhookDiagnostics {
+  recommendedCallbackUrl: string;
+  standaloneReady: boolean;
+  appScopedReady: boolean;
+  metaUnifiedReady: boolean;
+  anyInboundReady: boolean;
+  missingServerEnv: string[];
+  recentTenantEvents: Array<{
+    id: string;
+    eventType: string;
+    status: "ok" | "skipped" | "failed";
+    httpStatus: number;
+    createdAt: string;
+    summary: string;
+  }>;
+  recentGlobalRejects: {
+    missingSecretCount: number;
+    signatureErrorCount: number;
+    invalidSchemaCount: number;
+    lastRejectedAt?: string | undefined;
+  };
+}
+
 /**
  * Build full P04 webhook health report for Settings > Channels > Webhook Health drawer.
  */
@@ -1390,6 +1413,7 @@ export async function buildTenantMetaWebhookHealthReport(params: {
     }
   >;
   alerts: Awaited<ReturnType<typeof getTenantMetaConnectionsOverview>>["webhookAlerts"];
+  whatsappDiagnostics: WhatsAppWebhookDiagnostics;
   checkedAt: string;
 }> {
   const overview = await getTenantMetaConnectionsOverview(params.userId);
@@ -1397,6 +1421,135 @@ export async function buildTenantMetaWebhookHealthReport(params: {
   const callbacks = buildWebhookCallbackRegistry(params.baseOrigin);
   const callbackMap = new Map(callbacks.map((c) => [c.providerKey, c]));
   const assetNameMap = new Map(overview.assets.map((a) => [a.assetId, a.name]));
+
+  const cleanOrigin = params.baseOrigin.replace(/\/+$/, "");
+  const waAppId =
+    channels?.whatsapp?.appId?.trim() ||
+    process.env["META_APP_ID"]?.trim() ||
+    process.env["WHATSAPP_APP_ID"]?.trim() ||
+    "";
+  const waCb = callbackMap.get("whatsapp_waba");
+  const metaCb = callbackMap.get("facebook_page");
+  const appScopedVerifyConfigured = Boolean(
+    (waAppId && process.env[`WHATSAPP_VERIFY_TOKEN_${waAppId}`]?.trim()) ||
+      (waAppId &&
+        process.env["WHATSAPP_APP_ID"]?.trim() === waAppId &&
+        process.env["WHATSAPP_VERIFY_TOKEN"]?.trim()) ||
+      (waAppId && process.env[`META_VERIFY_TOKEN_${waAppId}`]?.trim()) ||
+      (waAppId &&
+        process.env["META_APP_ID"]?.trim() === waAppId &&
+        process.env["META_VERIFY_TOKEN"]?.trim()) ||
+      process.env["WHATSAPP_VERIFY_TOKEN"]?.trim(),
+  );
+  const appScopedSecretConfigured = Boolean(
+    (waAppId && process.env[`WHATSAPP_APP_SECRET_${waAppId}`]?.trim()) ||
+      (waAppId &&
+        process.env["WHATSAPP_APP_ID"]?.trim() === waAppId &&
+        process.env["WHATSAPP_APP_SECRET"]?.trim()) ||
+      (waAppId && process.env[`META_APP_SECRET_${waAppId}`]?.trim()) ||
+      (waAppId &&
+        process.env["META_APP_ID"]?.trim() === waAppId &&
+        process.env["META_APP_SECRET"]?.trim()),
+  );
+  const standaloneReady = Boolean(waCb?.ready);
+  const appScopedReady = Boolean(waAppId && appScopedVerifyConfigured && appScopedSecretConfigured);
+  const metaUnifiedReady = Boolean(metaCb?.ready);
+  const anyInboundReady = standaloneReady || appScopedReady || metaUnifiedReady;
+
+  const isOAuthWa = channels?.whatsapp?.connectionMode === "oauth";
+  const recommendedPath = isOAuthWa
+    ? appScopedReady && waAppId
+      ? `/api/webhooks/whatsapp/app/${waAppId}`
+      : metaUnifiedReady
+        ? "/api/webhooks/meta"
+        : standaloneReady
+          ? "/api/webhooks/whatsapp"
+          : waAppId
+            ? `/api/webhooks/whatsapp/app/${waAppId}`
+            : "/api/webhooks/meta"
+    : standaloneReady
+      ? "/api/webhooks/whatsapp"
+      : metaUnifiedReady
+        ? "/api/webhooks/meta"
+        : waAppId
+          ? `/api/webhooks/whatsapp/app/${waAppId}`
+          : "/api/webhooks/whatsapp";
+
+  const missingServerEnv: string[] = [];
+  if (!anyInboundReady) {
+    const hasAnyVerify = Boolean(
+      process.env["WHATSAPP_VERIFY_TOKEN"]?.trim() ||
+        process.env["META_VERIFY_TOKEN"]?.trim() ||
+        (waAppId && process.env[`META_VERIFY_TOKEN_${waAppId}`]?.trim()) ||
+        (waAppId && process.env[`WHATSAPP_VERIFY_TOKEN_${waAppId}`]?.trim()),
+    );
+    const hasAnySecret = Boolean(
+      process.env["WHATSAPP_APP_SECRET"]?.trim() ||
+        process.env["META_APP_SECRET"]?.trim() ||
+        (waAppId && process.env[`META_APP_SECRET_${waAppId}`]?.trim()) ||
+        (waAppId && process.env[`WHATSAPP_APP_SECRET_${waAppId}`]?.trim()),
+    );
+    if (!hasAnyVerify) {
+      missingServerEnv.push(
+        isOAuthWa ? "META_VERIFY_TOKEN (or WHATSAPP_VERIFY_TOKEN)" : "WHATSAPP_VERIFY_TOKEN",
+      );
+    }
+    if (!hasAnySecret) {
+      missingServerEnv.push(
+        isOAuthWa ? "META_APP_SECRET (or WHATSAPP_APP_SECRET)" : "WHATSAPP_APP_SECRET",
+      );
+    }
+    if (isOAuthWa && !process.env["META_APP_ID"]?.trim() && !waAppId) {
+      missingServerEnv.push("META_APP_ID");
+    }
+  }
+
+  const recentEvents = await listWebhookEvents(80).catch(() => []);
+  const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
+  const recentTenantEvents = recentEvents
+    .filter((e) => e.tenantUserId === params.userId && e.provider === "whatsapp")
+    .slice(0, 5)
+    .map((e) => ({
+      id: e.id,
+      eventType: e.eventType,
+      status: e.status,
+      httpStatus: e.httpStatus,
+      createdAt: e.createdAt,
+      summary: redactSensitiveDiagnosticText(e.payloadSummary || e.eventType),
+    }));
+
+  let missingSecretCount = 0;
+  let signatureErrorCount = 0;
+  let invalidSchemaCount = 0;
+  let lastRejectedAt: string | undefined;
+  for (const e of recentEvents) {
+    if (e.provider !== "whatsapp" || e.status !== "failed") continue;
+    const t = Date.parse(e.createdAt);
+    if (Number.isFinite(t) && t < cutoffMs) continue;
+    if (e.eventType === "missing_secret") missingSecretCount++;
+    else if (e.eventType === "signature_error") signatureErrorCount++;
+    else if (e.eventType === "invalid_schema" || e.eventType === "parse_error") invalidSchemaCount++;
+    else continue;
+    if (!lastRejectedAt || e.createdAt > lastRejectedAt) {
+      lastRejectedAt = e.createdAt;
+    }
+  }
+
+  const whatsappDiagnostics: WhatsAppWebhookDiagnostics = {
+    recommendedCallbackUrl: `${cleanOrigin}${recommendedPath}`,
+    standaloneReady,
+    appScopedReady,
+    metaUnifiedReady,
+    anyInboundReady,
+    missingServerEnv,
+    recentTenantEvents,
+    recentGlobalRejects: {
+      missingSecretCount,
+      signatureErrorCount,
+      invalidSchemaCount,
+      ...(lastRejectedAt ? { lastRejectedAt } : {}),
+    },
+  };
 
   const enriched = overview.subscriptions.map((sub) => {
     const providerKey: MetaWebhookProviderKey =
@@ -1409,6 +1562,10 @@ export async function buildTenantMetaWebhookHealthReport(params: {
             ? "instagram_direct"
             : "instagram_via_meta");
     const cb = callbackMap.get(providerKey);
+    const callbackConfigured =
+      providerKey === "whatsapp_waba"
+        ? Boolean(cb?.ready || (isOAuthWa && (appScopedReady || metaUnifiedReady)))
+        : Boolean(cb?.ready);
     const tokenValid =
       sub.assetType === "facebook_page"
         ? Boolean(channels?.facebook?.connected && channels.facebook.accessToken)
@@ -1420,7 +1577,7 @@ export async function buildTenantMetaWebhookHealthReport(params: {
     const status: MetaWebhookSubscriptionStatus =
       sub.status ?? (sub.healthy ? (sub.drifted ? "degraded" : "subscribed") : "failed");
     const readiness = evaluateConnectionWebhookReadiness({
-      callbackConfigured: Boolean(cb?.ready),
+      callbackConfigured,
       status,
       drifted: sub.drifted,
       missingFields: sub.missingFields,
@@ -1441,6 +1598,7 @@ export async function buildTenantMetaWebhookHealthReport(params: {
     callbacks,
     subscriptions: enriched,
     alerts: overview.webhookAlerts,
+    whatsappDiagnostics,
     checkedAt: new Date().toISOString(),
   };
 }

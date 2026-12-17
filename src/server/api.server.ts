@@ -565,6 +565,7 @@ export async function tryMirrorInquiryToSupabaseAdmin(
   try {
     const admin = createClient<Database>(cfg.url, cfg.serviceKey, {
       auth: { persistSession: false, autoRefreshToken: false },
+      global: { fetch: (input, init) => fetch(input, { ...init, cache: "no-store" }) },
     });
 
     let conversationId = "";
@@ -597,7 +598,7 @@ export async function tryMirrorInquiryToSupabaseAdmin(
     }
 
     if (conversationId) {
-      await admin
+      const { error: updateErr } = await admin
         .from("conversations")
         .update({
           mode: "you",
@@ -606,6 +607,12 @@ export async function tryMirrorInquiryToSupabaseAdmin(
         })
         .eq("id", conversationId)
         .eq("user_id", inquiry.userId);
+      if (updateErr) {
+        console.warn("[inquiry-mirror] conversation update failed", {
+          code: updateErr.code,
+          message: updateErr.message,
+        });
+      }
     } else {
       const { data: created, error: convoErr } = await admin
         .from("conversations")
@@ -617,7 +624,13 @@ export async function tryMirrorInquiryToSupabaseAdmin(
         })
         .select("id")
         .single();
-      if (convoErr || !created) return false;
+      if (convoErr || !created) {
+        console.warn("[inquiry-mirror] conversation insert failed", {
+          code: convoErr?.code,
+          message: convoErr?.message,
+        });
+        return false;
+      }
       conversationId = created.id;
     }
 
@@ -642,7 +655,13 @@ export async function tryMirrorInquiryToSupabaseAdmin(
       sender: "customer",
       body: inquiry.body,
     });
-    if (msgErr) return false;
+    if (msgErr) {
+      console.warn("[inquiry-mirror] message insert failed", {
+        code: msgErr.code,
+        message: msgErr.message,
+      });
+      return false;
+    }
 
     if (inquiry.customerPhone) {
       await ensureCustomerInSupabaseAdmin(admin, {
@@ -654,7 +673,8 @@ export async function tryMirrorInquiryToSupabaseAdmin(
     }
 
     return true;
-  } catch {
+  } catch (err) {
+    console.warn("[inquiry-mirror] exception", err instanceof Error ? err.message : String(err));
     return false;
   }
 }
@@ -2926,8 +2946,12 @@ async function handleApiRequestInner(request: Request): Promise<Response | null>
   const appWaMatch = /^\/api\/webhooks\/whatsapp\/app\/([^/]+)$/.exec(pathname);
   if (appWaMatch?.[1]) {
     const appId = decodeURIComponent(appWaMatch[1]);
-    if (method === "GET") return (await webhooksDomain()).handleWhatsAppWebhookGet(request);
-    if (method === "POST") return (await webhooksDomain()).handleWhatsAppWebhookPost(request, undefined, appId);
+    if (method === "GET") {
+      return (await webhooksDomain()).handleWhatsAppWebhookGet(request, undefined, appId);
+    }
+    if (method === "POST") {
+      return (await webhooksDomain()).handleWhatsAppWebhookPost(request, undefined, appId);
+    }
   }
 
   if (pathname === "/api/webhooks/whatsapp") {

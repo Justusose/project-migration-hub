@@ -6,6 +6,7 @@ import {
   type PendingStorefrontInquiry,
 } from "../../../lib/storefront-types";
 import {
+  APP_ID_PATTERN,
   StrictInstagramDirectWebhookPayloadSchema,
   StrictMetaWebhookPayloadSchema,
   StrictWhatsAppWebhookPayloadSchema,
@@ -85,23 +86,70 @@ import {
   tryMirrorInquiryToSupabaseAdmin,
 } from "../../api.server";
 
+function resolveWebhookEventTenant(
+  scopedTenant: { userId: string; slug: string } | null,
+  items: readonly EnqueueVerifiedWebhookItemInput[],
+): { tenantUserId: string; tenantSlug: string } | null {
+  if (scopedTenant) {
+    return { tenantUserId: scopedTenant.userId, tenantSlug: scopedTenant.slug };
+  }
+  const unique = new Map<string, string>();
+  for (const item of items) {
+    if (item.tenantUserId) {
+      unique.set(item.tenantUserId, item.tenantSlug || "");
+    }
+  }
+  if (unique.size === 1) {
+    const [tenantUserId, tenantSlug] = Array.from(unique.entries())[0]!;
+    return { tenantUserId, tenantSlug };
+  }
+  return null;
+}
+
 export async function handleWhatsAppWebhookGet(
   request: Request,
   tenantSlug?: string,
+  explicitAppId?: string,
 ): Promise<Response> {
   const url = new URL(request.url);
   const mode = url.searchParams.get("hub.mode");
   const token = (url.searchParams.get("hub.verify_token") ?? "").trim();
   const challenge = url.searchParams.get("hub.challenge") ?? "";
+  const appIdParam = (explicitAppId ?? url.searchParams.get("app_id") ?? "").trim();
 
-  let expectedToken = process.env["WHATSAPP_VERIFY_TOKEN"]?.trim() ?? "";
-  if (
-    !expectedToken &&
-    ["1", "true", "yes"].includes(
-      (process.env["WHATSAPP_USE_META_APP_SECRET"] ?? "").trim().toLowerCase(),
-    )
-  ) {
-    expectedToken = process.env["META_VERIFY_TOKEN"]?.trim() ?? "";
+  if (appIdParam && !APP_ID_PATTERN.test(appIdParam)) {
+    return new Response("Invalid webhook app_id", { status: 400 });
+  }
+
+  let expectedToken = "";
+  if (appIdParam) {
+    const waScopedToken = process.env[`WHATSAPP_VERIFY_TOKEN_${appIdParam}`]?.trim() ?? "";
+    const waPrimaryMatch =
+      process.env["WHATSAPP_APP_ID"]?.trim() === appIdParam
+        ? (process.env["WHATSAPP_VERIFY_TOKEN"]?.trim() ?? "")
+        : "";
+    const metaScopedToken = process.env[`META_VERIFY_TOKEN_${appIdParam}`]?.trim() ?? "";
+    const metaPrimaryMatch =
+      process.env["META_APP_ID"]?.trim() === appIdParam
+        ? (process.env["META_VERIFY_TOKEN"]?.trim() ?? "")
+        : "";
+    expectedToken =
+      waScopedToken ||
+      waPrimaryMatch ||
+      metaScopedToken ||
+      metaPrimaryMatch ||
+      process.env["WHATSAPP_VERIFY_TOKEN"]?.trim() ||
+      "";
+  } else {
+    expectedToken = process.env["WHATSAPP_VERIFY_TOKEN"]?.trim() ?? "";
+    if (
+      !expectedToken &&
+      ["1", "true", "yes"].includes(
+        (process.env["WHATSAPP_USE_META_APP_SECRET"] ?? "").trim().toLowerCase(),
+      )
+    ) {
+      expectedToken = process.env["META_VERIFY_TOKEN"]?.trim() ?? "";
+    }
   }
 
   if (tenantSlug) {
@@ -889,7 +937,11 @@ async function enqueueWhatsAppWebhookEntries(params: {
       if (viaMetaEndpoint) {
         const waCfg = matched.channels?.whatsapp;
         const metaAppId = process.env["META_APP_ID"]?.trim() || "";
-        const expectedMetaAppId = appIdParam || verifiedSecret.appId || metaAppId;
+        const rawExpectedMetaAppId = appIdParam || verifiedSecret.appId || metaAppId;
+        const expectedMetaAppId =
+          rawExpectedMetaAppId && !rawExpectedMetaAppId.endsWith("_default")
+            ? rawExpectedMetaAppId
+            : "";
         const waAppId = waCfg?.appId?.trim() || "";
         const usesStandaloneSecret =
           Boolean(waCfg?.appSecret?.trim()) && waCfg?.connectionMode !== "oauth";
@@ -1178,10 +1230,22 @@ export async function handleWhatsAppWebhookPost(
 
   const schemaParsed = StrictWhatsAppWebhookPayloadSchema.safeParse(rawParsed);
   if (!schemaParsed.success) {
+    const issueMsg = schemaParsed.error.issues[0]?.message || "WhatsApp webhook schema validation failed.";
     await recordWebhookSecurityReject({
       endpoint: "whatsapp",
       reason: "invalid_schema",
-      detail: schemaParsed.error.issues[0]?.message || "WhatsApp webhook schema validation failed.",
+      detail: issueMsg,
+    });
+    await recordWebhookEvent({
+      provider: "whatsapp",
+      eventType: "invalid_schema",
+      ...(scopedTenant ? { tenantUserId: scopedTenant.userId, tenantSlug: scopedTenant.slug } : {}),
+      status: "failed",
+      httpStatus: 400,
+      signatureVerified: true,
+      payloadSummary: `WhatsApp schema validation failed: ${issueMsg}`,
+      rawPayload: "",
+      errorMessage: issueMsg,
     });
     return jsonResponse(
       { error: "Invalid WhatsApp webhook payload schema.", code: "webhook_invalid_schema" },
@@ -1232,6 +1296,7 @@ export async function handleWhatsAppWebhookPost(
 
   const jobIds = batch.enqueuedJobs.map((j) => j.id);
   const asyncMode = isAsyncWebhookMode(request);
+  const eventTenant = resolveWebhookEventTenant(scopedTenant, itemsToEnqueue);
 
   if (asyncMode) {
     if (jobIds.length > 0) {
@@ -1242,7 +1307,9 @@ export async function handleWhatsAppWebhookPost(
     await recordWebhookEvent({
       provider: "whatsapp",
       eventType: "message.queued",
-      ...(scopedTenant ? { tenantUserId: scopedTenant.userId, tenantSlug: scopedTenant.slug } : {}),
+      ...(eventTenant
+        ? { tenantUserId: eventTenant.tenantUserId, tenantSlug: eventTenant.tenantSlug }
+        : {}),
       status: "ok",
       httpStatus: 202,
       signatureVerified: true,
@@ -1275,7 +1342,9 @@ export async function handleWhatsAppWebhookPost(
   await recordWebhookEvent({
     provider: "whatsapp",
     eventType: "message",
-    ...(scopedTenant ? { tenantUserId: scopedTenant.userId, tenantSlug: scopedTenant.slug } : {}),
+    ...(eventTenant
+      ? { tenantUserId: eventTenant.tenantUserId, tenantSlug: eventTenant.tenantSlug }
+      : {}),
     status: "ok",
     httpStatus: 200,
     signatureVerified: true,
@@ -1547,10 +1616,23 @@ export async function handleMetaWebhookPost(
   ) {
     const waSchema = StrictWhatsAppWebhookPayloadSchema.safeParse(rawParsed);
     if (!waSchema.success) {
+      const issueMsg =
+        waSchema.error.issues[0]?.message || "WhatsApp webhook schema validation failed.";
       await recordWebhookSecurityReject({
         endpoint: "meta",
         reason: "invalid_schema",
-        detail: waSchema.error.issues[0]?.message || "WhatsApp webhook schema validation failed.",
+        detail: issueMsg,
+      });
+      await recordWebhookEvent({
+        provider: "whatsapp",
+        eventType: "invalid_schema",
+        ...(scopedTenant ? { tenantUserId: scopedTenant.userId, tenantSlug: scopedTenant.slug } : {}),
+        status: "failed",
+        httpStatus: 400,
+        signatureVerified: true,
+        payloadSummary: `meta/whatsapp schema validation failed: ${issueMsg}`,
+        rawPayload: "",
+        errorMessage: issueMsg,
       });
       return jsonResponse(
         { error: "Invalid Meta webhook payload schema.", code: "webhook_invalid_schema" },
@@ -1597,6 +1679,7 @@ export async function handleMetaWebhookPost(
     }
 
     const waJobIds = waBatch.enqueuedJobs.map((j) => j.id);
+    const waEventTenant = resolveWebhookEventTenant(scopedTenant, builtWa.itemsToEnqueue);
     if (isAsyncWebhookMode(request)) {
       if (waJobIds.length > 0) {
         setImmediate(() => {
@@ -1606,7 +1689,9 @@ export async function handleMetaWebhookPost(
       await recordWebhookEvent({
         provider: "whatsapp",
         eventType: "meta.whatsapp_business_account.queued",
-        ...(scopedTenant ? { tenantUserId: scopedTenant.userId, tenantSlug: scopedTenant.slug } : {}),
+        ...(waEventTenant
+          ? { tenantUserId: waEventTenant.tenantUserId, tenantSlug: waEventTenant.tenantSlug }
+          : {}),
         status: "ok",
         httpStatus: 202,
         signatureVerified: true,
@@ -1639,7 +1724,9 @@ export async function handleMetaWebhookPost(
     await recordWebhookEvent({
       provider: "whatsapp",
       eventType: "meta.whatsapp_business_account",
-      ...(scopedTenant ? { tenantUserId: scopedTenant.userId, tenantSlug: scopedTenant.slug } : {}),
+      ...(waEventTenant
+        ? { tenantUserId: waEventTenant.tenantUserId, tenantSlug: waEventTenant.tenantSlug }
+        : {}),
       status: "ok",
       httpStatus: 200,
       signatureVerified: true,

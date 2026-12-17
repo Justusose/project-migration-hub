@@ -208,6 +208,29 @@ export async function confirmSelectedMetaAssetsClient(
   });
 }
 
+export interface WhatsAppWebhookDiagnostics {
+  recommendedCallbackUrl: string;
+  standaloneReady: boolean;
+  appScopedReady: boolean;
+  metaUnifiedReady: boolean;
+  anyInboundReady: boolean;
+  missingServerEnv: string[];
+  recentTenantEvents: Array<{
+    id: string;
+    eventType: string;
+    status: "ok" | "skipped" | "failed";
+    httpStatus: number;
+    createdAt: string;
+    summary: string;
+  }>;
+  recentGlobalRejects: {
+    missingSecretCount: number;
+    signatureErrorCount: number;
+    invalidSchemaCount: number;
+    lastRejectedAt?: string | undefined;
+  };
+}
+
 export interface MetaWebhookHealthResponse {
   ok: boolean;
   callbacks: WebhookCallbackReadinessItem[];
@@ -218,6 +241,7 @@ export interface MetaWebhookHealthResponse {
     }
   >;
   alerts: MetaWebhookOperationalAlert[];
+  whatsappDiagnostics?: WhatsAppWebhookDiagnostics;
   checkedAt: string;
 }
 

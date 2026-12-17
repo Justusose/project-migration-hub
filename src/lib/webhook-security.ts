@@ -248,125 +248,178 @@ export const StrictInstagramDirectWebhookPayloadSchema = z.object({
   entry: z.array(MetaEntrySchema).max(100),
 });
 
+const CoerceOptionalString = z.string().max(4000).nullish().transform((v) => v ?? undefined);
+const CoerceOptionalNumber = z
+  .union([
+    z.number(),
+    z
+      .string()
+      .max(64)
+      .transform((s) => {
+        const n = Number(s);
+        return Number.isFinite(n) ? n : undefined;
+      }),
+  ])
+  .nullish()
+  .transform((v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined));
+
 const WhatsAppMessageSchema = z
   .object({
-    id: z.string().max(256).optional(),
-    from: z.string().max(64).optional(),
-    timestamp: z.string().max(64).optional(),
-    type: z.string().max(64).optional(),
+    id: z.string().max(256).nullish().transform((v) => v ?? undefined),
+    from: z.string().max(64).nullish().transform((v) => v ?? undefined),
+    timestamp: z
+      .union([z.string().max(64), z.number().transform((n) => String(n))])
+      .nullish()
+      .transform((v) => v ?? undefined),
+    type: z.string().max(64).nullish().transform((v) => v ?? undefined),
     text: z
-      .object({ body: z.string().max(8000).optional() })
+      .object({ body: z.string().max(8000).nullish().transform((v) => v ?? undefined) })
       .passthrough()
-      .optional(),
+      .nullish()
+      .transform((v) => v ?? undefined),
     button: z
-      .object({ text: z.string().max(2000).optional() })
+      .object({ text: z.string().max(2000).nullish().transform((v) => v ?? undefined) })
       .passthrough()
-      .optional(),
+      .nullish()
+      .transform((v) => v ?? undefined),
     interactive: z
       .object({
         button_reply: z
-          .object({ title: z.string().max(1000).optional() })
+          .object({ title: z.string().max(1000).nullish().transform((v) => v ?? undefined) })
           .passthrough()
-          .optional(),
+          .nullish()
+          .transform((v) => v ?? undefined),
         list_reply: z
-          .object({ title: z.string().max(1000).optional() })
+          .object({ title: z.string().max(1000).nullish().transform((v) => v ?? undefined) })
           .passthrough()
-          .optional(),
+          .nullish()
+          .transform((v) => v ?? undefined),
       })
       .passthrough()
-      .optional(),
+      .nullish()
+      .transform((v) => v ?? undefined),
     image: z
       .object({
-        id: z.string().max(256).optional(),
-        mime_type: z.string().max(128).optional(),
-        caption: z.string().max(4000).optional(),
+        id: z.string().max(256).nullish().transform((v) => v ?? undefined),
+        mime_type: z.string().max(128).nullish().transform((v) => v ?? undefined),
+        caption: CoerceOptionalString,
       })
       .passthrough()
-      .optional(),
+      .nullish()
+      .transform((v) => v ?? undefined),
     audio: z
       .object({
-        id: z.string().max(256).optional(),
-        mime_type: z.string().max(128).optional(),
-        voice: z.boolean().optional(),
+        id: z.string().max(256).nullish().transform((v) => v ?? undefined),
+        mime_type: z.string().max(128).nullish().transform((v) => v ?? undefined),
+        voice: z.boolean().nullish().transform((v) => v ?? undefined),
       })
       .passthrough()
-      .optional(),
+      .nullish()
+      .transform((v) => v ?? undefined),
     video: z
-      .object({ caption: z.string().max(4000).optional() })
+      .object({
+        id: z.string().max(256).nullish().transform((v) => v ?? undefined),
+        mime_type: z.string().max(128).nullish().transform((v) => v ?? undefined),
+        caption: CoerceOptionalString,
+      })
       .passthrough()
-      .optional(),
+      .nullish()
+      .transform((v) => v ?? undefined),
     document: z
       .object({
-        caption: z.string().max(4000).optional(),
-        filename: z.string().max(512).optional(),
+        id: z.string().max(256).nullish().transform((v) => v ?? undefined),
+        mime_type: z.string().max(128).nullish().transform((v) => v ?? undefined),
+        caption: CoerceOptionalString,
+        filename: z.string().max(512).nullish().transform((v) => v ?? undefined),
       })
       .passthrough()
-      .optional(),
+      .nullish()
+      .transform((v) => v ?? undefined),
     order: z
       .object({
-        text: z.string().max(4000).optional(),
+        text: CoerceOptionalString,
         product_items: z
           .array(
             z
               .object({
-                product_retailer_id: z.string().max(256).optional(),
-                quantity: z.number().optional(),
-                item_price: z.number().optional(),
+                product_retailer_id: z
+                  .string()
+                  .max(256)
+                  .nullish()
+                  .transform((v) => v ?? undefined),
+                quantity: CoerceOptionalNumber,
+                item_price: CoerceOptionalNumber,
               })
               .passthrough(),
           )
           .max(100)
-          .optional(),
+          .nullish()
+          .transform((v) => v ?? undefined),
       })
       .passthrough()
-      .optional(),
+      .nullish()
+      .transform((v) => v ?? undefined),
   })
   .passthrough();
 
-const WhatsAppChangeSchema = z.object({
-  field: z.string().min(1).max(128).optional(),
-  value: z
-    .object({
-      messaging_product: z.string().max(64).optional(),
-      metadata: z
-        .object({
-          phone_number_id: z.string().max(128).optional(),
-          display_phone_number: z.string().max(64).optional(),
-        })
-        .passthrough()
-        .optional(),
-      contacts: z
-        .array(
-          z
-            .object({
-              wa_id: z.string().max(64).optional(),
-              profile: z
-                .object({ name: z.string().max(256).optional() })
-                .passthrough()
-                .optional(),
-            })
-            .passthrough(),
-        )
-        .max(200)
-        .optional(),
-      messages: z.array(WhatsAppMessageSchema).max(200).optional(),
-      statuses: z.array(z.record(z.string(), z.unknown())).max(200).optional(),
-    })
-    .passthrough()
-    .optional(),
-});
+const WhatsAppChangeSchema = z
+  .object({
+    field: z.string().min(1).max(128).nullish().transform((v) => v ?? undefined),
+    value: z
+      .object({
+        messaging_product: z.string().max(64).nullish().transform((v) => v ?? undefined),
+        metadata: z
+          .object({
+            phone_number_id: z.string().max(128).nullish().transform((v) => v ?? undefined),
+            display_phone_number: z.string().max(64).nullish().transform((v) => v ?? undefined),
+          })
+          .passthrough()
+          .nullish()
+          .transform((v) => v ?? undefined),
+        contacts: z
+          .array(
+            z
+              .object({
+                wa_id: z.string().max(64).nullish().transform((v) => v ?? undefined),
+                profile: z
+                  .object({ name: z.string().max(256).nullish().transform((v) => v ?? undefined) })
+                  .passthrough()
+                  .nullish()
+                  .transform((v) => v ?? undefined),
+              })
+              .passthrough(),
+          )
+          .max(200)
+          .nullish()
+          .transform((v) => v ?? undefined),
+        messages: z.array(WhatsAppMessageSchema).max(200).nullish().transform((v) => v ?? undefined),
+        statuses: z
+          .array(z.record(z.string(), z.unknown()))
+          .max(200)
+          .nullish()
+          .transform((v) => v ?? undefined),
+      })
+      .passthrough()
+      .nullish()
+      .transform((v) => v ?? undefined),
+  })
+  .passthrough();
 
-export const StrictWhatsAppWebhookPayloadSchema = z.object({
-  object: z.literal("whatsapp_business_account").optional(),
-  entry: z
-    .array(
-      z.object({
-        id: z.string().max(128).optional(),
-        changes: z.array(WhatsAppChangeSchema).max(200),
-      }),
-    )
-    .max(100),
-});
+export const StrictWhatsAppWebhookPayloadSchema = z
+  .object({
+    object: z.literal("whatsapp_business_account").optional(),
+    entry: z
+      .array(
+        z
+          .object({
+            id: z.string().max(128).nullish().transform((v) => v ?? undefined),
+            changes: z.array(WhatsAppChangeSchema).max(200),
+          })
+          .passthrough(),
+      )
+      .max(100),
+  })
+  .passthrough();
 
 export type StrictMetaWebhookPayload = z.infer<typeof StrictMetaWebhookPayloadSchema>;
 export type StrictWhatsAppWebhookPayload = z.infer<typeof StrictWhatsAppWebhookPayloadSchema>;
