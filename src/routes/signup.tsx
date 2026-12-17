@@ -209,6 +209,7 @@ function SignUp() {
       ]}
       showcaseImage={chatToOrderImg}
       showcaseAlt="selliboo turning a buyer DM into a structured order with a payment link"
+      activeTab="signup"
       top={
         <span>
           Already have an account?{" "}
@@ -221,7 +222,7 @@ function SignUp() {
         <Link
           to="/signin"
           search={{}}
-          className="inline-flex min-h-[38px] items-center rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 text-xs font-semibold text-[#6039F5] hover:bg-[#EFEBFB] whitespace-nowrap"
+          className="inline-flex min-h-[44px] items-center rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 text-xs font-semibold text-[#6039F5] hover:bg-[#EFEBFB] whitespace-nowrap"
         >
           Sign in
         </Link>
@@ -392,7 +393,7 @@ function SignUp() {
                   type="button"
                   onClick={() => setShow(!show)}
                   aria-label={show ? "Hide password" : "Show password"}
-                  className="absolute right-1.5 top-1/2 inline-flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-lg text-[#524E6E] transition-colors hover:bg-[#F7F6FC] hover:text-[#6039F5]"
+                  className="absolute right-1 top-1/2 inline-flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-lg text-[#524E6E] transition-colors hover:bg-[#F7F6FC] hover:text-[#6039F5]"
                 >
                   {show ? (
                     <EyeOff className="h-4 w-4" aria-hidden="true" />

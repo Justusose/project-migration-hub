@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import { usePlatformPlans } from "@/lib/admin";
 import { PLANS, naira } from "@/lib/plans";
 import { SellibooLogo, Tilt3DStage } from "@/components/selliboo-brand";
+import { PWAInstallButton } from "@/components/pwa-ui";
 import ctaSuccessImage from "@/assets/images/18_Entrepreneur_Success_CTA_Alternative.webp";
 import brandPatternSvg from "@/assets/images/17_Brand_Pattern.svg";
 
@@ -132,6 +133,10 @@ export function PublicLayout({
               >
                 Pricing
               </Link>
+              <PWAInstallButton
+                variant={darkHeader ? "dark" : "primary"}
+                className="mt-2 w-full"
+              />
             </div>
           </div>
         )}
@@ -181,6 +186,9 @@ export function PublicLayout({
                 <Link to="/delete-account" className="text-[#C8C3E6] hover:text-[#D8FA78]">
                   Delete account
                 </Link>
+                <div className="pt-1">
+                  <PWAInstallButton variant="dark" className="min-h-[40px] px-3.5 text-xs" />
+                </div>
               </div>
               <div className="flex flex-col gap-2.5 text-sm">
                 <span className="font-semibold text-white">Legal</span>

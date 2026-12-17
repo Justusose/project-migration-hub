@@ -100,6 +100,43 @@ describe("App routing", () => {
 
     const dataDeletionMatches = router.matchRoutes("/data-deletion");
     expect(dataDeletionMatches.at(-1)?.routeId).toBe("/data-deletion");
+
+    const launchMatches = router.matchRoutes("/launch");
+    expect(launchMatches.at(-1)?.routeId).toBe("/launch");
+  });
+
+  it("provides a compliant PWA manifest, 192px/512px icons, and API-safe service worker", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const publicDir = path.resolve(process.cwd(), "public");
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(publicDir, "manifest.webmanifest"), "utf8"),
+    ) as {
+      id?: string;
+      name?: string;
+      short_name?: string;
+      start_url?: string;
+      scope?: string;
+      display?: string;
+      icons?: Array<{ src: string; sizes: string; type: string; purpose?: string }>;
+    };
+
+    expect(manifest.id).toBe("/");
+    expect(manifest.start_url).toBe("/launch");
+    expect(manifest.scope).toBe("/");
+    expect(manifest.display).toBe("standalone");
+    expect(manifest.short_name?.length).toBeLessThanOrEqual(12);
+
+    const icons = manifest.icons ?? [];
+    expect(icons.some((i) => i.sizes === "192x192" && i.purpose === "any")).toBe(true);
+    expect(icons.some((i) => i.sizes === "512x512" && i.purpose === "any")).toBe(true);
+    expect(icons.some((i) => i.sizes === "512x512" && i.purpose === "maskable")).toBe(true);
+    for (const icon of icons) {
+      expect(fs.existsSync(path.join(publicDir, icon.src.replace(/^\//, "")))).toBe(true);
+    }
+
+    const swSource = fs.readFileSync(path.join(publicDir, "sw.js"), "utf8");
+    expect(swSource).toContain('url.pathname.startsWith("/api/")');
   });
 });
 

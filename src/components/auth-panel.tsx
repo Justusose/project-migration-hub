@@ -1,8 +1,10 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { ArrowLeft, ShieldCheck } from "lucide-react";
 import { Check } from "@/components/public-site";
 import { SellibooLogo } from "@/components/selliboo-brand";
+import { PWAInlineInstallCard } from "@/components/pwa-ui";
+import { detectStandaloneDisplay } from "@/hooks/use-pwa";
 import brandPatternSvg from "@/assets/images/17_Brand_Pattern.svg";
 import fullDashboardImg from "@/assets/images/03_Full_Product_Dashboard.webp";
 
@@ -13,6 +15,7 @@ export function AuthLayout({
   points,
   showcaseImage = fullDashboardImg,
   showcaseAlt = "selliboo workspace showing buyer conversations, confirmed orders, and payments",
+  activeTab,
   children,
   top,
   mobileSwitch,
@@ -23,14 +26,20 @@ export function AuthLayout({
   points: string[];
   showcaseImage?: string;
   showcaseAlt?: string;
+  activeTab?: "signin" | "signup";
   children: ReactNode;
   top: ReactNode;
   mobileSwitch?: ReactNode;
 }) {
   const [imgFailed, setImgFailed] = useState(false);
+  const [isStandalone, setIsStandalone] = useState(false);
+
+  useEffect(() => {
+    setIsStandalone(detectStandaloneDisplay());
+  }, []);
 
   return (
-    <div className="min-h-screen bg-[#F7F6FC] font-sans text-[#16132B] antialiased lg:grid lg:grid-cols-12 lg:bg-white">
+    <div className="min-h-dvh bg-[#F7F6FC] font-sans text-[#16132B] antialiased lg:grid lg:grid-cols-12 lg:bg-white">
       {/* Desktop Showcase Rail */}
       <aside className="relative hidden overflow-hidden bg-[#16132B] text-[#F7F6FC] lg:col-span-5 lg:flex lg:flex-col lg:justify-between lg:px-10 lg:py-10 xl:px-12 xl:py-12">
         <img
@@ -46,16 +55,23 @@ export function AuthLayout({
         />
 
         <div className="relative z-10 flex items-center justify-between gap-4">
-          <Link to="/" aria-label="selliboo home" className="inline-flex shrink-0 items-center">
+          <Link
+            to={isStandalone ? "/signin" : "/"}
+            search={isStandalone ? {} : undefined}
+            aria-label="selliboo"
+            className="inline-flex shrink-0 items-center"
+          >
             <SellibooLogo light className="h-7 w-auto" />
           </Link>
-          <Link
-            to="/"
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#C8C3E6] transition-colors hover:text-[#D8FA78] whitespace-nowrap"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Back to site</span>
-          </Link>
+          {!isStandalone && (
+            <Link
+              to="/"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#C8C3E6] transition-colors hover:text-[#D8FA78] whitespace-nowrap"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Back to site</span>
+            </Link>
+          )}
         </div>
 
         <div className="relative z-10 my-auto py-8">
@@ -100,19 +116,68 @@ export function AuthLayout({
       </aside>
 
       {/* Mobile Compact Header (< lg) */}
-      <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-3 border-b border-[#E5E2F5] bg-white/95 px-4 backdrop-blur-md sm:px-6 lg:hidden">
-        <Link to="/" aria-label="selliboo home" className="inline-flex shrink-0 items-center">
+      <header
+        className="sticky top-0 z-20 flex min-h-[60px] items-center justify-between gap-3 border-b border-[#E5E2F5] bg-white/95 px-4 backdrop-blur-md sm:px-6 lg:hidden"
+        style={{ paddingTop: "env(safe-area-inset-top, 0px)" }}
+      >
+        <Link
+          to={isStandalone ? "/signin" : "/"}
+          search={isStandalone ? {} : undefined}
+          aria-label="selliboo"
+          className="inline-flex min-h-[44px] shrink-0 items-center"
+        >
           <SellibooLogo className="h-6 w-auto" />
         </Link>
         <div className="flex items-center gap-3 text-sm">{mobileSwitch ?? top}</div>
       </header>
 
       {/* Form Column */}
-      <main className="flex flex-col justify-between px-4 py-6 sm:px-8 sm:py-10 lg:col-span-7 lg:px-14 lg:py-10 xl:px-20">
+      <main
+        className="flex flex-col justify-between px-4 py-6 sm:px-8 sm:py-10 lg:col-span-7 lg:px-14 lg:py-10 xl:px-20"
+        style={{ paddingBottom: "max(1.5rem, env(safe-area-inset-bottom))" }}
+      >
         <div className="hidden items-center justify-end text-sm text-[#524E6E] lg:flex">{top}</div>
 
-        <div className="mx-auto w-full max-w-[460px] rounded-2xl border border-[#E5E2F5] bg-white p-6 shadow-xs sm:p-8 lg:my-auto lg:border-0 lg:bg-transparent lg:p-0 lg:shadow-none">
-          {children}
+        <div className="mx-auto w-full max-w-[460px] lg:my-auto">
+          <div className="rounded-2xl border border-[#E5E2F5] bg-white p-6 shadow-xs sm:p-8 lg:border-0 lg:bg-transparent lg:p-0 lg:shadow-none">
+            {activeTab && (
+              <div
+                role="tablist"
+                aria-label="Account access mode"
+                className="mb-6 grid grid-cols-2 gap-1 rounded-xl bg-[#F2EEFE] p-1 lg:hidden"
+              >
+                <Link
+                  to="/signin"
+                  search={{}}
+                  role="tab"
+                  aria-selected={activeTab === "signin"}
+                  className={`flex min-h-[44px] items-center justify-center rounded-lg text-sm font-semibold whitespace-nowrap transition-colors ${
+                    activeTab === "signin"
+                      ? "bg-white text-[#16132B] shadow-xs"
+                      : "text-[#524E6E] hover:text-[#16132B]"
+                  }`}
+                >
+                  Sign in
+                </Link>
+                <Link
+                  to="/signup"
+                  role="tab"
+                  aria-selected={activeTab === "signup"}
+                  className={`flex min-h-[44px] items-center justify-center rounded-lg text-sm font-semibold whitespace-nowrap transition-colors ${
+                    activeTab === "signup"
+                      ? "bg-white text-[#16132B] shadow-xs"
+                      : "text-[#524E6E] hover:text-[#16132B]"
+                  }`}
+                >
+                  Create account
+                </Link>
+              </div>
+            )}
+
+            {children}
+          </div>
+
+          <PWAInlineInstallCard />
         </div>
 
         <footer className="mx-auto mt-8 flex w-full max-w-[460px] flex-wrap items-center justify-between gap-3 border-t border-[#E5E2F5] pt-5 text-xs text-[#524E6E] lg:mt-6">

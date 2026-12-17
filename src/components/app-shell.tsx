@@ -25,6 +25,8 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { SellibooLogo } from "@/components/selliboo-brand";
+import { PWAInstallButton } from "@/components/pwa-ui";
+import { notifyServiceWorkerAuthCleared } from "@/hooks/use-pwa";
 import { supabase } from "@/integrations/supabase/client";
 import { fetchSocialLeadsUnreadCount, useStorefrontSyncOnMount } from "@/lib/storefront-sync";
 import {
@@ -368,6 +370,7 @@ export function AppShell({
 
   async function signOut() {
     await clearImpersonationSession();
+    notifyServiceWorkerAuthCleared();
     await qc.cancelQueries();
     qc.clear();
     await supabase.auth.signOut();
@@ -394,11 +397,14 @@ export function AppShell({
       <ImpersonationTunnelBanner />
       <div className="min-h-screen bg-[#F7F6FC] text-[#16132B] lg:flex">
         {/* Compact mobile/tablet top bar */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-[#E5E2F5] bg-white/95 px-4 text-[#16132B] backdrop-blur-md lg:hidden">
+        <header
+          className="sticky top-0 z-30 flex min-h-[56px] items-center justify-between gap-3 border-b border-[#E5E2F5] bg-white/95 px-4 text-[#16132B] backdrop-blur-md lg:hidden"
+          style={{ paddingTop: "env(safe-area-inset-top, 0px)" }}
+        >
           <Link
             to="/dashboard"
             aria-label="selliboo dashboard"
-            className="inline-flex items-center no-underline"
+            className="inline-flex min-h-[44px] items-center no-underline"
           >
             <SellibooLogo className="h-5 w-auto" />
           </Link>
@@ -406,7 +412,7 @@ export function AppShell({
             {socialLeadsCount > 0 && (
               <Link
                 to="/social-leads"
-                className="rounded-lg bg-[#ECFDF5] px-2.5 py-1 text-xs font-bold text-[#065F46] whitespace-nowrap tabular-nums"
+                className="inline-flex min-h-[36px] items-center rounded-lg bg-[#ECFDF5] px-2.5 text-xs font-bold text-[#065F46] whitespace-nowrap tabular-nums"
               >
                 {socialLeadsCount} Leads
               </Link>
@@ -414,7 +420,7 @@ export function AppShell({
             {needsCount > 0 && (
               <Link
                 to="/inbox"
-                className="rounded-lg bg-[#F2EEFE] px-2.5 py-1 text-xs font-bold text-[#4C26DC] whitespace-nowrap tabular-nums"
+                className="inline-flex min-h-[36px] items-center rounded-lg bg-[#F2EEFE] px-2.5 text-xs font-bold text-[#4C26DC] whitespace-nowrap tabular-nums"
               >
                 {needsCount} Inbox
               </Link>
@@ -424,7 +430,7 @@ export function AppShell({
               aria-label={drawerOpen ? "Close menu" : "Open menu"}
               aria-expanded={drawerOpen}
               onClick={() => setDrawerOpen((o) => !o)}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] text-[#16132B] hover:bg-[#F2EEFE]"
+              className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] text-[#16132B] hover:bg-[#F2EEFE]"
             >
               {drawerOpen ? <X size={18} /> : <Menu size={18} />}
             </button>
@@ -469,13 +475,14 @@ export function AppShell({
 
               <div className="mt-6 border-t border-[#E5E2F5] pt-4">
                 <BusinessName />
+                <PWAInstallButton variant="primary" className="mt-3 w-full" />
                 <button
                   type="button"
                   onClick={() => {
                     setDrawerOpen(false);
                     void signOut();
                   }}
-                  className="mt-3 inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 text-xs font-semibold text-[#524E6E] transition-colors hover:border-[#C6C0DE] hover:bg-[#F2EEFE] hover:text-[#16132B]"
+                  className="mt-2.5 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] px-3 text-xs font-semibold text-[#524E6E] transition-colors hover:border-[#C6C0DE] hover:bg-[#F2EEFE] hover:text-[#16132B]"
                 >
                   <LogOut size={14} />
                   <span>Sign out</span>
@@ -504,12 +511,13 @@ export function AppShell({
             <div className="px-1">
               <BusinessName />
             </div>
+            <PWAInstallButton variant="ghost" className="mt-3 min-h-[38px] w-full text-xs" />
             <button
               type="button"
               onClick={() => {
                 void signOut();
               }}
-              className="mt-3 inline-flex min-h-[38px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 text-xs font-semibold text-[#524E6E] transition-colors hover:border-[#C6C0DE] hover:bg-[#F2EEFE] hover:text-[#16132B]"
+              className="mt-2.5 inline-flex min-h-[38px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 text-xs font-semibold text-[#524E6E] transition-colors hover:border-[#C6C0DE] hover:bg-[#F2EEFE] hover:text-[#16132B]"
             >
               <LogOut size={14} />
               <span>Sign out</span>
@@ -521,7 +529,7 @@ export function AppShell({
           className={
             fullBleed
               ? "flex flex-1 min-w-0 flex-col"
-              : "flex-1 min-w-0 px-4 py-6 pb-16 sm:px-6 lg:px-9 lg:py-8"
+              : "flex-1 min-w-0 px-4 py-6 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:px-6 lg:px-9 lg:py-8"
           }
         >
           {(platformStatus?.maintenanceMode || visibleBroadcasts.length > 0) && (
@@ -620,6 +628,75 @@ export function AppShell({
           )}
           {children}
         </main>
+
+        {!fullBleed && (
+          <nav
+            aria-label="Mobile navigation"
+            className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-[#E5E2F5] bg-white/95 backdrop-blur-md lg:hidden"
+          >
+            <div className="grid h-15 grid-cols-5 items-center">
+              <Link
+                to="/dashboard"
+                activeProps={{ className: "text-[#6039F5]", "aria-current": "page" }}
+                className="flex min-h-[48px] flex-col items-center justify-center gap-0.5 text-[10px] font-semibold tracking-tight text-[#524E6E] transition-colors"
+              >
+                <LayoutDashboard size={20} strokeWidth={2} aria-hidden="true" />
+                <span>Home</span>
+              </Link>
+
+              <Link
+                to="/inbox"
+                activeProps={{ className: "text-[#6039F5]", "aria-current": "page" }}
+                className="relative flex min-h-[48px] flex-col items-center justify-center gap-0.5 text-[10px] font-semibold tracking-tight text-[#524E6E] transition-colors"
+              >
+                <span className="relative">
+                  <MessageSquare size={20} strokeWidth={2} aria-hidden="true" />
+                  {needsCount > 0 && (
+                    <span className="absolute -right-2.5 -top-1.5 inline-flex min-w-[16px] items-center justify-center rounded-full bg-[#6039F5] px-1 text-[9px] font-bold leading-4 text-white tabular-nums">
+                      {needsCount > 99 ? "99+" : needsCount}
+                    </span>
+                  )}
+                </span>
+                <span>Inbox</span>
+              </Link>
+
+              <Link
+                to="/orders"
+                activeProps={{ className: "text-[#6039F5]", "aria-current": "page" }}
+                className="flex min-h-[48px] flex-col items-center justify-center gap-0.5 text-[10px] font-semibold tracking-tight text-[#524E6E] transition-colors"
+              >
+                <ShoppingBag size={20} strokeWidth={2} aria-hidden="true" />
+                <span>Orders</span>
+              </Link>
+
+              <Link
+                to="/social-leads"
+                activeProps={{ className: "text-[#6039F5]", "aria-current": "page" }}
+                className="relative flex min-h-[48px] flex-col items-center justify-center gap-0.5 text-[10px] font-semibold tracking-tight text-[#524E6E] transition-colors"
+              >
+                <span className="relative">
+                  <Target size={20} strokeWidth={2} aria-hidden="true" />
+                  {socialLeadsCount > 0 && (
+                    <span className="absolute -right-2.5 -top-1.5 inline-flex min-w-[16px] items-center justify-center rounded-full bg-[#6039F5] px-1 text-[9px] font-bold leading-4 text-white tabular-nums">
+                      {socialLeadsCount > 99 ? "99+" : socialLeadsCount}
+                    </span>
+                  )}
+                </span>
+                <span>Leads</span>
+              </Link>
+
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(true)}
+                aria-label="Open full workspace menu"
+                className="flex min-h-[48px] flex-col items-center justify-center gap-0.5 text-[10px] font-semibold tracking-tight text-[#524E6E] transition-colors hover:text-[#16132B]"
+              >
+                <Menu size={20} strokeWidth={2} aria-hidden="true" />
+                <span>More</span>
+              </button>
+            </div>
+          </nav>
+        )}
       </div>
     </>
   );

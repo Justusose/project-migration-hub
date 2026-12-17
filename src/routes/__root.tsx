@@ -15,6 +15,12 @@ import appCss from "../styles.css?url";
 import { supabase } from "@/integrations/supabase/client";
 import { clearRememberedAuthSession, rememberAuthenticatedSession } from "@/lib/auth-session";
 import { reportLovableError } from "../lib/lovable-error-reporting";
+import { PWAStandaloneBootGate } from "@/components/pwa-splash-screen";
+import { OfflineIndicator } from "@/components/pwa-ui";
+import {
+  notifyServiceWorkerAuthCleared,
+  registerSellibooServiceWorker,
+} from "@/hooks/use-pwa";
 
 function NotFoundComponent() {
   return (
@@ -83,7 +89,12 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     // twitter:image here: every page without its own would inherit the root's preview image.
     meta: [
       { charSet: "utf-8" },
-      { name: "viewport", content: "width=device-width, initial-scale=1" },
+      { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
+      { name: "theme-color", content: "#16132B" },
+      { name: "mobile-web-app-capable", content: "yes" },
+      { name: "apple-mobile-web-app-capable", content: "yes" },
+      { name: "apple-mobile-web-app-status-bar-style", content: "black-translucent" },
+      { name: "apple-mobile-web-app-title", content: "selliboo" },
       { title: "selliboo — Where conversations become commerce" },
       {
         name: "description",
@@ -105,13 +116,14 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         rel: "stylesheet",
         href: appCss,
       },
+      { rel: "manifest", href: "/manifest.webmanifest" },
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
       {
         rel: "stylesheet",
         href: "https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=JetBrains+Mono:wght@400;500;600&family=Playfair+Display:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap",
       },
       { rel: "icon", href: "/favicon.svg?v=selliboo3", type: "image/svg+xml" },
-      { rel: "icon", href: "/favicon.png?v=selliboo3", type: "image/png", sizes: "192x192" },
+      { rel: "icon", href: "/pwa-192x192.png?v=selliboo3", type: "image/png", sizes: "192x192" },
       { rel: "shortcut icon", href: "/favicon.ico?v=selliboo3", type: "image/x-icon" },
       { rel: "icon", href: "/favicon.ico?v=selliboo3", type: "image/x-icon" },
       { rel: "apple-touch-icon", href: "/apple-touch-icon.png?v=selliboo3" },
@@ -140,6 +152,11 @@ function RootShell({ children }: { children: ReactNode }) {
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
+
+  useEffect(() => {
+    registerSellibooServiceWorker();
+  }, []);
+
   useEffect(() => {
     const { data } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === "PASSWORD_RECOVERY") {
@@ -150,6 +167,7 @@ function RootComponent() {
       if (event !== "SIGNED_IN" && event !== "SIGNED_OUT" && event !== "USER_UPDATED") return;
       if (event === "SIGNED_OUT") {
         clearRememberedAuthSession();
+        notifyServiceWorkerAuthCleared();
         queryClient.clear();
         void router.invalidate();
       } else {
@@ -167,6 +185,8 @@ function RootComponent() {
     <QueryClientProvider client={queryClient}>
       {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
       <Outlet />
+      <PWAStandaloneBootGate />
+      <OfflineIndicator />
       <Toaster />
     </QueryClientProvider>
   );
