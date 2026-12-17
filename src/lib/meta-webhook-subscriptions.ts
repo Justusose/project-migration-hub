@@ -652,8 +652,15 @@ export function buildWebhookCallbackRegistry(
   ];
   return order.map((key) => {
     const def = META_WEBHOOK_PROVIDER_REGISTRY[key];
-    const verifyVar = def.verifyTokenEnvVars.find((v) => Boolean(env[v]?.trim())) ?? null;
-    const secretVar = def.appSecretEnvVars.find((v) => Boolean(env[v]?.trim())) ?? null;
+    const waUsesMetaSecret =
+      key === "whatsapp_waba" &&
+      ["1", "true", "yes"].includes((env["WHATSAPP_USE_META_APP_SECRET"] ?? "").trim().toLowerCase());
+    const verifyVar =
+      def.verifyTokenEnvVars.find((v) => Boolean(env[v]?.trim())) ??
+      (waUsesMetaSecret && env["META_VERIFY_TOKEN"]?.trim() ? "META_VERIFY_TOKEN" : null);
+    const secretVar =
+      def.appSecretEnvVars.find((v) => Boolean(env[v]?.trim())) ??
+      (waUsesMetaSecret && env["META_APP_SECRET"]?.trim() ? "META_APP_SECRET" : null);
     const verifyTokenConfigured = Boolean(verifyVar);
     const appSecretConfigured = Boolean(secretVar);
     return {

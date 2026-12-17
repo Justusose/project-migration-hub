@@ -344,6 +344,32 @@ export function resolveExpectedWebhookSecrets(params: {
         push({ secret: primarySecret, appId: cleanAppId, source: "app_env", envVar: prefix });
       }
     }
+    if (candidates.length === 0 && params.endpoint === "whatsapp") {
+      // WhatsApp Cloud API connected via Meta OAuth subscribes the WABA under META_APP_ID.
+      // When the caller explicitly targets /api/webhooks/whatsapp/app/:metaAppId, allow matching
+      // META_APP_SECRET_<id> or META_APP_ID === cleanAppId (never on unscoped /api/webhooks/whatsapp).
+      const metaScopedVar = `META_APP_SECRET_${cleanAppId}`;
+      const metaScopedSecret = env[metaScopedVar]?.trim();
+      if (metaScopedSecret) {
+        push({
+          secret: metaScopedSecret,
+          appId: cleanAppId,
+          source: "app_scoped_env",
+          envVar: metaScopedVar,
+        });
+      } else {
+        const metaAppId = env["META_APP_ID"]?.trim();
+        const metaSecret = env["META_APP_SECRET"]?.trim();
+        if (metaAppId === cleanAppId && metaSecret) {
+          push({
+            secret: metaSecret,
+            appId: cleanAppId,
+            source: "app_env",
+            envVar: "META_APP_SECRET",
+          });
+        }
+      }
+    }
     if (candidates.length === 0) {
       return {
         ok: false,

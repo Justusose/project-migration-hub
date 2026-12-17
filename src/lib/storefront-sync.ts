@@ -1696,6 +1696,11 @@ export function useStorefrontSyncOnMount() {
           qc.invalidateQueries({ queryKey: ["customerPhones"] });
           qc.invalidateQueries({ queryKey: ["conversations"] });
           qc.invalidateQueries({ queryKey: ["messages"] });
+          qc.invalidateQueries({ queryKey: ["allInboxMessages"] });
+          qc.invalidateQueries({ queryKey: ["threadMessages"] });
+          qc.invalidateQueries({ queryKey: ["inboxWorkspace"] });
+          qc.invalidateQueries({ queryKey: ["waInboxWindow"] });
+          qc.invalidateQueries({ queryKey: ["inboxNeedsCount"] });
           qc.invalidateQueries({ queryKey: ["dashboard"] });
           qc.invalidateQueries({ queryKey: ["storefrontMine"] });
         })

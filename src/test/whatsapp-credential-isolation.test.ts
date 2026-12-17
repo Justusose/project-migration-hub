@@ -12,6 +12,7 @@ import {
 } from "../server/platform-whatsapp.server";
 import {
   addPendingInquiry,
+  getPendingItemsForUser,
   getTenantChannels,
   upsertStorefront,
   upsertTenantChannels,
@@ -947,7 +948,7 @@ describe("WhatsApp merchant credential isolation", () => {
         phoneNumberId: phoneId,
         wabaId,
         accessToken: "merchant_wa_tok_real_100",
-        connectedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
         lastHealthCheck: {
           status: "warning",
           detail: "Cloud API verified · Webhook repair needed",
@@ -1019,5 +1020,196 @@ describe("WhatsApp merchant credential isolation", () => {
     expect(healthJson.channels?.whatsapp?.health?.status).toBe("healthy");
     expect(healthJson.channels?.whatsapp?.health?.detail).toContain("WABA webhooks active");
     expect(healthJson.channels?.whatsapp?.health?.detail).not.toContain("(#100)");
+  });
+
+  it("ingests inbound customer WhatsApp messages via unified /api/webhooks/meta for OAuth WABA connections", async () => {
+    const merchantId = uid("m_wa_meta_unified");
+    const phoneId = uid("ph_meta_u");
+    const wabaId = uid("waba_meta_u");
+    const slug = uid("shop-wa-u").toLowerCase();
+
+    process.env["META_APP_ID"] = "777888999000111";
+    process.env["META_APP_SECRET"] = "meta-oauth-secret-unified-wa";
+
+    await upsertStorefront({
+      userId: merchantId,
+      slug,
+      businessName: "Unified Meta Store",
+      businessType: "fashion",
+      headline: "Unified Meta Store",
+      about: "Test storefront",
+      deliveryNote: "Same day",
+      whatsappPhone: "+2347046683389",
+      published: true,
+      products: [],
+      sections: [],
+    });
+    await upsertTenantChannels(merchantId, (cur) => ({
+      ...cur,
+      whatsapp: {
+        connected: true,
+        connectionMode: "oauth",
+        appId: "777888999000111",
+        displayPhone: "+2347046683389",
+        phoneNumberId: phoneId,
+        wabaId,
+        accessToken: "merchant_wa_tok_unified",
+        updatedAt: new Date().toISOString(),
+      },
+    }));
+
+    const payload = JSON.stringify({
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          id: wabaId,
+          changes: [
+            {
+              field: "messages",
+              value: {
+                messaging_product: "whatsapp",
+                metadata: {
+                  phone_number_id: phoneId,
+                  display_phone_number: "+2347046683389",
+                },
+                contacts: [{ wa_id: "2348091112233", profile: { name: "Ada Customer" } }],
+                messages: [
+                  {
+                    id: `wamid.unified.${crypto.randomUUID()}`,
+                    from: "2348091112233",
+                    timestamp: String(Math.floor(Date.now() / 1000)),
+                    type: "text",
+                    text: { body: "Hello, is the black gown still available?" },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const sig = `sha256=${crypto
+      .createHmac("sha256", "meta-oauth-secret-unified-wa")
+      .update(Buffer.from(payload, "utf8"))
+      .digest("hex")}`;
+
+    const res = await callApi(
+      new Request("https://selliboo.test/api/webhooks/meta", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-hub-signature-256": sig,
+        },
+        body: payload,
+      }),
+    );
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as { ingested: number; ignored: number };
+    expect(json.ingested).toBe(1);
+    expect(json.ignored).toBe(0);
+
+    const pending = await getPendingItemsForUser(merchantId);
+    expect(pending.inquiries).toHaveLength(1);
+    expect(pending.inquiries[0]?.channel).toBe("WhatsApp");
+    expect(pending.inquiries[0]?.customerName).toBe("Ada Customer");
+    expect(pending.inquiries[0]?.body).toBe("Hello, is the black gown still available?");
+  });
+
+  it("ingests inbound WhatsApp messages on /api/webhooks/whatsapp/app/:metaAppId and heals stale businessId-as-wabaId", async () => {
+    const merchantId = uid("m_wa_app_scoped");
+    const phoneId = uid("ph_app_scoped");
+    const staleBizId = uid("biz_not_waba");
+    const realWabaId = uid("waba_real_scoped");
+    const slug = uid("shop-wa-scoped").toLowerCase();
+
+    process.env["META_APP_ID"] = "555666777888999";
+    process.env["META_APP_SECRET"] = "meta-oauth-secret-scoped-wa";
+    delete process.env["WHATSAPP_APP_SECRET"];
+
+    await upsertStorefront({
+      userId: merchantId,
+      slug,
+      businessName: "App Scoped WA Store",
+      businessType: "fashion",
+      headline: "App Scoped WA Store",
+      about: "Test storefront",
+      deliveryNote: "Same day",
+      whatsappPhone: "+2347046683389",
+      published: true,
+      products: [],
+      sections: [],
+    });
+    await upsertTenantChannels(merchantId, (cur) => ({
+      ...cur,
+      whatsapp: {
+        connected: true,
+        connectionMode: "oauth",
+        appId: "555666777888999",
+        displayPhone: "+2347046683389",
+        phoneNumberId: phoneId,
+        businessId: staleBizId,
+        // Stale bug state where businessId was saved instead of real WABA ID
+        wabaId: staleBizId,
+        accessToken: "merchant_wa_tok_scoped",
+        updatedAt: new Date().toISOString(),
+      },
+    }));
+
+    const payload = JSON.stringify({
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          id: realWabaId,
+          changes: [
+            {
+              field: "messages",
+              value: {
+                messaging_product: "whatsapp",
+                metadata: {
+                  phone_number_id: phoneId,
+                  display_phone_number: "+2347046683389",
+                },
+                contacts: [{ wa_id: "2348012345678", profile: { name: "Tunde Buyer" } }],
+                messages: [
+                  {
+                    id: `wamid.scoped.${crypto.randomUUID()}`,
+                    from: "2348012345678",
+                    timestamp: String(Math.floor(Date.now() / 1000)),
+                    type: "text",
+                    text: { body: "How much for delivery to Ikeja?" },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const sig = `sha256=${crypto
+      .createHmac("sha256", "meta-oauth-secret-scoped-wa")
+      .update(Buffer.from(payload, "utf8"))
+      .digest("hex")}`;
+
+    const res = await callApi(
+      new Request("https://selliboo.test/api/webhooks/whatsapp/app/555666777888999", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-hub-signature-256": sig,
+        },
+        body: payload,
+      }),
+    );
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as { ingested: number; ignored: number };
+    expect(json.ingested).toBe(1);
+    expect(json.ignored).toBe(0);
+
+    const pending = await getPendingItemsForUser(merchantId);
+    expect(pending.inquiries).toHaveLength(1);
+    expect(pending.inquiries[0]?.body).toBe("How much for delivery to Ikeja?");
+
+    const refreshed = await getTenantChannels(merchantId);
+    expect(refreshed?.whatsapp?.wabaId).toBe(realWabaId);
   });
 });

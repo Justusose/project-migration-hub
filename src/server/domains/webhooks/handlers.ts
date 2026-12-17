@@ -9,6 +9,7 @@ import {
   StrictInstagramDirectWebhookPayloadSchema,
   StrictMetaWebhookPayloadSchema,
   StrictWhatsAppWebhookPayloadSchema,
+  type StrictWhatsAppWebhookPayload,
   redactWebhookAuditPayload,
 } from "../../../lib/webhook-security";
 import { recordWebhookEvent } from "../../enterprise-store.server";
@@ -94,6 +95,14 @@ export async function handleWhatsAppWebhookGet(
   const challenge = url.searchParams.get("hub.challenge") ?? "";
 
   let expectedToken = process.env["WHATSAPP_VERIFY_TOKEN"]?.trim() ?? "";
+  if (
+    !expectedToken &&
+    ["1", "true", "yes"].includes(
+      (process.env["WHATSAPP_USE_META_APP_SECRET"] ?? "").trim().toLowerCase(),
+    )
+  ) {
+    expectedToken = process.env["META_VERIFY_TOKEN"]?.trim() ?? "";
+  }
 
   if (tenantSlug) {
     const cleanSlug = tenantSlug.toLowerCase().trim();
@@ -716,6 +725,293 @@ export async function executeVerifiedWebhookJob(params: {
   return { ingested: 0 };
 }
 
+async function enqueueWhatsAppWebhookEntries(params: {
+  schemaData: StrictWhatsAppWebhookPayload;
+  scopedTenant: {
+    userId: string;
+    slug: string;
+    channels: TenantSocialChannels | null;
+  } | null;
+  appIdParam?: string | undefined;
+  verifiedSecret: {
+    appId?: string;
+    source: EnqueueVerifiedWebhookItemInput["verifiedSecretSource"];
+  };
+  rawBytesSha256: string;
+  viaMetaEndpoint: boolean;
+}): Promise<{
+  itemsToEnqueue: EnqueueVerifiedWebhookItemInput[];
+  ignoredCount: number;
+  errorResponse?: Response;
+}> {
+  const { schemaData, scopedTenant, appIdParam, verifiedSecret, viaMetaEndpoint } = params;
+  const endpointName: "meta" | "whatsapp" = viaMetaEndpoint ? "meta" : "whatsapp";
+  const itemsToEnqueue: EnqueueVerifiedWebhookItemInput[] = [];
+  let ignoredCount = 0;
+
+  for (const entry of schemaData.entry) {
+    const entryWabaId = entry.id?.trim() || "";
+    for (const change of entry.changes) {
+      const val = change.value;
+      const changeField = (change.field ?? "messages").trim() || "messages";
+      const bizPhone = val?.metadata?.display_phone_number?.trim() ?? "";
+      const phoneNumberId = val?.metadata?.phone_number_id?.trim() ?? "";
+
+      // Authoritative asset lookup: never trust slug alone or sender-supplied tenant claims
+      const assetTenant = phoneNumberId
+        ? await findTenantByWhatsAppMetadata({ phoneNumberId })
+        : bizPhone
+          ? ((await findTenantByWhatsAppMetadata({ displayPhone: bizPhone })) ??
+            (await lookupTenantByPhoneFromSupabasePostgres(bizPhone)))
+          : entryWabaId && changeField !== "messages"
+            ? await findTenantByWhatsAppMetadata({ wabaId: entryWabaId })
+            : null;
+
+      let matched: {
+        userId: string;
+        slug: string;
+        channels: TenantSocialChannels | null;
+      } | null = null;
+
+      if (scopedTenant) {
+        const scopedWa = scopedTenant.channels?.whatsapp;
+        const scopedPhoneId = scopedWa?.phoneNumberId?.trim() || "";
+        const scopedWabaId = scopedWa?.wabaId?.trim() || "";
+        const phoneIdMatches = Boolean(phoneNumberId && scopedPhoneId === phoneNumberId);
+        const displayPhoneMatches =
+          !phoneNumberId &&
+          Boolean(bizPhone) &&
+          phoneTail10(scopedWa?.displayPhone) !== "" &&
+          phoneTail10(scopedWa?.displayPhone) === phoneTail10(bizPhone);
+        const wabaLevelEventMatches =
+          !phoneNumberId &&
+          !bizPhone &&
+          changeField !== "messages" &&
+          Boolean(entryWabaId && scopedWabaId && entryWabaId === scopedWabaId);
+        let wabaMismatch = Boolean(entryWabaId && scopedWabaId && entryWabaId !== scopedWabaId);
+        const crossTenantOwner = Boolean(assetTenant && assetTenant.userId !== scopedTenant.userId);
+
+        // When phone_number_id authoritatively matches this tenant and entryWabaId does not belong
+        // to another tenant, accept (and self-heal stale businessId saved as wabaId).
+        if (wabaMismatch && phoneIdMatches && !crossTenantOwner && entryWabaId) {
+          const wabaOwner = await findTenantByWhatsAppMetadata({ wabaId: entryWabaId });
+          if (!wabaOwner || wabaOwner.userId === scopedTenant.userId) {
+            wabaMismatch = false;
+            const scopedBizId = scopedWa?.businessId?.trim() || "";
+            if (scopedWabaId === scopedBizId) {
+              await upsertTenantChannels(scopedTenant.userId, (cur) => ({
+                ...cur,
+                whatsapp: cur.whatsapp ? { ...cur.whatsapp, wabaId: entryWabaId } : cur.whatsapp,
+              })).catch(() => undefined);
+            }
+          }
+        }
+
+        if (
+          !scopedWa?.connected ||
+          crossTenantOwner ||
+          wabaMismatch ||
+          (!phoneIdMatches && !displayPhoneMatches && !wabaLevelEventMatches)
+        ) {
+          await recordWebhookSecurityReject({
+            endpoint: endpointName,
+            reason: "tenant_mismatch",
+            detail: `slug=${scopedTenant.slug} target mismatch`,
+          });
+          await recordWebhookEvent({
+            provider: "whatsapp",
+            eventType: "tenant_mismatch",
+            tenantUserId: scopedTenant.userId,
+            tenantSlug: scopedTenant.slug,
+            status: "failed",
+            httpStatus: 403,
+            signatureVerified: true,
+            payloadSummary: `Blocked cross-tenant/unauthorized WhatsApp asset event on slug=${scopedTenant.slug}`,
+            rawPayload: "",
+          });
+          return {
+            itemsToEnqueue,
+            ignoredCount,
+            errorResponse: jsonResponse(
+              {
+                error: "Webhook asset does not belong to this business endpoint.",
+                code: "webhook_tenant_mismatch",
+              },
+              403,
+            ),
+          };
+        }
+        matched = scopedTenant;
+      } else {
+        if (!assetTenant) {
+          ignoredCount++;
+          continue;
+        }
+        const channels =
+          "channels" in assetTenant
+            ? assetTenant.channels
+            : await getTenantChannels(assetTenant.userId);
+        const boundWabaId = channels?.whatsapp?.wabaId?.trim() || "";
+        if (entryWabaId && boundWabaId && entryWabaId !== boundWabaId) {
+          if (!phoneNumberId) {
+            ignoredCount++;
+            continue;
+          }
+          const wabaOwner = await findTenantByWhatsAppMetadata({ wabaId: entryWabaId });
+          if (wabaOwner && wabaOwner.userId !== assetTenant.userId) {
+            ignoredCount++;
+            continue;
+          }
+          const boundBizId = channels?.whatsapp?.businessId?.trim() || "";
+          if (!wabaOwner && boundWabaId === boundBizId) {
+            await upsertTenantChannels(assetTenant.userId, (cur) => ({
+              ...cur,
+              whatsapp: cur.whatsapp ? { ...cur.whatsapp, wabaId: entryWabaId } : cur.whatsapp,
+            })).catch(() => undefined);
+          }
+        }
+        if (
+          appIdParam &&
+          channels?.whatsapp?.appId?.trim() &&
+          channels.whatsapp.appId.trim() !== appIdParam
+        ) {
+          await recordWebhookSecurityReject({
+            endpoint: endpointName,
+            reason: "unauthorized_app",
+            detail: `WhatsApp asset app mismatch for app_id=${appIdParam}`,
+          });
+          ignoredCount++;
+          continue;
+        }
+        matched = { userId: assetTenant.userId, slug: assetTenant.slug, channels };
+      }
+
+      if (viaMetaEndpoint) {
+        const waCfg = matched.channels?.whatsapp;
+        const metaAppId = process.env["META_APP_ID"]?.trim() || "";
+        const expectedMetaAppId = appIdParam || verifiedSecret.appId || metaAppId;
+        const waAppId = waCfg?.appId?.trim() || "";
+        const usesStandaloneSecret =
+          Boolean(waCfg?.appSecret?.trim()) && waCfg?.connectionMode !== "oauth";
+        const appMismatch = Boolean(
+          waAppId && expectedMetaAppId && waAppId !== expectedMetaAppId,
+        );
+        if (!waCfg?.connected || usesStandaloneSecret || appMismatch) {
+          await recordWebhookSecurityReject({
+            endpoint: "meta",
+            reason: "unauthorized_app",
+            detail: `Rejected WhatsApp event on /api/webhooks/meta (standalone/mismatched app)`,
+          });
+          if (scopedTenant) {
+            return {
+              itemsToEnqueue,
+              ignoredCount,
+              errorResponse: jsonResponse(
+                {
+                  error: "WhatsApp asset is not configured for this Meta app webhook.",
+                  code: "webhook_unauthorized_app",
+                },
+                403,
+              ),
+            };
+          }
+          ignoredCount++;
+          continue;
+        }
+      }
+
+      if (await isWorkspaceSuspended(matched.userId)) {
+        ignoredCount++;
+        continue;
+      }
+
+      const observedAssetId =
+        phoneNumberId || matched.channels?.whatsapp?.phoneNumberId?.trim() || entryWabaId || "wa";
+      const effectiveAppId =
+        appIdParam ||
+        matched.channels?.whatsapp?.appId?.trim() ||
+        verifiedSecret.appId ||
+        "whatsapp_default";
+
+      const contactMap = new Map(
+        (val?.contacts ?? []).map((c) => [c.wa_id ?? "", c.profile?.name ?? "WhatsApp Customer"]),
+      );
+
+      const messages = val?.messages ?? [];
+      if (messages.length > 0) {
+        for (const msg of messages) {
+          const senderName = contactMap.get(msg.from ?? "") || msg.from || "WhatsApp Customer";
+          itemsToEnqueue.push({
+            provider: "whatsapp_waba",
+            endpoint: endpointName,
+            appId: effectiveAppId,
+            assetId: observedAssetId,
+            tenantUserId: matched.userId,
+            tenantSlug: matched.slug,
+            eventKind: "wa.message",
+            field: changeField,
+            remoteEventId: msg.id?.trim() || undefined,
+            fallbackFingerprintSource: {
+              from: msg.from ?? "",
+              timestamp: msg.timestamp ?? "",
+              type: msg.type ?? "",
+              text: msg.text?.body ?? "",
+              button: msg.button?.text ?? "",
+              interactive: msg.interactive ?? null,
+              imageId: msg.image?.id ?? "",
+              audioId: msg.audio?.id ?? "",
+              document: msg.document?.filename ?? "",
+            },
+            conversationKey: `${matched.userId}:whatsapp:${
+              msg.from?.trim()
+                ? `peer_${crypto.createHash("sha256").update(msg.from.trim()).digest("hex").slice(0, 16)}`
+                : observedAssetId
+            }`,
+            verifiedSecretSource: verifiedSecret.source,
+            itemPayload: {
+              msg,
+              senderName,
+              wabaId: entryWabaId || matched.channels?.whatsapp?.wabaId || "",
+            },
+            payloadSummary: `whatsapp.message asset=${observedAssetId} type=${msg.type || "text"}`,
+          });
+        }
+      } else {
+        itemsToEnqueue.push({
+          provider: "whatsapp_waba",
+          endpoint: endpointName,
+          appId: effectiveAppId,
+          assetId: observedAssetId,
+          tenantUserId: matched.userId,
+          tenantSlug: matched.slug,
+          eventKind: "wa.change",
+          field: changeField,
+          fallbackFingerprintSource: {
+            entryWabaId,
+            observedAssetId,
+            changeField,
+            statuses: val?.statuses ?? null,
+            templateEvent: val?.["event"] ?? null,
+            templateId: val?.["message_template_id"] ?? null,
+            templateName: val?.["message_template_name"] ?? null,
+            templateReason: val?.["reason"] ?? null,
+          },
+          conversationKey: `${matched.userId}:whatsapp:change:${observedAssetId}`,
+          verifiedSecretSource: verifiedSecret.source,
+          itemPayload: {
+            wabaId: entryWabaId || matched.channels?.whatsapp?.wabaId || "",
+            ...(val?.statuses ? { statuses: val.statuses } : {}),
+            ...(val ? { rawValue: val } : {}),
+          },
+          payloadSummary: `whatsapp.${changeField} asset=${observedAssetId}`,
+        });
+      }
+    }
+  }
+
+  return { itemsToEnqueue, ignoredCount };
+}
+
 export async function handleWhatsAppWebhookPost(
   request: Request,
   tenantSlug?: string,
@@ -894,200 +1190,18 @@ export async function handleWhatsAppWebhookPost(
   }
 
   const verifiedSecret = sigCheck.matched;
-  const itemsToEnqueue: EnqueueVerifiedWebhookItemInput[] = [];
-  let ignoredCount = 0;
-
-  for (const entry of schemaParsed.data.entry) {
-    const entryWabaId = entry.id?.trim() || "";
-    for (const change of entry.changes) {
-      const val = change.value;
-      const changeField = (change.field ?? "messages").trim() || "messages";
-      const bizPhone = val?.metadata?.display_phone_number?.trim() ?? "";
-      const phoneNumberId = val?.metadata?.phone_number_id?.trim() ?? "";
-
-      // Authoritative asset lookup: never trust slug alone or sender-supplied tenant claims
-      const assetTenant = phoneNumberId
-        ? await findTenantByWhatsAppMetadata({ phoneNumberId })
-        : bizPhone
-          ? ((await findTenantByWhatsAppMetadata({ displayPhone: bizPhone })) ??
-            (await lookupTenantByPhoneFromSupabasePostgres(bizPhone)))
-          : entryWabaId && changeField !== "messages"
-            ? await findTenantByWhatsAppMetadata({ wabaId: entryWabaId })
-            : null;
-
-      let matched: {
-        userId: string;
-        slug: string;
-        channels: TenantSocialChannels | null;
-      } | null = null;
-
-      if (scopedTenant) {
-        const scopedWa = scopedTenant.channels?.whatsapp;
-        const scopedPhoneId = scopedWa?.phoneNumberId?.trim() || "";
-        const scopedWabaId = scopedWa?.wabaId?.trim() || "";
-        const phoneIdMatches = Boolean(phoneNumberId && scopedPhoneId === phoneNumberId);
-        const displayPhoneMatches =
-          !phoneNumberId &&
-          Boolean(bizPhone) &&
-          phoneTail10(scopedWa?.displayPhone) !== "" &&
-          phoneTail10(scopedWa?.displayPhone) === phoneTail10(bizPhone);
-        const wabaLevelEventMatches =
-          !phoneNumberId &&
-          !bizPhone &&
-          changeField !== "messages" &&
-          Boolean(entryWabaId && scopedWabaId && entryWabaId === scopedWabaId);
-        const wabaMismatch = Boolean(entryWabaId && scopedWabaId && entryWabaId !== scopedWabaId);
-        const crossTenantOwner = Boolean(assetTenant && assetTenant.userId !== scopedTenant.userId);
-
-        if (
-          !scopedWa?.connected ||
-          crossTenantOwner ||
-          wabaMismatch ||
-          (!phoneIdMatches && !displayPhoneMatches && !wabaLevelEventMatches)
-        ) {
-          await recordWebhookSecurityReject({
-            endpoint: "whatsapp",
-            reason: "tenant_mismatch",
-            detail: `slug=${scopedTenant.slug} target mismatch`,
-          });
-          await recordWebhookEvent({
-            provider: "whatsapp",
-            eventType: "tenant_mismatch",
-            tenantUserId: scopedTenant.userId,
-            tenantSlug: scopedTenant.slug,
-            status: "failed",
-            httpStatus: 403,
-            signatureVerified: true,
-            payloadSummary: `Blocked cross-tenant/unauthorized WhatsApp asset event on slug=${scopedTenant.slug}`,
-            rawPayload: "",
-          });
-          return jsonResponse(
-            {
-              error: "Webhook asset does not belong to this business endpoint.",
-              code: "webhook_tenant_mismatch",
-            },
-            403,
-          );
-        }
-        matched = scopedTenant;
-      } else {
-        if (!assetTenant) {
-          ignoredCount++;
-          continue;
-        }
-        const channels =
-          "channels" in assetTenant
-            ? assetTenant.channels
-            : await getTenantChannels(assetTenant.userId);
-        const boundWabaId = channels?.whatsapp?.wabaId?.trim() || "";
-        if (entryWabaId && boundWabaId && entryWabaId !== boundWabaId) {
-          ignoredCount++;
-          continue;
-        }
-        if (
-          appIdParam &&
-          channels?.whatsapp?.appId?.trim() &&
-          channels.whatsapp.appId.trim() !== appIdParam
-        ) {
-          await recordWebhookSecurityReject({
-            endpoint: "whatsapp",
-            reason: "unauthorized_app",
-            detail: `WhatsApp asset app mismatch for app_id=${appIdParam}`,
-          });
-          ignoredCount++;
-          continue;
-        }
-        matched = { userId: assetTenant.userId, slug: assetTenant.slug, channels };
-      }
-
-      if (await isWorkspaceSuspended(matched.userId)) {
-        ignoredCount++;
-        continue;
-      }
-
-      const observedAssetId =
-        phoneNumberId || matched.channels?.whatsapp?.phoneNumberId?.trim() || entryWabaId || "wa";
-      const effectiveAppId =
-        appIdParam ||
-        matched.channels?.whatsapp?.appId?.trim() ||
-        verifiedSecret.appId ||
-        "whatsapp_default";
-
-      const contactMap = new Map(
-        (val?.contacts ?? []).map((c) => [c.wa_id ?? "", c.profile?.name ?? "WhatsApp Customer"]),
-      );
-
-      const messages = val?.messages ?? [];
-      if (messages.length > 0) {
-        for (const msg of messages) {
-          const senderName = contactMap.get(msg.from ?? "") || msg.from || "WhatsApp Customer";
-          itemsToEnqueue.push({
-            provider: "whatsapp_waba",
-            endpoint: "whatsapp",
-            appId: effectiveAppId,
-            assetId: observedAssetId,
-            tenantUserId: matched.userId,
-            tenantSlug: matched.slug,
-            eventKind: "wa.message",
-            field: changeField,
-            remoteEventId: msg.id?.trim() || undefined,
-            fallbackFingerprintSource: {
-              from: msg.from ?? "",
-              timestamp: msg.timestamp ?? "",
-              type: msg.type ?? "",
-              text: msg.text?.body ?? "",
-              button: msg.button?.text ?? "",
-              interactive: msg.interactive ?? null,
-              imageId: msg.image?.id ?? "",
-              audioId: msg.audio?.id ?? "",
-              document: msg.document?.filename ?? "",
-            },
-            conversationKey: `${matched.userId}:whatsapp:${
-              msg.from?.trim()
-                ? `peer_${crypto.createHash("sha256").update(msg.from.trim()).digest("hex").slice(0, 16)}`
-                : observedAssetId
-            }`,
-            verifiedSecretSource: verifiedSecret.source,
-            itemPayload: {
-              msg,
-              senderName,
-              wabaId: entryWabaId || matched.channels?.whatsapp?.wabaId || "",
-            },
-            payloadSummary: `whatsapp.message asset=${observedAssetId} type=${msg.type || "text"}`,
-          });
-        }
-      } else {
-        itemsToEnqueue.push({
-          provider: "whatsapp_waba",
-          endpoint: "whatsapp",
-          appId: effectiveAppId,
-          assetId: observedAssetId,
-          tenantUserId: matched.userId,
-          tenantSlug: matched.slug,
-          eventKind: "wa.change",
-          field: changeField,
-          fallbackFingerprintSource: {
-            entryWabaId,
-            observedAssetId,
-            changeField,
-            statuses: val?.statuses ?? null,
-            templateEvent: val?.["event"] ?? null,
-            templateId: val?.["message_template_id"] ?? null,
-            templateName: val?.["message_template_name"] ?? null,
-            templateReason: val?.["reason"] ?? null,
-          },
-          conversationKey: `${matched.userId}:whatsapp:change:${observedAssetId}`,
-          verifiedSecretSource: verifiedSecret.source,
-          itemPayload: {
-            wabaId: entryWabaId || matched.channels?.whatsapp?.wabaId || "",
-            ...(val?.statuses ? { statuses: val.statuses } : {}),
-            ...(val ? { rawValue: val } : {}),
-          },
-          payloadSummary: `whatsapp.${changeField} asset=${observedAssetId}`,
-        });
-      }
-    }
+  const built = await enqueueWhatsAppWebhookEntries({
+    schemaData: schemaParsed.data,
+    scopedTenant,
+    appIdParam,
+    verifiedSecret,
+    rawBytesSha256,
+    viaMetaEndpoint: false,
+  });
+  if (built.errorResponse) {
+    return built.errorResponse;
   }
+  const { itemsToEnqueue, ignoredCount } = built;
 
   // Durably persist verified batch BEFORE returning HTTP 2xx
   let batch: Awaited<ReturnType<typeof enqueueVerifiedWebhookBatch>>;
@@ -1421,6 +1535,130 @@ export async function handleMetaWebhookPost(
       detail: `Invalid JSON after ${endpoint} signature verification.`,
     });
     return jsonResponse({ error: "Invalid Meta webhook JSON." }, 400);
+  }
+
+  // When a single Meta App handles WhatsApp Cloud API via /api/webhooks/meta (already verified
+  // against META_APP_SECRET), route whatsapp_business_account payloads to OAuth-connected tenants.
+  if (
+    endpoint === "meta" &&
+    rawParsed &&
+    typeof rawParsed === "object" &&
+    (rawParsed as { object?: unknown }).object === "whatsapp_business_account"
+  ) {
+    const waSchema = StrictWhatsAppWebhookPayloadSchema.safeParse(rawParsed);
+    if (!waSchema.success) {
+      await recordWebhookSecurityReject({
+        endpoint: "meta",
+        reason: "invalid_schema",
+        detail: waSchema.error.issues[0]?.message || "WhatsApp webhook schema validation failed.",
+      });
+      return jsonResponse(
+        { error: "Invalid Meta webhook payload schema.", code: "webhook_invalid_schema" },
+        400,
+      );
+    }
+
+    const builtWa = await enqueueWhatsAppWebhookEntries({
+      schemaData: waSchema.data,
+      scopedTenant,
+      appIdParam,
+      verifiedSecret: sigCheck.matched,
+      rawBytesSha256,
+      viaMetaEndpoint: true,
+    });
+    if (builtWa.errorResponse) {
+      return builtWa.errorResponse;
+    }
+
+    let waBatch: Awaited<ReturnType<typeof enqueueVerifiedWebhookBatch>>;
+    try {
+      waBatch = await enqueueVerifiedWebhookBatch({
+        signatureVerified: true,
+        endpoint: "meta",
+        rawBytesSha256,
+        items: builtWa.itemsToEnqueue,
+        ignoredCount: builtWa.ignoredCount,
+      });
+      if (!waBatch.durablyCommitted) {
+        throw new WebhookDurabilityError("webhook_queue_jobs", "batch commit flag was not confirmed");
+      }
+    } catch (err) {
+      const isDurability = err instanceof WebhookDurabilityError;
+      return jsonResponse(
+        {
+          error: "Could not durably persist webhook receipt; please retry.",
+          code: isDurability ? "webhook_storage_unavailable" : "webhook_persist_failed",
+          durable: false,
+          detail: err instanceof Error ? err.message : "Persistence error",
+        },
+        isDurability ? 503 : 500,
+        isDurability ? { "Retry-After": "30" } : undefined,
+      );
+    }
+
+    const waJobIds = waBatch.enqueuedJobs.map((j) => j.id);
+    if (isAsyncWebhookMode(request)) {
+      if (waJobIds.length > 0) {
+        setImmediate(() => {
+          void drainWebhookQueue({ jobIds: waJobIds });
+        });
+      }
+      await recordWebhookEvent({
+        provider: "whatsapp",
+        eventType: "meta.whatsapp_business_account.queued",
+        ...(scopedTenant ? { tenantUserId: scopedTenant.userId, tenantSlug: scopedTenant.slug } : {}),
+        status: "ok",
+        httpStatus: 202,
+        signatureVerified: true,
+        receiptId: waBatch.receiptId,
+        payloadSummary: `meta/whatsapp queued=${waJobIds.length} duplicates=${waBatch.duplicateCount} ignored=${builtWa.ignoredCount}`,
+        rawPayload: redactWebhookAuditPayload(rawBody, 2000),
+      });
+      return jsonResponse(
+        {
+          ok: true,
+          accepted: waJobIds.length,
+          ingested: 0,
+          queued: waJobIds.length,
+          duplicates: waBatch.duplicateCount,
+          ignored: builtWa.ignoredCount,
+          receiptId: waBatch.receiptId,
+          durable: waBatch.durablyCommitted,
+          storage: waBatch.storageBackend,
+          jobIds: waJobIds,
+        },
+        202,
+      );
+    }
+
+    const waDrained =
+      waJobIds.length > 0
+        ? await drainWebhookQueue({ jobIds: waJobIds })
+        : { ingested: 0, completed: 0, retried: 0, deadLettered: 0, crashed: 0 };
+
+    await recordWebhookEvent({
+      provider: "whatsapp",
+      eventType: "meta.whatsapp_business_account",
+      ...(scopedTenant ? { tenantUserId: scopedTenant.userId, tenantSlug: scopedTenant.slug } : {}),
+      status: "ok",
+      httpStatus: 200,
+      signatureVerified: true,
+      receiptId: waBatch.receiptId,
+      payloadSummary: `meta/whatsapp ingested=${waDrained.ingested} queued=${waJobIds.length} duplicates=${waBatch.duplicateCount} ignored=${builtWa.ignoredCount}`,
+      rawPayload: redactWebhookAuditPayload(rawBody, 2000),
+    });
+
+    return jsonResponse({
+      ok: true,
+      ingested: waDrained.ingested,
+      queued: waJobIds.length,
+      duplicates: waBatch.duplicateCount,
+      ignored: builtWa.ignoredCount,
+      receiptId: waBatch.receiptId,
+      durable: waBatch.durablyCommitted,
+      storage: waBatch.storageBackend,
+      jobIds: waJobIds,
+    });
   }
 
   const schemaResult =

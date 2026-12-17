@@ -222,10 +222,13 @@ function InboxPage() {
     window.setTimeout(() => setToast((cur) => (cur === msg ? "" : cur)), 3200);
   }, []);
 
+  const visiblePollMs = (ms: number) => () =>
+    typeof document === "undefined" || document.visibilityState === "visible" ? ms : false;
+
   // Paginated Conversations Query
   const { data: convs = [], isLoading: convsLoading } = useQuery({
     queryKey: ["conversations", convoLimit],
-    refetchInterval: realtimeDegraded ? 20000 : false,
+    refetchInterval: visiblePollMs(realtimeDegraded ? 10000 : 15000),
     queryFn: async () => {
       const { data, error } = await supabase
         .from("conversations")
@@ -240,7 +243,7 @@ function InboxPage() {
   // Recent preview messages across visible conversations (capped for speed)
   const { data: previewMessages = [] } = useQuery({
     queryKey: ["allInboxMessages", convoLimit],
-    refetchInterval: realtimeDegraded ? 20000 : false,
+    refetchInterval: visiblePollMs(realtimeDegraded ? 10000 : 15000),
     queryFn: async () => {
       const { data, error } = await supabase
         .from("messages")
@@ -254,7 +257,7 @@ function InboxPage() {
 
   const { data: allOrders = [] } = useQuery({
     queryKey: ["orders"],
-    refetchInterval: realtimeDegraded ? 25000 : false,
+    refetchInterval: visiblePollMs(realtimeDegraded ? 15000 : 25000),
     queryFn: async () => {
       const { data, error } = await supabase
         .from("orders")
@@ -289,7 +292,7 @@ function InboxPage() {
 
   const { data: workspaceData } = useQuery({
     queryKey: ["inboxWorkspace"],
-    refetchInterval: realtimeDegraded ? 20000 : false,
+    refetchInterval: visiblePollMs(realtimeDegraded ? 10000 : 15000),
     queryFn: fetchInboxWorkspace,
   });
 
@@ -457,7 +460,7 @@ function InboxPage() {
   const { data: activeThreadMsgs = [] } = useQuery({
     queryKey: ["threadMessages", activeConvoId, threadMsgLimit],
     enabled: Boolean(activeConvoId),
-    refetchInterval: realtimeDegraded ? 15000 : false,
+    refetchInterval: visiblePollMs(realtimeDegraded ? 8000 : 12000),
     queryFn: async () => {
       if (!activeConvoId) return [];
       const { data, error } = await supabase
@@ -573,6 +576,7 @@ function InboxPage() {
     void qc.invalidateQueries({ queryKey: ["allInboxMessages"] });
     void qc.invalidateQueries({ queryKey: ["threadMessages"] });
     void qc.invalidateQueries({ queryKey: ["inboxWorkspace"] });
+    void qc.invalidateQueries({ queryKey: ["waInboxWindow"] });
     void qc.invalidateQueries({ queryKey: ["orders"] });
     void qc.invalidateQueries({ queryKey: ["customerPhones"] });
     void qc.invalidateQueries({ queryKey: ["dashboard"] });

@@ -1862,36 +1862,95 @@ export function ChannelsSubPage({
             )}
 
             {channelsStatus?.[modalChannel].connected && (
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const ch = modalChannel;
-                    setModalChannel(null);
-                    openPermissionsDrawer(ch);
-                  }}
-                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 text-xs font-semibold text-[#16132B] hover:bg-[#EFEBFB]"
-                >
-                  <KeyRound size={12} aria-hidden="true" />
-                  <span>Check permissions &amp; status</span>
-                </button>
-                {modalChannel === "instagram" &&
-                  channelsStatus.instagram.authProvider === "instagram_login" &&
-                  channelsStatus.instagram.hasAccessToken && (
-                    <button
-                      type="button"
-                      disabled={refreshingIgToken}
-                      onClick={() => void handleRefreshInstagramToken()}
-                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 text-xs font-semibold text-[#16132B] hover:bg-[#EFEBFB] disabled:opacity-60"
-                    >
-                      <RefreshCw
-                        size={12}
-                        className={refreshingIgToken ? "animate-spin" : ""}
-                        aria-hidden="true"
-                      />
-                      <span>{refreshingIgToken ? "Refreshing…" : "Refresh token"}</span>
-                    </button>
-                  )}
+              <div className="mt-3 space-y-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ch = modalChannel;
+                      setModalChannel(null);
+                      openPermissionsDrawer(ch);
+                    }}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 text-xs font-semibold text-[#16132B] hover:bg-[#EFEBFB]"
+                  >
+                    <KeyRound size={12} aria-hidden="true" />
+                    <span>Check permissions &amp; status</span>
+                  </button>
+                  {modalChannel === "whatsapp" &&
+                    channelsStatus.whatsapp.connectionMode !== "easy" &&
+                    channelsStatus.whatsapp.phoneNumberId &&
+                    channelsStatus.whatsapp.hasAccessToken && (
+                      <button
+                        type="button"
+                        disabled={checkingHealth}
+                        onClick={() => void handleRepairWhatsAppWebhooks()}
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 text-xs font-semibold text-[#16132B] hover:bg-[#EFEBFB] disabled:opacity-60"
+                      >
+                        <Wrench
+                          size={12}
+                          className={checkingHealth ? "animate-spin" : ""}
+                          aria-hidden="true"
+                        />
+                        <span>{checkingHealth ? "Checking…" : "Repair & check webhook"}</span>
+                      </button>
+                    )}
+                  {modalChannel === "instagram" &&
+                    channelsStatus.instagram.authProvider === "instagram_login" &&
+                    channelsStatus.instagram.hasAccessToken && (
+                      <button
+                        type="button"
+                        disabled={refreshingIgToken}
+                        onClick={() => void handleRefreshInstagramToken()}
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] px-3 text-xs font-semibold text-[#16132B] hover:bg-[#EFEBFB] disabled:opacity-60"
+                      >
+                        <RefreshCw
+                          size={12}
+                          className={refreshingIgToken ? "animate-spin" : ""}
+                          aria-hidden="true"
+                        />
+                        <span>{refreshingIgToken ? "Refreshing…" : "Refresh token"}</span>
+                      </button>
+                    )}
+                </div>
+
+                {modalChannel === "whatsapp" && channelsStatus.whatsapp.phoneNumberId && (
+                  <div className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-3 text-xs leading-relaxed text-[#524E6E] space-y-1.5">
+                    <p className="font-semibold text-[#16132B]">
+                      Inbound WhatsApp Webhook Setup (Meta App Dashboard)
+                    </p>
+                    <p>
+                      To receive customer messages in Inbox, ensure your Meta App&apos;s{" "}
+                      <strong>WhatsApp → Configuration → Webhook</strong> is subscribed to the{" "}
+                      <code className="rounded bg-white px-1 py-0.5 font-mono text-[11px]">
+                        messages
+                      </code>{" "}
+                      field and points to:
+                    </p>
+                    <p className="break-all rounded-lg border border-[#E5E2F5] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#16132B]">
+                      {typeof window !== "undefined" ? window.location.origin : ""}
+                      {channelsStatus.whatsapp.connectionMode === "oauth" &&
+                      channelsStatus.whatsapp.appId
+                        ? `/api/webhooks/whatsapp/app/${channelsStatus.whatsapp.appId}`
+                        : "/api/webhooks/whatsapp"}
+                    </p>
+                    <p className="text-[11px]">
+                      Unified Meta apps can also use{" "}
+                      <code className="rounded bg-white px-1 py-0.5 font-mono">
+                        /api/webhooks/meta
+                      </code>
+                      . Make sure your server sets{" "}
+                      <code className="rounded bg-white px-1 py-0.5 font-mono">
+                        WHATSAPP_VERIFY_TOKEN
+                      </code>{" "}
+                      and{" "}
+                      <code className="rounded bg-white px-1 py-0.5 font-mono">
+                        WHATSAPP_APP_SECRET
+                      </code>{" "}
+                      (or <code className="rounded bg-white px-1 py-0.5 font-mono">META_APP_SECRET</code>
+                      ).
+                    </p>
+                  </div>
+                )}
               </div>
             )}
 
