@@ -234,7 +234,15 @@ export async function syncMerchantWhatsAppTemplates(userId: string): Promise<{
       whatsapp_business_account?: { id?: string };
       error?: { message?: string; code?: number; error_subcode?: number };
     };
-    if (!phoneMetaRes.ok || phoneMetaJson.error) {
+    const phoneMetaErrMsg = String(phoneMetaJson.error?.message || "").toLowerCase();
+    const isNonexistingWabaField =
+      (!phoneMetaRes.ok || Boolean(phoneMetaJson.error)) &&
+      (phoneMetaJson.error?.code === 100 ||
+        phoneMetaErrMsg.includes("(#100)") ||
+        phoneMetaErrMsg.includes("nonexisting field")) &&
+      phoneMetaErrMsg.includes("whatsapp_business_account");
+
+    if ((!phoneMetaRes.ok || phoneMetaJson.error) && !isNonexistingWabaField) {
       if (phoneMetaJson.error) {
         await recordMetaGraphErrorIntoSnapshot({
           userId,
@@ -255,7 +263,17 @@ export async function syncMerchantWhatsAppTemplates(userId: string): Promise<{
       };
     }
 
-    const remoteWabaId = phoneMetaJson.whatsapp_business_account?.id?.trim() ?? "";
+    let remoteWabaId = phoneMetaJson.whatsapp_business_account?.id?.trim() ?? "";
+    if (!remoteWabaId && isNonexistingWabaField) {
+      const { resolveWhatsAppWabaIdFromGraph } = await import("./merchant-whatsapp.server");
+      const resolved = await resolveWhatsAppWabaIdFromGraph({
+        accessToken: token,
+        phoneNumberId: phoneId,
+        expectedWabaId,
+        apiVersion: META_GRAPH_API_VERSION,
+      }).catch(() => ({ wabaId: null }));
+      if (resolved.wabaId) remoteWabaId = resolved.wabaId;
+    }
     if (remoteWabaId && remoteWabaId !== expectedWabaId) {
       const msg = `Phone Number ID ${phoneId} belongs to WABA ${remoteWabaId}, not ${expectedWabaId}. Reconnect WhatsApp in Settings → Channels.`;
       return {

@@ -286,14 +286,16 @@ export async function resolveWhatsAppWabaIdFromGraph(params: {
   accessToken: string;
   phoneNumberId?: string | undefined;
   businessId?: string | undefined;
+  expectedWabaId?: string | undefined;
   apiVersion?: string | undefined;
 }): Promise<{ wabaId: string | null; responseHeaders?: Headers | undefined }> {
   const accessToken = params.accessToken.trim();
   const phoneNumberId = params.phoneNumberId?.trim() ?? "";
   const businessId = params.businessId?.trim() ?? "";
+  const expectedWabaId = params.expectedWabaId?.trim() ?? "";
   const apiVersion = params.apiVersion ?? META_GRAPH_API_VERSION;
 
-  if (!accessToken || (!phoneNumberId && !businessId)) {
+  if (!accessToken || (!phoneNumberId && !businessId && !expectedWabaId)) {
     return { wabaId: null };
   }
 
@@ -385,6 +387,44 @@ export async function resolveWhatsAppWabaIdFromGraph(params: {
     } catch {
       // Ignore fallback error
     }
+
+    try {
+      const assignedRes = await fetch(
+        `https://graph.facebook.com/${apiVersion}/me/assigned_whatsapp_business_accounts?fields=id,phone_numbers{id}`,
+        { headers: { Authorization: `Bearer ${accessToken}` } },
+      );
+      lastHeaders = assignedRes.headers;
+      const assignedJson = (await assignedRes.json().catch(() => ({}))) as {
+        data?: Array<{ id?: string; phone_numbers?: { data?: Array<{ id?: string }> } }>;
+      };
+      if (assignedRes.ok) {
+        const matched = findWabaInList(assignedJson.data);
+        if (matched) return { wabaId: matched, responseHeaders: assignedRes.headers };
+      }
+    } catch {
+      // Ignore assigned WABA fallback error
+    }
+
+    if (expectedWabaId && expectedWabaId !== phoneNumberId && expectedWabaId !== businessId) {
+      try {
+        const wabaPhonesRes = await fetch(
+          `https://graph.facebook.com/${apiVersion}/${encodeURIComponent(expectedWabaId)}/phone_numbers?fields=id`,
+          { headers: { Authorization: `Bearer ${accessToken}` } },
+        );
+        lastHeaders = wabaPhonesRes.headers;
+        const wabaPhonesJson = (await wabaPhonesRes.json().catch(() => ({}))) as {
+          data?: Array<{ id?: string }>;
+        };
+        if (
+          wabaPhonesRes.ok &&
+          (wabaPhonesJson.data ?? []).some((p) => p.id?.trim() === phoneNumberId)
+        ) {
+          return { wabaId: expectedWabaId, responseHeaders: wabaPhonesRes.headers };
+        }
+      } catch {
+        // Ignore expected WABA phone_numbers check error
+      }
+    }
   }
 
   return { wabaId: null, ...(lastHeaders ? { responseHeaders: lastHeaders } : {}) };
@@ -453,7 +493,7 @@ export async function verifyRemoteWhatsAppCredentialSet(params: {
 
   try {
     const phoneRes = await fetch(
-      `https://graph.facebook.com/${apiVersion}/${encodeURIComponent(phoneNumberId)}?fields=id,display_phone_number,verified_name,quality_rating,whatsapp_business_account`,
+      `https://graph.facebook.com/${apiVersion}/${encodeURIComponent(phoneNumberId)}?fields=id,display_phone_number,verified_name,quality_rating`,
       { headers: { Authorization: `Bearer ${accessToken}` } },
     );
     const phoneJson = (await phoneRes.json()) as {
@@ -495,6 +535,7 @@ export async function verifyRemoteWhatsAppCredentialSet(params: {
       const graphWaba = await resolveWhatsAppWabaIdFromGraph({
         accessToken,
         phoneNumberId: remoteId,
+        expectedWabaId: expectedWabaId || undefined,
         apiVersion,
       });
       if (graphWaba.wabaId) remoteWabaId = graphWaba.wabaId;

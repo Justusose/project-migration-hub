@@ -1485,9 +1485,9 @@ export function ChannelsSubPage({
                 )}
                 {channelsStatus.whatsapp.connectionMode !== "easy" &&
                   channelsStatus.whatsapp.phoneNumberId &&
+                  channelsStatus.whatsapp.hasAccessToken &&
                   (channelsStatus.whatsapp.health?.status === "warning" ||
-                    channelsStatus.whatsapp.health?.status === "error") &&
-                  channelsStatus.whatsapp.health.detail?.toLowerCase().includes("webhook") && (
+                    channelsStatus.whatsapp.health?.status === "error") && (
                     <button
                       type="button"
                       disabled={checkingHealth}

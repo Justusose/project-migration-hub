@@ -12,7 +12,7 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "db:artifacts": "bun scripts/generate-db-artifacts.ts"
+    "db:artifacts": "node --experimental-strip-types scripts/generate-db-artifacts.ts"
   },
   "overrides": {
     "rolldown": "1.2.1",

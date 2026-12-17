@@ -931,4 +931,93 @@ describe("WhatsApp merchant credential isolation", () => {
     }
     expect(violations).toEqual([]);
   });
+
+  it("verifies WhatsApp health and repairs webhooks when Meta rejects whatsapp_business_account field (#100) on phone node", async () => {
+    const merchantId = uid("m_wa_100");
+    const phoneId = uid("ph_100");
+    const wabaId = uid("waba_100");
+    const graphCalls: RecordedGraphCall[] = [];
+
+    await upsertTenantChannels(merchantId, (cur) => ({
+      ...cur,
+      whatsapp: {
+        connected: true,
+        connectionMode: "oauth",
+        displayPhone: "+2347046683389",
+        phoneNumberId: phoneId,
+        wabaId,
+        accessToken: "merchant_wa_tok_real_100",
+        connectedAt: new Date().toISOString(),
+        lastHealthCheck: {
+          status: "warning",
+          detail: "Cloud API verified · Webhook repair needed",
+          checkedAt: new Date().toISOString(),
+        },
+      },
+    }));
+
+    installMockFetch(merchantId, graphCalls, (url, init) => {
+      if (url.includes(`/${phoneId}?`) && url.includes("whatsapp_business_account")) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              message:
+                "(#100) Tried accessing nonexisting field (whatsapp_business_account) on node type (WhatsAppBusinessPhoneNumber)",
+              type: "OAuthException",
+              code: 100,
+            },
+          }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes(`/${phoneId}?`)) {
+        return new Response(
+          JSON.stringify({
+            id: phoneId,
+            display_phone_number: "+234 704 668 3389",
+            verified_name: "Selliboo Merchant",
+            quality_rating: "GREEN",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes(`/${wabaId}/phone_numbers`)) {
+        return new Response(JSON.stringify({ data: [{ id: phoneId }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes(`/${wabaId}/subscribed_apps`)) {
+        return new Response(
+          JSON.stringify(
+            init?.method === "POST" ? { success: true } : { data: [{ id: "meta_app_test_1" }] },
+          ),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (
+        url.includes("/me/businesses") ||
+        url.includes("/me/assigned_whatsapp_business_accounts")
+      ) {
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return undefined;
+    });
+
+    const healthRes = await callApi(
+      makeAuthRequest("https://selliboo.test/api/channels/health", {
+        method: "POST",
+      }),
+    );
+    expect(healthRes.status).toBe(200);
+    const healthJson = (await healthRes.json()) as {
+      channels?: { whatsapp?: { health?: { status?: string; detail?: string } } };
+    };
+    expect(healthJson.channels?.whatsapp?.health?.status).toBe("healthy");
+    expect(healthJson.channels?.whatsapp?.health?.detail).toContain("WABA webhooks active");
+    expect(healthJson.channels?.whatsapp?.health?.detail).not.toContain("(#100)");
+  });
 });
