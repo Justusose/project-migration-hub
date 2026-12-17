@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleApiRequest } from "../server/api.server";
 import {
   clearMetaStoreForTests,
+  createMetaDiscoverySession,
   getOrUpdateScopedContactProfile,
   linkFacebookIdentityToUser,
   resetMetaStoreCache,
@@ -13,12 +14,13 @@ import {
   getMetaVaultToken,
 } from "../server/meta-platform.server";
 import { pgHydrateMetaFullState } from "../server/meta-pg-repo.server";
+import { ensureMetaAssetWebhookSubscription } from "../server/meta-webhook-lifecycle.server";
 import {
   createMemoryOAuthSessionStore,
   setOAuthSessionStoreForTests,
 } from "../server/oauth-sessions.server";
 import { resetPgProbeCache } from "../server/postgres-db.server";
-import { upsertTenantChannels } from "../server/storefront-store.server";
+import { getTenantChannels, upsertTenantChannels } from "../server/storefront-store.server";
 
 const USER_A = "aaaaaaaa-1111-4111-8111-111111111111";
 const USER_B = "bbbbbbbb-2222-4222-8222-222222222222";
@@ -709,5 +711,190 @@ describe("Multi-user & multi-asset Meta Postgres isolation and Instagram webhook
     };
     expect(body.channels.instagram.health?.status).toBe("warning");
     expect(body.channels.instagram.health?.detail).toContain("Webhook repair needed");
+  });
+
+  it("subscribes WhatsApp webhooks on the true WABA ID instead of parentBusinessId during /api/meta/assets/confirm", async () => {
+    const activeUid = USER_A;
+    const calledUrls: string[] = [];
+    const mock = createStrictPkPostgrestFetch({
+      activeUser: () => activeUid,
+      extraMetaHandler: async (rawUrl, method) => {
+        if (rawUrl.includes("graph.facebook.com")) {
+          calledUrls.push(`${method} ${rawUrl}`);
+          if (rawUrl.includes("/127514293552605/subscribed_apps")) {
+            return new Response(
+              JSON.stringify({
+                error: {
+                  message:
+                    "Unsupported post request. Object with ID '127514293552605' does not exist, cannot be loaded due to missing permissions, or does not support this operation.",
+                  type: "GraphMethodException",
+                  code: 100,
+                },
+              }),
+              { status: 400, headers: { "content-type": "application/json" } },
+            );
+          }
+          if (rawUrl.includes("/waba_real_9988/subscribed_apps")) {
+            return new Response(
+              JSON.stringify(
+                method === "GET"
+                  ? { data: [{ id: "meta_app_123" }] }
+                  : { success: true },
+              ),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+        }
+        return null;
+      },
+    });
+    globalThis.fetch = mock.fetch;
+
+    const session = await createMetaDiscoverySession({
+      userId: USER_A,
+      useCase: "whatsapp",
+      appId: "meta_app_123",
+      tokenType: "meta_user_token",
+      metaUserId: "meta_u_impulse",
+      grantedScopes: ["whatsapp_business_management", "whatsapp_business_messaging", "business_management"],
+      declinedScopes: [],
+      apiVersion: "v21.0",
+      businesses: [{ id: "127514293552605", name: "Impulse Studio Limited" }],
+      assets: [
+        {
+          id: "asset_wa_phone_7711",
+          assetId: "phone_7711",
+          wabaId: "waba_real_9988",
+          assetType: "whatsapp_waba",
+          provider: "whatsapp_embedded",
+          name: "Impulse Studio Limited",
+          handle: "+234 704 668 3389",
+          parentBusinessId: "127514293552605",
+          businessName: "Impulse Studio Limited",
+          tasks: ["MANAGE", "MESSAGING"],
+          missingTasks: [],
+          grantedScopes: ["whatsapp_business_management", "whatsapp_business_messaging", "business_management"],
+          declinedScopes: [],
+          verifiedName: "Impulse Studio Limited",
+          rawToken: "tok_wa_impulse",
+        },
+      ],
+    });
+
+    const confirmRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/meta/assets/confirm", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer jwt_test",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          sessionId: session.id,
+          selectedAssetIds: ["phone_7711"],
+          subscribeWebhooks: true,
+        }),
+      }),
+    );
+
+    expect(confirmRes?.status).toBe(200);
+    const json = (await confirmRes!.json()) as {
+      ok: boolean;
+      subscriptionResults: Record<string, { ok: boolean; targetId?: string }>;
+      healthProof: Array<{ subscribed: boolean; subscriptionError?: string }>;
+    };
+    expect(json.ok).toBe(true);
+    expect(json.subscriptionResults["phone_7711"]?.ok).toBe(true);
+    expect(json.subscriptionResults["phone_7711"]?.targetId).toBe("waba_real_9988");
+    expect(json.healthProof[0]?.subscribed).toBe(true);
+    expect(json.healthProof[0]?.subscriptionError).toBeUndefined();
+    expect(calledUrls.some((u) => u.includes("/127514293552605/subscribed_apps"))).toBe(false);
+    expect(calledUrls.some((u) => u.includes("/waba_real_9988/subscribed_apps"))).toBe(true);
+
+    const saved = await getTenantChannels(USER_A);
+    expect(saved?.whatsapp?.connected).toBe(true);
+    expect(saved?.whatsapp?.wabaId).toBe("waba_real_9988");
+    expect(saved?.whatsapp?.lastHealthCheck?.status).toBe("healthy");
+  });
+
+  it("recovers real WABA ID via Graph API when ensureMetaAssetWebhookSubscription is called without wabaId", async () => {
+    const activeUid = USER_A;
+    const mock = createStrictPkPostgrestFetch({
+      activeUser: () => activeUid,
+      extraMetaHandler: async (rawUrl, method) => {
+        if (rawUrl.includes("graph.facebook.com")) {
+          if (rawUrl.includes("/phone_8822?fields=id,whatsapp_business_account")) {
+            return new Response(
+              JSON.stringify({
+                id: "phone_8822",
+                whatsapp_business_account: { id: "waba_recovered_4411" },
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          if (rawUrl.includes("/127514293552605/subscribed_apps")) {
+            return new Response(
+              JSON.stringify({
+                error: {
+                  message: "Unsupported post request. Object with ID '127514293552605' does not exist",
+                  code: 100,
+                },
+              }),
+              { status: 400, headers: { "content-type": "application/json" } },
+            );
+          }
+          if (rawUrl.includes("/waba_recovered_4411/subscribed_apps")) {
+            return new Response(
+              JSON.stringify(
+                method === "GET"
+                  ? { data: [{ id: "meta_app_123" }] }
+                  : { success: true },
+              ),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+        }
+        return null;
+      },
+    });
+    globalThis.fetch = mock.fetch;
+
+    await upsertTenantChannels(USER_A, () => ({
+      whatsapp: {
+        connected: true,
+        connectionMode: "oauth",
+        phoneNumberId: "phone_8822",
+        businessId: "127514293552605",
+        displayPhone: "+234 704 668 3389",
+        accessToken: "tok_wa_recover",
+        lastHealthCheck: {
+          status: "warning",
+          detail: "Connected (Impulse Studio Limited), webhook subscription warning: Unsupported post request.",
+          checkedAt: new Date().toISOString(),
+        },
+        updatedAt: new Date().toISOString(),
+      },
+    }));
+
+    const sub = await ensureMetaAssetWebhookSubscription({
+      userId: USER_A,
+      asset: {
+        assetId: "phone_8822",
+        assetType: "whatsapp_waba",
+        provider: "whatsapp_embedded",
+        parentBusinessId: "127514293552605",
+        grantedScopes: ["whatsapp_business_management", "whatsapp_business_messaging"],
+        appId: "meta_app_123",
+        apiVersion: "v21.0",
+      },
+      token: "tok_wa_recover",
+      force: true,
+    });
+
+    expect(sub.ok).toBe(true);
+    expect(sub.targetId).toBe("waba_recovered_4411");
+
+    const repaired = await getTenantChannels(USER_A);
+    expect(repaired?.whatsapp?.wabaId).toBe("waba_recovered_4411");
+    expect(repaired?.whatsapp?.lastHealthCheck?.status).toBe("healthy");
   });
 });

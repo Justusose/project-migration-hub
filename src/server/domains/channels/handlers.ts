@@ -3745,10 +3745,11 @@ export async function runTenantChannelsHealthCheck(
         checkedAt: now,
       };
     } else if (phoneId && token) {
+      const bizId = cur.whatsapp.businessId?.trim() ?? "";
       const verifyRes = await verifyRemoteWhatsAppCredentialSet({
         accessToken: token,
         phoneNumberId: phoneId,
-        expectedWabaId: savedWabaId || undefined,
+        expectedWabaId: savedWabaId && savedWabaId !== bizId ? savedWabaId : undefined,
         requireResolvedWabaId: true,
         apiVersion: META_GRAPH_API_VERSION,
       });
@@ -3756,8 +3757,8 @@ export async function runTenantChannelsHealthCheck(
         if (verifyRes.displayPhone) {
           waResolvedDisplayPhone = verifyRes.displayPhone;
         }
-        const effectiveWabaId = savedWabaId || verifyRes.wabaId;
-        if (!savedWabaId && effectiveWabaId) {
+        const effectiveWabaId = verifyRes.wabaId || savedWabaId;
+        if (effectiveWabaId && (!savedWabaId || savedWabaId === bizId)) {
           waResolvedWabaId = effectiveWabaId;
         }
         let waWebhookSuffix = "";
@@ -3777,9 +3778,13 @@ export async function runTenantChannelsHealthCheck(
               apiVersion: META_GRAPH_API_VERSION,
             },
             token,
+            force: cur.whatsapp.lastHealthCheck?.status === "warning",
           }).catch(() => null);
           if (waSub?.ok) {
             waWebhookSuffix = " · WABA webhooks active";
+            if (waSub.targetId && (!savedWabaId || savedWabaId === bizId)) {
+              waResolvedWabaId = waSub.targetId;
+            }
           } else if (waSub && waSub.record?.lastProviderResponse?.httpStatus) {
             waSubDegraded = true;
             waWebhookSuffix = ` · Webhook repair needed (${waSub.error || "failed"})`;

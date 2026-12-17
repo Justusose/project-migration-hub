@@ -58,6 +58,7 @@ import {
   MetaAssetPickerModal,
   WhatsAppEmbeddedSignupModal,
 } from "@/components/meta-workspace-panels";
+import { repairMetaSubscriptions } from "@/lib/meta-sync";
 
 type SocialKey = "whatsapp" | "instagram" | "facebook";
 type DisconnectKey = SocialKey | "tiktok_business";
@@ -791,6 +792,34 @@ export function ChannelsSubPage({
     }
   }
 
+  async function handleRepairWhatsAppWebhooks() {
+    setCheckingHealth(true);
+    try {
+      const phoneId = channelsStatus?.whatsapp.phoneNumberId;
+      await repairMetaSubscriptions(phoneId ? [phoneId] : undefined).catch(() => null);
+      const res = await runChannelsHealthCheck();
+      if (res.error) {
+        onToast(res.error);
+        return;
+      }
+      if (res.channels) {
+        setPermissionsData(res.channels);
+        syncChannelCachesFromStatus(qc, res.channels);
+        invalidateChannelRelatedQueries(qc);
+        const waStatus = res.channels.whatsapp.health?.status;
+        onToast(
+          waStatus === "healthy"
+            ? "WhatsApp webhook subscription repaired and verified."
+            : res.channels.whatsapp.health?.detail || "WhatsApp diagnostics refreshed.",
+        );
+      } else {
+        void onRefresh();
+      }
+    } finally {
+      setCheckingHealth(false);
+    }
+  }
+
   async function handleSaveConnection(confirmSwitch = false) {
     if (!modalChannel) return;
     setModalError(null);
@@ -1454,6 +1483,25 @@ export function ChannelsSubPage({
                     <span>Upgrade to Cloud API</span>
                   </button>
                 )}
+                {channelsStatus.whatsapp.connectionMode !== "easy" &&
+                  channelsStatus.whatsapp.phoneNumberId &&
+                  (channelsStatus.whatsapp.health?.status === "warning" ||
+                    channelsStatus.whatsapp.health?.status === "error") &&
+                  channelsStatus.whatsapp.health.detail?.toLowerCase().includes("webhook") && (
+                    <button
+                      type="button"
+                      disabled={checkingHealth}
+                      onClick={() => void handleRepairWhatsAppWebhooks()}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#FEDF89] bg-[#FFFAEB] px-3 text-xs font-semibold text-[#8A5300] hover:bg-[#FEF0C7] disabled:opacity-60 whitespace-nowrap"
+                    >
+                      {checkingHealth ? (
+                        <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Wrench size={13} aria-hidden="true" />
+                      )}
+                      <span>{checkingHealth ? "Fixing…" : "Fix webhooks"}</span>
+                    </button>
+                  )}
                 <button
                   type="button"
                   onClick={() => openModal("whatsapp")}

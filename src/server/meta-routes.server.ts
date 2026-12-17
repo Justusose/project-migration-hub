@@ -28,7 +28,10 @@ import {
 } from "../lib/meta-permissions";
 import { buildWebhookCallbackRegistry } from "../lib/meta-webhook-subscriptions";
 import { introspectMetaAccessToken } from "./meta-permissions.server";
-import { verifyRemoteWhatsAppCredentialSet } from "./merchant-whatsapp.server";
+import {
+  resolveWhatsAppWabaIdFromGraph,
+  verifyRemoteWhatsAppCredentialSet,
+} from "./merchant-whatsapp.server";
 import { matchesPlatformWhatsAppCredential } from "./platform-whatsapp.server";
 import { resolveAdminActor } from "./admin.server";
 import { hasPermission } from "../lib/admin-permissions";
@@ -844,9 +847,32 @@ export async function handleMetaPlatformRoute(
         }
       }
 
-      const updatedAssets = await confirmSelectedMetaAssets({
+      const existingTenant = await getTenantChannels(user.id);
+      const candidateWabaByAssetId = new Map<string, string>();
+      for (const c of selectedCandidates) {
+        if (c.assetType === "whatsapp_waba" && c.wabaId?.trim()) {
+          candidateWabaByAssetId.set(c.assetId, c.wabaId.trim());
+        }
+      }
+      if (
+        existingTenant?.whatsapp?.phoneNumberId &&
+        existingTenant.whatsapp.wabaId?.trim() &&
+        !candidateWabaByAssetId.has(existingTenant.whatsapp.phoneNumberId)
+      ) {
+        candidateWabaByAssetId.set(
+          existingTenant.whatsapp.phoneNumberId,
+          existingTenant.whatsapp.wabaId.trim(),
+        );
+      }
+
+      const rawUpdatedAssets = await confirmSelectedMetaAssets({
         userId: user.id,
         selectedAssetIds: selectedCandidates.map((c) => c.assetId),
+      });
+      const updatedAssets = rawUpdatedAssets.map((a) => {
+        if (a.assetType !== "whatsapp_waba") return a;
+        const preservedWabaId = a.wabaId?.trim() || candidateWabaByAssetId.get(a.assetId);
+        return preservedWabaId ? { ...a, wabaId: preservedWabaId } : a;
       });
 
       const selected = updatedAssets.filter((a) => a.selected);
@@ -871,6 +897,26 @@ export async function handleMetaPlatformRoute(
             )
           : Promise.resolve(null),
       ]);
+
+      // Ensure every selected WhatsApp asset has its real WABA ID resolved before subscribing webhooks
+      for (const asset of selected) {
+        if (asset.assetType !== "whatsapp_waba" || asset.wabaId?.trim()) continue;
+        const tok =
+          sessionTokensByAssetId.get(asset.assetId) ||
+          (asset.assetId === waAsset?.assetId ? waToken : null) ||
+          (await getMetaVaultToken({ userId: user.id, assetId: asset.assetId }));
+        if (tok) {
+          const resolved = await resolveWhatsAppWabaIdFromGraph({
+            accessToken: tok,
+            phoneNumberId: asset.assetId,
+            businessId: asset.parentBusinessId,
+            apiVersion: asset.apiVersion || META_GRAPH_API_VERSION,
+          });
+          if (resolved.wabaId) {
+            asset.wabaId = resolved.wabaId;
+          }
+        }
+      }
 
       const subscriptionResults: Record<
         string,
@@ -950,7 +996,6 @@ export async function handleMetaPlatformRoute(
       };
 
       if (fbAsset || igAsset || waAsset) {
-        const existingTenant = await getTenantChannels(user.id);
         await upsertTenantChannels(user.id, (cur) => {
           const next: typeof cur = {
             ...cur,

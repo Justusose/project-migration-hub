@@ -51,7 +51,9 @@ import {
   findOtherTenantUsingWhatsAppPhone,
   findOtherTenantUsingWhatsAppWaba,
   getTenantChannels,
+  upsertTenantChannels,
 } from "./storefront-store.server";
+import { resolveWhatsAppWabaIdFromGraph } from "./merchant-whatsapp.server";
 
 export interface MetaWebhookSubscribeResult {
   ok: boolean;
@@ -225,11 +227,36 @@ async function executeEnsureSubscription(params: {
   const now = new Date();
   const nowIso = now.toISOString();
   const failureBudget = Math.max(1, params.failureBudget ?? DEFAULT_TRANSIENT_FAILURE_BUDGET);
-  const spec = resolveWebhookSubscriptionSpec({
+  const cleanToken = params.token.trim();
+
+  let effectiveWabaId = params.asset.wabaId?.trim() || undefined;
+  let wabaRecoveredNow = false;
+  if (normalizedAssetType === "whatsapp_waba" && !effectiveWabaId) {
+    const ch = await getTenantChannels(params.userId).catch(() => null);
+    if (
+      ch?.whatsapp?.phoneNumberId?.trim() === params.asset.assetId.trim() &&
+      ch.whatsapp.wabaId?.trim()
+    ) {
+      effectiveWabaId = ch.whatsapp.wabaId.trim();
+    } else if (cleanToken) {
+      const resolved = await resolveWhatsAppWabaIdFromGraph({
+        accessToken: cleanToken,
+        phoneNumberId: params.asset.assetId,
+        businessId: params.asset.parentBusinessId,
+        apiVersion: params.asset.apiVersion || META_GRAPH_API_VERSION,
+      }).catch(() => ({ wabaId: null }));
+      if (resolved.wabaId) {
+        effectiveWabaId = resolved.wabaId;
+        wabaRecoveredNow = true;
+      }
+    }
+  }
+
+  let spec = resolveWebhookSubscriptionSpec({
     assetType: normalizedAssetType,
     provider: params.asset.provider,
     assetId: params.asset.assetId,
-    wabaId: params.asset.wabaId,
+    wabaId: effectiveWabaId,
     parentBusinessId: params.asset.parentBusinessId,
     requestedFields: params.requestedFields,
     grantedScopes: params.asset.grantedScopes,
@@ -248,7 +275,6 @@ async function executeEnsureSubscription(params: {
     assetId: spec.assetId,
   });
   const callbackConfigured = isCallbackConfiguredForProvider(spec.providerKey);
-  const cleanToken = params.token.trim();
 
   if (!cleanToken) {
     const nextFailures = (existing?.consecutiveFailures ?? 0) + 1;
@@ -671,6 +697,93 @@ async function executeEnsureSubscription(params: {
     }
   }
 
+  // If WABA POST /subscribed_apps failed with #100 / unsupported post request
+  // (common when a Business Portfolio ID was previously stored in place of WABA ID),
+  // dynamically resolve the real WABA ID from Meta Graph API and retry once.
+  if (
+    !postOk &&
+    normalizedAssetType === "whatsapp_waba" &&
+    cleanToken &&
+    (lastGraphErrorCode === 100 || lastErrorMsg.toLowerCase().includes("unsupported post request"))
+  ) {
+    const recovered = await resolveWhatsAppWabaIdFromGraph({
+      accessToken: cleanToken,
+      phoneNumberId: params.asset.assetId,
+      businessId: params.asset.parentBusinessId,
+      apiVersion: spec.apiVersion,
+    }).catch(() => ({ wabaId: null }));
+    if (recovered.wabaId && recovered.wabaId !== spec.targetId) {
+      effectiveWabaId = recovered.wabaId;
+      wabaRecoveredNow = true;
+      spec = resolveWebhookSubscriptionSpec({
+        assetType: normalizedAssetType,
+        provider: params.asset.provider,
+        assetId: params.asset.assetId,
+        wabaId: effectiveWabaId,
+        parentBusinessId: params.asset.parentBusinessId,
+        requestedFields: params.requestedFields,
+        grantedScopes: params.asset.grantedScopes,
+        enableLeadgen: params.enableLeadgen,
+        enablePageMentions:
+          params.enablePageMentions !== undefined
+            ? params.enablePageMentions
+            : isPageMentionsFeatureApproved(),
+        coexistenceMode: params.asset.coexistenceMode,
+        apiVersion: spec.apiVersion,
+      });
+      try {
+        attempts++;
+        const retryRes = await fetch(spec.postUrl, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${cleanToken}` },
+        });
+        await recordMetaResponseRateHeaders(retryRes.headers).catch(() => undefined);
+        lastHttpStatus = retryRes.status;
+        const retryJson = (await retryRes.json().catch(() => ({}))) as {
+          success?: boolean;
+          error?: { message?: string; code?: number; error_subcode?: number };
+        };
+        if (retryRes.ok && retryJson.success !== false) {
+          postOk = true;
+        } else {
+          lastGraphErrorCode = retryJson.error?.code;
+          lastGraphSubcode = retryJson.error?.error_subcode;
+          lastErrorMsg = redactSensitiveDiagnosticText(
+            retryJson.error?.message || `Webhook subscription returned HTTP ${retryRes.status}`,
+          );
+        }
+      } catch (retryErr) {
+        lastErrorMsg = redactSensitiveDiagnosticText(
+          retryErr instanceof Error ? retryErr.message : "Could not reach Meta subscribed_apps endpoint",
+        );
+      }
+    }
+  }
+
+  if (postOk && wabaRecoveredNow && effectiveWabaId) {
+    await upsertTenantChannels(params.userId, (cur) => {
+      if (!cur.whatsapp || cur.whatsapp.phoneNumberId?.trim() !== params.asset.assetId.trim()) {
+        return cur;
+      }
+      return {
+        ...cur,
+        whatsapp: {
+          ...cur.whatsapp,
+          wabaId: effectiveWabaId,
+          ...(cur.whatsapp.lastHealthCheck?.detail?.toLowerCase().includes("webhook")
+            ? {
+                lastHealthCheck: {
+                  status: "healthy",
+                  detail: `Cloud API verified (${cur.whatsapp.displayPhone || params.asset.assetId}) · WABA webhooks active`,
+                  checkedAt: nowIso,
+                },
+              }
+            : {}),
+        },
+      };
+    }).catch(() => undefined);
+  }
+
   if (!postOk) {
     const transient = isTransientMetaWebhookError({
       httpStatus: lastHttpStatus,
@@ -1008,7 +1121,17 @@ export async function reconcileTenantMetaWebhookSubscriptions(params: {
           : a.assetType === "whatsapp_waba" || a.assetType === "whatsapp_phone"
             ? channels?.whatsapp?.accessToken
             : undefined;
-    candidates.set(a.assetId, { asset: a, token: vaultTok || fallbackTok || "" });
+    const recoveredWabaId =
+      a.assetType === "whatsapp_waba" || a.assetType === "whatsapp_phone"
+        ? a.wabaId ||
+          (channels?.whatsapp?.phoneNumberId?.trim() === a.assetId.trim()
+            ? channels.whatsapp.wabaId
+            : undefined)
+        : a.wabaId;
+    candidates.set(a.assetId, {
+      asset: recoveredWabaId && !a.wabaId ? { ...a, wabaId: recoveredWabaId } : a,
+      token: vaultTok || fallbackTok || "",
+    });
   }
 
   // Also include directly connected channels missing from meta-platform asset registry
