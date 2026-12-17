@@ -230,7 +230,15 @@ function formatCapStatusBadge(status: string): { label: string; className: strin
   }
 }
 
-function HealthBadge({ health }: { health?: ChannelHealthStatus | undefined }) {
+function HealthBadge({
+  health,
+  connectionMode,
+  hasAccessToken,
+}: {
+  health?: ChannelHealthStatus | undefined;
+  connectionMode?: string | undefined;
+  hasAccessToken?: boolean | undefined;
+}) {
   const status = health?.status ?? "disconnected";
   if (status === "healthy") {
     return (
@@ -241,10 +249,12 @@ function HealthBadge({ health }: { health?: ChannelHealthStatus | undefined }) {
     );
   }
   if (status === "warning") {
+    const isLinkOnlyMode =
+      connectionMode === "easy" || (connectionMode === "manual" && !hasAccessToken);
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8A5300]">
         <AlertTriangle size={14} aria-hidden="true" />
-        <span>Link mode</span>
+        <span>{isLinkOnlyMode ? "Link mode" : "Action needed"}</span>
       </span>
     );
   }
@@ -1140,7 +1150,11 @@ export function ChannelsSubPage({
                 <span aria-hidden="true" className="text-[#C6C0DE]">
                   ·
                 </span>
-                <HealthBadge health={channelsStatus?.instagram.health} />
+                <HealthBadge
+                  health={channelsStatus?.instagram.health}
+                  connectionMode={channelsStatus?.instagram.connectionMode}
+                  hasAccessToken={channelsStatus?.instagram.hasAccessToken}
+                />
               </div>
               <p className="mt-1 text-sm text-[#524E6E]">
                 {channelsStatus?.instagram.connected
@@ -1159,6 +1173,14 @@ export function ChannelsSubPage({
                     ? "Reply to DMs, sync comments, and publish posts straight from Selliboo."
                     : "Reply to DMs, sync comments, and publish posts — signs in via your linked Facebook Page."}
               </p>
+              {channelsStatus?.instagram.connected &&
+                (channelsStatus.instagram.health?.status === "warning" ||
+                  channelsStatus.instagram.health?.status === "error") &&
+                channelsStatus.instagram.health.detail && (
+                  <p className="mt-1 text-xs text-[#8A5300]">
+                    {channelsStatus.instagram.health.detail}
+                  </p>
+                )}
               {channelsStatus?.instagram.connected && channelsStatus.instagram.expiringSoon && (
                 <p className="mt-1 flex items-center gap-1.5 text-xs font-medium text-[#8A5300]">
                   <AlertTriangle size={13} aria-hidden="true" />
@@ -1268,13 +1290,25 @@ export function ChannelsSubPage({
                 <span aria-hidden="true" className="text-[#C6C0DE]">
                   ·
                 </span>
-                <HealthBadge health={channelsStatus?.facebook.health} />
+                <HealthBadge
+                  health={channelsStatus?.facebook.health}
+                  connectionMode={channelsStatus?.facebook.connectionMode}
+                  hasAccessToken={channelsStatus?.facebook.hasAccessToken}
+                />
               </div>
               <p className="mt-1 text-sm text-[#524E6E]">
                 {channelsStatus?.facebook.connected
                   ? `${channelsStatus.facebook.pageName || channelsStatus.facebook.pageId}`
                   : "Reply to Messenger chats, sync Page comments, and publish posts."}
               </p>
+              {channelsStatus?.facebook.connected &&
+                (channelsStatus.facebook.health?.status === "warning" ||
+                  channelsStatus.facebook.health?.status === "error") &&
+                channelsStatus.facebook.health.detail && (
+                  <p className="mt-1 text-xs text-[#8A5300]">
+                    {channelsStatus.facebook.health.detail}
+                  </p>
+                )}
               {channelsStatus?.facebook.connected &&
                 summarizeSnapshotIssues(channelsStatus.facebook.capabilitiesSnapshot) && (
                   <p className="mt-1 flex items-center gap-1.5 text-xs font-medium text-[#B42318]">
@@ -1366,7 +1400,11 @@ export function ChannelsSubPage({
                 <span aria-hidden="true" className="text-[#C6C0DE]">
                   ·
                 </span>
-                <HealthBadge health={channelsStatus?.whatsapp.health} />
+                <HealthBadge
+                  health={channelsStatus?.whatsapp.health}
+                  connectionMode={channelsStatus?.whatsapp.connectionMode}
+                  hasAccessToken={channelsStatus?.whatsapp.hasAccessToken}
+                />
               </div>
               <p className="mt-1 text-sm text-[#524E6E]">
                 {channelsStatus?.whatsapp.connected
@@ -1378,10 +1416,19 @@ export function ChannelsSubPage({
                         : channelsStatus.whatsapp.hasAccessToken &&
                             channelsStatus.whatsapp.phoneNumberId
                           ? "Cloud API verified"
-                          : "Easy Link mode (manual wa.me links)"
+                          : "Easy Link mode (wa.me order links · not synced to Inbox)"
                     }`
                   : "Receive orders, send payment links, and reply from one inbox."}
               </p>
+              {channelsStatus?.whatsapp.connected &&
+                channelsStatus.whatsapp.connectionMode !== "easy" &&
+                (channelsStatus.whatsapp.health?.status === "warning" ||
+                  channelsStatus.whatsapp.health?.status === "error") &&
+                channelsStatus.whatsapp.health.detail && (
+                  <p className="mt-1 text-xs text-[#8A5300]">
+                    {channelsStatus.whatsapp.health.detail}
+                  </p>
+                )}
               {channelsStatus?.whatsapp.connected &&
                 summarizeSnapshotIssues(channelsStatus.whatsapp.capabilitiesSnapshot) && (
                   <p className="mt-1 flex items-center gap-1.5 text-xs font-medium text-[#B42318]">
@@ -1472,7 +1519,11 @@ export function ChannelsSubPage({
                 <span aria-hidden="true" className="text-[#C6C0DE]">
                   ·
                 </span>
-                <HealthBadge health={businessTikTok?.health} />
+                <HealthBadge
+                  health={businessTikTok?.health}
+                  connectionMode={businessTikTok?.connected ? "oauth" : undefined}
+                  hasAccessToken={businessTikTok?.connected}
+                />
               </div>
               <p className="mt-1 text-sm text-[#524E6E]">
                 {businessTikTok?.connected
@@ -1484,6 +1535,12 @@ export function ChannelsSubPage({
                     }`
                   : "Sync buyer comments, publish videos, and reply to DMs with a free TikTok Business account."}
               </p>
+              {businessTikTok?.connected &&
+                (businessTikTok.health?.status === "warning" ||
+                  businessTikTok.health?.status === "error") &&
+                businessTikTok.health.detail && (
+                  <p className="mt-1 text-xs text-[#8A5300]">{businessTikTok.health.detail}</p>
+                )}
               {businessTikTok?.connected &&
                 businessTikTok.scopes &&
                 businessTikTok.scopes.length > 0 && (
@@ -1814,8 +1871,11 @@ export function ChannelsSubPage({
                     className="mt-1.5 w-full min-h-[46px] rounded-lg border border-[#7A7499] px-3.5 text-base text-[#16132B] focus:border-[#6039F5] focus:outline-none focus:ring-2 focus:ring-[#6039F5]/25"
                   />
                   <p className="mt-1.5 text-xs text-[#524E6E]">
-                    Customers can chat with you, confirm orders, and receive Paystack payment links
-                    under this number right away.
+                    <strong>Easy Link mode:</strong> keeps your mobile WhatsApp Business app
+                    untouched and sends storefront order &amp; Paystack checkout links directly to
+                    your WhatsApp (<code>wa.me</code>). Because Easy Link does not use Meta Cloud
+                    API, messages sent on WhatsApp will stay in your phone app and won&apos;t appear
+                    in or reply from Selliboo Inbox until you connect Cloud API or Coexistence.
                   </p>
                 </div>
               )}
@@ -2532,9 +2592,9 @@ export function ChannelsSubPage({
         onCompleted={async () => {
           void onRefresh();
         }}
-        onLaunchEmbeddedOAuth={() => {
+        onLaunchEmbeddedOAuth={(coexistence) => {
           setEmbeddedSignupOpen(false);
-          void handleOneClickMeta("whatsapp");
+          void handleOneClickMeta("whatsapp", coexistence ? { coexistence: true } : undefined);
         }}
         onLaunchImportExistingOAuth={() => {
           setEmbeddedSignupOpen(false);

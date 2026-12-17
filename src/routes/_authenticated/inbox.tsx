@@ -1242,7 +1242,11 @@ function InboxPage() {
   }, [quickReplies, quickSearch]);
 
   const liveDraftWaUrl =
-    activeWaDigits && draft.trim() && composerMode === "you"
+    activeConvo?.channel === "WhatsApp" &&
+    !waWindowData?.cloudApiConfigured &&
+    activeWaDigits &&
+    draft.trim() &&
+    composerMode === "you"
       ? `https://wa.me/${activeWaDigits}?text=${encodeURIComponent(draft.trim())}`
       : null;
 
@@ -2116,12 +2120,22 @@ function InboxPage() {
                                 Outside 24h window — approved WhatsApp template required
                               </span>
                             )
-                          ) : null}
+                          ) : (
+                            <span className="text-[#524E6E]">
+                              Easy Link mode · Replies open WhatsApp app (
+                              <Link
+                                to="/settings"
+                                search={{ tab: "channels" }}
+                                className="font-semibold text-[#4C26DC] hover:underline"
+                              >
+                                connect Cloud API
+                              </Link>{" "}
+                              for automatic two-way Inbox sync)
+                            </span>
+                          )}
                           {latestConvoWaDispatch && (
                             <span className="inline-flex items-center gap-1.5 text-[#524E6E]">
-                              {waWindowData?.cloudApiConfigured ? (
-                                <span aria-hidden="true">·</span>
-                              ) : null}
+                              <span aria-hidden="true">·</span>
                               <span>Template {latestConvoWaDispatch.templateName}:</span>
                               <WhatsAppDeliveryStatusLabel
                                 status={latestConvoWaDispatch.status}

@@ -808,129 +808,147 @@ export async function handleMetaPlatformRoute(
       );
     }
 
-    // Promote confirmed discovery session assets & encrypted tokens into asset registry + vault
-    if (sessionMeta) {
-      await upsertDiscoveredMetaAssets({
-        userId: user.id,
-        provider: "facebook_business",
-        grantedScopes: sessionMeta.grantedScopes,
-        declinedScopes: sessionMeta.declinedScopes,
-        assets: selectedCandidates.map((c) => {
-          const { userId: _u, updatedAt: _up, grantedScopes: _g, declinedScopes: _d, ...rest } = c;
-          const rawTok = sessionTokensByAssetId.get(c.assetId);
-          return {
-            ...rest,
-            selected: true,
-            ...(rawTok ? { rawToken: rawTok } : {}),
-          };
-        }),
-      });
-      const adAssets = selectedCandidates.filter((c) => c.assetType === "ad_account");
-      if (adAssets.length > 0) {
-        await syncTenantAdAccounts(
-          user.id,
-          adAssets.map((a) => ({
-            adAccountId: a.assetId,
-            name: a.name,
-            currency: a.currency || "NGN",
-            timezoneName: a.timezoneName || "Africa/Lagos",
-            accountStatus: 1,
-            accessTier: "development" as const,
-            selected: true,
-          })),
-        );
-      }
-    }
-
-    const updatedAssets = await confirmSelectedMetaAssets({
-      userId: user.id,
-      selectedAssetIds: selectedCandidates.map((c) => c.assetId),
-    });
-
-    const selected = updatedAssets.filter((a) => a.selected);
-    const fbAsset = selected.find((a) => a.assetType === "facebook_page");
-    const igAsset = selected.find((a) => a.assetType === "instagram_account");
-    const waAsset = selected.find((a) => a.assetType === "whatsapp_waba");
-
-    const [fbToken, igToken, waToken] = await Promise.all([
-      fbAsset
-        ? Promise.resolve(sessionTokensByAssetId.get(fbAsset.assetId) ?? null).then(
-            (t) => t || getMetaVaultToken({ userId: user.id, assetId: fbAsset.assetId }),
-          )
-        : Promise.resolve(null),
-      igAsset
-        ? Promise.resolve(sessionTokensByAssetId.get(igAsset.assetId) ?? null).then(
-            (t) => t || getMetaVaultToken({ userId: user.id, assetId: igAsset.assetId }),
-          )
-        : Promise.resolve(null),
-      waAsset
-        ? Promise.resolve(sessionTokensByAssetId.get(waAsset.assetId) ?? null).then(
-            (t) => t || getMetaVaultToken({ userId: user.id, assetId: waAsset.assetId }),
-          )
-        : Promise.resolve(null),
-    ]);
-
-    const subscriptionResults: Record<
-      string,
-      {
-        ok: boolean;
-        status?: string;
-        subscribedFields: string[];
-        desiredFields?: string[];
-        actualFields?: string[];
-        missingFields?: string[];
-        drifted?: boolean;
-        idempotentSkip?: boolean;
-        otherAppsCount?: number;
-        error?: string | undefined;
-      }
-    > = {};
-    if (parsed.data.subscribeWebhooks) {
-      for (const asset of selected) {
-        const tok =
-          sessionTokensByAssetId.get(asset.assetId) ||
-          (await getMetaVaultToken({ userId: user.id, assetId: asset.assetId }));
-        const subRes = await subscribeMetaAssetWebhook({ asset, token: tok || "" });
-        subscriptionResults[asset.assetId] = subRes;
-      }
-    }
-
-    const resolveHealthStatus = (
-      asset: MetaAssetRecord,
-      hasToken: boolean,
-    ): { status: "healthy" | "warning" | "error"; detail: string } => {
-      if (!hasToken) {
-        return {
-          status: "error",
-          detail: "Access token missing for selected asset. Please reconnect Meta.",
-        };
-      }
-      const sub = subscriptionResults[asset.assetId];
-      if (parsed.data.subscribeWebhooks && sub && !sub.ok) {
-        return {
-          status: "warning",
-          detail: `Connected (${asset.name}), webhook subscription warning: ${sub.error || "failed"}`,
-        };
-      }
-      if (asset.declinedScopes.length > 0) {
-        return {
-          status: "warning",
-          detail: `Connected with declined permissions: ${asset.declinedScopes.join(", ")}`,
-        };
-      }
-      if (asset.missingTasks && asset.missingTasks.length > 0) {
-        return {
-          status: "warning",
-          detail: `Connected with missing Page tasks: ${asset.missingTasks.join(", ")}`,
-        };
-      }
-      return {
-        status: "healthy",
-        detail: `Confirmed ${asset.assetType === "facebook_page" ? "Facebook Page" : asset.assetType === "instagram_account" ? "Instagram" : "WhatsApp"} (${asset.verifiedName || asset.handle || asset.name})`,
-      };
-    };
-
     try {
+      // Promote confirmed discovery session assets & encrypted tokens into asset registry + vault
+      if (sessionMeta) {
+        await upsertDiscoveredMetaAssets({
+          userId: user.id,
+          provider: "facebook_business",
+          grantedScopes: sessionMeta.grantedScopes,
+          declinedScopes: sessionMeta.declinedScopes,
+          assets: selectedCandidates.map((c) => {
+            const { userId: _u, updatedAt: _up, grantedScopes: _g, declinedScopes: _d, ...rest } =
+              c;
+            const rawTok = sessionTokensByAssetId.get(c.assetId);
+            return {
+              ...rest,
+              selected: true,
+              ...(rawTok ? { rawToken: rawTok } : {}),
+            };
+          }),
+        });
+        const adAssets = selectedCandidates.filter((c) => c.assetType === "ad_account");
+        if (adAssets.length > 0) {
+          await syncTenantAdAccounts(
+            user.id,
+            adAssets.map((a) => ({
+              adAccountId: a.assetId,
+              name: a.name,
+              currency: a.currency || "NGN",
+              timezoneName: a.timezoneName || "Africa/Lagos",
+              accountStatus: 1,
+              accessTier: "development" as const,
+              selected: true,
+            })),
+          );
+        }
+      }
+
+      const updatedAssets = await confirmSelectedMetaAssets({
+        userId: user.id,
+        selectedAssetIds: selectedCandidates.map((c) => c.assetId),
+      });
+
+      const selected = updatedAssets.filter((a) => a.selected);
+      const fbAsset = selected.find((a) => a.assetType === "facebook_page");
+      const igAsset = selected.find((a) => a.assetType === "instagram_account");
+      const waAsset = selected.find((a) => a.assetType === "whatsapp_waba");
+
+      const [fbToken, igToken, waToken] = await Promise.all([
+        fbAsset
+          ? Promise.resolve(sessionTokensByAssetId.get(fbAsset.assetId) ?? null).then(
+              (t) => t || getMetaVaultToken({ userId: user.id, assetId: fbAsset.assetId }),
+            )
+          : Promise.resolve(null),
+        igAsset
+          ? Promise.resolve(sessionTokensByAssetId.get(igAsset.assetId) ?? null).then(
+              (t) => t || getMetaVaultToken({ userId: user.id, assetId: igAsset.assetId }),
+            )
+          : Promise.resolve(null),
+        waAsset
+          ? Promise.resolve(sessionTokensByAssetId.get(waAsset.assetId) ?? null).then(
+              (t) => t || getMetaVaultToken({ userId: user.id, assetId: waAsset.assetId }),
+            )
+          : Promise.resolve(null),
+      ]);
+
+      const subscriptionResults: Record<
+        string,
+        {
+          ok: boolean;
+          status?: string;
+          subscribedFields: string[];
+          desiredFields?: string[];
+          actualFields?: string[];
+          missingFields?: string[];
+          drifted?: boolean;
+          idempotentSkip?: boolean;
+          otherAppsCount?: number;
+          error?: string | undefined;
+        }
+      > = {};
+      if (parsed.data.subscribeWebhooks) {
+        for (const asset of selected) {
+          const tok =
+            sessionTokensByAssetId.get(asset.assetId) ||
+            (await getMetaVaultToken({ userId: user.id, assetId: asset.assetId }));
+          const subRes = await subscribeMetaAssetWebhook({ asset, token: tok || "" });
+          subscriptionResults[asset.assetId] = subRes;
+        }
+      }
+
+      const isUnsupportedLinkedIgWebhookErr = (errMsg: string | undefined): boolean => {
+        if (!errMsg) return false;
+        const lower = errMsg.toLowerCase();
+        return (
+          lower.includes("nonexisting field") ||
+          lower.includes("subscribed_apps") ||
+          lower.includes("unsupported post request") ||
+          lower.includes("(#100)")
+        );
+      };
+
+      const resolveHealthStatus = (
+        asset: MetaAssetRecord,
+        hasToken: boolean,
+      ): { status: "healthy" | "warning" | "error"; detail: string } => {
+        if (!hasToken) {
+          return {
+            status: "error",
+            detail: "Access token missing for selected asset. Please reconnect Meta.",
+          };
+        }
+        const sub = subscriptionResults[asset.assetId];
+        if (parsed.data.subscribeWebhooks && sub && !sub.ok) {
+          const linkedPageSubOk =
+            asset.assetType === "instagram_account" &&
+            asset.provider !== "instagram_direct" &&
+            Boolean(asset.linkedPageId && subscriptionResults[asset.linkedPageId]?.ok);
+          if (!(linkedPageSubOk && isUnsupportedLinkedIgWebhookErr(sub.error))) {
+            return {
+              status: "warning",
+              detail: `Connected (${asset.name}), webhook subscription warning: ${sub.error || "failed"}`,
+            };
+          }
+        }
+        if (asset.declinedScopes.length > 0) {
+          return {
+            status: "warning",
+            detail: `Connected with declined permissions: ${asset.declinedScopes.join(", ")}`,
+          };
+        }
+        if (asset.missingTasks && asset.missingTasks.length > 0) {
+          return {
+            status: "warning",
+            detail: `Connected with missing Page tasks: ${asset.missingTasks.join(", ")}`,
+          };
+        }
+        return {
+          status: "healthy",
+          detail: `Confirmed ${asset.assetType === "facebook_page" ? "Facebook Page" : asset.assetType === "instagram_account" ? "Instagram" : "WhatsApp"} (${asset.verifiedName || asset.handle || asset.name})`,
+        };
+      };
+
       if (fbAsset || igAsset || waAsset) {
         const existingTenant = await getTenantChannels(user.id);
         await upsertTenantChannels(user.id, (cur) => {
@@ -2413,7 +2431,7 @@ export async function handleMetaPlatformRoute(
       const mapped: MetaLeadFormRecord[] = (json.data ?? [])
         .filter((f) => Boolean(f.id))
         .map((f) => ({
-          id: `lf_${f.id}`,
+          id: `lf_${user.id}_${f.id}`,
           userId: user.id,
           pageId,
           pageName: channels?.facebook?.pageName || "Connected Facebook Page",

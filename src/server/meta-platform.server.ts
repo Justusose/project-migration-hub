@@ -459,7 +459,7 @@ export async function storeMetaVaultToken(params: {
 }): Promise<void> {
   if (!params.rawToken.trim()) return;
   const now = new Date().toISOString();
-  const id = `tok_${params.provider}_${params.assetId}`;
+  const id = `tok_${params.userId}_${params.provider}_${params.assetId}`;
   const encryptedToken = encryptSensitiveMetaField(params.rawToken.trim());
 
   const savedDirectly = await pgUpsertMetaVaultToken({
@@ -477,7 +477,9 @@ export async function storeMetaVaultToken(params: {
   }
 
   await mutateMetaStore((state) => {
-    const list = (state.tokenVault[params.userId] ?? []).filter((t) => t.id !== id);
+    const list = (state.tokenVault[params.userId] ?? []).filter(
+      (t) => t.id !== id && !(t.provider === params.provider && t.assetId === params.assetId),
+    );
     list.unshift({
       id,
       userId: params.userId,
@@ -628,11 +630,12 @@ export async function upsertDiscoveredMetaAssets(params: {
     const updatedAssets = Array.from(byId.values());
     state.assets[params.userId] = updatedAssets;
 
+    const grantAssetId = params.assets[0]?.assetId || "default";
     const grantRecord: MetaGrantRecord = {
-      id: `gr_${params.provider}`,
+      id: `gr_${params.userId}_${params.provider}_${grantAssetId}`,
       userId: params.userId,
       provider: params.provider,
-      assetId: params.assets[0]?.assetId || "default",
+      assetId: grantAssetId,
       grantedScopes: params.grantedScopes,
       declinedScopes: declined,
       missingTasks: [],
@@ -646,7 +649,9 @@ export async function upsertDiscoveredMetaAssets(params: {
     };
 
     const existingGrants = (state.grants[params.userId] ?? []).filter(
-      (g) => g.id !== grantRecord.id,
+      (g) =>
+        g.id !== grantRecord.id &&
+        !(g.provider === params.provider && g.assetId === grantAssetId),
     );
     existingGrants.unshift(grantRecord);
     state.grants[params.userId] = existingGrants;
@@ -1021,7 +1026,7 @@ export async function setAssetSubscriptionHealth(params: {
 
   await mutateMetaStore((state) => {
     const existing = (state.subscriptions[params.userId] ?? []).find(
-      (s) => s.assetId === params.assetId,
+      (s) => s.assetId === params.assetId && s.assetType === params.assetType,
     );
     const derivedStatus: NonNullable<MetaSubscriptionRecord["status"]> =
       params.status ?? (params.healthy ? (params.drifted ? "degraded" : "subscribed") : "failed");
@@ -1031,7 +1036,7 @@ export async function setAssetSubscriptionHealth(params: {
     const preservedEventAt = existing?.lastEventAt ?? existing?.lastWebhookAt;
 
     const record: MetaSubscriptionRecord = {
-      id: `sub_${params.assetId}`,
+      id: `sub_${params.userId}_${params.assetType}_${params.assetId}`,
       userId: params.userId,
       assetId: params.assetId,
       assetType: params.assetType,
@@ -1137,7 +1142,7 @@ export async function setAssetSubscriptionHealth(params: {
     };
 
     const list = (state.subscriptions[params.userId] ?? []).filter(
-      (s) => s.assetId !== params.assetId,
+      (s) => !(s.assetId === params.assetId && s.assetType === params.assetType),
     );
     list.unshift(record);
     state.subscriptions[params.userId] = list;
@@ -1196,7 +1201,9 @@ export async function recordInboundWebhookAssetEvent(params: {
   await mutateMetaStore((state) => {
     const existingList = state.subscriptions[params.userId] ?? [];
     const existing = existingList.find(
-      (s) => s.assetId === params.assetId || (params.targetId && s.targetId === params.targetId),
+      (s) =>
+        (s.assetId === params.assetId && s.assetType === params.assetType) ||
+        (params.targetId && s.targetId === params.targetId && s.assetType === params.assetType),
     );
     const nextFields = existing?.subscribedFields?.length
       ? existing.subscribedFields
@@ -1212,7 +1219,7 @@ export async function recordInboundWebhookAssetEvent(params: {
           updatedAt: now,
         }
       : {
-          id: `sub_${params.assetId}`,
+          id: `sub_${params.userId}_${params.assetType}_${params.assetId}`,
           userId: params.userId,
           assetId: params.assetId,
           assetType: params.assetType,
@@ -1235,7 +1242,9 @@ export async function recordInboundWebhookAssetEvent(params: {
           retryBudgetExhausted: false,
           updatedAt: now,
         };
-    const filtered = existingList.filter((s) => s.id !== record.id);
+    const filtered = existingList.filter(
+      (s) => s.id !== record.id && !(s.assetId === params.assetId && s.assetType === params.assetType),
+    );
     filtered.unshift(record);
     state.subscriptions[params.userId] = filtered;
     saved = record;
@@ -1254,10 +1263,12 @@ export async function markAssetSubscriptionUnsubscribed(params: {
   const now = new Date().toISOString();
   await mutateMetaStore((state) => {
     const existingList = state.subscriptions[params.userId] ?? [];
-    const existing = existingList.find((s) => s.assetId === params.assetId);
+    const existing = existingList.find(
+      (s) => s.assetId === params.assetId && s.assetType === params.assetType,
+    );
     const updated: MetaSubscriptionRecord = {
       ...(existing ?? {
-        id: `sub_${params.assetId}`,
+        id: `sub_${params.userId}_${params.assetType}_${params.assetId}`,
         userId: params.userId,
         assetId: params.assetId,
         assetType: params.assetType,
@@ -1275,7 +1286,9 @@ export async function markAssetSubscriptionUnsubscribed(params: {
         params.note || "Channel disconnected. Reconnect to re-enable real-time webhooks.",
       updatedAt: now,
     };
-    const filtered = existingList.filter((s) => s.assetId !== params.assetId);
+    const filtered = existingList.filter(
+      (s) => !(s.assetId === params.assetId && s.assetType === params.assetType),
+    );
     filtered.unshift(updated);
     state.subscriptions[params.userId] = filtered;
   });
@@ -1469,7 +1482,7 @@ export async function getOrUpdateScopedContactProfile(params: {
   const now = new Date();
   const expires = new Date(now.getTime() + 6 * 3_600_000);
   const record: ScopedContactProfile = {
-    id: `cid_${params.provider}_${params.assetId}_${params.scopedUserId}`,
+    id: `cid_${params.userId}_${params.provider}_${params.assetId}_${params.scopedUserId}`,
     userId: params.userId,
     provider: params.provider,
     assetId: params.assetId,
@@ -1485,7 +1498,15 @@ export async function getOrUpdateScopedContactProfile(params: {
   };
 
   await mutateMetaStore((state) => {
-    const list = (state.contactIdentities[params.userId] ?? []).filter((c) => c.id !== record.id);
+    const list = (state.contactIdentities[params.userId] ?? []).filter(
+      (c) =>
+        c.id !== record.id &&
+        !(
+          c.provider === params.provider &&
+          c.assetId === params.assetId &&
+          c.scopedUserId === params.scopedUserId
+        ),
+    );
     list.unshift(record);
     state.contactIdentities[params.userId] = list.slice(0, 1000);
   });
@@ -2395,7 +2416,7 @@ export async function syncTenantAdAccounts(
       byAccId.set(acc.adAccountId, {
         ...(prev ?? {}),
         ...acc,
-        id: prev?.id || `adacc_${acc.adAccountId}`,
+        id: prev?.id || `adacc_${userId}_${acc.adAccountId}`,
         userId,
         selected,
         updatedAt: now,
@@ -3288,7 +3309,7 @@ export async function upsertIgConversionConfig(
     const prev = state.conversionConfigs[cfg.userId];
     const next: IgConversionConfig = {
       ...cfg,
-      id: prev?.id || `capi_${cfg.userId.slice(0, 8)}`,
+      id: prev?.id || `capi_${cfg.userId}`,
       updatedAt: now,
     };
     state.conversionConfigs[cfg.userId] = next;
@@ -3519,7 +3540,7 @@ export async function linkFacebookIdentityToUser(params: {
   }
 
   const identity: FacebookLinkedIdentity = {
-    id: `fbid_${cleanMetaId}`,
+    id: `fbid_${params.userId}_${cleanMetaId}`,
     userId: params.userId,
     metaUserId: cleanMetaId,
     displayName: params.displayName.trim() || "Facebook User",

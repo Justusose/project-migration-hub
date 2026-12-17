@@ -2678,6 +2678,7 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
         }
 
         // Automatic verified webhook subscriptions (with allowlisted fields, readback & drift state)
+        let linkedPageSubHealthy = false;
         if (shouldSaveFacebook) {
           const fbSubRes = await ensureMetaAssetWebhookSubscription({
             userId: verifiedState.userId,
@@ -2692,7 +2693,9 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
             token: pageToken,
             enableLeadgen: effectiveGranted.includes("leads_retrieval"),
           }).catch(() => null);
-          if (fbSubRes && !fbSubRes.ok && fbSubRes.record?.lastProviderResponse?.httpStatus) {
+          if (fbSubRes?.ok) {
+            linkedPageSubHealthy = true;
+          } else if (fbSubRes && !fbSubRes.ok && fbSubRes.record?.lastProviderResponse?.httpStatus) {
             await upsertTenantChannels(verifiedState.userId, (cur) => ({
               ...cur,
               ...(cur.facebook
@@ -2724,7 +2727,37 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
             },
             token: igChannelToSave.accessToken || pageToken,
           }).catch(() => null);
-          if (igSubRes && !igSubRes.ok && igSubRes.record?.lastProviderResponse?.httpStatus) {
+          let resolvedViaLinkedPage = false;
+          if (
+            igSubRes &&
+            !igSubRes.ok &&
+            igChannelToSave.linkedPageId &&
+            isUnsupportedLinkedIgWebhookSubscriptionError(igSubRes.error)
+          ) {
+            if (shouldSaveFacebook) {
+              resolvedViaLinkedPage = linkedPageSubHealthy;
+            } else {
+              const fallbackPageSub = await ensureMetaAssetWebhookSubscription({
+                userId: verifiedState.userId,
+                asset: {
+                  assetId: igChannelToSave.linkedPageId,
+                  assetType: "facebook_page",
+                  provider: "facebook_business",
+                  grantedScopes: effectiveGranted,
+                  appId: metaAppId,
+                  apiVersion: META_GRAPH_API_VERSION,
+                },
+                token: pageToken,
+              }).catch(() => null);
+              resolvedViaLinkedPage = Boolean(fallbackPageSub?.ok);
+            }
+          }
+          if (
+            igSubRes &&
+            !igSubRes.ok &&
+            igSubRes.record?.lastProviderResponse?.httpStatus &&
+            !resolvedViaLinkedPage
+          ) {
             await upsertTenantChannels(verifiedState.userId, (cur) => ({
               ...cur,
               ...(cur.instagram
@@ -3666,6 +3699,17 @@ export async function handleMetaDataDeletionCallback(request: Request): Promise<
   });
 }
 
+function isUnsupportedLinkedIgWebhookSubscriptionError(errorMessage?: string): boolean {
+  const lower = (errorMessage ?? "").toLowerCase();
+  if (!lower) return false;
+  return (
+    lower.includes("nonexisting field") ||
+    lower.includes("subscribed_apps") ||
+    lower.includes("unsupported post request") ||
+    lower.includes("(#100)")
+  );
+}
+
 export async function runTenantChannelsHealthCheck(
   userId: string,
   platformFilter?: "whatsapp" | "instagram" | "facebook" | "tiktok",
@@ -3769,6 +3813,123 @@ export async function runTenantChannelsHealthCheck(
     }
   }
 
+  let fbHealth: ChannelHealthStatus | undefined;
+  let fbSnapshotUpdate: MetaChannelCapabilitySnapshot | undefined;
+  let verifiedFbPageSubHealthy: boolean | null = null;
+  if (checkPlatform("facebook") && cur?.facebook?.connected) {
+    const token = cur.facebook.accessToken?.trim();
+    const pageId = cur.facebook.pageId?.trim();
+    if (pageId && token) {
+      const prevSnap = cur.facebook.capabilitiesSnapshot;
+      const introspected = await introspectMetaAccessToken({
+        accessToken: token,
+        provider: "meta",
+        fallbackGrantedScopes: prevSnap?.grantedScopes,
+      });
+      const pageTasks = await inspectMetaPageTasks(pageId, token);
+      const effectiveTasks = pageTasks.length > 0 ? pageTasks : (prevSnap?.assetTasks ?? []);
+      try {
+        const r = await fetch(
+          `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(pageId)}?fields=name`,
+          { headers: { Authorization: `Bearer ${token}` } },
+        );
+        const j = (await r.json()) as {
+          name?: string;
+          error?: { code?: number; error_subcode?: number; message?: string };
+        };
+        const isTokenDead =
+          introspected.tokenStatus === "revoked" ||
+          introspected.tokenStatus === "expired" ||
+          introspected.tokenStatus === "invalid";
+        if (r.ok && !isTokenDead) {
+          let fbWebhookSuffix = "";
+          let fbSubDegraded = false;
+          const subRes = await ensureMetaAssetWebhookSubscription({
+            userId,
+            asset: {
+              assetId: pageId,
+              assetType: "facebook_page",
+              provider: "facebook_business",
+              grantedScopes: introspected.grantedScopes,
+              appId: cur.facebook.appId,
+              apiVersion: META_GRAPH_API_VERSION,
+            },
+            token,
+            enableLeadgen: introspected.grantedScopes.includes("leads_retrieval"),
+          }).catch(() => null);
+          if (subRes?.ok) {
+            verifiedFbPageSubHealthy = true;
+            fbWebhookSuffix = " · Page webhooks active";
+          } else if (subRes && subRes.record?.lastProviderResponse?.httpStatus) {
+            verifiedFbPageSubHealthy = false;
+            fbSubDegraded = true;
+            fbWebhookSuffix = ` · Webhook repair needed (${subRes.error || "failed"})`;
+          }
+          fbSnapshotUpdate = evaluateMetaChannelCapabilitySnapshot({
+            channel: "facebook",
+            provider: "meta",
+            assetId: pageId,
+            assetName: j.name || cur.facebook.pageName || pageId,
+            tokenStatus: introspected.introspectionSucceeded ? "valid" : "unverified",
+            tokenExpiresAt: introspected.tokenExpiresAt ?? prevSnap?.tokenExpiresAt,
+            dataAccessExpiresAt: introspected.dataAccessExpiresAt ?? prevSnap?.dataAccessExpiresAt,
+            grantedScopes: introspected.grantedScopes,
+            declinedScopes: introspected.declinedScopes,
+            assetTasks: effectiveTasks,
+            optedInCapabilities: prevSnap?.optedInCapabilities as MetaCapabilityId[] | undefined,
+            checkedAt: now,
+          });
+          fbHealth = {
+            status: fbSubDegraded ? "warning" : "healthy",
+            detail: `Messenger API verified (${j.name || cur.facebook.pageName || pageId})${fbWebhookSuffix}`,
+            checkedAt: now,
+          };
+        } else {
+          verifiedFbPageSubHealthy = false;
+          const classified = j.error ? classifyMetaGraphError(j.error) : null;
+          const finalTokenStatus =
+            introspected.tokenStatus === "revoked" || classified?.tokenStatus === "revoked"
+              ? "revoked"
+              : introspected.tokenStatus === "expired" || classified?.tokenStatus === "expired"
+                ? "expired"
+                : "invalid";
+          fbSnapshotUpdate = evaluateMetaChannelCapabilitySnapshot({
+            channel: "facebook",
+            provider: "meta",
+            assetId: pageId,
+            assetName: cur.facebook.pageName || pageId,
+            tokenStatus: finalTokenStatus,
+            tokenExpiresAt: introspected.tokenExpiresAt ?? prevSnap?.tokenExpiresAt,
+            dataAccessExpiresAt: introspected.dataAccessExpiresAt ?? prevSnap?.dataAccessExpiresAt,
+            grantedScopes: introspected.grantedScopes,
+            declinedScopes: introspected.declinedScopes,
+            assetTasks: effectiveTasks,
+            lastErrorCode: j.error?.code ?? introspected.lastErrorCode,
+            lastErrorMessage: j.error?.message ?? introspected.lastErrorMessage,
+            checkedAt: now,
+          });
+          fbHealth = {
+            status: "error",
+            detail:
+              j.error?.message ||
+              introspected.lastErrorMessage ||
+              "Facebook Page token needs reconnection",
+            checkedAt: now,
+          };
+        }
+      } catch {
+        verifiedFbPageSubHealthy = false;
+        fbHealth = { status: "error", detail: "Could not reach Meta Graph API", checkedAt: now };
+      }
+    } else {
+      fbHealth = {
+        status: "warning",
+        detail: "Page linked · Connect Meta to auto-sync Messenger",
+        checkedAt: now,
+      };
+    }
+  }
+
   let igHealth: ChannelHealthStatus | undefined;
   let igSnapshotUpdate: MetaChannelCapabilitySnapshot | undefined;
   if (checkPlatform("instagram") && cur?.instagram?.connected) {
@@ -3781,16 +3942,15 @@ export async function runTenantChannelsHealthCheck(
       if (ownership.ok) {
         let webhookSuffix = "";
         let igSubDegraded = false;
+        const igGrantedScopes =
+          cur.instagram.grantedScopes ?? cur.instagram.capabilitiesSnapshot?.grantedScopes ?? [];
         const subRes = await ensureMetaAssetWebhookSubscription({
           userId,
           asset: {
             assetId: accId,
             assetType: "instagram_account",
             provider: isDirect ? "instagram_direct" : "instagram_via_meta",
-            grantedScopes:
-              cur.instagram.grantedScopes ??
-              cur.instagram.capabilitiesSnapshot?.grantedScopes ??
-              [],
+            grantedScopes: igGrantedScopes,
             appId: cur.instagram.appId,
             apiVersion: META_GRAPH_API_VERSION,
           },
@@ -3799,8 +3959,41 @@ export async function runTenantChannelsHealthCheck(
         if (subRes?.ok) {
           webhookSuffix = " · Live webhooks active";
         } else if (subRes && subRes.record?.lastProviderResponse?.httpStatus) {
-          igSubDegraded = true;
-          webhookSuffix = ` · Webhook repair needed (${subRes.error || "failed"})`;
+          const linkedPageId = cur.instagram.linkedPageId?.trim();
+          let linkedPageSubHealthy = false;
+          if (
+            !isDirect &&
+            linkedPageId &&
+            isUnsupportedLinkedIgWebhookSubscriptionError(subRes.error)
+          ) {
+            if (cur.facebook?.pageId === linkedPageId && verifiedFbPageSubHealthy !== null) {
+              linkedPageSubHealthy = verifiedFbPageSubHealthy;
+            } else {
+              const fbFallbackToken =
+                cur.facebook?.pageId === linkedPageId && cur.facebook.accessToken?.trim()
+                  ? cur.facebook.accessToken.trim()
+                  : token;
+              const linkedPageSub = await ensureMetaAssetWebhookSubscription({
+                userId,
+                asset: {
+                  assetId: linkedPageId,
+                  assetType: "facebook_page",
+                  provider: "facebook_business",
+                  grantedScopes: igGrantedScopes,
+                  appId: cur.instagram.appId || cur.facebook?.appId,
+                  apiVersion: META_GRAPH_API_VERSION,
+                },
+                token: fbFallbackToken,
+              }).catch(() => null);
+              linkedPageSubHealthy = Boolean(linkedPageSub?.ok);
+            }
+          }
+          if (linkedPageSubHealthy) {
+            webhookSuffix = " · Live webhooks via linked Facebook Page";
+          } else {
+            igSubDegraded = true;
+            webhookSuffix = ` · Webhook repair needed (${subRes.error || "failed"})`;
+          }
         }
         const prevSnap = cur.instagram.capabilitiesSnapshot;
         if (prevSnap) {
@@ -3858,118 +4051,6 @@ export async function runTenantChannelsHealthCheck(
       igHealth = {
         status: "warning",
         detail: "Handle linked · Connect Meta to auto-sync Instagram DMs",
-        checkedAt: now,
-      };
-    }
-  }
-
-  let fbHealth: ChannelHealthStatus | undefined;
-  let fbSnapshotUpdate: MetaChannelCapabilitySnapshot | undefined;
-  if (checkPlatform("facebook") && cur?.facebook?.connected) {
-    const token = cur.facebook.accessToken?.trim();
-    const pageId = cur.facebook.pageId?.trim();
-    if (pageId && token) {
-      const prevSnap = cur.facebook.capabilitiesSnapshot;
-      const introspected = await introspectMetaAccessToken({
-        accessToken: token,
-        provider: "meta",
-        fallbackGrantedScopes: prevSnap?.grantedScopes,
-      });
-      const pageTasks = await inspectMetaPageTasks(pageId, token);
-      const effectiveTasks = pageTasks.length > 0 ? pageTasks : (prevSnap?.assetTasks ?? []);
-      try {
-        const r = await fetch(
-          `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(pageId)}?fields=name`,
-          { headers: { Authorization: `Bearer ${token}` } },
-        );
-        const j = (await r.json()) as {
-          name?: string;
-          error?: { code?: number; error_subcode?: number; message?: string };
-        };
-        const isTokenDead =
-          introspected.tokenStatus === "revoked" ||
-          introspected.tokenStatus === "expired" ||
-          introspected.tokenStatus === "invalid";
-        if (r.ok && !isTokenDead) {
-          let fbWebhookSuffix = "";
-          let fbSubDegraded = false;
-          const subRes = await ensureMetaAssetWebhookSubscription({
-            userId,
-            asset: {
-              assetId: pageId,
-              assetType: "facebook_page",
-              provider: "facebook_business",
-              grantedScopes: introspected.grantedScopes,
-              appId: cur.facebook.appId,
-              apiVersion: META_GRAPH_API_VERSION,
-            },
-            token,
-            enableLeadgen: introspected.grantedScopes.includes("leads_retrieval"),
-          }).catch(() => null);
-          if (subRes?.ok) {
-            fbWebhookSuffix = " · Page webhooks active";
-          } else if (subRes && subRes.record?.lastProviderResponse?.httpStatus) {
-            fbSubDegraded = true;
-            fbWebhookSuffix = ` · Webhook repair needed (${subRes.error || "failed"})`;
-          }
-          fbSnapshotUpdate = evaluateMetaChannelCapabilitySnapshot({
-            channel: "facebook",
-            provider: "meta",
-            assetId: pageId,
-            assetName: j.name || cur.facebook.pageName || pageId,
-            tokenStatus: introspected.introspectionSucceeded ? "valid" : "unverified",
-            tokenExpiresAt: introspected.tokenExpiresAt ?? prevSnap?.tokenExpiresAt,
-            dataAccessExpiresAt: introspected.dataAccessExpiresAt ?? prevSnap?.dataAccessExpiresAt,
-            grantedScopes: introspected.grantedScopes,
-            declinedScopes: introspected.declinedScopes,
-            assetTasks: effectiveTasks,
-            optedInCapabilities: prevSnap?.optedInCapabilities as MetaCapabilityId[] | undefined,
-            checkedAt: now,
-          });
-          fbHealth = {
-            status: fbSubDegraded ? "warning" : "healthy",
-            detail: `Messenger API verified (${j.name || cur.facebook.pageName || pageId})${fbWebhookSuffix}`,
-            checkedAt: now,
-          };
-        } else {
-          const classified = j.error ? classifyMetaGraphError(j.error) : null;
-          const finalTokenStatus =
-            introspected.tokenStatus === "revoked" || classified?.tokenStatus === "revoked"
-              ? "revoked"
-              : introspected.tokenStatus === "expired" || classified?.tokenStatus === "expired"
-                ? "expired"
-                : "invalid";
-          fbSnapshotUpdate = evaluateMetaChannelCapabilitySnapshot({
-            channel: "facebook",
-            provider: "meta",
-            assetId: pageId,
-            assetName: cur.facebook.pageName || pageId,
-            tokenStatus: finalTokenStatus,
-            tokenExpiresAt: introspected.tokenExpiresAt ?? prevSnap?.tokenExpiresAt,
-            dataAccessExpiresAt: introspected.dataAccessExpiresAt ?? prevSnap?.dataAccessExpiresAt,
-            grantedScopes: introspected.grantedScopes,
-            declinedScopes: introspected.declinedScopes,
-            assetTasks: effectiveTasks,
-            lastErrorCode: j.error?.code ?? introspected.lastErrorCode,
-            lastErrorMessage: j.error?.message ?? introspected.lastErrorMessage,
-            checkedAt: now,
-          });
-          fbHealth = {
-            status: "error",
-            detail:
-              j.error?.message ||
-              introspected.lastErrorMessage ||
-              "Facebook Page token needs reconnection",
-            checkedAt: now,
-          };
-        }
-      } catch {
-        fbHealth = { status: "error", detail: "Could not reach Meta Graph API", checkedAt: now };
-      }
-    } else {
-      fbHealth = {
-        status: "warning",
-        detail: "Page linked · Connect Meta to auto-sync Messenger",
         checkedAt: now,
       };
     }

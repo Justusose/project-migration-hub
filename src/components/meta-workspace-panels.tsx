@@ -450,7 +450,7 @@ export function WhatsAppEmbeddedSignupModal({
   open: boolean;
   onClose: () => void;
   onCompleted: () => Promise<void>;
-  onLaunchEmbeddedOAuth?: () => void;
+  onLaunchEmbeddedOAuth?: (coexistence?: boolean) => void;
   onLaunchImportExistingOAuth?: () => void;
   onLaunchQuickConnect?: () => void;
   onToast: (msg: string) => void;
@@ -669,7 +669,7 @@ export function WhatsAppEmbeddedSignupModal({
     setStatusNotice(null);
     if (!signupConfig?.appId || !signupConfig?.configId) {
       if (onLaunchEmbeddedOAuth) {
-        onLaunchEmbeddedOAuth();
+        onLaunchEmbeddedOAuth(useCoex);
       } else {
         setErrorMsg(
           "META_APP_ID and META_WHATSAPP_CONFIG_ID must be configured on the server to launch the in-popup wizard.",
@@ -976,29 +976,42 @@ export function WhatsAppEmbeddedSignupModal({
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {signupConfig?.hasEmbeddedConfigId ? (
-                  <button
-                    type="button"
-                    disabled={sdkBusy || saving}
-                    onClick={() => void handleStartLiveEmbeddedSignup(true)}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
-                  >
-                    {sdkBusy ? (
-                      <Loader2 size={13} className="animate-spin" />
-                    ) : (
-                      <Sparkles size={13} />
+                  <>
+                    <button
+                      type="button"
+                      disabled={sdkBusy || saving}
+                      onClick={() => void handleStartLiveEmbeddedSignup(true)}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+                    >
+                      {sdkBusy ? (
+                        <Loader2 size={13} className="animate-spin" />
+                      ) : (
+                        <Sparkles size={13} />
+                      )}
+                      <span>
+                        {sdkBusy
+                          ? "Completing Meta Signup…"
+                          : "Connect Existing WhatsApp Business App"}
+                      </span>
+                    </button>
+                    {onLaunchEmbeddedOAuth && (
+                      <button
+                        type="button"
+                        disabled={sdkBusy || saving}
+                        onClick={() => onLaunchEmbeddedOAuth(true)}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#FAF9FE] disabled:opacity-60"
+                      >
+                        <ExternalLink size={12} />
+                        <span>Open Meta Login Window (No JS SDK)</span>
+                      </button>
                     )}
-                    <span>
-                      {sdkBusy
-                        ? "Completing Meta Signup…"
-                        : "Connect Existing WhatsApp Business App"}
-                    </span>
-                  </button>
+                  </>
                 ) : (
                   onLaunchEmbeddedOAuth && (
                     <button
                       type="button"
                       disabled={sdkBusy || saving}
-                      onClick={onLaunchEmbeddedOAuth}
+                      onClick={() => onLaunchEmbeddedOAuth(true)}
                       className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
                     >
                       <ExternalLink size={12} />
@@ -1029,11 +1042,14 @@ export function WhatsAppEmbeddedSignupModal({
                 )}
               </div>
               <p className="text-[11px] leading-relaxed text-[#524E6E]">
-                If Meta shows <em>&ldquo;This partner&apos;s app isn&apos;t set up yet to connect WhatsApp Business app numbers (#3441107)&rdquo;</em>,
-                Meta still needs WhatsApp Business App Coexistence approved on the partner Meta App.
-                Click <strong>Use Number Without Migrating</strong> above to connect your existing number right
-                now while keeping your WhatsApp Business app untouched, or use a SIM number not yet on
-                the WhatsApp Business app under <strong>Verify SIM Number</strong>.
+                If Meta shows <em>&ldquo;JSSDK Option is Not Toggled&rdquo;</em>, click{" "}
+                <strong>Open Meta Login Window (No JS SDK)</strong> above instead (or toggle{" "}
+                <em>Login with the JavaScript SDK → Yes</em> in Meta App Dashboard). If you already
+                created a Cloud API WABA in Meta WhatsApp Manager, choose{" "}
+                <strong>Existing Meta WABA</strong> above. Clicking{" "}
+                <strong>Use Number Without Migrating</strong> sets up Easy Link mode (keeps your
+                phone app working for <code>wa.me</code> checkout links, but two-way Inbox messages
+                require Cloud API or Coexistence).
               </p>
             </div>
           )}
@@ -1091,29 +1107,42 @@ export function WhatsAppEmbeddedSignupModal({
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {signupConfig?.hasEmbeddedConfigId ? (
-                  <button
-                    type="button"
-                    disabled={sdkBusy || saving}
-                    onClick={() => void handleStartLiveEmbeddedSignup(false)}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
-                  >
-                    {sdkBusy ? (
-                      <Loader2 size={13} className="animate-spin" />
-                    ) : (
-                      <Sparkles size={13} />
+                  <>
+                    <button
+                      type="button"
+                      disabled={sdkBusy || saving}
+                      onClick={() => void handleStartLiveEmbeddedSignup(false)}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+                    >
+                      {sdkBusy ? (
+                        <Loader2 size={13} className="animate-spin" />
+                      ) : (
+                        <Sparkles size={13} />
+                      )}
+                      <span>
+                        {sdkBusy
+                          ? "Completing Verification…"
+                          : "Verify Carrier Number via Meta"}
+                      </span>
+                    </button>
+                    {onLaunchEmbeddedOAuth && (
+                      <button
+                        type="button"
+                        disabled={sdkBusy || saving}
+                        onClick={() => onLaunchEmbeddedOAuth(false)}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#FAF9FE] disabled:opacity-60"
+                      >
+                        <ExternalLink size={12} />
+                        <span>Open Meta Login Window (No JS SDK)</span>
+                      </button>
                     )}
-                    <span>
-                      {sdkBusy
-                        ? "Completing Verification…"
-                        : "Verify Carrier Number via Meta"}
-                    </span>
-                  </button>
+                  </>
                 ) : (
                   onLaunchEmbeddedOAuth && (
                     <button
                       type="button"
                       disabled={sdkBusy || saving}
-                      onClick={onLaunchEmbeddedOAuth}
+                      onClick={() => onLaunchEmbeddedOAuth(false)}
                       className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
                     >
                       <ExternalLink size={12} />
@@ -1130,15 +1159,27 @@ export function WhatsAppEmbeddedSignupModal({
               {sdkBusy && <Loader2 size={15} className="mt-0.5 shrink-0 animate-spin text-[#6039F5]" />}
               <div className="space-y-2">
                 <span>{statusNotice}</span>
-                {!sdkBusy && onLaunchQuickConnect && (
-                  <div>
-                    <button
-                      type="button"
-                      onClick={onLaunchQuickConnect}
-                      className="inline-flex min-h-[32px] items-center rounded-lg bg-[#6039F5] px-3 text-xs font-semibold text-white hover:bg-[#4C26DC]"
-                    >
-                      Use Number Without Migrating (Quick Connect)
-                    </button>
+                {!sdkBusy && (onLaunchEmbeddedOAuth || onLaunchQuickConnect) && (
+                  <div className="flex flex-wrap gap-2">
+                    {onLaunchEmbeddedOAuth && (
+                      <button
+                        type="button"
+                        onClick={() => onLaunchEmbeddedOAuth(setupPath === "coexistence")}
+                        className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3 text-xs font-semibold text-white hover:bg-[#4C26DC]"
+                      >
+                        <ExternalLink size={12} />
+                        <span>Open Meta Login Window (No JS SDK)</span>
+                      </button>
+                    )}
+                    {onLaunchQuickConnect && (
+                      <button
+                        type="button"
+                        onClick={onLaunchQuickConnect}
+                        className="inline-flex min-h-[32px] items-center rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#FAF9FE]"
+                      >
+                        Use Number Without Migrating (Easy Link)
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -1150,15 +1191,27 @@ export function WhatsAppEmbeddedSignupModal({
               <XCircle size={15} className="mt-0.5 shrink-0" />
               <div className="space-y-2">
                 <span>{errorMsg}</span>
-                {onLaunchQuickConnect && (
-                  <div>
-                    <button
-                      type="button"
-                      onClick={onLaunchQuickConnect}
-                      className="inline-flex min-h-[32px] items-center rounded-lg bg-[#6039F5] px-3 text-xs font-semibold text-white hover:bg-[#4C26DC]"
-                    >
-                      Use Number Without Migrating (Quick Connect)
-                    </button>
+                {(onLaunchEmbeddedOAuth || onLaunchQuickConnect) && (
+                  <div className="flex flex-wrap gap-2">
+                    {onLaunchEmbeddedOAuth && (
+                      <button
+                        type="button"
+                        onClick={() => onLaunchEmbeddedOAuth(setupPath === "coexistence")}
+                        className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3 text-xs font-semibold text-white hover:bg-[#4C26DC]"
+                      >
+                        <ExternalLink size={12} />
+                        <span>Open Meta Login Window (No JS SDK)</span>
+                      </button>
+                    )}
+                    {onLaunchQuickConnect && (
+                      <button
+                        type="button"
+                        onClick={onLaunchQuickConnect}
+                        className="inline-flex min-h-[32px] items-center rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#FAF9FE]"
+                      >
+                        Use Number Without Migrating (Easy Link)
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

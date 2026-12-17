@@ -65,12 +65,39 @@ async function pgMeta(table: string, userId?: string): Promise<SupabaseClient | 
   return requireOrCheckPgTable(table);
 }
 
+function scopeUserDbId(userId: string | undefined | null, rawId: string | undefined | null): string {
+  const cleanUser = String(userId ?? "").trim();
+  const cleanId = String(rawId ?? "").trim();
+  if (!cleanUser || !cleanId) return cleanId;
+  const prefix = `${cleanUser}:`;
+  return cleanId.startsWith(prefix) ? cleanId : `${prefix}${cleanId}`;
+}
+
+function unscopeUserDbId(userId: string | undefined | null, dbId: string | undefined | null): string {
+  const cleanUser = String(userId ?? "").trim();
+  const cleanId = String(dbId ?? "").trim();
+  const prefix = `${cleanUser}:`;
+  return cleanUser && cleanId.startsWith(prefix) ? cleanId.slice(prefix.length) : cleanId;
+}
+
+function expandScopedIdsForDelete(userId: string, rawIds: string[]): string[] {
+  const out = new Set<string>();
+  for (const id of rawIds) {
+    const clean = String(id ?? "").trim();
+    if (!clean) continue;
+    out.add(clean);
+    out.add(scopeUserDbId(userId, clean));
+  }
+  return Array.from(out);
+}
+
 // ── Row Mappers ──────────────────────────────────────────────────────────────
 
 function mapAssetRow(r: Record<string, unknown>): MetaAssetRecord {
+  const uid = String(r["user_id"]);
   return {
-    id: String(r["id"]),
-    userId: String(r["user_id"]),
+    id: unscopeUserDbId(uid, String(r["id"])),
+    userId: uid,
     assetId: String(r["asset_id"]),
     assetType: r["asset_type"] as MetaAssetRecord["assetType"],
     provider: r["provider"] as MetaAssetRecord["provider"],
@@ -103,7 +130,7 @@ function mapAssetRow(r: Record<string, unknown>): MetaAssetRecord {
 
 export function toAssetDbRow(a: MetaAssetRecord): Record<string, unknown> {
   return {
-    id: a.id,
+    id: scopeUserDbId(a.userId, a.id),
     user_id: a.userId,
     asset_id: a.assetId,
     asset_type: a.assetType,
@@ -133,7 +160,7 @@ export function toAssetDbRow(a: MetaAssetRecord): Record<string, unknown> {
 
 export function toAdAccountDbRow(a: MetaAdAccountRecord): Record<string, unknown> {
   return {
-    id: a.id,
+    id: scopeUserDbId(a.userId, a.id),
     user_id: a.userId,
     ad_account_id: a.adAccountId,
     name: a.name,
@@ -159,9 +186,10 @@ export function toAdAccountDbRow(a: MetaAdAccountRecord): Record<string, unknown
 }
 
 function mapAdAccountRow(r: Record<string, unknown>): MetaAdAccountRecord {
+  const uid = String(r["user_id"]);
   return {
-    id: String(r["id"]),
-    userId: String(r["user_id"]),
+    id: unscopeUserDbId(uid, String(r["id"])),
+    userId: uid,
     adAccountId: String(r["ad_account_id"]),
     name: String(r["name"] ?? ""),
     ...(r["business_id"] ? { businessId: String(r["business_id"]) } : {}),
@@ -210,7 +238,7 @@ export async function pgUpsertMetaVaultToken(row: MetaVaultTokenRowModel): Promi
   if (!client) return false;
   const { error } = await client.from("meta_token_vault").upsert(
     {
-      id: row.id,
+      id: scopeUserDbId(row.userId, row.id),
       user_id: row.userId,
       provider: row.provider,
       asset_id: row.assetId,
@@ -302,31 +330,34 @@ export async function pgListMetaGrants(
   if (error) throw new Error(error.message);
   return {
     handled: true,
-    items: (data ?? []).map((r) => ({
-      id: String(r.id),
-      userId: String(r.user_id),
-      provider: r.provider as MetaGrantRecord["provider"],
-      assetId: String(r.asset_id),
-      grantedScopes: Array.isArray(r.granted_scopes) ? (r.granted_scopes as string[]) : [],
-      declinedScopes: Array.isArray(r.declined_scopes) ? (r.declined_scopes as string[]) : [],
-      missingTasks: Array.isArray(r.missing_tasks) ? (r.missing_tasks as string[]) : [],
-      featureApprovals:
-        r.feature_approvals && typeof r.feature_approvals === "object"
-          ? {
-              humanAgent: false,
-              pageMentions: false,
-              businessAssetUserProfileAccess: false,
-              marketingApiTier: "unknown" as const,
-              ...(r.feature_approvals as Partial<MetaGrantRecord["featureApprovals"]>),
-            }
-          : {
-              humanAgent: false,
-              pageMentions: false,
-              businessAssetUserProfileAccess: false,
-              marketingApiTier: "unknown" as const,
-            },
-      updatedAt: String(r.updated_at ?? new Date().toISOString()),
-    })),
+    items: (data ?? []).map((r) => {
+      const uid = String(r.user_id);
+      return {
+        id: unscopeUserDbId(uid, String(r.id)),
+        userId: uid,
+        provider: r.provider as MetaGrantRecord["provider"],
+        assetId: String(r.asset_id),
+        grantedScopes: Array.isArray(r.granted_scopes) ? (r.granted_scopes as string[]) : [],
+        declinedScopes: Array.isArray(r.declined_scopes) ? (r.declined_scopes as string[]) : [],
+        missingTasks: Array.isArray(r.missing_tasks) ? (r.missing_tasks as string[]) : [],
+        featureApprovals:
+          r.feature_approvals && typeof r.feature_approvals === "object"
+            ? {
+                humanAgent: false,
+                pageMentions: false,
+                businessAssetUserProfileAccess: false,
+                marketingApiTier: "unknown" as const,
+                ...(r.feature_approvals as Partial<MetaGrantRecord["featureApprovals"]>),
+              }
+            : {
+                humanAgent: false,
+                pageMentions: false,
+                businessAssetUserProfileAccess: false,
+                marketingApiTier: "unknown" as const,
+              },
+        updatedAt: String(r.updated_at ?? new Date().toISOString()),
+      };
+    }),
   };
 }
 
@@ -337,7 +368,7 @@ export async function pgUpsertMetaGrants(
   const client = await pgMeta("meta_grants", userId);
   if (!client) return false;
   const rows = grants.map((g) => ({
-    id: g.id,
+    id: scopeUserDbId(g.userId, g.id),
     user_id: g.userId,
     provider: g.provider,
     asset_id: g.assetId,
@@ -432,18 +463,21 @@ export async function pgListMetaSubscriptions(
   if (error) throw new Error(error.message);
   return {
     handled: true,
-    items: (data ?? []).map((r) => ({
-      ...((r.payload as Partial<MetaSubscriptionRecord>) ?? {}),
-      id: String(r.id),
-      userId: String(r.user_id),
-      assetId: String(r.asset_id),
-      assetType: r.asset_type as MetaSubscriptionRecord["assetType"],
-      subscribedFields: Array.isArray(r.subscribed_fields) ? (r.subscribed_fields as string[]) : [],
-      healthy: Boolean(r.healthy),
-      ...(r.last_webhook_at ? { lastWebhookAt: String(r.last_webhook_at) } : {}),
-      ...(r.last_error ? { lastError: String(r.last_error) } : {}),
-      updatedAt: String(r.updated_at ?? new Date().toISOString()),
-    })) as MetaSubscriptionRecord[],
+    items: (data ?? []).map((r) => {
+      const uid = String(r.user_id);
+      return {
+        ...((r.payload as Partial<MetaSubscriptionRecord>) ?? {}),
+        id: unscopeUserDbId(uid, String(r.id)),
+        userId: uid,
+        assetId: String(r.asset_id),
+        assetType: r.asset_type as MetaSubscriptionRecord["assetType"],
+        subscribedFields: Array.isArray(r.subscribed_fields) ? (r.subscribed_fields as string[]) : [],
+        healthy: Boolean(r.healthy),
+        ...(r.last_webhook_at ? { lastWebhookAt: String(r.last_webhook_at) } : {}),
+        ...(r.last_error ? { lastError: String(r.last_error) } : {}),
+        updatedAt: String(r.updated_at ?? new Date().toISOString()),
+      };
+    }) as MetaSubscriptionRecord[],
   };
 }
 
@@ -454,7 +488,7 @@ export async function pgUpsertMetaSubscriptions(
   const client = await pgMeta("meta_subscription_state", userId);
   if (!client) return false;
   const rows = subs.map((s) => ({
-    id: s.id,
+    id: scopeUserDbId(s.userId, s.id),
     user_id: s.userId,
     asset_id: s.assetId,
     asset_type: s.assetType,
@@ -1166,7 +1200,7 @@ export async function pgSyncLinkedIdentity(identity: FacebookLinkedIdentity): Pr
   if (!client) return false;
   const { error } = await client.from("meta_linked_identity").upsert(
     {
-      id: identity.id,
+      id: scopeUserDbId(identity.userId, identity.id),
       user_id: identity.userId,
       meta_user_id: identity.metaUserId,
       display_name: identity.displayName || "",
@@ -1203,11 +1237,12 @@ export async function pgGetLinkedIdentity(params: {
   const { data, error } = await q.maybeSingle();
   if (error) throw new Error(error.message);
   if (!data) return { handled: true, value: null };
+  const uid = String(data.user_id);
   return {
     handled: true,
     value: {
-      id: String(data.id),
-      userId: String(data.user_id),
+      id: unscopeUserDbId(uid, String(data.id)),
+      userId: uid,
       metaUserId: String(data.meta_user_id),
       displayName: String(data.display_name ?? ""),
       ...(data.email ? { email: String(data.email) } : {}),
@@ -1445,7 +1480,7 @@ export async function pgHydrateMetaFullState(
     const uid = String(r["user_id"] ?? "");
     if (!uid) continue;
     linkedIdentities[uid] = {
-      id: String(r["id"]),
+      id: unscopeUserDbId(uid, String(r["id"])),
       userId: uid,
       metaUserId: String(r["meta_user_id"]),
       displayName: String(r["display_name"] ?? ""),
@@ -1462,7 +1497,7 @@ export async function pgHydrateMetaFullState(
     const uid = String(r["user_id"] ?? "");
     if (!uid) continue;
     conversionConfigs[uid] = {
-      id: String(r["id"]),
+      id: unscopeUserDbId(uid, String(r["id"])),
       userId: uid,
       pageId: String(r["page_id"]),
       instagramAccountId: String(r["instagram_account_id"]),
@@ -1492,57 +1527,69 @@ export async function pgHydrateMetaFullState(
         expiresAt: String(r["expires_at"]),
         encryptedAssetTokens: (r["encrypted_asset_tokens"] ?? {}) as Record<string, string>,
       })),
-      tokenVault: groupByUser(vaultRows, (r) => ({
-        id: String(r["id"]),
-        userId: String(r["user_id"]),
-        provider: r["provider"] as MetaProviderKind,
-        assetId: String(r["asset_id"]),
-        encryptedToken: String(r["encrypted_token"]),
-        ...(r["token_expires_at"] ? { tokenExpiresAt: String(r["token_expires_at"]) } : {}),
-        updatedAt: String(r["updated_at"]),
-      })),
-      grants: groupByUser(grantRows, (r) => ({
-        id: String(r["id"]),
-        userId: String(r["user_id"]),
-        provider: r["provider"] as MetaGrantRecord["provider"],
-        assetId: String(r["asset_id"]),
-        grantedScopes: Array.isArray(r["granted_scopes"]) ? (r["granted_scopes"] as string[]) : [],
-        declinedScopes: Array.isArray(r["declined_scopes"])
-          ? (r["declined_scopes"] as string[])
-          : [],
-        missingTasks: Array.isArray(r["missing_tasks"]) ? (r["missing_tasks"] as string[]) : [],
-        featureApprovals: (r["feature_approvals"] ?? {}) as MetaGrantRecord["featureApprovals"],
-        updatedAt: String(r["updated_at"]),
-      })),
-      subscriptions: groupByUser(subRows, (r) => ({
-        ...((r["payload"] as Partial<MetaSubscriptionRecord>) ?? {}),
-        id: String(r["id"]),
-        userId: String(r["user_id"]),
-        assetId: String(r["asset_id"]),
-        assetType: r["asset_type"] as MetaSubscriptionRecord["assetType"],
-        subscribedFields: Array.isArray(r["subscribed_fields"])
-          ? (r["subscribed_fields"] as string[])
-          : [],
-        healthy: Boolean(r["healthy"]),
-        ...(r["last_webhook_at"] ? { lastWebhookAt: String(r["last_webhook_at"]) } : {}),
-        ...(r["last_error"] ? { lastError: String(r["last_error"]) } : {}),
-        updatedAt: String(r["updated_at"]),
-      })) as Record<string, MetaSubscriptionRecord[]>,
+      tokenVault: groupByUser(vaultRows, (r) => {
+        const uid = String(r["user_id"]);
+        return {
+          id: unscopeUserDbId(uid, String(r["id"])),
+          userId: uid,
+          provider: r["provider"] as MetaProviderKind,
+          assetId: String(r["asset_id"]),
+          encryptedToken: String(r["encrypted_token"]),
+          ...(r["token_expires_at"] ? { tokenExpiresAt: String(r["token_expires_at"]) } : {}),
+          updatedAt: String(r["updated_at"]),
+        };
+      }),
+      grants: groupByUser(grantRows, (r) => {
+        const uid = String(r["user_id"]);
+        return {
+          id: unscopeUserDbId(uid, String(r["id"])),
+          userId: uid,
+          provider: r["provider"] as MetaGrantRecord["provider"],
+          assetId: String(r["asset_id"]),
+          grantedScopes: Array.isArray(r["granted_scopes"]) ? (r["granted_scopes"] as string[]) : [],
+          declinedScopes: Array.isArray(r["declined_scopes"])
+            ? (r["declined_scopes"] as string[])
+            : [],
+          missingTasks: Array.isArray(r["missing_tasks"]) ? (r["missing_tasks"] as string[]) : [],
+          featureApprovals: (r["feature_approvals"] ?? {}) as MetaGrantRecord["featureApprovals"],
+          updatedAt: String(r["updated_at"]),
+        };
+      }),
+      subscriptions: groupByUser(subRows, (r) => {
+        const uid = String(r["user_id"]);
+        return {
+          ...((r["payload"] as Partial<MetaSubscriptionRecord>) ?? {}),
+          id: unscopeUserDbId(uid, String(r["id"])),
+          userId: uid,
+          assetId: String(r["asset_id"]),
+          assetType: r["asset_type"] as MetaSubscriptionRecord["assetType"],
+          subscribedFields: Array.isArray(r["subscribed_fields"])
+            ? (r["subscribed_fields"] as string[])
+            : [],
+          healthy: Boolean(r["healthy"]),
+          ...(r["last_webhook_at"] ? { lastWebhookAt: String(r["last_webhook_at"]) } : {}),
+          ...(r["last_error"] ? { lastError: String(r["last_error"]) } : {}),
+          updatedAt: String(r["updated_at"]),
+        };
+      }) as Record<string, MetaSubscriptionRecord[]>,
       webhookAlerts: groupByUser(alertRows, (r) => r["payload"] as MetaWebhookOperationalAlert),
       linkedIdentities,
-      contactIdentities: groupByUser(contactRows, (r) => ({
-        id: String(r["id"]),
-        userId: String(r["user_id"]),
-        provider: r["provider"] as ScopedContactProfile["provider"],
-        assetId: String(r["asset_id"]),
-        scopedUserId: String(r["scoped_user_id"]),
-        displayName: String(r["display_name"] ?? ""),
-        ...(r["username"] ? { username: String(r["username"]) } : {}),
-        ...(r["avatar_url"] ? { avatarUrl: String(r["avatar_url"]) } : {}),
-        profileAccessAvailable: Boolean(r["profile_access_available"]),
-        cachedAt: String(r["cached_at"]),
-        expiresAt: String(r["expires_at"]),
-      })),
+      contactIdentities: groupByUser(contactRows, (r) => {
+        const uid = String(r["user_id"]);
+        return {
+          id: unscopeUserDbId(uid, String(r["id"])),
+          userId: uid,
+          provider: r["provider"] as ScopedContactProfile["provider"],
+          assetId: String(r["asset_id"]),
+          scopedUserId: String(r["scoped_user_id"]),
+          displayName: String(r["display_name"] ?? ""),
+          ...(r["username"] ? { username: String(r["username"]) } : {}),
+          ...(r["avatar_url"] ? { avatarUrl: String(r["avatar_url"]) } : {}),
+          profileAccessAvailable: Boolean(r["profile_access_available"]),
+          cachedAt: String(r["cached_at"]),
+          expiresAt: String(r["expires_at"]),
+        };
+      }),
       humanAgentReplies: groupByUser(haRows, (r) => ({
         id: String(r["id"]),
         userId: String(r["user_id"]),
@@ -1594,25 +1641,28 @@ export async function pgHydrateMetaFullState(
         ...(r["reply_message"] ? { replyMessage: String(r["reply_message"]) } : {}),
         createdAt: String(r["created_at"]),
       })),
-      leadForms: groupByUser(formRows, (r) => ({
-        id: String(r["id"]),
-        userId: String(r["user_id"]),
-        pageId: String(r["page_id"]),
-        pageName: String(r["page_name"] ?? ""),
-        formId: String(r["form_id"]),
-        formName: String(r["form_name"] ?? ""),
-        status: r["status"] as MetaLeadFormRecord["status"],
-        leadsCount: Number(r["leads_count"] ?? 0),
-        subscribed: Boolean(r["subscribed"]),
-        retentionNoticeConfirmed: Boolean(r["retention_notice_confirmed"]),
-        fieldMappings: Array.isArray(r["field_mappings"])
-          ? (r["field_mappings"] as MetaLeadFormRecord["fieldMappings"])
-          : [],
-        ...(r["sync_cursor"] ? { syncCursor: String(r["sync_cursor"]) } : {}),
-        ...(r["last_synced_at"] ? { lastSyncedAt: String(r["last_synced_at"]) } : {}),
-        createdAt: String(r["created_at"]),
-        updatedAt: String(r["updated_at"]),
-      })),
+      leadForms: groupByUser(formRows, (r) => {
+        const uid = String(r["user_id"]);
+        return {
+          id: unscopeUserDbId(uid, String(r["id"])),
+          userId: uid,
+          pageId: String(r["page_id"]),
+          pageName: String(r["page_name"] ?? ""),
+          formId: String(r["form_id"]),
+          formName: String(r["form_name"] ?? ""),
+          status: r["status"] as MetaLeadFormRecord["status"],
+          leadsCount: Number(r["leads_count"] ?? 0),
+          subscribed: Boolean(r["subscribed"]),
+          retentionNoticeConfirmed: Boolean(r["retention_notice_confirmed"]),
+          fieldMappings: Array.isArray(r["field_mappings"])
+            ? (r["field_mappings"] as MetaLeadFormRecord["fieldMappings"])
+            : [],
+          ...(r["sync_cursor"] ? { syncCursor: String(r["sync_cursor"]) } : {}),
+          ...(r["last_synced_at"] ? { lastSyncedAt: String(r["last_synced_at"]) } : {}),
+          createdAt: String(r["created_at"]),
+          updatedAt: String(r["updated_at"]),
+        };
+      }),
       paidLeads: groupByUser(leadRows, (r) => ({
         id: String(r["id"]),
         userId: String(r["user_id"]),
@@ -1880,7 +1930,11 @@ export async function pgSyncMetaStateDiff(
     const keepIds = new Set(items.map((x) => x.id));
     const removed = (before.assets[uid] ?? []).filter((x) => !keepIds.has(x.id)).map((x) => x.id);
     if (removed.length > 0) {
-      await client.from("meta_asset_registry").delete().eq("user_id", uid).in("id", removed);
+      await client
+        .from("meta_asset_registry")
+        .delete()
+        .eq("user_id", uid)
+        .in("id", expandScopedIdsForDelete(uid, removed));
     }
   }
 
@@ -1890,7 +1944,7 @@ export async function pgSyncMetaStateDiff(
     await upsert(
       "meta_token_vault",
       items.map((t) => ({
-        id: t.id,
+        id: scopeUserDbId(uid, t.id),
         user_id: uid,
         provider: t.provider,
         asset_id: t.assetId,
@@ -1905,7 +1959,11 @@ export async function pgSyncMetaStateDiff(
       .filter((x) => !keepIds.has(x.id))
       .map((x) => x.id);
     if (removed.length > 0) {
-      await client.from("meta_token_vault").delete().eq("user_id", uid).in("id", removed);
+      await client
+        .from("meta_token_vault")
+        .delete()
+        .eq("user_id", uid)
+        .in("id", expandScopedIdsForDelete(uid, removed));
     }
   }
 
@@ -1941,7 +1999,7 @@ export async function pgSyncMetaStateDiff(
     await upsert(
       "meta_grants",
       items.map((g) => ({
-        id: g.id,
+        id: scopeUserDbId(uid, g.id),
         user_id: uid,
         provider: g.provider,
         asset_id: g.assetId,
@@ -1961,7 +2019,7 @@ export async function pgSyncMetaStateDiff(
     await upsert(
       "meta_subscription_state",
       items.map((s) => ({
-        id: s.id,
+        id: scopeUserDbId(uid, s.id),
         user_id: uid,
         asset_id: s.assetId,
         asset_type: s.assetType,
@@ -2010,7 +2068,7 @@ export async function pgSyncMetaStateDiff(
         "meta_linked_identity",
         [
           {
-            id: idn.id,
+            id: scopeUserDbId(uid, idn.id),
             user_id: uid,
             meta_user_id: idn.metaUserId,
             display_name: idn.displayName || "",
@@ -2032,7 +2090,7 @@ export async function pgSyncMetaStateDiff(
     await upsert(
       "meta_contact_identities",
       items.map((c) => ({
-        id: c.id,
+        id: scopeUserDbId(uid, c.id),
         user_id: uid,
         provider: c.provider,
         asset_id: c.assetId,
@@ -2130,7 +2188,7 @@ export async function pgSyncMetaStateDiff(
     await upsert(
       "meta_lead_forms",
       items.map((f) => ({
-        id: f.id,
+        id: scopeUserDbId(uid, f.id),
         user_id: uid,
         page_id: f.pageId,
         page_name: f.pageName || "",
@@ -2417,7 +2475,7 @@ export async function pgSyncMetaStateDiff(
       "meta_conversion_configs",
       [
         {
-          id: c.id,
+          id: scopeUserDbId(uid, c.id),
           user_id: uid,
           page_id: c.pageId,
           instagram_account_id: c.instagramAccountId,
