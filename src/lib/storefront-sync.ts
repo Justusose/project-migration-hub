@@ -844,7 +844,7 @@ export async function startInstagramOAuth(options?: {
 
 export async function startTikTokOAuth(
   accountType: "business" = "business",
-  options?: { forcePrompt?: boolean; authMode?: "account_holder" | "advertiser" },
+  options?: { forcePrompt?: boolean; switchAccount?: boolean; authMode?: "account_holder" | "advertiser" },
 ): Promise<{
   configured: boolean;
   accountType?: "business" | undefined;
@@ -860,7 +860,7 @@ export async function startTikTokOAuth(
   if (options?.authMode) {
     params.set("authMode", options.authMode);
   }
-  if (options?.forcePrompt) {
+  if (options?.forcePrompt !== false || options?.switchAccount) {
     params.set("forcePrompt", "1");
   }
   const res = await withImpersonationFetch(`/api/oauth/tiktok/start?${params.toString()}`, {

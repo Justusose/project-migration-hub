@@ -4091,7 +4091,9 @@ export async function handleTikTokOAuthStart(request: Request): Promise<Response
   }
   const accountType: TikTokAccountType = "business";
   const authMode: TikTokAuthMode = rawAuthMode === "advertiser" ? "advertiser" : "account_holder";
-  const forcePrompt = reqUrl.searchParams.get("forcePrompt") === "1";
+  const forcePrompt =
+    reqUrl.searchParams.get("forcePrompt") !== "0" &&
+    reqUrl.searchParams.get("switch_account") !== "0";
   const returnOrigin = resolveOAuthBaseOrigin(request, clientOrigin);
   const redirectUri = resolveTikTokRedirectUri(returnOrigin);
 

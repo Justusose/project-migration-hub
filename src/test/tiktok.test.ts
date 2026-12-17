@@ -127,8 +127,17 @@ describe("TikTok Business-only OAuth, webhooks & comment sync", () => {
     expect(parsed.searchParams.get("client_key")).toBe("biz_app_999");
     expect(parsed.searchParams.get("redirect_uri")).toBe(TIKTOK_REDIRECT_URI);
     expect(parsed.searchParams.get("response_type")).toBe("code");
+    expect(parsed.searchParams.get("disable_auto_auth")).toBe("1");
     expect(parsed.searchParams.get("scope")).toContain("video.publish");
     expect(parsed.searchParams.get("scope")).toContain("message.list.send");
+
+    const autoAuth = resolveTikTokAuthorizeUrl({
+      accountType: "business",
+      redirectUri: TIKTOK_REDIRECT_URI,
+      state: "signed_auto_state",
+      forcePrompt: false,
+    });
+    expect(new URL(autoAuth.url!).searchParams.get("disable_auto_auth")).toBeNull();
 
     const advAuth = resolveTikTokAuthorizeUrl({
       accountType: "business",

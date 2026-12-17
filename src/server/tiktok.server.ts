@@ -275,7 +275,7 @@ export function resolveTikTokAuthorizeUrl(params: {
     businessAuthUrl.searchParams.set("response_type", "code");
     businessAuthUrl.searchParams.set("redirect_uri", redirectUri);
     businessAuthUrl.searchParams.set("state", params.state);
-    if (params.forcePrompt) {
+    if (params.forcePrompt !== false) {
       businessAuthUrl.searchParams.set("disable_auto_auth", "1");
     }
     outgoing = businessAuthUrl.toString();

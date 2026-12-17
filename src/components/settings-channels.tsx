@@ -103,6 +103,7 @@ interface ChannelBannerFeedback {
   message: string;
   actionLabel?: string | undefined;
   actionHref?: string | undefined;
+  onAction?: (() => void) | undefined;
 }
 
 function isSafeHttpsOAuthUrl(raw?: string): raw is string {
@@ -419,7 +420,19 @@ export function ChannelsSubPage({
         setOauthBusy(null);
         setTiktokBusy(false);
         const errMsg = event.data?.message || "Channel sign-in did not complete.";
-        setBannerFeedback({ tone: "error", message: errMsg });
+        const isTikTokConflict =
+          event.data?.channel === "tiktok" &&
+          errMsg.toLowerCase().includes("already connected");
+        setBannerFeedback({
+          tone: "error",
+          message: errMsg,
+          ...(isTikTokConflict
+            ? {
+                actionLabel: "Switch TikTok account",
+                onAction: () => void handleConnectTikTok({ forcePrompt: true }),
+              }
+            : {}),
+        });
         onToast(errMsg);
       }
     };
@@ -450,7 +463,21 @@ export function ChannelsSubPage({
 
   useEffect(() => {
     if (externalFeedback) {
-      setBannerFeedback({ tone: externalFeedback.tone, message: externalFeedback.message });
+      const lower = externalFeedback.message.toLowerCase();
+      const isTikTokConflict =
+        externalFeedback.tone === "error" &&
+        lower.includes("tiktok") &&
+        lower.includes("already connected");
+      setBannerFeedback({
+        tone: externalFeedback.tone,
+        message: externalFeedback.message,
+        ...(isTikTokConflict
+          ? {
+              actionLabel: "Switch TikTok account",
+              onAction: () => void handleConnectTikTok({ forcePrompt: true }),
+            }
+          : {}),
+      });
     }
   }, [externalFeedback]);
 
@@ -989,6 +1016,16 @@ export function ChannelsSubPage({
               >
                 <span>Switch Facebook account</span>
               </button>
+              {canTikTokOAuth && (
+                <button
+                  type="button"
+                  onClick={() => void handleConnectTikTok({ forcePrompt: true })}
+                  disabled={tiktokBusy}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60"
+                >
+                  <span>Switch TikTok account</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void handleRunHealthCheck()}
@@ -1063,6 +1100,15 @@ export function ChannelsSubPage({
                   <span>{bannerFeedback.actionLabel}</span>
                   <ExternalLink size={13} aria-hidden="true" />
                 </a>
+              )}
+              {!bannerFeedback.actionHref && bannerFeedback.onAction && bannerFeedback.actionLabel && (
+                <button
+                  type="button"
+                  onClick={bannerFeedback.onAction}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3.5 text-xs font-semibold text-white hover:bg-[#4C26DC]"
+                >
+                  <span>{bannerFeedback.actionLabel}</span>
+                </button>
               )}
             </div>
           </div>
@@ -1486,7 +1532,7 @@ export function ChannelsSubPage({
                   disabled={tiktokBusy}
                   onClick={() => {
                     if (canTikTokOAuth) {
-                      void handleConnectTikTok();
+                      void handleConnectTikTok({ forcePrompt: true });
                     } else {
                       setTiktokConfigNotice(null);
                       setTiktokModalOpen(true);
@@ -1923,7 +1969,7 @@ export function ChannelsSubPage({
                     onClick={() =>
                       void handleConnectTikTok({
                         authMode: "account_holder",
-                        ...(businessTikTok?.connected ? { forcePrompt: true } : {}),
+                        forcePrompt: true,
                       })
                     }
                     className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-[#6039F5] px-4 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
@@ -1947,6 +1993,11 @@ export function ChannelsSubPage({
                     </Link>
                   )}
                 </div>
+                <p className="mt-2.5 text-[11px] leading-relaxed text-[#524E6E]">
+                  Connecting multiple Selliboo stores? TikTok opens its confirmation screen each
+                  time so you can click <strong>Switch account</strong> (or sign in to another
+                  TikTok account) for this store.
+                </p>
               </div>
 
               <div className="rounded-xl border border-[#E5E2F5] bg-white p-4">
