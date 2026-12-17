@@ -476,4 +476,151 @@ describe("Channel connection regressions (FB 23502, IG discovery, WA 500 JSON, T
     expect(cbHtml).toContain("Preview TikTok Shop connected");
     expect(exchangedBodies[0]?.["redirect_uri"]).toBe(previewCallback);
   });
+
+  it("handles TikTok active-account conflicts and 23505 tenant_channel_configs_active_account_uidx cleanly without raw SQL errors", async () => {
+    process.env["TIKTOK_BUSINESS_APP_ID"] = "tt_biz_id";
+    process.env["TIKTOK_BUSINESS_APP_SECRET"] = "tt_biz_secret";
+
+    const ownerA = "33333333-3333-4333-8333-333333333333";
+    const ownerB = "44444444-4444-4444-8444-444444444444";
+    let activeUser = ownerA;
+    let simulatePg23505 = false;
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/auth/v1/user")) {
+        return new Response(JSON.stringify({ id: activeUser, email: `${activeUser}@test.local` }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/tt_user/oauth2/token/")) {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              access_token: "tt_tok_shared",
+              refresh_token: "tt_ref_shared",
+              expires_in: 86400,
+              open_id: "tt_open_shared_1",
+              scope: "user.info.basic,biz.creator.info",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/business/get/")) {
+        return new Response(
+          JSON.stringify({ code: 0, data: { display_name: "Adanna Shop", username: "adanna.tt" } }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (simulatePg23505 && url.includes("/rest/v1/tenant_channel_configs") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            code: "23505",
+            message:
+              'duplicate key value violates unique constraint "tenant_channel_configs_active_account_uidx"',
+          }),
+          { status: 409, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/rest/v1/")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    }) as typeof globalThis.fetch;
+
+    // 1. Owner A connects TikTok Business via OAuth
+    const startA = await handleApiRequest(
+      makeAuthReq(
+        `https://selliboo.com.ng/api/oauth/tiktok/start?accountType=business&origin=${encodeURIComponent("https://selliboo.com.ng")}`,
+      ),
+    );
+    const stateA = new URL(((await startA!.json()) as { url: string }).url).searchParams.get("state")!;
+    const cbA = await handleApiRequest(
+      new Request(`${TIKTOK_REDIRECT_URI}?code=code_a&state=${encodeURIComponent(stateA)}`),
+    );
+    expect(cbA?.status).toBe(200);
+    expect(await cbA!.text()).toContain("Adanna Shop connected");
+
+    // 2. Owner A reconnecting the exact same TikTok account succeeds cleanly
+    const startA2 = await handleApiRequest(
+      makeAuthReq(
+        `https://selliboo.com.ng/api/oauth/tiktok/start?accountType=business&origin=${encodeURIComponent("https://selliboo.com.ng")}`,
+      ),
+    );
+    const stateA2 = new URL(((await startA2!.json()) as { url: string }).url).searchParams.get("state")!;
+    const cbA2 = await handleApiRequest(
+      new Request(`${TIKTOK_REDIRECT_URI}?code=code_a2&state=${encodeURIComponent(stateA2)}`),
+    );
+    expect(cbA2?.status).toBe(200);
+    expect(await cbA2!.text()).toContain("Adanna Shop connected");
+
+    // 3. Owner B connecting the same TikTok openId gets a friendly conflict notice (no raw SQL 23505)
+    activeUser = ownerB;
+    const startB = await handleApiRequest(
+      makeAuthReq(
+        `https://selliboo.com.ng/api/oauth/tiktok/start?accountType=business&origin=${encodeURIComponent("https://selliboo.com.ng")}`,
+      ),
+    );
+    const stateB = new URL(((await startB!.json()) as { url: string }).url).searchParams.get("state")!;
+    const cbB = await handleApiRequest(
+      new Request(`${TIKTOK_REDIRECT_URI}?code=code_b&state=${encodeURIComponent(stateB)}`),
+    );
+    expect(cbB?.status).toBe(400);
+    const htmlB = await cbB!.text();
+    expect(htmlB).toContain("already connected to another Selliboo workspace");
+    expect(htmlB).toContain("@adanna.tt");
+    expect(htmlB).not.toContain("23505");
+    expect(htmlB).not.toContain("tenant_channel_configs_active_account_uidx");
+
+    // 4. Manual handle link collision returns 409 JSON (no 500)
+    const ownerC = "55555555-5555-4555-8555-555555555555";
+    const ownerD = "66666666-6666-4666-8666-666666666666";
+    activeUser = ownerC;
+    const manualC = await handleApiRequest(
+      makeAuthReq("https://selliboo.com.ng/api/channels/tiktok", {
+        method: "POST",
+        body: JSON.stringify({ handle: "@lagosboutique", displayName: "Lagos Boutique" }),
+      }),
+    );
+    expect(manualC?.status).toBe(200);
+
+    activeUser = ownerD;
+    const manualD = await handleApiRequest(
+      makeAuthReq("https://selliboo.com.ng/api/channels/tiktok", {
+        method: "POST",
+        body: JSON.stringify({ handle: "@lagosboutique", displayName: "Lagos Boutique" }),
+      }),
+    );
+    expect(manualD?.status).toBe(409);
+    const manualDJson = (await manualD!.json()) as { code?: string; error?: string };
+    expect(manualDJson.code).toBe("tiktok_account_conflict");
+    expect(manualDJson.error).toContain("already connected to another Selliboo workspace");
+
+    // 5. Simulated Postgres 23505 on tenant_channel_configs_active_account_uidx during TikTok OAuth callback
+    process.env["SUPABASE_URL"] = "https://example.supabase.co";
+    process.env["SUPABASE_SERVICE_ROLE_KEY"] = "service_role_key_test";
+    simulatePg23505 = true;
+    const ownerE = "77777777-7777-4777-8777-777777777777";
+    activeUser = ownerE;
+    const startE = await handleApiRequest(
+      makeAuthReq(
+        `https://selliboo.com.ng/api/oauth/tiktok/start?accountType=business&origin=${encodeURIComponent("https://selliboo.com.ng")}`,
+      ),
+    );
+    const stateE = new URL(((await startE!.json()) as { url: string }).url).searchParams.get("state")!;
+    const cbE = await handleApiRequest(
+      new Request(`${TIKTOK_REDIRECT_URI}?code=code_e&state=${encodeURIComponent(stateE)}`),
+    );
+    expect(cbE?.status).toBe(400);
+    const htmlE = await cbE!.text();
+    expect(htmlE).toContain("already connected to another Selliboo workspace");
+    expect(htmlE).not.toContain("23505");
+    expect(htmlE).not.toContain("tenant_channel_configs_active_account_uidx");
+  });
 });

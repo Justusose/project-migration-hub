@@ -724,6 +724,29 @@ export async function pgGetTenantChannels(
   };
 }
 
+export class ChannelAssetConflictError extends Error {
+  readonly code = "channel_asset_conflict";
+  readonly platform?: "whatsapp" | "instagram" | "facebook" | "tiktok" | "tiktok_business";
+  readonly accountId?: string;
+  readonly accountLabel?: string;
+  readonly ownerUserId?: string;
+
+  constructor(params: {
+    message: string;
+    platform?: "whatsapp" | "instagram" | "facebook" | "tiktok" | "tiktok_business";
+    accountId?: string;
+    accountLabel?: string;
+    ownerUserId?: string;
+  }) {
+    super(params.message);
+    this.name = "ChannelAssetConflictError";
+    this.platform = params.platform;
+    this.accountId = params.accountId;
+    this.accountLabel = params.accountLabel;
+    this.ownerUserId = params.ownerUserId;
+  }
+}
+
 export async function pgSaveTenantChannels(
   userId: string,
   next: TenantSocialChannels,
@@ -731,6 +754,23 @@ export async function pgSaveTenantChannels(
 ): Promise<boolean> {
   const client = await pgForTenantTable("tenant_channel_configs", userId);
   if (!client) return false;
+  // Remove explicitly removed platform keys first so stale slots never collide during upsert
+  const removed: string[] = [];
+  if (previous?.whatsapp && !next.whatsapp) removed.push("whatsapp");
+  if (previous?.instagram && !next.instagram) removed.push("instagram");
+  if (previous?.facebook && !next.facebook) removed.push("facebook");
+  if (previous?.tiktok && !next.tiktok) removed.push("tiktok");
+  if (previous?.tiktokBusiness && !next.tiktokBusiness) removed.push("tiktok_business");
+  if (removed.length > 0) {
+    const { error: delErr } = await client
+      .from("tenant_channel_configs")
+      .delete()
+      .eq("user_id", userId)
+      .in("platform", removed);
+    if (delErr) {
+      throw new Error(`Failed to remove disconnected channel configs: ${delErr.message}`);
+    }
+  }
   const rows = buildChannelConfigRows({ ...next, userId });
   if (rows.length > 0) {
     const res = await batchUpsertRows({
@@ -740,22 +780,44 @@ export async function pgSaveTenantChannels(
       onConflict: "user_id,platform",
     });
     if (res.errors.length > 0) {
-      throw new Error(`Failed to save tenant channel configs: ${res.errors[0]}`);
+      const firstErr = res.errors[0] ?? "";
+      const lowerErr = firstErr.toLowerCase();
+      if (
+        firstErr.includes("23505") ||
+        lowerErr.includes("duplicate key") ||
+        lowerErr.includes("tenant_channel_configs_active_account_uidx")
+      ) {
+        for (const row of rows) {
+          const accId = typeof row["account_id"] === "string" ? row["account_id"].trim() : "";
+          const plat = String(row["platform"] ?? "") as
+            | "whatsapp"
+            | "instagram"
+            | "facebook"
+            | "tiktok"
+            | "tiktok_business";
+          if (!row["connected"] || !accId || !plat) continue;
+          const conflict = await pgFindActiveChannelRow({
+            platform: plat,
+            accountId: accId,
+            excludeUserId: userId,
+          }).catch(() => null);
+          if (conflict?.handled && conflict.row) {
+            const label = String(row["handle"] || row["account_name"] || accId).trim();
+            throw new ChannelAssetConflictError({
+              message: `Channel asset conflict (23505): ${plat} account ${label} is already connected to another Selliboo workspace.`,
+              platform: plat,
+              accountId: accId,
+              accountLabel: label,
+              ownerUserId: String(conflict.row["user_id"] ?? ""),
+            });
+          }
+        }
+        throw new ChannelAssetConflictError({
+          message: `Channel asset conflict (23505): ${firstErr}`,
+        });
+      }
+      throw new Error(`Failed to save tenant channel configs: ${firstErr}`);
     }
-  }
-  // Remove explicitly removed platform keys
-  const removed: string[] = [];
-  if (previous?.whatsapp && !next.whatsapp) removed.push("whatsapp");
-  if (previous?.instagram && !next.instagram) removed.push("instagram");
-  if (previous?.facebook && !next.facebook) removed.push("facebook");
-  if (previous?.tiktok && !next.tiktok) removed.push("tiktok");
-  if (previous?.tiktokBusiness && !next.tiktokBusiness) removed.push("tiktok_business");
-  if (removed.length > 0) {
-    await client
-      .from("tenant_channel_configs")
-      .delete()
-      .eq("user_id", userId)
-      .in("platform", removed);
   }
   if (next.externalContacts && Object.keys(next.externalContacts).length > 0) {
     const extClient = await pgForTenantTable("tenant_external_contacts", userId);

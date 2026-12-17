@@ -12,13 +12,47 @@ import { completeMetaAssetDiscoveryFromOAuth } from "../../meta-routes.server";
 import { ensureMetaAssetWebhookSubscription } from "../../meta-webhook-lifecycle.server";
 import { OAuthSessionStoreUnavailableError } from "../../oauth-sessions.server";
 import { matchesPlatformWhatsAppCredential } from "../../platform-whatsapp.server";
-import { computeInstagramTokenRef, disconnectInstagramByAccountId, disconnectMetaOAuthByMetaUserId, findOtherTenantUsingFacebookPage, findOtherTenantUsingInstagramAccount, findOtherTenantUsingWhatsAppPhone, getConnectedChannelAssetId, getTenantBusinessTikTok, getTenantChannels, isPersistentStorageConfigured, resolveTenantExternalContact, type InstagramConnectionHistoryEntry, type TenantInstagramChannel, type TenantSocialChannels, type TenantTikTokChannel, updateStorefrontPhoneForUser, upsertTenantChannels } from "../../storefront-store.server";
+import { ChannelAssetConflictError, computeInstagramTokenRef, disconnectInstagramByAccountId, disconnectMetaOAuthByMetaUserId, findOtherTenantUsingFacebookPage, findOtherTenantUsingInstagramAccount, findOtherTenantUsingTikTokAccount, findOtherTenantUsingWhatsAppPhone, getConnectedChannelAssetId, getTenantBusinessTikTok, getTenantChannels, isPersistentStorageConfigured, resolveTenantExternalContact, type InstagramConnectionHistoryEntry, type TenantInstagramChannel, type TenantSocialChannels, type TenantTikTokChannel, updateStorefrontPhoneForUser, upsertTenantChannels } from "../../storefront-store.server";
 import { TIKTOK_REDIRECT_URI, assertRegisteredTikTokRedirectUri, checkTikTokChannelHealth, exchangeTikTokOAuthCode, fetchTikTokAdvertiserProfile, fetchTikTokUserProfile, formatTikTokOAuthError, isAllowedTikTokCallbackUri, resolveTikTokAuthorizeUrl, resolveTikTokRedirectUri, sendTikTokBusinessDirectMessage, type TikTokAccountType, type TikTokAuthMode } from "../../tiktok.server";
 import crypto from "node:crypto";
 import { verifySupabaseUser } from "../../shared/auth.server";
 import { jsonResponse, safeTimingEqual } from "../../shared/http.server";
 import { buildMetaUnifiedOAuthResponse, buildPublicChannelsStatus, checkRateLimit, consumeOAuthStateNonce, disconnectTenantChannelById, escapeHtml, extractMetaSignedRequest, fetchAllMetaGraphPages, generatePkcePair, getMetaOAuthSigningKey, isAllowedInstagramCallbackUri, isAllowedMetaCallbackUri, isAllowedOAuthOrigin, isMetaOAuthConfigured, isMetaPkceEnabled, oauthSessionUnavailableResponse, parseAndVerifyMetaSignedRequest, parseRequestedCapabilitiesParam, resolveInstagramRedirectUri, resolveMetaLoginConfigId, resolveMetaOAuthScopes, resolveMetaRedirectUri, resolveOAuthBaseOrigin, sanitizeSafeMetaGraphNextUrl, signOAuthState } from "../../api.server";
 import { ConnectWhatsAppSchema, ConnectInstagramSchema, ConnectFacebookSchema, ConnectTikTokSchema, ChannelReplySchema } from "./schemas";
+
+function isChannelActiveAccountConflictError(err: unknown): boolean {
+  if (err instanceof ChannelAssetConflictError) return true;
+  const raw = err instanceof Error ? err.message : String(err ?? "");
+  const lower = raw.toLowerCase();
+  return (
+    raw.includes("23505") ||
+    lower.includes("duplicate key") ||
+    lower.includes("tenant_channel_configs_active_account_uidx")
+  );
+}
+
+function formatChannelAssetConflictMessage(err: unknown, fallbackMessage: string): string {
+  if (err instanceof ChannelAssetConflictError && err.platform) {
+    const label = err.accountLabel || err.accountId || "";
+    const formattedAccount =
+      err.platform === "instagram" || err.platform === "tiktok" || err.platform === "tiktok_business"
+        ? label && !label.startsWith("@") && !label.includes(" ")
+          ? `@${label}`
+          : label
+        : label;
+    const platformName =
+      err.platform === "whatsapp"
+        ? "WhatsApp number"
+        : err.platform === "instagram"
+          ? "Instagram account"
+          : err.platform === "facebook"
+            ? "Facebook Page"
+            : "TikTok account";
+    const subject = formattedAccount ? `${platformName} ${formattedAccount}` : `This ${platformName}`;
+    return `${subject} is already connected to another Selliboo workspace. Disconnect it from that workspace first, then try connecting here again.`;
+  }
+  return fallbackMessage;
+}
 
 export async function handleGetChannels(request: Request): Promise<Response> {
   const user = await verifySupabaseUser(request);
@@ -222,7 +256,8 @@ export async function handleConnectChannel(
 
   const now = new Date().toISOString();
 
-  if (channel === "whatsapp") {
+  try {
+    if (channel === "whatsapp") {
     const parsed = ConnectWhatsAppSchema.safeParse(rawBody);
     if (!parsed.success) {
       return jsonResponse(
@@ -665,6 +700,19 @@ export async function handleConnectChannel(
       );
     }
     const d = parsed.data;
+    const cleanPageId = d.pageId.trim();
+    if (cleanPageId) {
+      const dupFb = await findOtherTenantUsingFacebookPage(cleanPageId, user.id);
+      if (dupFb) {
+        return jsonResponse(
+          {
+            error: `Facebook Page "${d.pageName || cleanPageId}" is already connected to another Selliboo workspace. Disconnect it there first before linking here.`,
+            code: "meta_asset_conflict",
+          },
+          409,
+        );
+      }
+    }
     const mode = d.connectionMode ?? (d.pageId || d.accessToken ? "manual" : "easy");
     await upsertTenantChannels(user.id, (cur) => {
       const nextToken = d.accessToken || cur.facebook?.accessToken;
@@ -673,13 +721,13 @@ export async function handleConnectChannel(
         facebook: {
           connected: true,
           connectionMode: mode,
-          pageId: d.pageId,
+          pageId: cleanPageId,
           pageName: d.pageName,
           accessToken: nextToken,
           verifyToken: d.verifyToken || cur.facebook?.verifyToken,
           appSecret: d.appSecret || cur.facebook?.appSecret,
           lastHealthCheck:
-            d.pageId && nextToken
+            cleanPageId && nextToken
               ? { status: "healthy", detail: "Messenger Page credentials saved", checkedAt: now }
               : {
                   status: "warning",
@@ -702,20 +750,34 @@ export async function handleConnectChannel(
     const cleanHandle = d.handle.replace(/^@/, "").trim();
     const resolvedDisplayName =
       d.displayName.trim() || (cleanHandle ? `@${cleanHandle}` : "TikTok Business");
+    const existingChannels = await getTenantChannels(user.id);
+    const existingSlot = getTenantBusinessTikTok(existingChannels);
+    const candidateOpenId = existingSlot?.openId || `handle:${cleanHandle || user.id.slice(0, 8)}`;
+
+    const dupTikTok = await findOtherTenantUsingTikTokAccount(candidateOpenId, user.id);
+    if (dupTikTok) {
+      return jsonResponse(
+        {
+          error: `TikTok account ${cleanHandle ? `@${cleanHandle}` : resolvedDisplayName} is already connected to another Selliboo workspace. Disconnect it there first before linking here.`,
+          code: "tiktok_account_conflict",
+        },
+        409,
+      );
+    }
 
     await upsertTenantChannels(user.id, (cur) => {
-      const existingSlot = getTenantBusinessTikTok(cur);
+      const curSlot = getTenantBusinessTikTok(cur);
       const nextSlot: TenantTikTokChannel = {
         connected: true,
         connectionMode: "easy",
         accountType: "business",
         apiMode: "business_v1_3",
-        openId: existingSlot?.openId || `handle:${cleanHandle || user.id.slice(0, 8)}`,
+        openId: curSlot?.openId || candidateOpenId,
         displayName: resolvedDisplayName,
         ...(cleanHandle ? { username: cleanHandle } : {}),
-        ...(existingSlot?.accessToken ? { accessToken: existingSlot.accessToken } : {}),
-        ...(existingSlot?.refreshToken ? { refreshToken: existingSlot.refreshToken } : {}),
-        ...(existingSlot?.scopes ? { scopes: existingSlot.scopes } : {}),
+        ...(curSlot?.accessToken ? { accessToken: curSlot.accessToken } : {}),
+        ...(curSlot?.refreshToken ? { refreshToken: curSlot.refreshToken } : {}),
+        ...(curSlot?.scopes ? { scopes: curSlot.scopes } : {}),
         lastHealthCheck: {
           status: "warning",
           detail: cleanHandle
@@ -731,6 +793,23 @@ export async function handleConnectChannel(
         tiktok: nextSlot,
       };
     });
+  }
+  } catch (err) {
+    if ((err as { name?: string })?.name === "PostgresRequiredError") throw err;
+    if (isChannelActiveAccountConflictError(err)) {
+      const fallbackMsg =
+        channel === "tiktok"
+          ? "This TikTok account is already connected to another Selliboo workspace. Disconnect it from that workspace first, then try connecting here again."
+          : `This ${channel.charAt(0).toUpperCase() + channel.slice(1)} account is already connected to another Selliboo workspace.`;
+      return jsonResponse(
+        {
+          error: formatChannelAssetConflictMessage(err, fallbackMsg),
+          code: channel === "tiktok" ? "tiktok_account_conflict" : "meta_asset_conflict",
+        },
+        409,
+      );
+    }
+    throw err;
   }
 
   const status = await buildPublicChannelsStatus(user.id, resolveOAuthBaseOrigin(request, ""));
@@ -4123,6 +4202,7 @@ export async function handleTikTokOAuthCallback(request: Request): Promise<Respo
   const authMode: TikTokAuthMode =
     verifiedState.authMode === "advertiser" ? "advertiser" : "account_holder";
 
+  let attemptedTikTokLabel = "This TikTok account";
   try {
     const exchanged = await exchangeTikTokOAuthCode({
       accountType,
@@ -4156,6 +4236,14 @@ export async function handleTikTokOAuthCallback(request: Request): Promise<Respo
       });
       displayName = profile.displayName || "TikTok Business Account";
       username = profile.username || undefined;
+    }
+
+    attemptedTikTokLabel = username ? `@${username}` : displayName;
+    const dupTikTok = await findOtherTenantUsingTikTokAccount(exchanged.openId, verifiedState.userId);
+    if (dupTikTok) {
+      return fail(
+        `TikTok account ${attemptedTikTokLabel} is already connected to another Selliboo workspace. Disconnect it from that workspace first, then try connecting here again.`,
+      );
     }
 
     const businessChannel: TenantTikTokChannel = {
@@ -4216,6 +4304,14 @@ export async function handleTikTokOAuthCallback(request: Request): Promise<Respo
     const rawDetail = err instanceof Error ? err.message.trim() : "";
     const safeDetail = rawDetail ? redactSensitiveDiagnosticText(rawDetail).slice(0, 220) : "";
     console.error("[tiktok-oauth-callback] failed:", safeDetail || "unknown error");
+    if (isChannelActiveAccountConflictError(err)) {
+      return fail(
+        formatChannelAssetConflictMessage(
+          err,
+          `TikTok account ${attemptedTikTokLabel} is already connected to another Selliboo workspace. Disconnect it from that workspace first, then try connecting here again.`,
+        ),
+      );
+    }
     return fail(
       safeDetail
         ? `Could not complete TikTok connection: ${safeDetail}`

@@ -71,6 +71,7 @@ import {
   type SnapshotDeps,
 } from "./storefront-pg-snapshot.server";
 import {
+  ChannelAssetConflictError,
   pgAckPendingItemsForUser,
   pgAddPendingInquiry,
   deriveImmutableCustomerIdentityId,
@@ -132,6 +133,8 @@ import {
   pgUpsertAbandonedBag,
   pgUpsertStorefront,
 } from "./storefront-pg-repo.server";
+
+export { ChannelAssetConflictError };
 
 export interface TenantWhatsAppChannel {
   connected: boolean;
@@ -854,7 +857,7 @@ export async function findOtherTenantUsingFacebookPage(
     const meta = (pg.row["metadata"] as Record<string, unknown> | undefined) ?? {};
     return {
       userId: String(pg.row["user_id"]),
-      pageName: String(pg.row["display_name"] ?? meta["pageName"] ?? cleanId),
+      pageName: String(pg.row["account_name"] ?? pg.row["display_name"] ?? meta["pageName"] ?? cleanId),
     };
   }
   const data = await readStoreFile(true);
@@ -936,6 +939,49 @@ export async function findOtherTenantUsingWhatsAppWaba(
         phoneNumberId: wa.phoneNumberId || "",
         displayPhone: wa.displayPhone || wa.phoneNumberId || cleanWabaId,
       };
+    }
+  }
+  return null;
+}
+
+export async function findOtherTenantUsingTikTokAccount(
+  openId: string,
+  excludeUserId: string,
+): Promise<{ userId: string; displayName: string; username?: string | undefined } | null> {
+  const cleanId = openId.trim();
+  if (!cleanId) return null;
+  let pgHandled = false;
+  for (const platform of ["tiktok_business", "tiktok"] as const) {
+    const pg = await pgFindActiveChannelRow({
+      platform,
+      accountId: cleanId,
+      excludeUserId,
+    });
+    if (pg.handled) {
+      pgHandled = true;
+      if (pg.row) {
+        const meta = (pg.row["metadata"] as Record<string, unknown> | undefined) ?? {};
+        const handle = String(pg.row["handle"] ?? meta["username"] ?? "").trim();
+        return {
+          userId: String(pg.row["user_id"]),
+          displayName: String(pg.row["account_name"] ?? meta["displayName"] ?? cleanId),
+          ...(handle ? { username: handle } : {}),
+        };
+      }
+    }
+  }
+  if (pgHandled) return null;
+  const data = await readStoreFile(true);
+  for (const [uid, cur] of Object.entries(data.channels)) {
+    if (uid === excludeUserId) continue;
+    for (const slot of [cur.tiktokBusiness, cur.tiktok]) {
+      if (slot?.connected && (slot.openId || "").trim() === cleanId) {
+        return {
+          userId: uid,
+          displayName: slot.displayName || cleanId,
+          ...(slot.username ? { username: slot.username } : {}),
+        };
+      }
     }
   }
   return null;
