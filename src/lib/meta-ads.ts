@@ -110,7 +110,6 @@ export const CreateLiveCampaignSchema = z.object({
   callToActionType: z
     .enum(["SHOP_NOW", "LEARN_MORE", "SIGN_UP", "ORDER_NOW", "CONTACT_US", "MESSAGE_PAGE"])
     .default("SHOP_NOW"),
-  partnershipGrantId: z.string().trim().max(120).optional(),
 });
 
 export type CreateLiveCampaignInput = z.infer<typeof CreateLiveCampaignSchema>;
@@ -505,7 +504,6 @@ export function buildMetaAdCreativeCreatePayload(params: {
   imageHash?: string | undefined;
   mediaUrl?: string | undefined;
   callToActionType?: MetaAdCallToActionType | undefined;
-  partnershipContentId?: string | undefined;
 }): Record<string, unknown> {
   const linkData: Record<string, unknown> = {
     link: params.destinationUrl,

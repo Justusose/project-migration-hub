@@ -157,7 +157,8 @@ export const META_LOGIN_CONFIG_REGISTRY: Record<MetaLoginUseCase, MetaLoginConfi
     primaryEnvVar: null,
     fallbackEnvVar: null,
     tokenType: "user_token",
-    flowIntent: "Workspace Facebook account linking (public_profile, email)",
+    flowIntent:
+      "Workspace Facebook account linking (public_profile only; Meta email not requested)",
     assetKinds: ["identity_profile"],
     supportsPkce: true,
     supportsEmbeddedSignup: false,

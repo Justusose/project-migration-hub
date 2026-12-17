@@ -1,7 +1,6 @@
 import { withImpersonationFetch } from "@/lib/admin";
 import { getActiveAccessToken } from "@/lib/auth-session";
 import type {
-  BrandedContentGrantRecord,
   FacebookLinkedIdentity,
   HumanAgentReplyRecord,
   IgConversionConfig,
@@ -710,7 +709,6 @@ export async function createPausedAdCampaignClient(payload: {
   mediaUrl?: string;
   imageHash?: string;
   callToActionType?: MetaAdCallToActionType;
-  partnershipGrantId?: string;
 }) {
   return authedJson<{
     ok: boolean;
@@ -854,39 +852,6 @@ export async function downloadMetaAdReportingCsvClient(
   const filename =
     match?.[1] || `selliboo-ads-reporting-${new Date().toISOString().slice(0, 10)}.csv`;
   return { ok: true, filename, csv };
-}
-
-export async function fetchPartnershipsClient() {
-  return authedJson<{ grants: BrandedContentGrantRecord[] }>("/api/meta/partnerships");
-}
-
-export async function requestPartnershipGrantClient(payload: {
-  contentId: string;
-  platform: "instagram" | "facebook";
-  creatorHandle: string;
-  captionPreview: string;
-  permalink?: string;
-}) {
-  return authedJson<{ ok: boolean; grant: BrandedContentGrantRecord }>(
-    "/api/meta/partnerships/request",
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
-  );
-}
-
-export async function updatePartnershipGrantStatusClient(
-  grantId: string,
-  action: "revoke" | "approve_sandbox",
-) {
-  return authedJson<{ ok: boolean; grant: BrandedContentGrantRecord }>(
-    "/api/meta/partnerships/status",
-    {
-      method: "POST",
-      body: JSON.stringify({ grantId, action }),
-    },
-  );
 }
 
 export async function fetchIgConversionsWorkspace() {

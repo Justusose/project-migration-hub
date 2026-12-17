@@ -29,13 +29,13 @@ export const Route = createFileRoute("/_authenticated/admin/channels")({
       {
         name: "description",
         content:
-          "Health checks, disconnect controls, and Meta 29 readiness registry for merchant channels.",
+          "Health checks, disconnect controls, and Meta App Review readiness registry for merchant channels.",
       },
       { property: "og:title", content: "Social channels · selliboo admin" },
       {
         property: "og:description",
         content:
-          "Health checks, disconnect controls, and Meta 29 readiness registry for merchant channels.",
+          "Health checks, disconnect controls, and Meta App Review readiness registry for merchant channels.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
@@ -92,8 +92,8 @@ function Channels() {
 
   return (
     <AdminShell
-      title="Social channels & Meta 29"
-      intro="WhatsApp, Instagram, Facebook and TikTok connections plus live Meta 29 capability readiness. Access tokens are never exposed."
+      title="Social channels & Meta Readiness"
+      intro="WhatsApp, Instagram, Facebook and TikTok connections plus live Meta App Review capability readiness. Access tokens are never exposed."
       action={<AdminCsvButton resource="channels" />}
     >
       <div className="mb-6 flex flex-wrap items-center gap-2 border-b border-[#E5E2F5] pb-3">
@@ -117,7 +117,7 @@ function Channels() {
               : "border border-[#E5E2F5] bg-white text-[#524E6E] hover:text-[#16132B]"
           }`}
         >
-          Meta 29 App Review & Postgres Readiness
+          Meta App Review &amp; Postgres Readiness
         </button>
       </div>
 

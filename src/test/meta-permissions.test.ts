@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ALLOWLISTED_SCOPES_BY_CONFIG,
   DASHBOARD_FEATURE_NAMES,
+  EXCLUDED_META_SCOPES,
   META_GRAPH_API_VERSION,
   MetaScopeValidationError,
   checkMetaCapabilityAccess,
@@ -175,6 +176,17 @@ describe("Meta OAuth Enterprise Capability & Permission Registry (P01)", () => {
             rawValue: `pages_show_list, ${feat}`,
           }),
         ).toThrow(/Excluded Meta Dashboard feature/i);
+      }
+
+      // Reject explicitly excluded scopes (branded content, creator marketplace, personal user_*, email)
+      for (const excluded of EXCLUDED_META_SCOPES) {
+        expect(resolveScopesForCapabilities("all")).not.toContain(excluded);
+        expect(() =>
+          parseValidatedMetaScopes({
+            configKey: "all",
+            rawValue: `pages_show_list, ${excluded}`,
+          }),
+        ).toThrow(/Excluded Meta scope/i);
       }
 
       // Reject mixing instagram_business_* into Facebook Login / Meta config
