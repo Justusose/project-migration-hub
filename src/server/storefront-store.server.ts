@@ -155,6 +155,7 @@ export interface TenantWhatsAppChannel {
   appSecret?: string | undefined;
   lastHealthCheck?: ChannelHealthStatus | undefined;
   capabilitiesSnapshot?: MetaChannelCapabilitySnapshot | undefined;
+  tokenDecryptFailed?: boolean | undefined;
   updatedAt: string;
 }
 
@@ -195,6 +196,7 @@ export interface TenantInstagramChannel {
   appSecret?: string | undefined;
   lastHealthCheck?: ChannelHealthStatus | undefined;
   capabilitiesSnapshot?: MetaChannelCapabilitySnapshot | undefined;
+  tokenDecryptFailed?: boolean | undefined;
   updatedAt: string;
 }
 
@@ -231,6 +233,7 @@ export interface TenantFacebookChannel {
   appSecret?: string | undefined;
   lastHealthCheck?: ChannelHealthStatus | undefined;
   capabilitiesSnapshot?: MetaChannelCapabilitySnapshot | undefined;
+  tokenDecryptFailed?: boolean | undefined;
   updatedAt: string;
 }
 
@@ -262,6 +265,7 @@ export interface TenantTikTokChannel {
   refreshToken?: string | undefined;
   tokenExpiresAt?: string | undefined;
   refreshExpiresAt?: string | undefined;
+  tokenDecryptFailed?: boolean | undefined;
   lastHealthCheck?: ChannelHealthStatus | undefined;
   updatedAt: string;
 }

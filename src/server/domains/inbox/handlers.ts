@@ -1233,6 +1233,18 @@ async function dispatchInboxExternalMessage(params: {
         retryText,
       };
     }
+    if (bizTt.tokenDecryptFailed) {
+      return {
+        ok: false,
+        provider: "tiktok",
+        deliveryStatus: "failed",
+        errorCode: "token_decrypt_failed",
+        errorMessage:
+          "Stored TikTok token could not be decrypted. Restore META_TOKEN_ENCRYPTION_KEY or reconnect TikTok.",
+        reconnectChannel: "tiktok",
+        retryText,
+      };
+    }
     const ttRes = await sendTikTokBusinessDirectMessage({
       channel: bizTt,
       recipientId: recipientId || undefined,
@@ -1252,8 +1264,9 @@ async function dispatchInboxExternalMessage(params: {
         ok: false,
         provider: "tiktok",
         deliveryStatus: "failed",
-        errorCode: "tiktok_send_failed",
+        errorCode: ttRes.errorCode || "tiktok_send_failed",
         errorMessage: ttRes.reason || "TikTok could not deliver this DM.",
+        ...(ttRes.reconnectRequired ? { reconnectChannel: "tiktok" as const } : {}),
         retryText,
       };
     }
@@ -1261,6 +1274,7 @@ async function dispatchInboxExternalMessage(params: {
       ok: true,
       provider: "tiktok",
       deliveryStatus: "sent",
+      ...(ttRes.providerMessageId ? { providerMessageId: ttRes.providerMessageId } : {}),
       retryText,
     };
   }
@@ -1287,6 +1301,18 @@ async function dispatchInboxExternalMessage(params: {
           retryText,
         };
       }
+    }
+    if (ig?.tokenDecryptFailed) {
+      return {
+        ok: false,
+        provider: "instagram",
+        deliveryStatus: "failed",
+        errorCode: "token_decrypt_failed",
+        errorMessage:
+          "Stored Instagram token could not be decrypted. Restore META_TOKEN_ENCRYPTION_KEY or reconnect Instagram.",
+        reconnectChannel: "instagram",
+        retryText,
+      };
     }
     if (!ig?.accessToken?.trim()) {
       return {
@@ -1449,6 +1475,18 @@ async function dispatchInboxExternalMessage(params: {
         retryText,
       };
     }
+  }
+  if (fb?.tokenDecryptFailed) {
+    return {
+      ok: false,
+      provider: "facebook",
+      deliveryStatus: "failed",
+      errorCode: "token_decrypt_failed",
+      errorMessage:
+        "Stored Facebook token could not be decrypted. Restore META_TOKEN_ENCRYPTION_KEY or reconnect Facebook.",
+      reconnectChannel: "facebook",
+      retryText,
+    };
   }
   if (!fb?.accessToken?.trim() || !fb.pageId?.trim()) {
     return {

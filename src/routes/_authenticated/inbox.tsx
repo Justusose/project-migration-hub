@@ -68,7 +68,7 @@ import {
   checkWhatsAppWindowStatus,
   deleteInboxWhisperNote,
   fetchCatalogWorkspace,
-  fetchInboxWorkspace,
+  fetchInboxWorkspaceStrict,
   fetchWhatsAppDispatches,
   linkInboxCustomer,
   reconcilePendingStorefrontItems,
@@ -226,7 +226,11 @@ function InboxPage() {
     typeof document === "undefined" || document.visibilityState === "visible" ? ms : false;
 
   // Paginated Conversations Query
-  const { data: convs = [], isLoading: convsLoading } = useQuery({
+  const {
+    data: convs = [],
+    isLoading: convsLoading,
+    error: convsError,
+  } = useQuery({
     queryKey: ["conversations", convoLimit],
     refetchInterval: visiblePollMs(realtimeDegraded ? 10000 : 15000),
     queryFn: async () => {
@@ -241,7 +245,7 @@ function InboxPage() {
   });
 
   // Recent preview messages across visible conversations (capped for speed)
-  const { data: previewMessages = [] } = useQuery({
+  const { data: previewMessages = [], error: previewMsgsError } = useQuery({
     queryKey: ["allInboxMessages", convoLimit],
     refetchInterval: visiblePollMs(realtimeDegraded ? 10000 : 15000),
     queryFn: async () => {
@@ -290,11 +294,26 @@ function InboxPage() {
     },
   });
 
-  const { data: workspaceData } = useQuery({
+  const { data: workspaceData, error: workspaceError } = useQuery({
     queryKey: ["inboxWorkspace"],
     refetchInterval: visiblePollMs(realtimeDegraded ? 10000 : 15000),
-    queryFn: fetchInboxWorkspace,
+    queryFn: fetchInboxWorkspaceStrict,
+    retry: 1,
   });
+
+  const inboxLoadError = convsError
+    ? convsError instanceof Error
+      ? convsError.message
+      : "Could not load conversations."
+    : previewMsgsError
+      ? previewMsgsError instanceof Error
+        ? previewMsgsError.message
+        : "Could not load message previews."
+      : workspaceError
+        ? workspaceError instanceof Error
+          ? workspaceError.message
+          : "Could not load channel status & delivery metadata."
+        : null;
 
   const { data: catalogData } = useQuery({
     queryKey: ["catalogWorkspace"],
@@ -1219,11 +1238,14 @@ function InboxPage() {
         say(res.error || res.data?.reason || "Could not send Messenger utility update.");
         return;
       }
-      await supabase.from("messages").insert({
+      const { error: utilityInsertErr } = await supabase.from("messages").insert({
         conversation_id: activeConvo.id,
         sender: "you",
         body: `[Messenger Utility] Accepted by Meta (${res.data.providerMessageId || "pending receipt"}) for #${orderNum ?? "1001"}`,
       });
+      if (utilityInsertErr) {
+        say("Sent via Meta, but could not save message history locally.");
+      }
       setUtilitySheetOpen(false);
       setUtilityVarNote("");
       refreshAll();
@@ -1490,6 +1512,25 @@ function InboxPage() {
               )}
             </div>
 
+            {inboxLoadError && (
+              <div
+                role="alert"
+                className="mx-3 mt-2.5 flex items-start justify-between gap-2 rounded-lg border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-xs text-[#B42318]"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="font-semibold">Inbox sync issue</p>
+                  <p className="mt-0.5 text-[11px] text-[#991B1B] break-words">{inboxLoadError}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleSyncNow()}
+                  className="shrink-0 whitespace-nowrap rounded-md border border-[#FECDCA] bg-white px-2 py-1 text-[11px] font-semibold text-[#B42318] hover:bg-[#FEE4E2]"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
             <div className="flex-1 overflow-y-auto divide-y divide-[#F5F3FB]">
               {convsLoading ? (
                 <div className="p-4 space-y-3">
@@ -1503,6 +1544,10 @@ function InboxPage() {
                     </div>
                   ))}
                 </div>
+              ) : convsError && convs.length === 0 ? (
+                <Empty>
+                  Could not load conversations right now. Check the error banner above and tap Retry.
+                </Empty>
               ) : filteredThreads.length === 0 ? (
                 <Empty>
                   {searchQuery
@@ -2019,38 +2064,71 @@ function InboxPage() {
                                 </div>
                               </div>
 
-                              {isFailed && delivery && (
-                                <div className="mt-1 flex max-w-[84%] sm:max-w-[70%] flex-wrap items-center gap-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 py-1.5 text-[11px] text-[#991B1B]">
-                                  <span className="min-w-0 flex-1">
-                                    {delivery.errorMessage || "Delivery failed"}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    disabled={retryingMsgId === m.id}
-                                    onClick={() => void handleRetryMessage(m.id)}
-                                    className="inline-flex items-center gap-1 rounded-md bg-[#B42318] px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-[#991B1B] disabled:opacity-60"
-                                  >
-                                    <RotateCw
-                                      size={11}
-                                      className={retryingMsgId === m.id ? "animate-spin" : ""}
-                                      aria-hidden="true"
-                                    />
-                                    <span>{retryingMsgId === m.id ? "Retrying…" : "Retry"}</span>
-                                  </button>
-                                  {delivery.reconnectChannel && (
-                                    <Link
-                                      to="/settings"
-                                      search={{
-                                        tab: "channels",
-                                        reconnect: delivery.reconnectChannel,
-                                      }}
-                                      className="font-semibold underline"
+                              {isFailed && delivery && (() => {
+                                const code = (delivery.errorCode || "").toLowerCase();
+                                const failureLabel =
+                                  code === "token_decrypt_failed"
+                                    ? "Encryption key issue"
+                                    : code.includes("window") || code === "whatsapp_24h_window_closed"
+                                      ? "24h window closed"
+                                      : code.includes("recipient_unlinked") || code.includes("no_sender")
+                                        ? "Recipient not linked"
+                                        : code === "public_https_required"
+                                          ? "Media URL needed"
+                                          : code.includes("advertiser_dm_unsupported")
+                                            ? "Advertiser mode"
+                                            : delivery.reconnectChannel
+                                              ? "Reconnect needed"
+                                              : "Send failed";
+                                return (
+                                  <div className="mt-1 flex max-w-[84%] sm:max-w-[70%] flex-wrap items-center gap-2 rounded-lg border border-[#FECDCA] bg-[#FEF3F2] px-3 py-1.5 text-[11px] text-[#991B1B]">
+                                    <span className="font-semibold text-[#B42318] whitespace-nowrap">
+                                      {failureLabel}
+                                    </span>
+                                    <span aria-hidden="true" className="text-[#F04438]">
+                                      ·
+                                    </span>
+                                    <span className="min-w-0 flex-1 break-words">
+                                      {delivery.errorMessage || "Delivery failed"}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      disabled={retryingMsgId === m.id}
+                                      onClick={() => void handleRetryMessage(m.id)}
+                                      className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[#B42318] px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-[#991B1B] disabled:opacity-60 whitespace-nowrap"
                                     >
-                                      Settings
-                                    </Link>
-                                  )}
-                                </div>
-                              )}
+                                      <RotateCw
+                                        size={11}
+                                        className={retryingMsgId === m.id ? "animate-spin" : ""}
+                                        aria-hidden="true"
+                                      />
+                                      <span>{retryingMsgId === m.id ? "Retrying…" : "Retry"}</span>
+                                    </button>
+                                    {delivery.reconnectChannel && (
+                                      <Link
+                                        to="/settings"
+                                        search={{
+                                          tab: "channels",
+                                          reconnect: delivery.reconnectChannel,
+                                        }}
+                                        className="shrink-0 whitespace-nowrap font-semibold text-[#B42318] underline"
+                                      >
+                                        Fix in Channels
+                                      </Link>
+                                    )}
+                                    {(code.includes("window") || code === "whatsapp_24h_window_closed") &&
+                                      activeConvo.channel === "WhatsApp" && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setWaTemplateModalOpen(true)}
+                                          className="shrink-0 whitespace-nowrap font-semibold text-[#4C26DC] underline"
+                                        >
+                                          Send template
+                                        </button>
+                                      )}
+                                  </div>
+                                );
+                              })()}
                             </div>
                           );
                         })}

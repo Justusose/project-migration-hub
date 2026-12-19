@@ -1095,6 +1095,7 @@ export function classifyMetaGraphError(err: {
   tokenStatus?: "expired" | "revoked" | undefined;
   missingPermissions: string[];
   isPermissionError: boolean;
+  isDeliveryConstraint: boolean;
 } {
   const code = err.code;
   const subcode = err.error_subcode;
@@ -1116,33 +1117,94 @@ export function classifyMetaGraphError(err: {
     }
   }
 
-  const missingPermissions: string[] = [];
-  const allKnown = [
-    ...ALLOWLISTED_SCOPES_BY_CONFIG.all,
-    ...ALLOWLISTED_SCOPES_BY_CONFIG.instagram_login,
+  const nonOAuthDeliverySubcodes = new Set([
+    // Instagram / Messenger / WhatsApp delivery-window & recipient constraints
+    2534041,
+    2534022,
+    2534025,
+    2534014,
+    2018278,
+    2018001,
+    2018021,
+    2018028,
+    2018065,
+    2018108,
+    2018109,
+    2018293,
+    2018300,
+    2018336,
+    131047, // WhatsApp re-engagement window closed
+    131026, // WhatsApp message undeliverable
+    131031, // WhatsApp recipient account restricted
+    131051, // Unsupported message type
+  ]);
+
+  const nonOAuthDeliveryCodes = new Set([
+    551, // This person isn't available right now
+    10900, // Activity already replied to
+    613, // Rate limit exceeded
+    4, // Application request limit reached
+    17, // User request limit reached
+    32, // Page request limit reached
+    80001, // Rate limit
+  ]);
+
+  const deliveryMessagePhrases = [
+    "outside of allowed window",
+    "outside the allowed window",
+    "allowed window",
+    "24 hour",
+    "24-hour",
+    "re-engagement",
+    "messaging window",
+    "recipient cannot receive",
+    "user cannot receive",
+    "this person isn't available",
+    "person isn't available right now",
+    "no matching user found",
+    "cannot reply to",
+    "thread owner",
+    "cannot send messages to this user",
+    "message cannot be sent",
   ];
-  for (const scope of allKnown) {
-    if (lower.includes(scope)) {
-      missingPermissions.push(scope);
+
+  const isDeliveryConstraint =
+    (typeof subcode === "number" && nonOAuthDeliverySubcodes.has(subcode)) ||
+    (typeof code === "number" && nonOAuthDeliveryCodes.has(code)) ||
+    deliveryMessagePhrases.some((phrase) => lower.includes(phrase));
+
+  const missingPermissions: string[] = [];
+  if (!isDeliveryConstraint) {
+    const allKnown = [
+      ...ALLOWLISTED_SCOPES_BY_CONFIG.all,
+      ...ALLOWLISTED_SCOPES_BY_CONFIG.instagram_login,
+    ];
+    for (const scope of allKnown) {
+      if (lower.includes(scope)) {
+        missingPermissions.push(scope);
+      }
     }
   }
 
-  const nonOAuthDeliverySubcodes = new Set([2534041, 2534022, 2534025, 2534014, 2018278]);
-  const isDeliveryConstraintSubcode =
-    typeof subcode === "number" && nonOAuthDeliverySubcodes.has(subcode);
+  const hasExplicitPermissionPhrase =
+    lower.includes("requires the 'pages_") ||
+    lower.includes("requires the 'instagram_") ||
+    lower.includes("requires the 'whatsapp_") ||
+    lower.includes("does not have permission") ||
+    lower.includes("missing permission") ||
+    lower.includes("permission has not been granted");
 
   const isPermissionError =
-    !isDeliveryConstraintSubcode &&
-    (code === 10 ||
-      code === 200 ||
-      lower.includes("permission") ||
-      lower.includes("requires the 'pages_") ||
-      lower.includes("requires the 'instagram_") ||
-      missingPermissions.length > 0);
+    !isDeliveryConstraint &&
+    !tokenStatus &&
+    (missingPermissions.length > 0 ||
+      hasExplicitPermissionPhrase ||
+      ((code === 10 || code === 200) && lower.includes("permission")));
 
   return {
     ...(tokenStatus ? { tokenStatus } : {}),
     missingPermissions: Array.from(new Set(missingPermissions)),
     isPermissionError,
+    isDeliveryConstraint,
   };
 }

@@ -1323,14 +1323,30 @@ export async function sendTikTokBusinessDirectMessage(params: {
 }): Promise<{
   delivered: boolean;
   provider: string;
-  reason?: string;
-  updatedChannel?: TenantTikTokChannel;
+  providerMessageId?: string | undefined;
+  errorCode?: string | undefined;
+  reconnectRequired?: boolean | undefined;
+  reason?: string | undefined;
+  updatedChannel?: TenantTikTokChannel | undefined;
 }> {
   if (!params.channel.connected || !params.channel.accessToken) {
     return {
       delivered: false,
       provider: "tiktok_manual",
+      errorCode: "tiktok_disconnected",
+      reconnectRequired: true,
       reason: "Connect your TikTok Business account in Settings to send replies.",
+    };
+  }
+
+  if (params.channel.authMode === "advertiser") {
+    return {
+      delivered: false,
+      provider: "tiktok_manual",
+      errorCode: "tiktok_advertiser_dm_unsupported",
+      reconnectRequired: true,
+      reason:
+        "TikTok Advertiser authorization cannot send Business DMs. Reconnect TikTok Business in Account Holder mode in Settings → Channels.",
     };
   }
 
@@ -1338,6 +1354,8 @@ export async function sendTikTokBusinessDirectMessage(params: {
     return {
       delivered: false,
       provider: "tiktok_manual",
+      errorCode: "tiktok_business_required",
+      reconnectRequired: true,
       reason:
         "TikTok Business API connection required to send TikTok DMs. Message saved — copy & send manually.",
     };
@@ -1347,6 +1365,7 @@ export async function sendTikTokBusinessDirectMessage(params: {
     return {
       delivered: false,
       provider: "tiktok_manual",
+      errorCode: "tiktok_recipient_unlinked",
       reason:
         "TikTok Business DM API requires a buyer conversation/sender ID (from a buyer DM opt-in). Message saved — copy & paste into TikTok DM.",
     };
@@ -1372,20 +1391,44 @@ export async function sendTikTokBusinessDirectMessage(params: {
         }),
       },
     );
-    const json = (await res.json()) as { code?: number; message?: string };
+    const json = (await res.json()) as {
+      code?: number;
+      message?: string;
+      data?: { message_id?: string };
+    };
     if (res.ok && json.code === 0) {
       return {
         delivered: true,
         provider: "tiktok_business_api",
+        ...(json.data?.message_id ? { providerMessageId: String(json.data.message_id) } : {}),
         ...(didMutate ? { updatedChannel: freshChannel } : {}),
       };
     }
 
+    const msg = json.message || "";
+    const lower = msg.toLowerCase();
+    const isAuthError =
+      json.code === 40100 ||
+      json.code === 40101 ||
+      json.code === 40102 ||
+      json.code === 40105 ||
+      lower.includes("access token") ||
+      lower.includes("token expired") ||
+      lower.includes("invalid token") ||
+      lower.includes("unauthorized");
+    const isScopeError = lower.includes("scope") || lower.includes("permission");
+
     return {
       delivered: false,
       provider: "tiktok_manual",
+      errorCode: isAuthError
+        ? "tiktok_token_expired"
+        : isScopeError
+          ? "tiktok_scope_missing"
+          : "tiktok_send_failed",
+      ...(isAuthError || isScopeError ? { reconnectRequired: true } : {}),
       reason:
-        json.message ||
+        msg ||
         "TikTok Business DM API requires an active buyer conversation window. Message saved — copy and send manually.",
       ...(didMutate ? { updatedChannel: freshChannel } : {}),
     };
@@ -1393,6 +1436,7 @@ export async function sendTikTokBusinessDirectMessage(params: {
     return {
       delivered: false,
       provider: "tiktok_manual",
+      errorCode: "tiktok_network_error",
       reason: "Could not reach TikTok Business Messaging API.",
       ...(didMutate ? { updatedChannel: freshChannel } : {}),
     };

@@ -8,6 +8,7 @@ import {
   type MfaChallengeDetail,
   type MfaStatusSnapshot,
 } from "@/lib/mfa-security";
+import type { UnifiedFourChannelDiagnosticsReport } from "@/lib/channel-diagnostics";
 import type {
   AbandonedBagRecord,
   BillingWorkspaceState,
@@ -376,6 +377,27 @@ export async function sendChannelReply(payload: {
       ? { missingPermissions: json.missingPermissions }
       : {}),
     ...(json.reconnectUrl ? { reconnectUrl: json.reconnectUrl } : {}),
+  };
+}
+
+export async function fetchInboxWorkspaceStrict(): Promise<{
+  workspace: TenantInboxWorkspacePublic;
+  channels: TenantChannelsPublicStatus;
+}> {
+  const token = await getAccessToken();
+  if (!token) throw new Error("Sign in required to load inbox settings.");
+  const res = await withImpersonationFetch("/api/inbox/workspace", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(
+      errJson.error || `Could not reach inbox service (HTTP ${res.status}).`,
+    );
+  }
+  return (await res.json()) as {
+    workspace: TenantInboxWorkspacePublic;
+    channels: TenantChannelsPublicStatus;
   };
 }
 
@@ -773,6 +795,7 @@ export async function saveSettingsSection(
 
 export async function runChannelsHealthCheck(): Promise<{
   channels?: TenantChannelsPublicStatus | undefined;
+  diagnostics?: UnifiedFourChannelDiagnosticsReport | undefined;
   error?: string | undefined;
 }> {
   const token = await getAccessToken();
@@ -781,13 +804,18 @@ export async function runChannelsHealthCheck(): Promise<{
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
   });
-  const json = (await res.json().catch(() => ({}))) as { channels?: TenantChannelsPublicStatus; error?: string };
+  const json = (await res.json().catch(() => ({}))) as {
+    channels?: TenantChannelsPublicStatus;
+    diagnostics?: UnifiedFourChannelDiagnosticsReport;
+    error?: string;
+  };
   if (!res.ok) return { error: json.error || `Could not run health check (HTTP ${res.status}).` };
-  return { channels: json.channels };
+  return { channels: json.channels, diagnostics: json.diagnostics };
 }
 
 export async function fetchChannelPermissions(): Promise<{
   channels?: TenantChannelsPublicStatus | undefined;
+  diagnostics?: UnifiedFourChannelDiagnosticsReport | undefined;
   error?: string | undefined;
 }> {
   const token = await getAccessToken();
@@ -797,10 +825,11 @@ export async function fetchChannelPermissions(): Promise<{
   });
   const json = (await res.json().catch(() => ({}))) as {
     channels?: TenantChannelsPublicStatus;
+    diagnostics?: UnifiedFourChannelDiagnosticsReport;
     error?: string;
   };
   if (!res.ok) return { error: json.error || `Could not load channel permissions (HTTP ${res.status}).` };
-  return { channels: json.channels };
+  return { channels: json.channels, diagnostics: json.diagnostics };
 }
 
 export async function refreshDirectInstagramToken(): Promise<{
@@ -1438,33 +1467,45 @@ export async function appendMessageToCustomerInbox(params: {
   conversationId?: string | undefined;
   customerIdentityId?: string | undefined;
   boundConversationId?: string | undefined;
-}): Promise<{ ok: boolean; conversationId?: string | undefined }> {
+}): Promise<{
+  ok: boolean;
+  conversationId?: string | undefined;
+  error?: string | undefined;
+}> {
   const cleanName = params.customerName.trim();
-  if (!cleanName || !params.body.trim()) return { ok: false };
+  if (!cleanName || !params.body.trim()) return { ok: false, error: "Message body is empty." };
 
   let convoId = "";
   let existingMode: string | undefined;
 
   const preferredId = (params.conversationId || params.boundConversationId || "").trim();
   if (preferredId) {
-    const { data: boundConvo } = await supabase
+    const { data: boundConvo, error: boundErr } = await supabase
       .from("conversations")
       .select("id,mode")
       .eq("id", preferredId)
       .maybeSingle();
+    if (boundErr) {
+      console.warn("[inbox-sync] Could not look up bound conversation:", boundErr.message);
+      return { ok: false, error: boundErr.message };
+    }
     if (boundConvo?.id) {
       convoId = boundConvo.id;
       existingMode = boundConvo.mode;
     }
   } else if (!params.customerIdentityId) {
     // Only match by display name for non-social storefront inquiries that lack an immutable identity.
-    const { data: existingConvo } = await supabase
+    const { data: existingConvo, error: existingErr } = await supabase
       .from("conversations")
       .select("id,mode")
       .ilike("customer_name", cleanName)
       .order("updated_at", { ascending: false })
       .limit(1)
       .maybeSingle();
+    if (existingErr) {
+      console.warn("[inbox-sync] Could not look up existing conversation:", existingErr.message);
+      return { ok: false, error: existingErr.message };
+    }
     if (existingConvo?.id) {
       convoId = existingConvo.id;
       existingMode = existingConvo.mode;
@@ -1474,7 +1515,7 @@ export async function appendMessageToCustomerInbox(params: {
   const nextMode = params.mode ?? (params.sender === "customer" ? "you" : (existingMode ?? "you"));
 
   if (convoId) {
-    await supabase
+    const { error: updateErr } = await supabase
       .from("conversations")
       .update({
         mode: nextMode,
@@ -1482,6 +1523,9 @@ export async function appendMessageToCustomerInbox(params: {
         updated_at: new Date().toISOString(),
       })
       .eq("id", convoId);
+    if (updateErr) {
+      console.warn("[inbox-sync] Could not update conversation:", updateErr.message);
+    }
   } else {
     const { data: created, error: convoErr } = await supabase
       .from("conversations")
@@ -1492,7 +1536,10 @@ export async function appendMessageToCustomerInbox(params: {
       })
       .select("id")
       .single();
-    if (convoErr || !created) return { ok: false };
+    if (convoErr || !created) {
+      console.warn("[inbox-sync] Could not create conversation:", convoErr?.message || "unknown");
+      return { ok: false, error: convoErr?.message || "Could not create conversation." };
+    }
     convoId = created.id;
   }
 
@@ -1509,7 +1556,11 @@ export async function appendMessageToCustomerInbox(params: {
     body: params.body,
   });
 
-  return msgErr ? { ok: false } : { ok: true, conversationId: convoId };
+  if (msgErr) {
+    console.warn("[inbox-sync] Could not insert message:", msgErr.message);
+    return { ok: false, error: msgErr.message };
+  }
+  return { ok: true, conversationId: convoId };
 }
 
 let inflightSync: Promise<number> | null = null;

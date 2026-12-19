@@ -53,6 +53,7 @@ import {
   casUpdateRow,
   decryptDbSecret,
   encryptDbSecret,
+  inspectDbSecret,
   isPgUniqueViolation,
   isUuid,
   OptimisticLockError,
@@ -414,7 +415,8 @@ function rowToChannels(
       out.metaUserId = String(r["meta_user_id"]);
     }
     const meta = asRecord(r["metadata"]);
-    const accessToken = decryptDbSecret(r["encrypted_access_token"] as string | null);
+    const accessTokenInfo = inspectDbSecret(r["encrypted_access_token"] as string | null);
+    const accessToken = accessTokenInfo.value;
     const refreshToken = decryptDbSecret(r["encrypted_refresh_token"] as string | null);
     const appSecret = decryptDbSecret(r["encrypted_app_secret"] as string | null);
     const baseCommon = {
@@ -425,6 +427,7 @@ function rowToChannels(
       ...(r["app_id"] ? { appId: String(r["app_id"]) } : {}),
       ...(r["config_id"] ? { configId: String(r["config_id"]) } : {}),
       ...(accessToken ? { accessToken } : {}),
+      ...(accessTokenInfo.status === "decrypt_failed" ? { tokenDecryptFailed: true } : {}),
       ...(r["verify_token"] ? { verifyToken: String(r["verify_token"]) } : {}),
       ...(appSecret ? { appSecret } : {}),
       ...(r["last_health_check"]

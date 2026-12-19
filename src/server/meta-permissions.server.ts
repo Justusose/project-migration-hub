@@ -114,6 +114,7 @@ export interface IntrospectedMetaTokenInfo {
   lastErrorCode?: number | undefined;
   lastErrorMessage?: string | undefined;
   introspectionSucceeded: boolean;
+  debugTokenAppMismatch?: boolean | undefined;
 }
 
 export async function introspectMetaAccessToken(params: {
@@ -143,6 +144,7 @@ export async function introspectMetaAccessToken(params: {
   let lastErrorCode: number | undefined;
   let lastErrorMessage: string | undefined;
   let introspectionSucceeded = false;
+  let debugTokenAppMismatch = false;
 
   if (provider === "instagram_login") {
     try {
@@ -211,10 +213,12 @@ export async function introspectMetaAccessToken(params: {
         }
       }
     } else if (permJson.error) {
-      lastErrorCode = permJson.error.code;
-      lastErrorMessage = permJson.error.message;
       const classified = classifyMetaGraphError(permJson.error);
+      // Page access tokens routinely return non-190 errors (e.g. #100 nonexisting field)
+      // on /me/permissions; only treat genuine OAuth token errors (190) as token invalidation.
       if (classified.tokenStatus) {
+        lastErrorCode = permJson.error.code;
+        lastErrorMessage = permJson.error.message;
         introspectionSucceeded = true;
         tokenStatus = classified.tokenStatus;
       }
@@ -273,8 +277,17 @@ export async function introspectMetaAccessToken(params: {
         }
 
         if (d.is_valid === false) {
+          const dbgMsg = d.error?.message || "Meta debug_token reported invalid token.";
+          const dbgLower = dbgMsg.toLowerCase();
+          if (
+            dbgLower.includes("different app") ||
+            dbgLower.includes("app id") ||
+            dbgLower.includes("does not match")
+          ) {
+            debugTokenAppMismatch = true;
+          }
           lastErrorCode = d.error?.code;
-          lastErrorMessage = d.error?.message || "Meta debug_token reported invalid token.";
+          lastErrorMessage = dbgMsg;
           const classified = classifyMetaGraphError({
             code: d.error?.code ?? 190,
             error_subcode: d.error?.subcode,
@@ -300,6 +313,7 @@ export async function introspectMetaAccessToken(params: {
     ...(lastErrorCode !== undefined ? { lastErrorCode } : {}),
     ...(lastErrorMessage ? { lastErrorMessage } : {}),
     introspectionSucceeded,
+    ...(debugTokenAppMismatch ? { debugTokenAppMismatch } : {}),
   };
 }
 
@@ -331,7 +345,10 @@ export async function recordMetaGraphErrorIntoSnapshot(params: {
   };
 }): Promise<MetaChannelCapabilitySnapshot | undefined> {
   const classified = classifyMetaGraphError(params.error);
-  if (!classified.tokenStatus && !classified.isPermissionError) {
+  if (classified.isDeliveryConstraint) {
+    return undefined;
+  }
+  if (!classified.tokenStatus && (!classified.isPermissionError || classified.missingPermissions.length === 0)) {
     return undefined;
   }
 

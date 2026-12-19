@@ -452,18 +452,71 @@ export async function batchUpsertRows(params: {
 // ── AES-256-GCM Secret Encryption for DB Columns ─────────────────────────────
 
 let ephemeralFieldKey: string | null = null;
-function getSecretEncryptionKey(): Buffer {
-  const configured =
-    process.env["META_TOKEN_ENCRYPTION_KEY"]?.trim() ||
-    process.env["DOCUMENT_SIGNING_SECRET"]?.trim() ||
-    process.env["SESSION_SECRET"]?.trim() ||
-    process.env["META_APP_SECRET"]?.trim() ||
-    process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
-  if (!configured && !ephemeralFieldKey) {
+let lastDecryptWarnAt = 0;
+
+function resolveSecretEncryptionSource(): {
+  source: "dedicated" | "fallback" | "ephemeral";
+  seed: string;
+  envName: string;
+} {
+  const dedicated = process.env["META_TOKEN_ENCRYPTION_KEY"]?.trim();
+  if (dedicated) {
+    return { source: "dedicated", seed: dedicated, envName: "META_TOKEN_ENCRYPTION_KEY" };
+  }
+  const fallbacks: Array<[string, string | undefined]> = [
+    ["DOCUMENT_SIGNING_SECRET", process.env["DOCUMENT_SIGNING_SECRET"]?.trim()],
+    ["SESSION_SECRET", process.env["SESSION_SECRET"]?.trim()],
+    ["META_APP_SECRET", process.env["META_APP_SECRET"]?.trim()],
+    ["SUPABASE_SERVICE_ROLE_KEY", process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim()],
+  ];
+  for (const [envName, value] of fallbacks) {
+    if (value) {
+      return { source: "fallback", seed: value, envName };
+    }
+  }
+  if (!ephemeralFieldKey) {
     ephemeralFieldKey = crypto.randomBytes(32).toString("hex");
   }
-  const seed = configured || ephemeralFieldKey || "selliboo-ephemeral-dev-key";
-  return crypto.createHash("sha256").update(seed).digest();
+  return { source: "ephemeral", seed: ephemeralFieldKey, envName: "ephemeral_memory" };
+}
+
+export function getSecretEncryptionKeyStatus(): {
+  configured: boolean;
+  source: "dedicated" | "fallback" | "ephemeral";
+  warning?: string | undefined;
+} {
+  const resolved = resolveSecretEncryptionSource();
+  if (resolved.source === "dedicated") {
+    return { configured: true, source: "dedicated" };
+  }
+  if (resolved.source === "fallback") {
+    return {
+      configured: true,
+      source: "fallback",
+      warning: `META_TOKEN_ENCRYPTION_KEY is not set; using ${resolved.envName} as fallback. Rotating ${resolved.envName} will make existing channel tokens unreadable.`,
+    };
+  }
+  return {
+    configured: false,
+    source: "ephemeral",
+    warning:
+      "META_TOKEN_ENCRYPTION_KEY is missing. Encrypted channel tokens cannot survive server restarts.",
+  };
+}
+
+function getSecretEncryptionKey(): Buffer {
+  const resolved = resolveSecretEncryptionSource();
+  return crypto.createHash("sha256").update(resolved.seed).digest();
+}
+
+function warnDecryptFailure(context: string): void {
+  const now = Date.now();
+  if (now - lastDecryptWarnAt < 30_000) return;
+  lastDecryptWarnAt = now;
+  const status = getSecretEncryptionKeyStatus();
+  console.warn(
+    `[crypto] Failed to decrypt stored secret (${context}). Active key source: ${status.source}. Restore META_TOKEN_ENCRYPTION_KEY or reconnect affected channels.`,
+  );
 }
 
 export function encryptDbSecret(plainText?: string | null): string | null {
@@ -478,26 +531,43 @@ export function encryptDbSecret(plainText?: string | null): string | null {
   return `enc:v1:${iv.toString("base64url")}.${tag.toString("base64url")}.${encrypted.toString("base64url")}`;
 }
 
-export function decryptDbSecret(stored?: string | null): string {
+export type DbSecretInspectionStatus = "empty" | "plaintext" | "ok" | "decrypt_failed";
+
+export function inspectDbSecret(stored?: string | null): {
+  status: DbSecretInspectionStatus;
+  value: string;
+} {
   const raw = (stored || "").trim();
-  if (!raw) return "";
-  if (!raw.startsWith("enc:v1:")) return raw;
+  if (!raw) return { status: "empty", value: "" };
+  if (!raw.startsWith("enc:v1:")) return { status: "plaintext", value: raw };
   const body = raw.slice("enc:v1:".length);
   const parts = body.split(".");
-  if (parts.length !== 3) return "";
+  if (parts.length !== 3) {
+    warnDecryptFailure("malformed_envelope");
+    return { status: "decrypt_failed", value: "" };
+  }
   const [ivB64, tagB64, dataB64] = parts;
-  if (!ivB64 || !tagB64 || !dataB64) return "";
+  if (!ivB64 || !tagB64 || !dataB64) {
+    warnDecryptFailure("missing_envelope_part");
+    return { status: "decrypt_failed", value: "" };
+  }
   try {
     const key = getSecretEncryptionKey();
     const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(ivB64, "base64url"));
     decipher.setAuthTag(Buffer.from(tagB64, "base64url"));
-    return Buffer.concat([
+    const value = Buffer.concat([
       decipher.update(Buffer.from(dataB64, "base64url")),
       decipher.final(),
     ]).toString("utf8");
+    return { status: "ok", value };
   } catch {
-    return "";
+    warnDecryptFailure("auth_tag_mismatch");
+    return { status: "decrypt_failed", value: "" };
   }
+}
+
+export function decryptDbSecret(stored?: string | null): string {
+  return inspectDbSecret(stored).value;
 }
 
 export async function probeTableList(

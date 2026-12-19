@@ -1754,11 +1754,23 @@ export async function handleMetaWebhookPost(
       : StrictMetaWebhookPayloadSchema.safeParse(rawParsed);
 
   if (!schemaResult.success) {
+    const issueMsg =
+      schemaResult.error.issues[0]?.message || `${endpoint} schema validation failed.`;
     await recordWebhookSecurityReject({
       endpoint,
       reason: "invalid_schema",
-      detail: schemaResult.error.issues[0]?.message || `${endpoint} schema validation failed.`,
+      detail: issueMsg,
     });
+    await recordWebhookEvent({
+      provider: "meta",
+      eventType: "invalid_schema",
+      status: "failed",
+      httpStatus: 400,
+      signatureVerified: true,
+      payloadSummary: `Rejected ${endpoint} webhook payload: ${issueMsg}`,
+      rawPayload: "",
+      errorMessage: issueMsg,
+    }).catch(() => undefined);
     return jsonResponse(
       { error: "Invalid Meta webhook payload schema.", code: "webhook_invalid_schema" },
       400,
@@ -1831,6 +1843,15 @@ export async function handleMetaWebhookPost(
       matched = scopedTenant;
     } else {
       if (!assetTenant) {
+        await recordWebhookEvent({
+          provider: "meta",
+          eventType: `${storeChannelKey}_unmatched_asset`,
+          status: "skipped",
+          httpStatus: 200,
+          signatureVerified: true,
+          payloadSummary: `Ignored ${endpoint} webhook for unmatched ${storeChannelKey} asset ${targetId}`,
+          rawPayload: "",
+        }).catch(() => undefined);
         ignoredCount++;
         continue;
       }
@@ -1840,6 +1861,17 @@ export async function handleMetaWebhookPost(
           reason: "unauthorized_app",
           detail: `Cross-mode Instagram event ignored on /api/webhooks/${endpoint}`,
         });
+        await recordWebhookEvent({
+          provider: "meta",
+          eventType: `${storeChannelKey}_cross_mode_skip`,
+          tenantUserId: assetTenant.userId,
+          tenantSlug: assetTenant.slug,
+          status: "skipped",
+          httpStatus: 200,
+          signatureVerified: true,
+          payloadSummary: `Skipped cross-mode ${storeChannelKey} event on /api/webhooks/${endpoint}`,
+          rawPayload: "",
+        }).catch(() => undefined);
         ignoredCount++;
         continue;
       }
@@ -1853,6 +1885,17 @@ export async function handleMetaWebhookPost(
           reason: "unauthorized_app",
           detail: `Asset app mismatch for app_id=${appIdParam}`,
         });
+        await recordWebhookEvent({
+          provider: "meta",
+          eventType: `${storeChannelKey}_app_mismatch`,
+          tenantUserId: assetTenant.userId,
+          tenantSlug: assetTenant.slug,
+          status: "skipped",
+          httpStatus: 200,
+          signatureVerified: true,
+          payloadSummary: `Skipped ${storeChannelKey} event: webhook app_id=${appIdParam} does not match bound app`,
+          rawPayload: "",
+        }).catch(() => undefined);
         ignoredCount++;
         continue;
       }
@@ -2384,6 +2427,18 @@ export async function handleTikTokWebhookPost(request: Request): Promise<Respons
   // Business comment/message webhooks match Business accounts strictly
   const matched = await findTenantByTikTokOpenId(targetAccountId, "business");
   if (!matched || (await isWorkspaceSuspended(matched.userId))) {
+    await recordWebhookEvent({
+      provider: "tiktok",
+      eventType: matched ? "workspace_suspended" : "unmatched_account",
+      ...(matched ? { tenantUserId: matched.userId, tenantSlug: matched.slug } : {}),
+      status: "skipped",
+      httpStatus: 200,
+      signatureVerified: true,
+      payloadSummary: matched
+        ? `Skipped TikTok ${event} event for suspended workspace`
+        : `Ignored TikTok ${event} event for unmatched account ${targetAccountId || "missing_id"}`,
+      rawPayload: "",
+    }).catch(() => undefined);
     return jsonResponse({ ok: true, ingested: 0 });
   }
   const bizTikTok = getTenantBusinessTikTok(matched.channels);
@@ -2489,7 +2544,20 @@ export async function handleTikTokWebhookPost(request: Request): Promise<Respons
     }
   }
 
-  if (!text) return jsonResponse({ ok: true, ingested: 0 });
+  if (!text) {
+    await recordWebhookEvent({
+      provider: "tiktok",
+      eventType: `${event || "tiktok"}_empty_text`,
+      tenantUserId: matched.userId,
+      tenantSlug: matched.slug,
+      status: "skipped",
+      httpStatus: 200,
+      signatureVerified: true,
+      payloadSummary: `Skipped TikTok ${event} event without message/comment text`,
+      rawPayload: "",
+    }).catch(() => undefined);
+    return jsonResponse({ ok: true, ingested: 0 });
+  }
   if (isReply && senderId && senderId === bizTikTok.openId) {
     return jsonResponse({ ok: true, ingested: 0 });
   }
@@ -2561,7 +2629,23 @@ export async function handleTikTokWebhookPost(request: Request): Promise<Respons
       statusLabel: "needs_action",
     }).catch(() => undefined);
   }
-  return jsonResponse({ ok: true, ingested: 1 });
+  await recordWebhookEvent({
+    provider: "tiktok",
+    eventType: isCommentEvent ? "comment" : "direct_message",
+    tenantUserId: matched.userId,
+    tenantSlug: matched.slug,
+    status: inquiry.syncedToSupabase ? "ok" : "failed",
+    httpStatus: 200,
+    signatureVerified: true,
+    payloadSummary: inquiry.syncedToSupabase
+      ? `Ingested TikTok ${isCommentEvent ? "comment" : "DM"} from ${resolvedHandle}`
+      : `TikTok ${isCommentEvent ? "comment" : "DM"} queued (inbox mirror failed — queued for sync retry)`,
+    rawPayload: "",
+    ...(inquiry.syncedToSupabase
+      ? {}
+      : { errorMessage: "Could not mirror TikTok message directly into inbox messages table." }),
+  }).catch(() => undefined);
+  return jsonResponse({ ok: true, ingested: 1, synced: inquiry.syncedToSupabase });
 }
 
 /** Cron-only queue drain; the caller proves itself with CRON_SECRET. */

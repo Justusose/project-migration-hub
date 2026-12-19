@@ -18,6 +18,7 @@ import crypto from "node:crypto";
 import { verifySupabaseUser } from "../../shared/auth.server";
 import { jsonResponse, safeTimingEqual } from "../../shared/http.server";
 import { buildMetaUnifiedOAuthResponse, buildPublicChannelsStatus, checkRateLimit, consumeOAuthStateNonce, disconnectTenantChannelById, escapeHtml, extractMetaSignedRequest, fetchAllMetaGraphPages, generatePkcePair, getMetaOAuthSigningKey, isAllowedInstagramCallbackUri, isAllowedMetaCallbackUri, isAllowedOAuthOrigin, isMetaOAuthConfigured, isMetaPkceEnabled, oauthSessionUnavailableResponse, parseAndVerifyMetaSignedRequest, parseRequestedCapabilitiesParam, resolveInstagramRedirectUri, resolveMetaLoginConfigId, resolveMetaOAuthScopes, resolveMetaRedirectUri, resolveOAuthBaseOrigin, sanitizeSafeMetaGraphNextUrl, signOAuthState } from "../../api.server";
+import { buildUnifiedFourChannelDiagnostics } from "../../channel-diagnostics.server";
 import { ConnectWhatsAppSchema, ConnectInstagramSchema, ConnectFacebookSchema, ConnectTikTokSchema, ChannelReplySchema } from "./schemas";
 
 function isChannelActiveAccountConflictError(err: unknown): boolean {
@@ -64,7 +65,10 @@ export async function handleGetChannels(request: Request): Promise<Response> {
 export async function handleGetChannelPermissions(request: Request): Promise<Response> {
   const user = await verifySupabaseUser(request);
   if (!user) return jsonResponse({ error: "Authentication required." }, 401);
-  const status = await buildPublicChannelsStatus(user.id);
+  const [status, diagnostics] = await Promise.all([
+    buildPublicChannelsStatus(user.id),
+    buildUnifiedFourChannelDiagnostics(user.id),
+  ]);
   return jsonResponse({
     apiVersion: META_GRAPH_API_VERSION,
     checkedAt: new Date().toISOString(),
@@ -73,6 +77,7 @@ export async function handleGetChannelPermissions(request: Request): Promise<Res
       instagram: status.instagram,
       facebook: status.facebook,
     },
+    diagnostics,
   });
 }
 
@@ -3802,6 +3807,13 @@ export async function runTenantChannelsHealthCheck(
           checkedAt: now,
         };
       }
+    } else if (cur.whatsapp.tokenDecryptFailed) {
+      waHealth = {
+        status: "error",
+        detail:
+          "Stored WhatsApp token could not be decrypted. Restore META_TOKEN_ENCRYPTION_KEY or reconnect WhatsApp.",
+        checkedAt: now,
+      };
     } else if (phoneId || token || savedWabaId) {
       waHealth = {
         status: "warning",
@@ -3842,11 +3854,11 @@ export async function runTenantChannelsHealthCheck(
           name?: string;
           error?: { code?: number; error_subcode?: number; message?: string };
         };
-        const isTokenDead =
+        const introspectionDisagreed =
           introspected.tokenStatus === "revoked" ||
           introspected.tokenStatus === "expired" ||
           introspected.tokenStatus === "invalid";
-        if (r.ok && !isTokenDead) {
+        if (r.ok) {
           let fbWebhookSuffix = "";
           let fbSubDegraded = false;
           const subRes = await ensureMetaAssetWebhookSubscription({
@@ -3870,12 +3882,20 @@ export async function runTenantChannelsHealthCheck(
             fbSubDegraded = true;
             fbWebhookSuffix = ` · Webhook repair needed (${subRes.error || "failed"})`;
           }
+          const introspectionWarning = introspectionDisagreed
+            ? introspected.debugTokenAppMismatch
+              ? " · Token check app mismatch (verify META_APP_ID / META_APP_SECRET)"
+              : " · Secondary token check disagreed (Page API responded OK)"
+            : "";
           fbSnapshotUpdate = evaluateMetaChannelCapabilitySnapshot({
             channel: "facebook",
             provider: "meta",
             assetId: pageId,
             assetName: j.name || cur.facebook.pageName || pageId,
-            tokenStatus: introspected.introspectionSucceeded ? "valid" : "unverified",
+            tokenStatus:
+              introspectionDisagreed || !introspected.introspectionSucceeded
+                ? "unverified"
+                : "valid",
             tokenExpiresAt: introspected.tokenExpiresAt ?? prevSnap?.tokenExpiresAt,
             dataAccessExpiresAt: introspected.dataAccessExpiresAt ?? prevSnap?.dataAccessExpiresAt,
             grantedScopes: introspected.grantedScopes,
@@ -3885,8 +3905,8 @@ export async function runTenantChannelsHealthCheck(
             checkedAt: now,
           });
           fbHealth = {
-            status: fbSubDegraded ? "warning" : "healthy",
-            detail: `Messenger API verified (${j.name || cur.facebook.pageName || pageId})${fbWebhookSuffix}`,
+            status: fbSubDegraded || introspectionDisagreed ? "warning" : "healthy",
+            detail: `Messenger API verified (${j.name || cur.facebook.pageName || pageId})${fbWebhookSuffix}${introspectionWarning}`,
             checkedAt: now,
           };
         } else {
@@ -3926,6 +3946,13 @@ export async function runTenantChannelsHealthCheck(
         verifiedFbPageSubHealthy = false;
         fbHealth = { status: "error", detail: "Could not reach Meta Graph API", checkedAt: now };
       }
+    } else if (cur.facebook.tokenDecryptFailed) {
+      fbHealth = {
+        status: "error",
+        detail:
+          "Stored Facebook token could not be decrypted. Restore META_TOKEN_ENCRYPTION_KEY or reconnect Facebook.",
+        checkedAt: now,
+      };
     } else {
       fbHealth = {
         status: "warning",
@@ -4052,6 +4079,13 @@ export async function runTenantChannelsHealthCheck(
           checkedAt: now,
         };
       }
+    } else if (cur.instagram.tokenDecryptFailed) {
+      igHealth = {
+        status: "error",
+        detail:
+          "Stored Instagram token could not be decrypted. Restore META_TOKEN_ENCRYPTION_KEY or reconnect Instagram.",
+        checkedAt: now,
+      };
     } else {
       igHealth = {
         status: "warning",
@@ -4064,8 +4098,20 @@ export async function runTenantChannelsHealthCheck(
   const businessTt = getTenantBusinessTikTok(cur);
   let updatedBusinessTikTok = checkPlatform("tiktok") ? businessTt : undefined;
   if (checkPlatform("tiktok") && businessTt?.connected) {
-    const bizCheck = await checkTikTokChannelHealth(businessTt);
-    updatedBusinessTikTok = bizCheck.updatedChannel;
+    if (businessTt.tokenDecryptFailed) {
+      updatedBusinessTikTok = {
+        ...businessTt,
+        lastHealthCheck: {
+          status: "error",
+          detail:
+            "Stored TikTok token could not be decrypted. Restore META_TOKEN_ENCRYPTION_KEY or reconnect TikTok.",
+          checkedAt: now,
+        },
+      };
+    } else {
+      const bizCheck = await checkTikTokChannelHealth(businessTt);
+      updatedBusinessTikTok = bizCheck.updatedChannel;
+    }
   }
 
   if (
@@ -4135,7 +4181,8 @@ export async function handleCheckChannelsHealth(request: Request): Promise<Respo
   }
 
   const { channels } = await runTenantChannelsHealthCheck(user.id);
-  return jsonResponse({ channels });
+  const diagnostics = await buildUnifiedFourChannelDiagnostics(user.id);
+  return jsonResponse({ channels, diagnostics });
 }
 
 export async function handleTikTokOAuthStart(request: Request): Promise<Response> {

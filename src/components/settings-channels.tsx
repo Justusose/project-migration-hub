@@ -59,6 +59,11 @@ import {
   WhatsAppEmbeddedSignupModal,
 } from "@/components/meta-workspace-panels";
 import { fetchMetaWebhookHealth, repairMetaSubscriptions } from "@/lib/meta-sync";
+import { ChannelDiagnosticsPanel } from "@/components/channel-diagnostics-panel";
+import type {
+  UnifiedChannelDiagnosticRow,
+  UnifiedFourChannelDiagnosticsReport,
+} from "@/lib/channel-diagnostics";
 
 type SocialKey = "whatsapp" | "instagram" | "facebook";
 type DisconnectKey = SocialKey | "tiktok_business";
@@ -331,12 +336,32 @@ export function ChannelsSubPage({
       Boolean(channelsStatus?.whatsapp.connected && channelsStatus.whatsapp.phoneNumberId),
   });
 
+  const [diagnosticsOverride, setDiagnosticsOverride] =
+    useState<UnifiedFourChannelDiagnosticsReport | null>(null);
+  const {
+    data: fetchedDiagnostics,
+    isLoading: loadingDiagnostics,
+    error: diagnosticsError,
+  } = useQuery({
+    queryKey: ["channelDiagnostics"],
+    queryFn: async () => {
+      const res = await fetchChannelPermissions();
+      if (res.error) throw new Error(res.error);
+      return res.diagnostics ?? null;
+    },
+    staleTime: 30_000,
+  });
+  const activeDiagnostics = diagnosticsOverride ?? fetchedDiagnostics;
+
   const loadPermissionsSnapshot = async (silent = false) => {
     if (!silent) setLoadingPermissions(true);
     try {
       const res = await fetchChannelPermissions();
       if (res.channels) {
         setPermissionsData(res.channels);
+      }
+      if (res.diagnostics) {
+        setDiagnosticsOverride(res.diagnostics);
       } else if (res.error && !silent) {
         onToast(res.error);
       }
@@ -787,10 +812,14 @@ export function ChannelsSubPage({
         onToast(res.error);
         return;
       }
+      if (res.diagnostics) {
+        setDiagnosticsOverride(res.diagnostics);
+      }
       if (res.channels) {
         setPermissionsData(res.channels);
         syncChannelCachesFromStatus(qc, res.channels);
         invalidateChannelRelatedQueries(qc);
+        void qc.invalidateQueries({ queryKey: ["channelDiagnostics"] });
       } else {
         void onRefresh();
       }
@@ -810,11 +839,15 @@ export function ChannelsSubPage({
         onToast(res.error);
         return;
       }
+      if (res.diagnostics) {
+        setDiagnosticsOverride(res.diagnostics);
+      }
       if (res.channels) {
         setPermissionsData(res.channels);
         syncChannelCachesFromStatus(qc, res.channels);
         invalidateChannelRelatedQueries(qc);
         void qc.invalidateQueries({ queryKey: ["metaWebhookHealth"] });
+        void qc.invalidateQueries({ queryKey: ["channelDiagnostics"] });
         const waStatus = res.channels.whatsapp.health?.status;
         onToast(
           waStatus === "healthy"
@@ -1111,6 +1144,55 @@ export function ChannelsSubPage({
           </div>
         )}
       </div>
+
+      {/* Unified 4-Channel Diagnostics Panel */}
+      <ChannelDiagnosticsPanel
+        report={activeDiagnostics}
+        isLoading={loadingDiagnostics}
+        isRefreshing={checkingHealth}
+        error={diagnosticsError instanceof Error ? diagnosticsError.message : null}
+        onRunFullCheck={() => void handleRunHealthCheck()}
+        onAction={(row: UnifiedChannelDiagnosticRow) => {
+          if (row.recommendedAction === "repair_webhook") {
+            if (row.channel === "whatsapp") {
+              void handleRepairWhatsAppWebhooks();
+            } else {
+              void (async () => {
+                setCheckingHealth(true);
+                try {
+                  const targetId =
+                    row.channel === "facebook"
+                      ? channelsStatus?.facebook.pageId
+                      : channelsStatus?.instagram.accountId;
+                  await repairMetaSubscriptions(targetId ? [targetId] : undefined).catch(
+                    () => null,
+                  );
+                  await handleRunHealthCheck();
+                } finally {
+                  setCheckingHealth(false);
+                }
+              })();
+            }
+            return;
+          }
+          if (row.channel === "tiktok") {
+            void handleConnectTikTok({
+              authMode: "account_holder",
+              forcePrompt: row.recommendedAction === "switch_tiktok_mode",
+            });
+            return;
+          }
+          if (row.recommendedAction === "configure_secrets") {
+            onToast(
+              `Add ${row.label} app credentials and verify token on your server, then click Run full check.`,
+            );
+            return;
+          }
+          void handleOneClickMeta(row.channel, {
+            rerequest: row.recommendedAction === "reconnect",
+          });
+        }}
+      />
 
       {/* Inline Connection Status / Error / Popup Fallback Banner */}
       {bannerFeedback && (

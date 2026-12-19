@@ -209,6 +209,7 @@ export function encryptSensitiveMetaField(plainText: string): string {
   return `${iv.toString("base64url")}.${tag.toString("base64url")}.${encrypted.toString("base64url")}`;
 }
 
+let lastMetaDecryptWarnAt = 0;
 export function decryptSensitiveMetaField(encoded: string): string {
   const parts = encoded.split(".");
   if (parts.length !== 3) return "";
@@ -224,6 +225,14 @@ export function decryptSensitiveMetaField(encoded: string): string {
     ]);
     return out.toString("utf8");
   } catch {
+    const now = Date.now();
+    if (now - lastMetaDecryptWarnAt >= 30_000) {
+      lastMetaDecryptWarnAt = now;
+      const dedicated = Boolean(process.env["META_TOKEN_ENCRYPTION_KEY"]?.trim());
+      console.warn(
+        `[meta-crypto] Failed to decrypt stored Meta vault field (dedicated key set: ${dedicated}). Check META_TOKEN_ENCRYPTION_KEY or reconnect channel.`,
+      );
+    }
     return "";
   }
 }
