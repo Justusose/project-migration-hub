@@ -1,7 +1,6 @@
 import crypto from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
-const DEFAULT_SUPABASE_URL = "https://vjmftozvmglitnkeikiz.supabase.co";
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function isUuid(value: string | null | undefined): boolean {
@@ -52,22 +51,25 @@ export function getResolvedSupabaseUrl(): string {
   return (
     process.env["SUPABASE_URL"]?.trim() ||
     process.env["VITE_SUPABASE_URL"]?.trim() ||
-    DEFAULT_SUPABASE_URL
+    ""
   );
 }
 
 export function getResolvedSupabaseHost(): string {
+  const url = getResolvedSupabaseUrl();
+  if (!url) return "";
   try {
-    return new URL(getResolvedSupabaseUrl()).hostname;
+    return new URL(url).hostname;
   } catch {
-    return getResolvedSupabaseUrl();
+    return url;
   }
 }
 
 export function getPgAdminConfig(): { url: string; serviceKey: string } | null {
+  const url = getResolvedSupabaseUrl();
   const serviceKey = process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
-  if (!serviceKey) return null;
-  return { url: getResolvedSupabaseUrl(), serviceKey };
+  if (!url || !serviceKey) return null;
+  return { url, serviceKey };
 }
 
 export function getPgAdminClient(): SupabaseClient | null {

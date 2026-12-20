@@ -671,7 +671,8 @@ export async function handleCatalogRoute(
       .single();
 
     if (insertErr || !inserted) {
-      return deps.jsonResponse({ error: insertErr?.message || "Could not create product." }, 500);
+      if (insertErr) console.error("[catalog] failed to create product:", insertErr.message);
+      return deps.jsonResponse({ error: "Could not create product." }, 500);
     }
 
     const newProduct: CatalogProduct = {
@@ -838,7 +839,8 @@ export async function handleCatalogRoute(
           .eq("user_id", user.id);
 
         if (upErr) {
-          return deps.jsonResponse({ error: upErr.message }, 500);
+          console.error("[catalog] failed to update product:", upErr.message);
+          return deps.jsonResponse({ error: "Could not update product." }, 500);
         }
       } else {
         await db.from("products").insert({
@@ -902,7 +904,8 @@ export async function handleCatalogRoute(
         .eq("user_id", user.id);
 
       if (delErr) {
-        return deps.jsonResponse({ error: delErr.message }, 500);
+        console.error("[catalog] failed to delete product:", delErr.message);
+        return deps.jsonResponse({ error: "Could not delete product." }, 500);
       }
 
       const updatedWs = await updateTenantCatalogWorkspace(user.id, (cur) => {

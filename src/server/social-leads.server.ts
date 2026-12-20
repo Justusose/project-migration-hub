@@ -2334,7 +2334,8 @@ export async function handleSocialLeadsRoute(
         .eq("id", existing.id)
         .eq("user_id", user.id);
       if (updErr) {
-        return jsonResponse({ error: updErr.message || "Could not update customer." }, 500);
+        console.error("[social-leads] failed to update customer:", updErr.message);
+        return jsonResponse({ error: "Could not update customer." }, 500);
       }
     } else {
       const { data: created, error: insErr } = await db
@@ -2350,7 +2351,8 @@ export async function handleSocialLeadsRoute(
         .select("id")
         .single();
       if (insErr || !created) {
-        return jsonResponse({ error: insErr?.message || "Could not create customer." }, 500);
+        if (insErr) console.error("[social-leads] failed to create customer:", insErr.message);
+        return jsonResponse({ error: "Could not create customer." }, 500);
       }
       customerId = created.id;
     }

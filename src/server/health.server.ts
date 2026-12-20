@@ -64,11 +64,12 @@ function sourcesFromDb(db: Db): HealthSources {
     },
     async scheduler() {
       const [hb, overdue] = await Promise.all([
-        anyTable(db, "scheduler_heartbeat").select("last_seen_at").order("last_seen_at", { ascending: false }).limit(1),
+        anyTable(db, "scheduler_heartbeat").select("id, last_seen_at").order("last_seen_at", { ascending: false }).limit(20),
         anyTable(db, "scheduler_jobs").select("id", { count: "exact", head: true }).eq("status", "scheduled").lt("run_at", iso(THRESHOLDS.schedulerOverdueSeconds * 1000)),
       ]);
       if (hb.error || overdue.error) throw new Error("query failed");
-      const last = (hb.data as { last_seen_at: string }[])[0];
+      const rows = (hb.data ?? []) as { id: string; last_seen_at: string }[];
+      const last = rows.find((r) => r.id === "runner") ?? rows[0];
       return {
         heartbeatAgeSeconds: last ? Math.round((Date.now() - new Date(last.last_seen_at).getTime()) / 1000) : null,
         overdueJobs: overdue.count ?? 0,

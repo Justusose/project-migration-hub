@@ -6,6 +6,7 @@ import { formatNaira, type OrderPipelineRecord } from "../../../lib/storefront-t
 import { ackPendingItemsForUser, getNextOrderNumberForUser, getPendingItemsForUser, getStorefrontByUserId, getTenantCatalogWorkspace, getTenantOrdersWorkspace, getTenantPaymentsWorkspace, getTenantSettingsWorkspace, updateTenantOrdersWorkspace } from "../../storefront-store.server";
 import { getUserScopedSupabaseClient, verifySupabaseUser } from "../../shared/auth.server";
 import { jsonResponse } from "../../shared/http.server";
+import { fetchAllRowsPaged } from "../../shared/query.server";
 import { createDocumentToken, ensureCustomerInUserSupabase } from "../../api.server";
 import { CreateOrderPipelineSchema, UpdateOrderPipelineSchema } from "./schemas";
 
@@ -24,28 +25,29 @@ export async function handleGetOrdersWorkspace(request: Request): Promise<Respon
 
   const [ordersRes, convosRes, msgsRes, customersRes, followUpsRes, productsRes] =
     await Promise.all([
-      db.from("orders").select("*").order("order_number", { ascending: false }),
-      db.from("conversations").select("*").order("updated_at", { ascending: false }),
+      fetchAllRowsPaged(() => db.from("orders").select("*").order("order_number", { ascending: false })),
+      fetchAllRowsPaged(() => db.from("conversations").select("*").order("updated_at", { ascending: false })),
       db
         .from("messages")
         .select("conversation_id,body,sender,created_at")
         .order("created_at", { ascending: false })
         .limit(400),
-      db.from("customers").select("id,name,phone,channel"),
-      db.from("follow_ups").select("id,customer_name,kind,status,scheduled_for,created_at"),
-      db.from("products").select("id,name,price").order("created_at", { ascending: true }),
+      fetchAllRowsPaged(() => db.from("customers").select("id,name,phone,channel").order("created_at", { ascending: false })),
+      fetchAllRowsPaged(() => db.from("follow_ups").select("id,customer_name,kind,status,scheduled_for,created_at").order("created_at", { ascending: false })),
+      fetchAllRowsPaged(() => db.from("products").select("id,name,price").order("created_at", { ascending: true })),
     ]);
 
   if (ordersRes.error) {
-    return jsonResponse({ error: ordersRes.error.message }, 500);
+    console.error("[orders/workspace] failed to load orders:", ordersRes.error.message);
+    return jsonResponse({ error: "Could not load orders right now." }, 500);
   }
 
-  const orders = ordersRes.data ?? [];
-  const conversations = convosRes.data ?? [];
+  const orders = ordersRes.data;
+  const conversations = convosRes.data;
   const messages = msgsRes.data ?? [];
-  const customers = customersRes.data ?? [];
-  const followUps = followUpsRes.data ?? [];
-  const products = productsRes.data ?? [];
+  const customers = customersRes.data;
+  const followUps = followUpsRes.data;
+  const products = productsRes.data;
 
   const { cards, ordersToPromoteToPaid } = hydrateOrdersPipelineWorkspace({
     orders,
@@ -92,6 +94,13 @@ export async function handleGetOrdersWorkspace(request: Request): Promise<Respon
     deliveryAreas: settingsWs.businessProfile.deliveryAreas,
     products: mergedProducts,
     currency: settingsWs.region.currency || "NGN",
+    truncated: {
+      orders: ordersRes.truncated,
+      conversations: convosRes.truncated,
+      customers: customersRes.truncated,
+      followUps: followUpsRes.truncated,
+      products: productsRes.truncated,
+    },
   });
 }
 
@@ -151,7 +160,8 @@ export async function handleCreateOrderPipeline(request: Request): Promise<Respo
       .single();
 
     if (convoErr || !convo) {
-      return jsonResponse({ error: convoErr?.message || "Could not create enquiry." }, 500);
+      if (convoErr) console.error("[orders/create] failed to create enquiry:", convoErr.message);
+      return jsonResponse({ error: "Could not create enquiry." }, 500);
     }
 
     const introText =
@@ -232,7 +242,8 @@ export async function handleCreateOrderPipeline(request: Request): Promise<Respo
     .single();
 
   if (orderErr || !createdOrder) {
-    return jsonResponse({ error: orderErr?.message || "Could not create order." }, 500);
+    if (orderErr) console.error("[orders/create] failed to create order:", orderErr.message);
+    return jsonResponse({ error: "Could not create order." }, 500);
   }
 
   const key = `ord:${createdOrder.id}`;

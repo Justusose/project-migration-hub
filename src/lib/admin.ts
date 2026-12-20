@@ -1684,3 +1684,97 @@ export const adminRunHealthMonitor = () =>
   adminFetch<{ opened: number; resolved: number; notified: number }>("/api/admin/health/run", { method: "POST" });
 export const adminSetOpsAlertStatus = (id: string, status: "acknowledged" | "resolved") =>
   adminFetch<{ ok: true }>(`/api/admin/health/alerts/${encodeURIComponent(id)}`, { method: "POST", body: JSON.stringify({ status }) });
+
+export interface AdminHealthLogEntry {
+  id: string;
+  timestamp: string;
+  source: "runner" | "healthcheck" | "monitor" | "recovery" | "alert" | "job";
+  status: "ok" | "warn" | "error";
+  title: string;
+  detail: string;
+  durationMs?: number | null;
+}
+
+export interface AdminHealthLogsResponse {
+  checkedAt: string;
+  runner: {
+    status: "healthy" | "degraded" | "missing";
+    lastRunAt: string | null;
+    ageSeconds: number | null;
+    healthyThresholdSeconds: number;
+    cronSecretConfigured: boolean;
+    lastSummary: {
+      ok: boolean | null;
+      ran: number;
+      failed: number;
+      skipped: number;
+      remaining: number;
+      durationMs: number | null;
+      lastError: string | null;
+    };
+  };
+  healthcheck: {
+    configured: boolean;
+    valid: boolean;
+    host: string | null;
+    reason: string | null;
+    lastPingAt: string | null;
+    lastPingOk: boolean | null;
+    lastPingStatus: number | null;
+    lastPingLatencyMs: number | null;
+    lastPingError: string | null;
+    history: Array<{
+      at: string;
+      ok: boolean;
+      trigger: string;
+      durationMs?: number;
+      httpStatus?: number | null;
+      error?: string | null;
+    }>;
+  };
+  heartbeats: Array<{ id: string; last_seen_at: string; detail: Record<string, unknown> }>;
+  jobCounts: Record<string, number>;
+  attentionJobs: Array<{
+    id: string;
+    kind: string;
+    platform: string;
+    source_id: string;
+    status: string;
+    attempts: number;
+    run_at: string;
+    last_error: string | null;
+    updated_at: string;
+    provider_id: string | null;
+  }>;
+  logs: AdminHealthLogEntry[];
+}
+
+export function useAdminHealthLogs() {
+  return useQuery({
+    queryKey: ["admin", "health", "logs"],
+    queryFn: () => adminFetch<AdminHealthLogsResponse>("/api/admin/health/logs"),
+    refetchInterval: 30_000,
+  });
+}
+
+export const adminPingHealthcheck = () =>
+  adminFetch<{
+    configured: boolean;
+    ok: boolean;
+    status: number | null;
+    latencyMs: number | null;
+    host: string | null;
+    error: string | null;
+  }>("/api/admin/health/ping-healthcheck", { method: "POST" });
+
+export const adminRunSchedulerRunner = () =>
+  adminFetch<{
+    ok: boolean;
+    ran: number;
+    failed: number;
+    skipped: number;
+    remaining: number;
+    durationMs: number;
+    monitorRan: boolean;
+  }>("/api/admin/health/run-runner", { method: "POST" });
+

@@ -7,7 +7,7 @@ export const THRESHOLDS = {
   dbSlowMs: 500,
   queueStalledSeconds: 10 * 60,
   queueBacklogWarn: 500,
-  schedulerHeartbeatStaleSeconds: 2 * 3600,
+  schedulerHeartbeatStaleSeconds: 3 * 60,
   schedulerOverdueSeconds: 15 * 60,
   providerErrorRateWarn: 0.2,
   providerErrorRateDown: 0.6,

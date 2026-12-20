@@ -61,9 +61,29 @@ function isLocalOrPlatformPreviewHost(hostHeader: string): boolean {
   );
 }
 
-async function attachSubdomainStorefrontHeader(request: Request): Promise<Request> {
+export async function attachSubdomainStorefrontHeader(request: Request): Promise<Request> {
+  const hadSpoofableHeader =
+    request.headers.has("x-selliboo-store-slug") || request.headers.has("x-oja-store-slug");
+
+  const rebuildRequest = (headers: Headers): Request => {
+    const hasBody = request.method !== "GET" && request.method !== "HEAD" && request.body !== null;
+    return new Request(request.url, {
+      method: request.method,
+      headers,
+      ...(hasBody ? { body: request.body, duplex: "half" } : {}),
+    } as RequestInit);
+  };
+
+  const sanitizedHeaders = hadSpoofableHeader ? new Headers(request.headers) : null;
+  if (sanitizedHeaders) {
+    sanitizedHeaders.delete("x-selliboo-store-slug");
+    sanitizedHeaders.delete("x-oja-store-slug");
+  }
+
   const hostHeader = request.headers.get("x-forwarded-host") || request.headers.get("host") || "";
-  if (!hostHeader || isLocalOrPlatformPreviewHost(hostHeader)) return request;
+  if (!hostHeader || isLocalOrPlatformPreviewHost(hostHeader)) {
+    return sanitizedHeaders ? rebuildRequest(sanitizedHeaders) : request;
+  }
 
   const url = new URL(request.url);
   if (
@@ -73,7 +93,7 @@ async function attachSubdomainStorefrontHeader(request: Request): Promise<Reques
     url.pathname.startsWith("/assets/") ||
     url.pathname.startsWith("/_build/")
   ) {
-    return request;
+    return sanitizedHeaders ? rebuildRequest(sanitizedHeaders) : request;
   }
 
   const cleanPath = url.pathname.replace(/\/+$/, "") || "/";
@@ -83,21 +103,19 @@ async function attachSubdomainStorefrontHeader(request: Request): Promise<Reques
     !cleanPath.startsWith("/products/") &&
     cleanPath !== "/track"
   ) {
-    return request;
+    return sanitizedHeaders ? rebuildRequest(sanitizedHeaders) : request;
   }
 
   const { findStorefrontSlugByHost } = await import("./server/storefront-store.server");
   const storeSlug = await findStorefrontSlugByHost(hostHeader);
-  if (!storeSlug) return request;
+  if (!storeSlug) {
+    return sanitizedHeaders ? rebuildRequest(sanitizedHeaders) : request;
+  }
 
-  const headers = new Headers(request.headers);
+  const headers = sanitizedHeaders ?? new Headers(request.headers);
+  headers.delete("x-oja-store-slug");
   headers.set("x-selliboo-store-slug", storeSlug);
-  const hasBody = request.method !== "GET" && request.method !== "HEAD" && request.body !== null;
-  return new Request(request.url, {
-    method: request.method,
-    headers,
-    ...(hasBody ? { body: request.body, duplex: "half" } : {}),
-  } as RequestInit);
+  return rebuildRequest(headers);
 }
 
 // Hosting compresses every response at the edge. Never compress a body (gzip, brotli,

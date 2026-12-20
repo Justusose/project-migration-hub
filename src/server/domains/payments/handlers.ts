@@ -17,6 +17,7 @@ import crypto from "node:crypto";
 import { z } from "zod";
 import { getSupabasePublicConfig, getUserScopedSupabaseClient, verifySupabaseUser } from "../../shared/auth.server";
 import { jsonResponse, safeTimingEqual } from "../../shared/http.server";
+import { fetchAllRowsPaged } from "../../shared/query.server";
 import { loadPaystackIntentForReference, verifyPaystackReferenceAgainstIntent } from "../../shared/paystack-intent.server";
 import { resolveAuthorizedMerchantWhatsAppCredentials } from "../../merchant-whatsapp.server";
 import {
@@ -580,13 +581,14 @@ export async function handleGetPaymentsWorkspace(request: Request): Promise<Resp
     getMerchantPayoutState(user.id),
     getStorefrontByUserId(user.id),
     getPendingItemsForUser(user.id),
-    db.from("orders").select("*").order("order_number", { ascending: false }),
-    db.from("customers").select("id,name,phone"),
+    fetchAllRowsPaged(() => db.from("orders").select("*").order("order_number", { ascending: false })),
+    fetchAllRowsPaged(() => db.from("customers").select("id,name,phone").order("created_at", { ascending: false })),
     db.from("profiles").select("business_name").eq("id", user.id).maybeSingle(),
   ]);
 
   if (ordersRes.error) {
-    return jsonResponse({ error: ordersRes.error.message }, 500);
+    console.error("[payments/workspace] failed to load orders:", ordersRes.error.message);
+    return jsonResponse({ error: "Could not load payments right now." }, 500);
   }
 
   const businessName = profileRes.data?.business_name || storefront?.businessName || "Oja Store";
@@ -1836,6 +1838,12 @@ export async function handleConnectPaystackSubaccount(request: Request): Promise
 
   const currentSettings = await getTenantSettingsWorkspace(user.id);
   const { url: supabaseUrl, key: supabaseKey } = getSupabasePublicConfig();
+  if (!supabaseUrl || !supabaseKey) {
+    return jsonResponse(
+      { error: "Authentication service is temporarily unavailable." },
+      503,
+    );
+  }
   let stepUpVerifiedAt: string;
   try {
     stepUpVerifiedAt = await verifyMerchantPasswordStepUp({

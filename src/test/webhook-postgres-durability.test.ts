@@ -710,11 +710,11 @@ describe("Durable PostgreSQL Webhook Inbox, Deduplication, Leases & Dead-Letter 
       ]),
     );
 
-    const inngestSrc = fs.readFileSync(
-      path.join(repoRoot, "src/server/scheduler-inngest.server.ts"),
+    const runnerSrc = fs.readFileSync(
+      path.join(repoRoot, "src/server/scheduler-runner.server.ts"),
       "utf8",
     );
-    expect(inngestSrc).toContain("webhook-queue-drain");
+    expect(runnerSrc).toContain("drainWebhookQueue");
 
     const apiSrc = fs.readFileSync(path.join(repoRoot, "src/server/api.server.ts"), "utf8");
     expect(apiSrc).not.toMatch(/setImmediate\s*\(/);

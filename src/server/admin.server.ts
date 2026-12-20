@@ -2764,6 +2764,22 @@ export async function handleAdminRoute(
       await writeAdminAudit(actor, "ops_monitor_run", "system", "health", `opened=${o.opened} resolved=${o.resolved}`, { request });
       return jsonResponse({ opened: o.opened, resolved: o.resolved, notified: o.notified });
     }
+    if (pathname === "/api/admin/health/logs" && method === "GET") {
+      const { handleAdminHealthLogs } = await import("./domains/scheduler/handlers");
+      return handleAdminHealthLogs();
+    }
+    if (pathname === "/api/admin/health/ping-healthcheck" && method === "POST") {
+      const { handleAdminHealthcheckPing } = await import("./domains/scheduler/handlers");
+      const res = await handleAdminHealthcheckPing();
+      await writeAdminAudit(actor, "healthcheck_manual_ping", "system", "healthcheck_io", `status=${res.status}`, { request });
+      return res;
+    }
+    if (pathname === "/api/admin/health/run-runner" && method === "POST") {
+      const { handleAdminRunRunner } = await import("./domains/scheduler/handlers");
+      const res = await handleAdminRunRunner();
+      await writeAdminAudit(actor, "scheduler_runner_manual_run", "system", "scheduler_runner", `status=${res.status}`, { request });
+      return res;
+    }
     const am = /^\/api\/admin\/health\/alerts\/([0-9a-f-]{36})$/i.exec(pathname);
     if (am?.[1] && method === "POST") {
       let body: { status?: string } = {};

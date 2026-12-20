@@ -657,17 +657,21 @@
   ],
   "type": "application/json"
  },
- "GET /api/public/scheduler": {
-  "status": null,
+ "GET /api/internal/scheduler/run": {
+  "status": 503,
   "code": null,
-  "keys": [],
-  "type": "unhandled"
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
  },
- "POST /api/public/scheduler": {
-  "status": null,
+ "POST /api/internal/scheduler/run": {
+  "status": 503,
   "code": null,
-  "keys": [],
-  "type": "unhandled"
+  "keys": [
+   "error"
+  ],
+  "type": "application/json"
  },
  "POST /api/settings/account/delete": {
   "status": 401,

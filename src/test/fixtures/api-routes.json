@@ -329,11 +329,11 @@
 },
 {
 "method": "GET",
-"path": "/api/public/scheduler"
+"path": "/api/internal/scheduler/run"
 },
 {
 "method": "POST",
-"path": "/api/public/scheduler"
+"path": "/api/internal/scheduler/run"
 },
 {
 "method": "POST",

@@ -165,8 +165,6 @@ interface MetaPlatformStoreState {
   rateLimitSnapshot: MetaRateLimitSnapshot;
 }
 
-const DEFAULT_SUPABASE_URL = "https://vjmftozvmglitnkeikiz.supabase.co";
-
 const IS_VERCEL = Boolean(process.env["VERCEL"]);
 const VITEST_WORKER =
   process.env["VITEST"] === "true"

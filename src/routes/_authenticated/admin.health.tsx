@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AdminShell } from "@/components/admin-shell";
@@ -70,11 +70,19 @@ function HealthPage() {
       title="System health"
       intro="Live status of everything Selliboo depends on. Checks run automatically every 5 minutes and alert Super Admins by email."
       action={
-        canManage ? (
-          <button type="button" className="btn btn-primary" disabled={run.isPending} onClick={() => run.mutate()}>
-            {run.isPending ? "Checking…" : "Run checks now"}
-          </button>
-        ) : undefined
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/admin/health-logs"
+            className="inline-flex min-h-[38px] items-center rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
+          >
+            Health logs &amp; Healthchecks.io
+          </Link>
+          {canManage && (
+            <button type="button" className="btn btn-primary" disabled={run.isPending} onClick={() => run.mutate()}>
+              {run.isPending ? "Checking…" : "Run checks now"}
+            </button>
+          )}
+        </div>
       }
     >
       {health.isLoading ? (

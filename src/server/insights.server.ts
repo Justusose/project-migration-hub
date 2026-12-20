@@ -453,9 +453,7 @@ Generate concise, actionable Nigerian SME retail recommendations referencing the
       return deps.jsonResponse({ aiBrief });
     } catch (err) {
       console.error("[insights/ai-advisor]", err);
-      const message =
-        err instanceof Error ? err.message : "Could not generate AI recommendations right now.";
-      return deps.jsonResponse({ error: message }, 502);
+      return deps.jsonResponse({ error: "Could not generate AI recommendations right now." }, 502);
     }
   }
 

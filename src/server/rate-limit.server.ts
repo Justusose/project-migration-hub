@@ -62,7 +62,7 @@ const pgStore: RateLimitStore = {
   },
 };
 
-let defaultStore: RateLimitStore =
+const defaultStore: RateLimitStore =
   typeof process !== "undefined" && process.env["VITEST"] === "true"
     ? { hit: async () => ({ allowed: true, hits: 0, resetAt: Date.now() }) } // tests opt in via setRateLimitStoreForTests
     : pgStore;
@@ -176,6 +176,7 @@ async function applyRule(
 }
 
 export interface EnforceDeps {
+  verifyUserId?: (request: Request) => Promise<string | null>;
   planForUser?: (userId: string) => Promise<string | null>;
   merchantLimitsForUser?: (userId: string) => Promise<MerchantLimit[]>;
 }
@@ -187,7 +188,14 @@ export async function enforceRateLimits(request: Request, deps: EnforceDeps = {}
   if (!match) return null;
   const policy: RateLimitPolicy = match.policy;
   const ip = clientIp(request);
-  const user = bearerSubject(request);
+  const hasBearer = (request.headers.get("authorization") ?? "").toLowerCase().startsWith("bearer ");
+  const needsVerifiedUser =
+    hasBearer &&
+    Boolean(deps.verifyUserId) &&
+    (policy.rules.some((r) => r.scope === "user") ||
+      Boolean(deps.merchantLimitsForUser) ||
+      Boolean(match.aiQuota));
+  const user = needsVerifiedUser ? await deps.verifyUserId!(request).catch(() => null) : null;
   const ctx = { path: url.pathname, ip };
   try {
     for (const rule of policy.rules) {

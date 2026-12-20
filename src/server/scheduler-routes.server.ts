@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ScheduleJobSchema, type SchedulerJob } from '../lib/scheduler';
-import { checked, schedulerDb, wakeSchedulerJob } from './scheduler-store.server';
+import { checked, schedulerDb } from './scheduler-store.server';
+import { evaluateRunnerHealth } from './domains/scheduler/service';
 import { getTenantChannels, getTenantFollowUpsWorkspace, getTenantSocialContentWorkspace } from './storefront-store.server';
 import { buildConnectedSocialAccounts } from './social-content.server';
 import { getActiveStaffRecord, readTokenAssurance } from './platform-staff.server';
@@ -31,8 +32,11 @@ export async function handleSchedulerRoute(request:Request,deps:Deps):Promise<Re
    let query=db.from('scheduler_jobs').select('*').order('created_at',{ascending:false}).limit(100);
    if(!admin) query=query.eq('user_id',user.id);
    const jobs=checked(await query);
-   const heartbeat=admin?checked(await db.from('scheduler_heartbeat').select('*')):[];
-   return Response.json({jobs,heartbeat,connected:Boolean(process.env['INNGEST_SIGNING_KEY'] && process.env['INNGEST_API_KEY'] && process.env['LOVABLE_API_KEY'])},{headers:{'Cache-Control':'no-store'}});
+   const heartbeat=checked(await db.from('scheduler_heartbeat').select('*')) as Array<{id:string;last_seen_at:string;detail?:Record<string,unknown>|null}>;
+   const runnerHb=heartbeat.find(h=>h.id==='runner');
+   const runnerHealth=evaluateRunnerHealth(runnerHb?.last_seen_at);
+   const safeHeartbeat=admin?heartbeat.map(h=>{const d=h.detail && typeof h.detail==='object'?{...h.detail}:{};delete d['history'];return {id:h.id,last_seen_at:h.last_seen_at,detail:d};}):[];
+   return Response.json({jobs,heartbeat:safeHeartbeat,connected:runnerHealth.status==='healthy',runnerStatus:runnerHealth.status,lastRunAt:runnerHealth.lastRunAt,runnerAgeSeconds:runnerHealth.ageSeconds,healthyThresholdSeconds:runnerHealth.healthyThresholdSeconds},{headers:{'Cache-Control':'no-store'}});
   }
   if(url.pathname==='/api/scheduler' && request.method==='POST') {
    const input=ScheduleJobSchema.parse(await request.json());
@@ -50,9 +54,7 @@ export async function handleSchedulerRoute(request:Request,deps:Deps):Promise<Re
    const result=await db.from('scheduler_jobs').insert({user_id:user.id,kind:input.kind,source_id:input.sourceId,platform:input.platform,run_at:new Date(input.runAt).toISOString(),timezone:input.timezone,payload:{...(input.templateName?{templateName:input.templateName}:{}),...(input.templateLanguage?{templateLanguage:input.templateLanguage}:{})}}).select('*').single();
    if(result.error?.code==='23505') return Response.json({error:'This item already has a job on this channel; edit or resume that job'},{status:409});
    const job=checked(result) as SchedulerJob;
-   let dispatchError:string|null=null;
-   try {await wakeSchedulerJob(job);} catch(error) {dispatchError=error instanceof Error?error.message:'Automatic dispatch failed';}
-   return Response.json({job,dispatchError},{status:201});
+   return Response.json({job,dispatchError:null},{status:201});
   }
   const match=/^\/api\/(?:admin\/)?scheduler\/([0-9a-f-]{36})(?:\/(history|reconcile))?$/.exec(url.pathname);
   if(match?.[1]) {
@@ -79,9 +81,7 @@ export async function handleSchedulerRoute(request:Request,deps:Deps):Promise<Re
     const rows=checked(await db.rpc('selliboo_edit_scheduler_job',{p_id:job.id,p_user:job.user_id,p_revision:input.revision,p_action:input.action,...(input.runAt?{p_run_at:input.runAt}:{})})) as SchedulerJob[];
     const updated=rows[0];
     if(!updated) return Response.json({error:'Job changed or execution already started. Refresh before editing.'},{status:409});
-    let dispatchError:string|null=null;
-    try {await wakeSchedulerJob(updated);} catch(error){dispatchError=error instanceof Error?error.message:'Dispatch failed';}
-    return Response.json({job:updated,dispatchError});
+    return Response.json({job:updated,dispatchError:null});
    }
   }
   if(url.pathname==='/api/scheduler/consent' && request.method==='POST') {

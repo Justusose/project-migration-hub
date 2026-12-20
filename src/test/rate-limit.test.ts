@@ -39,15 +39,56 @@ describe("distributed rate limiting", () => {
     expect(body.retryAfterSeconds).toBeGreaterThan(0);
   });
 
-  it("limits users independently of IP", async () => {
+  it("limits verified users independently of IP", async () => {
     setRateLimitStoreForTests(createMemoryRateLimitStore());
     const user = "11111111-1111-4111-8111-111111111111";
     const out: number[] = [];
     for (let i = 0; i < 16; i++) {
-      const r = await enforceRateLimits(req("/api/ai/generate-section", "POST", `10.0.0.${i}`, { authorization: token(user) }));
+      const r = await enforceRateLimits(
+        req("/api/ai/generate-section", "POST", `10.0.0.${i}`, { authorization: token(user) }),
+        { verifyUserId: async () => user },
+      );
       out.push(r?.status ?? 200);
     }
     expect(out.filter((s) => s === 429).length).toBe(1);
+  });
+
+  it("ignores unverified forged bearer sub claims so attackers cannot lock out a victim merchant", async () => {
+    setRateLimitStoreForTests(createMemoryRateLimitStore());
+    const victim = "33333333-3333-4333-8333-333333333333";
+    let planLookups = 0;
+    let customLimitLookups = 0;
+    for (let i = 0; i < 25; i++) {
+      await enforceRateLimits(
+        req("/api/ai/generate-section", "POST", `198.51.100.${i}`, { authorization: token(victim) }),
+        {
+          verifyUserId: async () => null, // forged/invalid token
+          planForUser: async () => {
+            planLookups += 1;
+            return "free";
+          },
+          merchantLimitsForUser: async () => {
+            customLimitLookups += 1;
+            return [{ id: "m1", policy: "all", period: "daily", max_requests: 1, active: true }];
+          },
+        },
+      );
+    }
+    expect(planLookups).toBe(0);
+    expect(customLimitLookups).toBe(0);
+
+    // Victim with a genuinely verified session still succeeds immediately
+    const victimRes = await enforceRateLimits(
+      req("/api/ai/generate-section", "POST", "203.0.113.5", { authorization: token(victim) }),
+      {
+        verifyUserId: async () => victim,
+        planForUser: async () => "free",
+        merchantLimitsForUser: async () => [
+          { id: "m1", policy: "all", period: "daily", max_requests: 1, active: true },
+        ],
+      },
+    );
+    expect(victimRes).toBeNull();
   });
 
   it("enforces the plan's daily AI quota", async () => {
@@ -58,6 +99,7 @@ describe("distributed rate limiting", () => {
     for (let i = 0; i < 21; i++) {
       now += 61_000; // new minute each call so only the daily quota applies
       last = await enforceRateLimits(req("/api/ai/generate-section", "POST", "9.9.9.9", { authorization: token(user) }), {
+        verifyUserId: async () => user,
         planForUser: async () => "free",
       });
     }
@@ -96,7 +138,9 @@ describe("per-merchant custom limits", () => {
 describe("per-merchant daily limit enforcement", () => {
   it("blocks the merchant after their daily cap, from any IP", async () => {
     setRateLimitStoreForTests(createMemoryRateLimitStore());
+    const user = "11111111-1111-4111-8111-111111111111";
     const deps = {
+      verifyUserId: async () => user,
       merchantLimitsForUser: async () => [
         { id: "x", policy: "all" as const, period: "daily" as const, max_requests: 3, active: true },
       ],

@@ -364,7 +364,6 @@ export interface StoreDataFile {
   adminAuditFallback: StoredAdminAuditEntry[];
 }
 
-const DEFAULT_SUPABASE_URL = "https://vjmftozvmglitnkeikiz.supabase.co";
 const STORAGE_BUCKET = "oja-storefronts";
 
 const IS_VERCEL = Boolean(process.env["VERCEL"]);
@@ -387,11 +386,11 @@ function assertConfinedDataPath(target: string): void {
 
 export function getSupabaseAdminConfig(): { url: string; serviceKey: string } | null {
   const serviceKey = process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
-  if (!serviceKey) return null;
   const url =
     process.env["SUPABASE_URL"]?.trim() ||
     process.env["VITE_SUPABASE_URL"]?.trim() ||
-    DEFAULT_SUPABASE_URL;
+    "";
+  if (!url || !serviceKey) return null;
   return { url, serviceKey };
 }
 

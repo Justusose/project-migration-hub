@@ -4,42 +4,54 @@ import { hasPermission, type ImpersonationScope } from "../../lib/admin-permissi
 import { verifyImpersonationToken } from "../enterprise-store.server";
 import { getActiveStaffRecord, readTokenAssurance } from "../platform-staff.server";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-export const DEFAULT_SUPABASE_URL = "https://vjmftozvmglitnkeikiz.supabase.co";
-export const DEFAULT_SUPABASE_KEY = "sb_publishable_m0T17Vd-N3l67Yb3LUwGWQ_6xbkOZcl";
-
-export function getSupabasePublicConfig() {
+export function getSupabasePublicConfig(): { url: string; key: string } {
   return {
-    url: process.env["SUPABASE_URL"] || process.env["VITE_SUPABASE_URL"] || DEFAULT_SUPABASE_URL,
-    key:
+    url: (process.env["SUPABASE_URL"] || process.env["VITE_SUPABASE_URL"] || "").trim(),
+    key: (
       process.env["SUPABASE_PUBLISHABLE_KEY"] ||
       process.env["VITE_SUPABASE_PUBLISHABLE_KEY"] ||
-      DEFAULT_SUPABASE_KEY,
+      ""
+    ).trim(),
   };
 }
+
+const verifiedRawUserCache = new WeakMap<
+  Request,
+  Promise<{ id: string; email?: string | undefined } | null>
+>();
 
 export async function verifyRawSupabaseUser(
   request: Request,
 ): Promise<{ id: string; email?: string | undefined } | null> {
-  const authHeader = request.headers.get("authorization") ?? "";
-  if (!authHeader.toLowerCase().startsWith("bearer ")) return null;
-  const token = authHeader.slice(7).trim();
-  if (!token) return null;
+  const cached = verifiedRawUserCache.get(request);
+  if (cached) return cached;
 
-  const { url, key } = getSupabasePublicConfig();
-  try {
-    const res = await fetch(`${url}/auth/v1/user`, {
-      headers: {
-        apikey: key,
-        Authorization: `Bearer ${token}`,
-      },
-    });
-    if (!res.ok) return null;
-    const user = (await res.json()) as { id?: string; email?: string };
-    if (!user.id) return null;
-    return { id: user.id, email: user.email };
-  } catch {
-    return null;
-  }
+  const lookup = (async () => {
+    const authHeader = request.headers.get("authorization") ?? "";
+    if (!authHeader.toLowerCase().startsWith("bearer ")) return null;
+    const token = authHeader.slice(7).trim();
+    if (!token) return null;
+
+    const { url, key } = getSupabasePublicConfig();
+    if (!url || !key) return null;
+    try {
+      const res = await fetch(`${url}/auth/v1/user`, {
+        headers: {
+          apikey: key,
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (!res.ok) return null;
+      const user = (await res.json()) as { id?: string; email?: string };
+      if (!user.id) return null;
+      return { id: user.id, email: user.email };
+    } catch {
+      return null;
+    }
+  })();
+
+  verifiedRawUserCache.set(request, lookup);
+  return lookup;
 }
 
 export async function verifySupabaseUser(request: Request): Promise<{
@@ -97,6 +109,7 @@ export function getUserScopedSupabaseClient(request: Request): SupabaseClient<Da
   const authHeader = request.headers.get("authorization") ?? "";
   if (!authHeader.toLowerCase().startsWith("bearer ")) return null;
   const { url, key } = getSupabasePublicConfig();
+  if (!url || !key) return null;
   return createClient<Database>(url, key, {
     auth: { persistSession: false, autoRefreshToken: false },
     global: {

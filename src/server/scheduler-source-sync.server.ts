@@ -1,6 +1,6 @@
 import { FollowUpDraftItemSchema } from '../lib/customers-followups';
 import type { SchedulerJob } from '../lib/scheduler';
-import { checked,schedulerDb,wakeSchedulerJob } from './scheduler-store.server';
+import { checked,schedulerDb } from './scheduler-store.server';
 import { getTenantSettingsWorkspace } from './storefront-store.server';
 import { getPgAdminClient,isStrictPostgresRequired } from './postgres-db.server';
 
@@ -49,15 +49,12 @@ export async function syncFollowupSchedule(request:Request,response:Response,use
  const platform=draft.channel.toLowerCase();
  if(!['facebook','instagram','whatsapp'].includes(platform)) return response;
  const settings=await getTenantSettingsWorkspace(userId);
- let next:SchedulerJob|undefined;
  const job=jobs.find(j=>j.platform===platform);
  if(job && job.status==='scheduled') {
   if(Date.parse(job.run_at)===Date.parse(draft.scheduledFor)) return response;
-  const rows=checked(await db.rpc('selliboo_edit_scheduler_job',{p_id:job.id,p_user:userId,p_revision:job.revision,p_action:'edit',p_run_at:draft.scheduledFor})) as SchedulerJob[];
-  next=rows[0];
+  checked(await db.rpc('selliboo_edit_scheduler_job',{p_id:job.id,p_user:userId,p_revision:job.revision,p_action:'edit',p_run_at:draft.scheduledFor}));
  } else if(!job) {
-  next=checked(await db.from('scheduler_jobs').insert({user_id:userId,kind:'follow_up',source_id:draft.id,platform,run_at:draft.scheduledFor,timezone:settings.region.timezone}).select('*').single()) as SchedulerJob;
+  checked(await db.from('scheduler_jobs').insert({user_id:userId,kind:'follow_up',source_id:draft.id,platform,run_at:draft.scheduledFor,timezone:settings.region.timezone}).select('*').single());
  }
- if(next) {try{await wakeSchedulerJob(next);}catch(error){console.error('[scheduler] follow-up dispatch failed',error);}}
  return response;
 }

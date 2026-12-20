@@ -2676,9 +2676,7 @@ export async function handleWebhookDrain(request: Request): Promise<Response> {
         "Retry-After": "30",
       });
     }
-    return jsonResponse(
-      { error: err instanceof Error ? err.message : "Failed to drain webhook queue." },
-      500,
-    );
+    console.error("[webhooks/drain] unexpected error:", err instanceof Error ? err.message : String(err));
+    return jsonResponse({ error: "Failed to drain webhook queue." }, 500);
   }
 }

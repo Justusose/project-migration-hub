@@ -9,16 +9,14 @@ import {
 } from "../lib/mfa-security";
 import { getPgAdminClient, isStrictPostgresRequired, isUuid } from "./postgres-db.server";
 
-const DEFAULT_SUPABASE_URL = "https://vjmftozvmglitnkeikiz.supabase.co";
-const DEFAULT_SUPABASE_KEY = "sb_publishable_m0T17Vd-N3l67Yb3LUwGWQ_6xbkOZcl";
-
-function getSupabasePublicConfig() {
+function getSupabasePublicConfig(): { url: string; key: string } {
   return {
-    url: process.env["SUPABASE_URL"] || process.env["VITE_SUPABASE_URL"] || DEFAULT_SUPABASE_URL,
-    key:
+    url: (process.env["SUPABASE_URL"] || process.env["VITE_SUPABASE_URL"] || "").trim(),
+    key: (
       process.env["SUPABASE_PUBLISHABLE_KEY"] ||
       process.env["VITE_SUPABASE_PUBLISHABLE_KEY"] ||
-      DEFAULT_SUPABASE_KEY,
+      ""
+    ).trim(),
   };
 }
 
@@ -117,6 +115,7 @@ export async function resolveSupabaseSessionAuth(
   if (!token) return null;
 
   const { url, key } = getSupabasePublicConfig();
+  if (!url || !key) return null;
   try {
     const res = await fetch(`${url}/auth/v1/user`, {
       headers: {
@@ -593,6 +592,7 @@ export async function verifyUserPasswordForRecovery(
 ): Promise<boolean> {
   if (!email || !password) return false;
   const { url, key } = getSupabasePublicConfig();
+  if (!url || !key) return false;
   try {
     const res = await fetch(`${url}/auth/v1/token?grant_type=password`, {
       method: "POST",

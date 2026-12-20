@@ -5,7 +5,7 @@ import { resolveSafeExternalMediaUrls } from './social-content.server';
 import { getTenantSocialContentWorkspace, updateTenantSocialContentWorkspace } from './storefront-store.server';
 import { listIncomingPageMentions, isAppFeatureApproved } from './meta-platform.server';
 import { extractPageMentionIds } from '../lib/meta-capabilities';
-import { checked,schedulerDb,wakeSchedulerJob } from './scheduler-store.server';
+import { checked,schedulerDb } from './scheduler-store.server';
 const schema=z.object({caption:z.string().trim().max(2200),mediaType:z.enum(['text','image','video']),mediaUrl:z.string().max(1500).optional(),mediaUrls:z.array(z.string().max(1500)).max(10).optional(),targets:z.array(z.enum(['facebook','instagram'])).min(1).max(2),scheduledFor:z.string().datetime({offset:true}),timezone:z.string().max(80)});
 function legacyView(job:SchedulerJob,caption='',mediaType='text',mediaUrls:string[]=[]) {
  return {id:job.id,userId:job.user_id,postId:job.source_id,caption,mediaType,mediaUrls,targets:[job.platform],mentionPageIds:[],scheduledFor:job.run_at,timezone:job.timezone,status:job.status==='succeeded'?'published':['blocked','unknown','paused'].includes(job.status)?'failed':job.status,attemptCount:job.attempts,idempotencyKey:job.id,lastError:job.last_error,channelResults:job.result?{[job.platform]:job.result}:{},createdAt:job.created_at,updatedAt:job.created_at};
@@ -34,7 +34,6 @@ export async function handlePersistentSocialSchedule(request:Request,userId:stri
    await updateTenantSocialContentWorkspace(userId,ws=>ws.posts.some(p=>p.id===sourceId)?ws:{...ws,posts:[post,...ws.posts],updatedAt:now});
    checked(await db.from('scheduler_jobs').upsert([...new Set(data.targets)].map(platform=>({user_id:userId,kind:'post',source_id:sourceId,platform,run_at:data.scheduledFor,timezone:data.timezone})),{onConflict:'user_id,kind,source_id,platform',ignoreDuplicates:true}));
    const jobs=checked(await db.from('scheduler_jobs').select('*').eq('user_id',userId).eq('source_id',sourceId).eq('kind','post')) as SchedulerJob[];
-   for(const job of jobs) await wakeSchedulerJob(job);
    const first=jobs[0];if(!first)throw new Error('Job not saved');
    return Response.json({scheduledPost:legacyView(first,data.caption,data.mediaType,safe.urls)},{status:201});
   }

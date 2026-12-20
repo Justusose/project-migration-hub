@@ -8,7 +8,7 @@ import { schedulerRequest } from '../lib/scheduler-client';
 import { localInputToUtc, type SchedulerJob, type ScheduleInput } from '../lib/scheduler';
 
 type Options={posts:Array<{id:string;label:string;targets:string[]}>;drafts:Array<{id:string;label:string;channel:string;customerId?:string}>};
-type Jobs={jobs:SchedulerJob[];connected:boolean;heartbeat:Array<{id:string;last_seen_at:string}>};
+type Jobs={jobs:SchedulerJob[];connected:boolean;runnerStatus?:'healthy'|'degraded'|'missing';lastRunAt?:string|null;runnerAgeSeconds?:number|null;healthyThresholdSeconds?:number;heartbeat:Array<{id:string;last_seen_at:string}>};
 export function SchedulerPanel({admin=false,create=false}:{admin?:boolean;create?:boolean}) {
  const qc=useQueryClient(); const endpoint=admin?'/api/admin/scheduler':'/api/scheduler';
  const query=useQuery({queryKey:['scheduler',admin],queryFn:()=>schedulerRequest<Jobs>(endpoint),refetchInterval:30000});
@@ -22,11 +22,13 @@ export function SchedulerPanel({admin=false,create=false}:{admin?:boolean;create
  const candidates=kind==='post'?options.data?.posts.map(p=>({id:p.id,label:p.label})):kind==='sync'?[{id:'social-content',label:'Connected social posts'}]:options.data?.drafts.map(d=>({id:d.id,label:d.label}));
  const selectedDraft=options.data?.drafts.find(d=>d.id===source);
  const schedule=()=>{try{mutate.mutate({path:'/api/scheduler',method:'POST',body:{kind,sourceId:source,platform,timezone,runAt:localInputToUtc(time,timezone),...(kind==='template_notification'?{templateName:template,templateLanguage:language}:{})}});}catch(error){toast.error(error instanceof Error?error.message:'Invalid time');}};
+ const runnerState=query.data?.runnerStatus ?? (query.data?.connected?'healthy':'missing');
+ const runnerLabel=runnerState==='healthy'?'Runner healthy':runnerState==='degraded'?'Runner degraded (last tick older than 3 min)':'Runner awaiting first tick';
  return <section className="space-y-5 text-foreground">
-  <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="flex items-center gap-2 text-lg font-semibold"><CalendarClock className="size-5"/>Scheduled execution</h2><Button variant="outline" onClick={()=>void query.refetch()}><RefreshCw/>Refresh</Button></div>
+  <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="flex items-center gap-2 text-lg font-semibold"><CalendarClock className="size-5"/>Scheduled execution</h2><div className="flex flex-wrap items-center gap-2">{admin && <a href="/admin/health-logs" className="inline-flex h-9 items-center rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-muted">Health logs &amp; Healthchecks.io</a>}<Button variant="outline" onClick={()=>void query.refetch()}><RefreshCw/>Refresh</Button></div></div>
   {query.error && <p role="alert" className="text-destructive">{query.error.message}</p>}
-  {query.data && <p className="text-sm text-muted-foreground">{query.data.connected?'Scheduling service connected':'Scheduling service disconnected'}</p>}
-  {admin && <div className="flex flex-wrap gap-5 text-sm">{query.data?.heartbeat.map(h=><p key={h.id}>{h.id}: {new Date(h.last_seen_at).toLocaleString()}</p>)}{!query.data?.heartbeat.length && <p>No automatic execution heartbeat received yet.</p>}</div>}
+  {query.data && <div className="flex flex-wrap items-center gap-x-5 gap-y-1 border-y border-border py-2.5 text-sm"><span className={runnerState==='healthy'?'font-medium text-emerald-700':runnerState==='degraded'?'font-medium text-amber-700':'font-medium text-muted-foreground'}>{runnerLabel}</span><span className="text-xs text-muted-foreground tabular-nums">Last run: {query.data.lastRunAt?new Date(query.data.lastRunAt).toLocaleString():'Never'}</span>{admin && typeof query.data.runnerAgeSeconds==='number' && <span className="text-xs text-muted-foreground tabular-nums">({query.data.runnerAgeSeconds}s ago)</span>}</div>}
+  {admin && <div className="flex flex-wrap gap-5 text-xs text-muted-foreground tabular-nums">{query.data?.heartbeat.map(h=><p key={h.id}><span className="font-medium text-foreground">{h.id}</span>: {new Date(h.last_seen_at).toLocaleString()}</p>)}{!query.data?.heartbeat.length && <p>No runner heartbeat recorded yet.</p>}</div>}
   {create && <div className="space-y-4 border-y border-border py-5">
    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
     <label className="space-y-1 text-sm">Job type<select aria-label="Job type" className="field" value={kind} onChange={e=>{setKind(e.target.value as ScheduleInput['kind']);setSource('');}}><option value="post">Social post</option><option value="follow_up">Approved follow-up</option><option value="reminder">Customer reminder</option><option value="template_notification">WhatsApp template notification</option><option value="sync">Social synchronization</option></select></label>

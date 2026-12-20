@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
+import { fetchAllRowsPaged } from "./shared/query.server";
 import type { Database } from "../integrations/supabase/types";
 import {
   computeRuleAttributionMetrics,
@@ -1196,7 +1197,8 @@ export async function handleCustomersAndFollowUpsRoute(
     if (Object.keys(patch).length > 0) {
       const { error: updErr } = await db.from("customers").update(patch).eq("id", input.customerId);
       if (updErr) {
-        return jsonResponse({ error: updErr.message }, 500);
+        console.error("[customers/update] failed to update customer:", updErr.message);
+        return jsonResponse({ error: "Could not update customer." }, 500);
       }
     }
 
@@ -1317,8 +1319,13 @@ export async function handleCustomersAndFollowUpsRoute(
       );
     }
 
-    const { data: existingRows, error: fetchErr } = await db.from("customers").select("*");
-    if (fetchErr) return jsonResponse({ error: fetchErr.message }, 500);
+    const { data: existingRows, error: fetchErr } = await fetchAllRowsPaged(() =>
+      db.from("customers").select("*").order("created_at", { ascending: false }),
+    );
+    if (fetchErr) {
+      console.error("[customers/import] failed to load existing customers:", fetchErr.message);
+      return jsonResponse({ error: "Could not load existing customers." }, 500);
+    }
 
     const byName = new Map<string, NonNullable<typeof existingRows>[number]>();
     const byPhone = new Map<string, NonNullable<typeof existingRows>[number]>();
@@ -1430,7 +1437,8 @@ export async function handleCustomersAndFollowUpsRoute(
     const { data: rows, error: fetchErr } = await db.from("customers").select("*").in("id", allIds);
 
     if (fetchErr || !rows) {
-      return jsonResponse({ error: fetchErr?.message || "Could not load profiles." }, 500);
+      if (fetchErr) console.error("[customers/merge] failed to load profiles:", fetchErr.message);
+      return jsonResponse({ error: "Could not load profiles." }, 500);
     }
 
     const primary = rows.find((r) => r.id === parsed.data.primaryId);
@@ -1461,7 +1469,8 @@ export async function handleCustomersAndFollowUpsRoute(
       .eq("id", primary.id);
 
     if (updErr) {
-      return jsonResponse({ error: updErr.message }, 500);
+      console.error("[customers/merge] failed to merge customer:", updErr.message);
+      return jsonResponse({ error: "Could not merge customer profiles." }, 500);
     }
 
     // Reassign Supabase orders, conversations, and follow_ups from secondary names to primary name

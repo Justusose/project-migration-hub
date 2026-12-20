@@ -193,7 +193,6 @@ interface EnterpriseStateFile {
 
 // ENTERPRISE_POSTGRES_SCHEMA_SQL is defined in ./postgres-schema.server.ts and re-exported above.
 
-const DEFAULT_SUPABASE_URL = "https://vjmftozvmglitnkeikiz.supabase.co";
 
 const IS_VERCEL = Boolean(process.env["VERCEL"]);
 const VITEST_WORKER =
@@ -228,22 +227,24 @@ function getResolvedSupabaseUrl(): string {
   return (
     process.env["SUPABASE_URL"]?.trim() ||
     process.env["VITE_SUPABASE_URL"]?.trim() ||
-    DEFAULT_SUPABASE_URL
+    ""
   );
 }
 
 function getResolvedSupabaseHost(): string {
+  const url = getResolvedSupabaseUrl();
+  if (!url) return "";
   try {
-    return new URL(getResolvedSupabaseUrl()).hostname;
+    return new URL(url).hostname;
   } catch {
-    return getResolvedSupabaseUrl();
+    return url;
   }
 }
 
 function getRawSupabaseServiceClient() {
   const serviceKey = process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
-  if (!serviceKey) return null;
   const url = getResolvedSupabaseUrl();
+  if (!url || !serviceKey) return null;
   return createClient(url, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
     global: { fetch: (input, init) => fetch(input, { ...init, cache: "no-store" }) },

@@ -775,8 +775,8 @@ export async function handlePublicTrackOrder(request: Request, slug: string): Pr
   }
 
   const targetTail = extractPhoneTail(parsed.data.phone);
-  if (targetTail.length < 7) {
-    return jsonResponse({ error: "Enter a valid phone number." }, 400);
+  if (targetTail.length < 10) {
+    return jsonResponse({ error: "Enter a valid full phone number." }, 400);
   }
 
   const rawQuery = parsed.data.orderQuery.trim();
@@ -789,33 +789,6 @@ export async function handlePublicTrackOrder(request: Request, slug: string): Pr
   const { pendingOrders, pipelineRecords, paymentRecords } = await getOrdersForGuestTracking(
     snapshot.userId,
   );
-
-  // Check optional Supabase orders table as well so orders created via dashboard/WhatsApp match
-  let supaOrders: Database["public"]["Tables"]["orders"]["Row"][] = [];
-  const supaCustomerPhonesByName = new Map<string, string[]>();
-  const cfg = getSupabaseAdminConfig();
-  if (cfg) {
-    try {
-      const admin = createClient<Database>(cfg.url, cfg.serviceKey, {
-        auth: { persistSession: false, autoRefreshToken: false },
-      });
-      const [{ data: ordRows }, { data: custRows }] = await Promise.all([
-        admin.from("orders").select("*").eq("user_id", snapshot.userId),
-        admin.from("customers").select("id,name,phone").eq("user_id", snapshot.userId),
-      ]);
-      supaOrders = ordRows ?? [];
-      for (const c of custRows ?? []) {
-        if (c.name && c.phone) {
-          const key = c.name.trim().toLowerCase();
-          const list = supaCustomerPhonesByName.get(key) ?? [];
-          list.push(c.phone);
-          supaCustomerPhonesByName.set(key, list);
-        }
-      }
-    } catch {
-      // Non-fatal fallback to store records
-    }
-  }
 
   // Match candidate orders cleanly by orderNumber or reference AND strictly verify phone tail
   const matchedPending = pendingOrders.find((o) => {
@@ -850,6 +823,53 @@ export async function handlePublicTrackOrder(request: Request, slug: string): Pr
     matchedPayment?.orderNumber ??
     matchedPipeline?.orderNumber ??
     queryOrderNum;
+
+  // Query ONLY the targeted order number and its candidate customer name(s) — never scan full tables
+  let supaOrders: Database["public"]["Tables"]["orders"]["Row"][] = [];
+  const supaCustomerPhonesByName = new Map<string, string[]>();
+  const cfg = resolvedOrderNum !== null ? getSupabaseAdminConfig() : null;
+  if (cfg && resolvedOrderNum !== null) {
+    try {
+      const admin = createClient<Database>(cfg.url, cfg.serviceKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      const { data: ordRows } = await admin
+        .from("orders")
+        .select("*")
+        .eq("user_id", snapshot.userId)
+        .eq("order_number", resolvedOrderNum)
+        .limit(5);
+      supaOrders = ordRows ?? [];
+
+      if (!matchedPending && !matchedPayment && !matchedPipeline && supaOrders.length > 0) {
+        const candidateNames = Array.from(
+          new Set(
+            supaOrders
+              .map((o) => (o.customer_name || "").trim())
+              .filter(Boolean),
+          ),
+        );
+        if (candidateNames.length > 0) {
+          const { data: custRows } = await admin
+            .from("customers")
+            .select("id,name,phone")
+            .eq("user_id", snapshot.userId)
+            .in("name", candidateNames)
+            .limit(20);
+          for (const c of custRows ?? []) {
+            if (c.name && c.phone) {
+              const key = c.name.trim().toLowerCase();
+              const list = supaCustomerPhonesByName.get(key) ?? [];
+              list.push(c.phone);
+              supaCustomerPhonesByName.set(key, list);
+            }
+          }
+        }
+      }
+    } catch {
+      // Non-fatal fallback to store records
+    }
+  }
 
   const matchedSupa =
     resolvedOrderNum !== null
@@ -1135,8 +1155,8 @@ export async function handlePublicSubmitReview(request: Request, slug: string): 
   }
 
   const targetTail = extractPhoneTail(parsed.data.phone);
-  if (targetTail.length < 7) {
-    return jsonResponse({ error: "Enter a valid phone number." }, 400);
+  if (targetTail.length < 10) {
+    return jsonResponse({ error: "Enter a valid full phone number." }, 400);
   }
 
   const { pendingOrders, pipelineRecords, paymentRecords } = await getOrdersForGuestTracking(
@@ -1167,23 +1187,34 @@ export async function handlePublicSubmitReview(request: Request, slug: string): 
       const admin = createClient<Database>(cfg.url, cfg.serviceKey, {
         auth: { persistSession: false, autoRefreshToken: false },
       });
-      const [{ data: ordRow }, { data: custRows }] = await Promise.all([
-        admin
-          .from("orders")
-          .select("id,order_number,customer_name,status")
-          .eq("user_id", snapshot.userId)
-          .eq("order_number", targetNum)
-          .maybeSingle(),
-        admin.from("customers").select("id,name,phone").eq("user_id", snapshot.userId),
-      ]);
-      const matchingCust = (custRows ?? []).find((c) => extractPhoneTail(c.phone) === targetTail);
-      if (matchingCust) {
-        supaCustomerId = matchingCust.id;
-        supaCustomerName = matchingCust.name || "";
-      }
-      if (ordRow && (matchingCust || matchedPending || matchedPayment || matchedPipeline)) {
-        matchedSupa = true;
-        if (!supaCustomerName) supaCustomerName = ordRow.customer_name || "";
+      const { data: ordRow } = await admin
+        .from("orders")
+        .select("id,order_number,customer_name,status")
+        .eq("user_id", snapshot.userId)
+        .eq("order_number", targetNum)
+        .limit(1)
+        .maybeSingle();
+      if (ordRow) {
+        let matchingCust: { id: string; name: string | null; phone: string | null } | undefined;
+        const cleanOrderCustName = (ordRow.customer_name || "").trim();
+        if (cleanOrderCustName) {
+          const escapedName = cleanOrderCustName.replace(/[\\%_]/g, "\\$&");
+          const { data: custRows } = await admin
+            .from("customers")
+            .select("id,name,phone")
+            .eq("user_id", snapshot.userId)
+            .ilike("name", escapedName)
+            .limit(10);
+          matchingCust = (custRows ?? []).find((c) => extractPhoneTail(c.phone) === targetTail);
+        }
+        if (matchingCust) {
+          supaCustomerId = matchingCust.id;
+          supaCustomerName = matchingCust.name || "";
+        }
+        if (matchingCust || matchedPending || matchedPayment || matchedPipeline) {
+          matchedSupa = true;
+          if (!supaCustomerName) supaCustomerName = ordRow.customer_name || "";
+        }
       }
     } catch {
       // Non-fatal fallback

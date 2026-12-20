@@ -2598,11 +2598,12 @@ export async function handleApiRequest(request: Request): Promise<Response | nul
     const rawMsg =
       err instanceof Error && err.message.trim()
         ? redactSensitiveDiagnosticText(err.message.trim()).slice(0, 220)
-        : "Unexpected server error. Please try again.";
+        : "unknown error";
+    console.error(`[api] unhandled error (${requestId}):`, rawMsg);
     return withRequestId(
       jsonResponse(
         {
-          error: rawMsg,
+          error: "Unexpected server error. Please try again.",
           code: "INTERNAL_ERROR",
         },
         500,
@@ -2654,7 +2655,11 @@ async function handleApiRequestInner(request: Request): Promise<Response | null>
     });
   }
 
-  const limited = await enforceRateLimits(request, { planForUser, merchantLimitsForUser });
+  const limited = await enforceRateLimits(request, {
+    verifyUserId: async (req) => (await verifyRawSupabaseUser(req))?.id ?? null,
+    planForUser,
+    merchantLimitsForUser,
+  });
   if (limited) return limited;
 
   // External durable execution is served by its signed TanStack endpoint.
@@ -2684,7 +2689,10 @@ async function handleApiRequestInner(request: Request): Promise<Response | null>
     }
   }
 
-  if (pathname === "/api/public/scheduler") return null;
+  if (pathname === "/api/internal/scheduler/run") {
+    const res = await dispatch((await import("./domains/scheduler/routes")).schedulerInternalRoutes, request);
+    if (res) return res;
+  }
   if (pathname.startsWith("/api/scheduler") || pathname.startsWith("/api/admin/scheduler")) {
     const { handleSchedulerRoute } = await import("./scheduler-routes.server");
     return handleSchedulerRoute(request, { verifyUser: verifySupabaseUser, verifyRawUser: verifyRawSupabaseUser });
