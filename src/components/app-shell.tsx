@@ -26,6 +26,8 @@ import {
 } from "lucide-react";
 import { SellibooLogo } from "@/components/selliboo-brand";
 import { PWAInstallButton } from "@/components/pwa-ui";
+import { useLiveSync } from "@/components/live-sync-provider";
+import { getVisiblePollInterval } from "@/lib/live-sync";
 import { notifyServiceWorkerAuthCleared } from "@/hooks/use-pwa";
 import { supabase } from "@/integrations/supabase/client";
 import { fetchSocialLeadsUnreadCount, useStorefrontSyncOnMount } from "@/lib/storefront-sync";
@@ -339,10 +341,11 @@ export function AppShell({
   }, []);
 
   const { data: platformStatus } = usePlatformStatus();
+  const { realtimeHealthy, banner, dismissBanner } = useLiveSync();
 
   const { data: needsCount = 0 } = useQuery({
     queryKey: ["inboxNeedsCount"],
-    refetchInterval: 20000,
+    refetchInterval: getVisiblePollInterval(realtimeHealthy, 30000, 6000),
     queryFn: async () => {
       const { count, error } = await supabase
         .from("conversations")
@@ -355,7 +358,7 @@ export function AppShell({
 
   const { data: socialLeadsCount = 0 } = useQuery({
     queryKey: ["socialLeadsUnreadCount"],
-    refetchInterval: 20000,
+    refetchInterval: getVisiblePollInterval(realtimeHealthy, 30000, 6000),
     queryFn: fetchSocialLeadsUnreadCount,
   });
 
@@ -698,6 +701,71 @@ export function AppShell({
           </nav>
         )}
       </div>
+
+      {banner && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed inset-x-3 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-40 transition-opacity duration-150 motion-reduce:transition-none sm:inset-x-auto sm:bottom-5 sm:right-5 sm:w-[340px]"
+        >
+          <div className="flex items-start gap-3 rounded-xl border border-[#E5E2F5] bg-white p-3 text-[#16132B] shadow-lg">
+            <div
+              className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+                banner.kind === "message"
+                  ? "bg-[#F2EEFE] text-[#6039F5]"
+                  : "bg-[#ECFDF5] text-[#065F46]"
+              }`}
+              aria-hidden="true"
+            >
+              {banner.kind === "message" ? (
+                <MessageSquare size={15} strokeWidth={2.2} />
+              ) : (
+                <Target size={15} strokeWidth={2.2} />
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 text-xs">
+                <span className="truncate font-bold text-[#16132B]">{banner.title}</span>
+                <span aria-hidden="true" className="text-[#C6C0DE]">
+                  ·
+                </span>
+                <span className="shrink-0 font-medium text-[#524E6E]">{banner.channel}</span>
+              </div>
+              <p className="mt-0.5 line-clamp-2 text-xs leading-snug text-[#524E6E]">
+                {banner.preview}
+              </p>
+              <div className="mt-2 flex items-center gap-3">
+                {banner.kind === "message" ? (
+                  <Link
+                    to="/inbox"
+                    search={{ chat: banner.targetId }}
+                    onClick={dismissBanner}
+                    className="text-xs font-semibold text-[#6039F5] hover:text-[#4C26DC] hover:underline"
+                  >
+                    Open chat
+                  </Link>
+                ) : (
+                  <Link
+                    to="/social-leads"
+                    onClick={dismissBanner}
+                    className="text-xs font-semibold text-[#065F46] hover:underline"
+                  >
+                    View lead
+                  </Link>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              aria-label="Dismiss notification"
+              onClick={dismissBanner}
+              className="shrink-0 rounded-md p-1 text-[#524E6E] transition-colors hover:bg-[#F7F6FC] hover:text-[#16132B]"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+      )}
     </>
   );
 }

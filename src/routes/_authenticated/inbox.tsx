@@ -3,6 +3,7 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowLeft,
   Check,
   CheckCheck,
@@ -34,6 +35,7 @@ import { AppShell, Empty, naira, useProfile } from "@/components/app-shell";
 import { InboxCrmPanel, type CrmOrderRow } from "@/components/inbox-crm-panel";
 import { AuthenticatedImage, VoiceNotePlayer } from "@/components/inbox-media";
 import { CustomerAvatar, OptionMenu, ResponsiveSheet } from "@/components/inbox-ui";
+import { useLiveSync } from "@/components/live-sync-provider";
 import {
   WhatsAppDeliveryStatusLabel,
   WhatsAppTemplateSendModal,
@@ -41,6 +43,17 @@ import {
 import { supabase } from "@/integrations/supabase/client";
 import { buildCatalogQuoteText, computePriceRange } from "@/lib/catalog";
 import { formatIdentityDisambiguationTag } from "@/lib/customer-identity";
+import {
+  bumpConversationUpdatedAt,
+  getVisiblePollInterval,
+  isNearScrollBottom,
+  patchInboxThreadMeta,
+  postLiveSyncBroadcast,
+  removeMessageById,
+  upsertMessageRow,
+  type LiveConversationRow,
+  type LiveMessageRow,
+} from "@/lib/live-sync";
 import {
   buildGroupedInboxTimeline,
   computeResponseStats,
@@ -161,10 +174,11 @@ function InboxPage() {
   const [crmPanelOpen, setCrmPanelOpen] = useState(true);
   const [mobileCrmOpen, setMobileCrmOpen] = useState(false);
 
-  // Pagination & realtime status
+  // Pagination & shared live sync status
   const [convoLimit, setConvoLimit] = useState(50);
   const [threadMsgLimit, setThreadMsgLimit] = useState(60);
-  const [realtimeDegraded, setRealtimeDegraded] = useState(false);
+  const { realtimeHealthy, setActiveChatId } = useLiveSync();
+  const [pendingNewMsgCount, setPendingNewMsgCount] = useState(0);
 
   // Composer & actions
   const [draft, setDraft] = useState("");
@@ -204,8 +218,13 @@ function InboxPage() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const timelineScrollRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const draftTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const isNearBottomRef = useRef(true);
+  const forceScrollBottomRef = useRef(false);
+  const prevConvoIdRef = useRef<string | null>(null);
+  const prevTimelineCountRef = useRef(0);
 
   // Meta M02 & M05 sheets
   const [humanAgentSheetOpen, setHumanAgentSheetOpen] = useState(false);
@@ -225,9 +244,6 @@ function InboxPage() {
     window.setTimeout(() => setToast((cur) => (cur === msg ? "" : cur)), 3200);
   }, []);
 
-  const visiblePollMs = (ms: number) => () =>
-    typeof document === "undefined" || document.visibilityState === "visible" ? ms : false;
-
   // Paginated Conversations Query
   const {
     data: convs = [],
@@ -235,7 +251,7 @@ function InboxPage() {
     error: convsError,
   } = useQuery({
     queryKey: ["conversations", convoLimit],
-    refetchInterval: visiblePollMs(realtimeDegraded ? 10000 : 15000),
+    refetchInterval: getVisiblePollInterval(realtimeHealthy, 25000, 6000),
     queryFn: async () => {
       const { data, error } = await supabase
         .from("conversations")
@@ -254,7 +270,7 @@ function InboxPage() {
   const { data: previewMessages = [], error: previewMsgsError } = useQuery({
     queryKey: ["allInboxMessages", convoLimit, visibleConvoIdsKey],
     enabled: visibleConvoIds.length > 0,
-    refetchInterval: visiblePollMs(realtimeDegraded ? 10000 : 15000),
+    refetchInterval: getVisiblePollInterval(realtimeHealthy, 25000, 6000),
     queryFn: async () => {
       const data = await fetchAllRowsPaged(
         () =>
@@ -271,7 +287,7 @@ function InboxPage() {
 
   const { data: allOrders = [] } = useQuery({
     queryKey: ["orders"],
-    refetchInterval: visiblePollMs(realtimeDegraded ? 15000 : 25000),
+    refetchInterval: getVisiblePollInterval(realtimeHealthy, 30000, 15000),
     queryFn: async () =>
       fetchAllRowsPaged(
         () => supabase.from("orders").select("*").order("created_at", { ascending: false }),
@@ -297,7 +313,7 @@ function InboxPage() {
 
   const { data: workspaceData, error: workspaceError } = useQuery({
     queryKey: ["inboxWorkspace"],
-    refetchInterval: visiblePollMs(realtimeDegraded ? 10000 : 15000),
+    refetchInterval: getVisiblePollInterval(realtimeHealthy, 25000, 8000),
     queryFn: fetchInboxWorkspaceStrict,
     retry: 1,
   });
@@ -480,7 +496,7 @@ function InboxPage() {
   const { data: activeThreadMsgs = [] } = useQuery({
     queryKey: ["threadMessages", activeConvoId, threadMsgLimit],
     enabled: Boolean(activeConvoId),
-    refetchInterval: visiblePollMs(realtimeDegraded ? 8000 : 12000),
+    refetchInterval: getVisiblePollInterval(realtimeHealthy, 25000, 5000),
     queryFn: async () => {
       if (!activeConvoId) return [];
       const { data, error } = await supabase
@@ -603,54 +619,11 @@ function InboxPage() {
     void qc.invalidateQueries({ queryKey: ["inboxNeedsCount"] });
   }, [qc]);
 
-  // Real-time Supabase Postgres Changes Push + Visibility Focus Resync
+  // Report currently open chat to LiveSyncProvider so arrival banners skip it
   useEffect(() => {
-    let debounceTimer: number | null = null;
-    const scheduleRefresh = () => {
-      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
-      debounceTimer = window.setTimeout(() => {
-        refreshAll();
-      }, 150);
-    };
-
-    const channel = supabase
-      .channel("selliboo-inbox-live")
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "conversations" },
-        scheduleRefresh,
-      )
-      .on(
-        "postgres_changes",
-        { event: "INSERT", schema: "public", table: "messages" },
-        scheduleRefresh,
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "orders" },
-        scheduleRefresh,
-      )
-      .subscribe((status) => {
-        if (status === "SUBSCRIBED") {
-          setRealtimeDegraded(false);
-        } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
-          setRealtimeDegraded(true);
-        }
-      });
-
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        refreshAll();
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibilityChange);
-
-    return () => {
-      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      void supabase.removeChannel(channel);
-    };
-  }, [refreshAll]);
+    setActiveChatId(activeConvoId);
+    return () => setActiveChatId(null);
+  }, [activeConvoId, setActiveChatId]);
 
   // Reset per-thread transient UI state when switching chats
   useEffect(() => {
@@ -658,12 +631,58 @@ function InboxPage() {
     setReplyPermissionError(null);
     setToolsTrayOpen(false);
     setThreadMsgLimit(60);
+    setPendingNewMsgCount(0);
+    isNearBottomRef.current = true;
+    forceScrollBottomRef.current = false;
     setComposerMode((prev) => (prev === "customer" ? "you" : prev));
   }, [activeConvoId]);
 
+  const handleTimelineScroll = useCallback(() => {
+    const el = timelineScrollRef.current;
+    if (!el) return;
+    const near = isNearScrollBottom({
+      scrollHeight: el.scrollHeight,
+      scrollTop: el.scrollTop,
+      clientHeight: el.clientHeight,
+    });
+    isNearBottomRef.current = near;
+    if (near) {
+      setPendingNewMsgCount(0);
+    }
+  }, []);
+
+  const scrollToLatest = useCallback((behavior: ScrollBehavior = "smooth") => {
+    isNearBottomRef.current = true;
+    setPendingNewMsgCount(0);
+    messagesEndRef.current?.scrollIntoView({ behavior });
+  }, []);
+
+  // Preserve reading position when scrolled up; only auto-scroll on chat switch, own send, or when near bottom
+  const timelineCount = activeMsgs.length + activeWhisperNotes.length;
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [activeConvoId, activeMsgs.length, activeWhisperNotes.length]);
+    if (prevConvoIdRef.current !== activeConvoId) {
+      prevConvoIdRef.current = activeConvoId;
+      prevTimelineCountRef.current = timelineCount;
+      isNearBottomRef.current = true;
+      setPendingNewMsgCount(0);
+      if (activeConvoId) {
+        messagesEndRef.current?.scrollIntoView({ behavior: "auto" });
+      }
+      return;
+    }
+
+    const delta = timelineCount - prevTimelineCountRef.current;
+    prevTimelineCountRef.current = timelineCount;
+    if (delta <= 0) return;
+
+    if (forceScrollBottomRef.current || isNearBottomRef.current) {
+      forceScrollBottomRef.current = false;
+      setPendingNewMsgCount(0);
+      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    } else {
+      setPendingNewMsgCount((cur) => cur + delta);
+    }
+  }, [activeConvoId, timelineCount]);
 
   useEffect(() => {
     const el = draftTextareaRef.current;
@@ -696,15 +715,24 @@ function InboxPage() {
 
   const lastAutoSocialSyncRef = useRef(0);
   useEffect(() => {
-    const now = Date.now();
-    if (now - lastAutoSocialSyncRef.current < 45_000) return;
-    lastAutoSocialSyncRef.current = now;
     let active = true;
-    void syncSocialInboxReplies().then((res) => {
-      if (active && res.importedCount > 0) refreshAll();
-    });
+    const runAutoSocialSync = () => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      const now = Date.now();
+      if (now - lastAutoSocialSyncRef.current < 45_000) return;
+      lastAutoSocialSyncRef.current = now;
+      void syncSocialInboxReplies().then((res) => {
+        if (active && res.importedCount > 0) refreshAll();
+      });
+    };
+
+    runAutoSocialSync();
+    document.addEventListener("visibilitychange", runAutoSocialSync);
+    window.addEventListener("focus", runAutoSocialSync);
     return () => {
       active = false;
+      document.removeEventListener("visibilitychange", runAutoSocialSync);
+      window.removeEventListener("focus", runAutoSocialSync);
     };
   }, [refreshAll]);
 
@@ -934,20 +962,76 @@ function InboxPage() {
 
     const activeMode = modeOverride ?? composerMode;
 
-    // Whisper note mode: private internal timeline note, never sent externally
+    // Whisper note mode: private internal timeline note with optimistic append + rollback
     if (activeMode === "whisper") {
+      const targetConvoId = activeConvo.id;
+      const tempNoteId = `temp_whisper_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const previousWorkspace = qc.getQueryData<{
+        workspace: NonNullable<typeof workspace>;
+        channels: NonNullable<typeof workspaceData>["channels"];
+      }>(["inboxWorkspace"]);
+      const tempNote = {
+        id: tempNoteId,
+        authorLabel: profile?.full_name || "You",
+        body: trimmed,
+        createdAt: new Date().toISOString(),
+      };
+
+      setDraft("");
+      forceScrollBottomRef.current = true;
+      qc.setQueryData<{
+        workspace: NonNullable<typeof workspace>;
+        channels: NonNullable<typeof workspaceData>["channels"];
+      }>(["inboxWorkspace"], (old) => {
+        if (!old) return old;
+        const currentMeta = old.workspace.threadMeta[targetConvoId] ?? {
+          conversationId: targetConvoId,
+          internalNote: "",
+          whisperNotes: [],
+        };
+        return {
+          ...old,
+          workspace: patchInboxThreadMeta(old.workspace, targetConvoId, {
+            ...currentMeta,
+            whisperNotes: [...(currentMeta.whisperNotes ?? []), tempNote],
+          }),
+        };
+      });
+
       setSending(true);
       try {
         const res = await addInboxWhisperNote({
-          conversationId: activeConvo.id,
+          conversationId: targetConvoId,
           body: trimmed,
         });
         if (!res.ok) {
+          if (previousWorkspace) {
+            qc.setQueryData(["inboxWorkspace"], previousWorkspace);
+          }
+          setDraft(trimmed);
           say(res.error || "Could not save whisper note");
           return;
         }
-        setDraft("");
-        refreshAll();
+        if (res.threadMeta) {
+          qc.setQueryData<{
+            workspace: NonNullable<typeof workspace>;
+            channels: NonNullable<typeof workspaceData>["channels"];
+          }>(["inboxWorkspace"], (old) =>
+            old
+              ? {
+                  ...old,
+                  workspace: patchInboxThreadMeta(old.workspace, targetConvoId, res.threadMeta!),
+                }
+              : old,
+          );
+          postLiveSyncBroadcast({
+            type: "inbox:whisper",
+            conversationId: targetConvoId,
+            threadMeta: res.threadMeta,
+          });
+        } else {
+          void qc.invalidateQueries({ queryKey: ["inboxWorkspace"] });
+        }
         say("Whisper note added");
       } finally {
         setSending(false);
@@ -971,11 +1055,45 @@ function InboxPage() {
       }
     }
 
+    const targetConvoId = activeConvo.id;
+    const tempId = `temp_msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const nowIso = new Date().toISOString();
+    const optimisticMsg: LiveMessageRow = {
+      id: tempId,
+      conversation_id: targetConvoId,
+      sender: activeMode,
+      body: trimmed,
+      created_at: nowIso,
+    };
+
+    // Optimistic insert into active thread + preview list
+    setDraft("");
+    setReplyPermissionError(null);
+    forceScrollBottomRef.current = true;
+    qc.setQueriesData<LiveMessageRow[]>({ queryKey: ["threadMessages", targetConvoId] }, (old) =>
+      old ? upsertMessageRow(old, optimisticMsg) : [optimisticMsg],
+    );
+    qc.setQueriesData<LiveMessageRow[]>({ queryKey: ["allInboxMessages"] }, (old) =>
+      old ? upsertMessageRow(old, optimisticMsg) : old,
+    );
+    qc.setQueriesData<LiveConversationRow[]>({ queryKey: ["conversations"] }, (old) =>
+      old ? bumpConversationUpdatedAt(old, targetConvoId, nowIso).rows : old,
+    );
+
+    const rollbackOptimistic = () => {
+      qc.setQueriesData<LiveMessageRow[]>({ queryKey: ["threadMessages", targetConvoId] }, (old) =>
+        old ? removeMessageById(old, tempId) : old,
+      );
+      qc.setQueriesData<LiveMessageRow[]>({ queryKey: ["allInboxMessages"] }, (old) =>
+        old ? removeMessageById(old, tempId) : old,
+      );
+      setDraft((cur) => (cur ? cur : trimmed));
+    };
+
     setSending(true);
     try {
-      setReplyPermissionError(null);
       const res = await sendInboxMessage({
-        conversationId: activeConvo.id,
+        conversationId: targetConvoId,
         body: trimmed,
         plainText: (plainTextForExternal ?? trimmed).trim(),
         sender: activeMode,
@@ -985,6 +1103,7 @@ function InboxPage() {
       });
 
       if (!res.ok) {
+        rollbackOptimistic();
         if (res.code === "WHATSAPP_24H_WINDOW_CLOSED") {
           void refetchWaWindow();
           setLastWaUrl(null);
@@ -1015,10 +1134,43 @@ function InboxPage() {
         return;
       }
 
-      setDraft("");
+      if (res.message) {
+        const persistedMsg: LiveMessageRow = res.message;
+        qc.setQueriesData<LiveMessageRow[]>(
+          { queryKey: ["threadMessages", targetConvoId] },
+          (old) =>
+            old ? upsertMessageRow(old, persistedMsg, { replaceTempId: tempId }) : [persistedMsg],
+        );
+        qc.setQueriesData<LiveMessageRow[]>({ queryKey: ["allInboxMessages"] }, (old) =>
+          old ? upsertMessageRow(old, persistedMsg, { replaceTempId: tempId }) : old,
+        );
+        if (res.threadMeta) {
+          qc.setQueryData<{
+            workspace: NonNullable<typeof workspace>;
+            channels: NonNullable<typeof workspaceData>["channels"];
+          }>(["inboxWorkspace"], (old) =>
+            old
+              ? {
+                  ...old,
+                  workspace: patchInboxThreadMeta(old.workspace, targetConvoId, res.threadMeta!),
+                }
+              : old,
+          );
+        }
+        postLiveSyncBroadcast({
+          type: "inbox:message",
+          message: persistedMsg,
+          threadMeta: res.threadMeta,
+        });
+      } else {
+        refreshAll();
+      }
+
       setLastWaUrl(res.whatsappUrl ?? null);
-      refreshAll();
-      void refetchWaWindow();
+      void qc.invalidateQueries({ queryKey: ["inboxNeedsCount"] });
+      if (activeConvo.channel === "WhatsApp") {
+        void refetchWaWindow();
+      }
 
       if (activeMode === "customer") {
         say("Logged customer message");
@@ -1039,6 +1191,9 @@ function InboxPage() {
       } else {
         say(activeConvo.channel === "Website" ? "Message saved" : `Sent on ${activeConvo.channel}`);
       }
+    } catch {
+      rollbackOptimistic();
+      say("Could not send message.");
     } finally {
       setSending(false);
     }
@@ -1060,7 +1215,21 @@ function InboxPage() {
         return;
       }
       if (res.whatsappUrl) setLastWaUrl(res.whatsappUrl);
-      refreshAll();
+      if (res.threadMeta) {
+        qc.setQueryData<{
+          workspace: NonNullable<typeof workspace>;
+          channels: NonNullable<typeof workspaceData>["channels"];
+        }>(["inboxWorkspace"], (old) =>
+          old
+            ? {
+                ...old,
+                workspace: patchInboxThreadMeta(old.workspace, activeConvo.id, res.threadMeta!),
+              }
+            : old,
+        );
+      } else {
+        refreshAll();
+      }
       void refetchWaWindow();
       if (res.delivery?.status === "failed") {
         say(res.replyError || "Delivery still failed — check channel settings.");
@@ -1074,12 +1243,43 @@ function InboxPage() {
 
   async function handleDeleteWhisper(noteId: string) {
     if (!activeConvo) return;
-    const res = await deleteInboxWhisperNote({ conversationId: activeConvo.id, noteId });
+    const targetConvoId = activeConvo.id;
+    const previousWorkspace = qc.getQueryData<{
+      workspace: NonNullable<typeof workspace>;
+      channels: NonNullable<typeof workspaceData>["channels"];
+    }>(["inboxWorkspace"]);
+
+    qc.setQueryData<{
+      workspace: NonNullable<typeof workspace>;
+      channels: NonNullable<typeof workspaceData>["channels"];
+    }>(["inboxWorkspace"], (old) => {
+      if (!old) return old;
+      const currentMeta = old.workspace.threadMeta[targetConvoId];
+      if (!currentMeta) return old;
+      return {
+        ...old,
+        workspace: patchInboxThreadMeta(old.workspace, targetConvoId, {
+          ...currentMeta,
+          whisperNotes: (currentMeta.whisperNotes ?? []).filter((n) => n.id !== noteId),
+        }),
+      };
+    });
+
+    const res = await deleteInboxWhisperNote({ conversationId: targetConvoId, noteId });
     if (!res.ok) {
+      if (previousWorkspace) {
+        qc.setQueryData(["inboxWorkspace"], previousWorkspace);
+      }
       say(res.error || "Could not delete note");
       return;
     }
-    refreshAll();
+    if (res.threadMeta) {
+      postLiveSyncBroadcast({
+        type: "inbox:whisper",
+        conversationId: targetConvoId,
+        threadMeta: res.threadMeta,
+      });
+    }
     say("Whisper note removed");
   }
 
@@ -1418,12 +1618,6 @@ function InboxPage() {
             className="z-30 bg-[#16132B] px-4 py-2 text-center text-xs font-medium text-white"
           >
             {toast}
-          </div>
-        )}
-
-        {realtimeDegraded && (
-          <div className="z-20 border-b border-[#F4B63F] bg-[#FFFBEB] px-4 py-1.5 text-center text-[11px] font-medium text-[#7A4A00]">
-            Live sync reconnecting — checking for new messages automatically.
           </div>
         )}
 
@@ -2029,7 +2223,11 @@ function InboxPage() {
                 )}
 
                 {/* Chronological Message + Whisper Timeline */}
-                <div className="flex-1 overflow-y-auto px-3 py-4 sm:px-6 space-y-5">
+                <div
+                  ref={timelineScrollRef}
+                  onScroll={handleTimelineScroll}
+                  className="flex-1 overflow-y-auto px-3 py-4 sm:px-6 space-y-5"
+                >
                   {activeThreadMsgs.length >= threadMsgLimit && (
                     <div className="text-center">
                       <button
@@ -2144,7 +2342,16 @@ function InboxPage() {
                                   }`}
                                 >
                                   <span>{formatBubbleTime(m.created_at)}</span>
-                                  {!isCust && <DeliveryStatusIcon delivery={delivery} />}
+                                  {!isCust && (
+                                    <DeliveryStatusIcon
+                                      delivery={
+                                        delivery ??
+                                        (m.id.startsWith("temp_msg_")
+                                          ? { status: "queued" }
+                                          : undefined)
+                                      }
+                                    />
+                                  )}
                                 </div>
                               </div>
 
@@ -2221,6 +2428,25 @@ function InboxPage() {
                   )}
                   <div ref={messagesEndRef} />
                 </div>
+
+                {pendingNewMsgCount > 0 && (
+                  <div className="pointer-events-none z-10 -mt-11 mb-2 flex justify-center px-3">
+                    <button
+                      type="button"
+                      onClick={() => scrollToLatest("smooth")}
+                      className="pointer-events-auto inline-flex min-h-[34px] items-center gap-1.5 rounded-full border border-[#E5E2F5] bg-[#16132B] px-3.5 text-xs font-semibold text-white shadow-md transition-transform duration-150 hover:bg-[#6039F5] motion-reduce:transition-none"
+                    >
+                      <span className="tabular-nums">
+                        {pendingNewMsgCount} new
+                      </span>
+                      <span aria-hidden="true" className="opacity-60">
+                        ·
+                      </span>
+                      <span>Jump to latest</span>
+                      <ArrowDown size={13} aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
 
                 {/* Suggested AI Reply Approval Card */}
                 {activePendingSuggestion && activePendingSuggestion.status === "pending" && (

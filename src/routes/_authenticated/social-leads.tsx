@@ -32,6 +32,12 @@ import {
   X,
 } from "lucide-react";
 import { AppShell, naira } from "@/components/app-shell";
+import { useLiveSync } from "@/components/live-sync-provider";
+import {
+  getVisiblePollInterval,
+  patchSocialLeadInWorkspace,
+  postLiveSyncBroadcast,
+} from "@/lib/live-sync";
 import type { MetaLeadFormRecord, PaidLeadRecord } from "@/lib/meta-capabilities";
 import {
   backfillPaidLeadsClient,
@@ -58,6 +64,7 @@ import {
   type SocialLeadIntentCategory,
   type SocialLeadPlatform,
   type SocialLeadRecord,
+  type SocialLeadsWorkspaceResponse,
 } from "@/lib/social-leads";
 import { isSafeHttpOrLocalUrl } from "@/lib/storefront-types";
 import {
@@ -361,8 +368,10 @@ function SocialLeadsPage() {
     }, 4200);
   };
 
+  const { realtimeHealthy, setActiveLeadId } = useLiveSync();
   const [syncingComments, setSyncingComments] = useState(false);
   const autoSyncedLeadsRef = useRef(false);
+  const lastTabSyncAtRef = useRef(0);
 
   const {
     data: workspace,
@@ -373,7 +382,7 @@ function SocialLeadsPage() {
   } = useQuery({
     queryKey: ["socialLeadsWorkspace"],
     queryFn: () => fetchSocialLeadsWorkspace(false),
-    refetchInterval: 20000,
+    refetchInterval: getVisiblePollInterval(realtimeHealthy, 30000, 6000),
   });
 
   const leads = useMemo(() => workspace?.leads ?? [], [workspace?.leads]);
@@ -421,6 +430,7 @@ function SocialLeadsPage() {
     if (!anyLive || workspace.leads.length > 0) return;
 
     autoSyncedLeadsRef.current = true;
+    lastTabSyncAtRef.current = Date.now();
     let active = true;
     setSyncingComments(true);
     void fetchSocialLeadsWorkspace(true)
@@ -440,6 +450,44 @@ function SocialLeadsPage() {
       active = false;
     };
   }, [workspace, qc]);
+
+  // Report active lead drawer ID to LiveSyncProvider so arrival banners skip it
+  useEffect(() => {
+    setActiveLeadId(activeDrawerLeadId);
+    return () => setActiveLeadId(null);
+  }, [activeDrawerLeadId, setActiveLeadId]);
+
+  // Cooldown-gated background comment sync when returning to the tab
+  const hasAnyLiveSocialChannel = Boolean(
+    connectedChannels.instagram || connectedChannels.facebook || connectedChannels.tiktok,
+  );
+  useEffect(() => {
+    if (!hasAnyLiveSocialChannel) return;
+    let active = true;
+    const runTabSync = () => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      const now = Date.now();
+      if (now - lastTabSyncAtRef.current < 60_000) return;
+      lastTabSyncAtRef.current = now;
+      void fetchSocialLeadsWorkspace(true)
+        .then((fresh) => {
+          if (!active) return;
+          qc.setQueryData(["socialLeadsWorkspace"], fresh);
+          void qc.invalidateQueries({ queryKey: ["socialLeadsUnreadCount"] });
+        })
+        .catch(() => {
+          // Non-fatal background sync error
+        });
+    };
+
+    document.addEventListener("visibilitychange", runTabSync);
+    window.addEventListener("focus", runTabSync);
+    return () => {
+      active = false;
+      document.removeEventListener("visibilitychange", runTabSync);
+      window.removeEventListener("focus", runTabSync);
+    };
+  }, [hasAnyLiveSocialChannel, qc]);
 
   async function handleManualSync() {
     setSyncingComments(true);
@@ -642,6 +690,7 @@ function SocialLeadsPage() {
       invalidateLeads(),
       qc.invalidateQueries({ queryKey: ["customersWorkspace"] }),
     ]);
+    postLiveSyncBroadcast({ type: "social:updated", leadId: lead.id, updatedLead: res.lead });
     showToast(
       res.alreadyExisted
         ? `Updated ${lead.commenterHandle} in Customers with "Social Lead" tag.`
@@ -654,30 +703,95 @@ function SocialLeadsPage() {
     status: SocialLeadRecord["status"],
     successMsg: string,
   ) {
+    const previousWorkspace = qc.getQueryData<SocialLeadsWorkspaceResponse>([
+      "socialLeadsWorkspace",
+    ]);
+    const previousUnread = qc.getQueryData<number>(["socialLeadsUnreadCount"]);
+
+    if (previousWorkspace) {
+      const patched = patchSocialLeadInWorkspace(previousWorkspace, { leadId, status });
+      qc.setQueryData(["socialLeadsWorkspace"], patched);
+      qc.setQueryData(["socialLeadsUnreadCount"], patched.metrics.activeLeadsCount);
+    }
+
     setBusyLeadId(leadId);
     const res = await updateSocialLeadStatus({ leadId, status });
     setBusyLeadId(null);
     if (res.error) {
+      if (previousWorkspace) {
+        qc.setQueryData(["socialLeadsWorkspace"], previousWorkspace);
+      }
+      if (previousUnread !== undefined) {
+        qc.setQueryData(["socialLeadsUnreadCount"], previousUnread);
+      }
       showToast(res.error);
       return;
     }
-    await invalidateLeads();
+    if (res.lead) {
+      qc.setQueryData<SocialLeadsWorkspaceResponse>(["socialLeadsWorkspace"], (old) =>
+        old
+          ? patchSocialLeadInWorkspace(old, { leadId, status, updatedLead: res.lead })
+          : old,
+      );
+    }
+    postLiveSyncBroadcast({
+      type: "social:updated",
+      leadId,
+      status,
+      updatedLead: res.lead,
+    });
+    void qc.invalidateQueries({ queryKey: ["socialLeadsUnreadCount"] });
     showToast(successMsg);
   }
 
   async function handleLinkProduct(lead: SocialLeadRecord, productId: string) {
+    const previousWorkspace = qc.getQueryData<SocialLeadsWorkspaceResponse>([
+      "socialLeadsWorkspace",
+    ]);
+    const nextProductId = productId || null;
+
+    if (previousWorkspace) {
+      const patched = patchSocialLeadInWorkspace(previousWorkspace, {
+        leadId: lead.id,
+        productId: nextProductId,
+        applyProductToPost: true,
+      });
+      qc.setQueryData(["socialLeadsWorkspace"], patched);
+    }
+
     setBusyLeadId(lead.id);
     const res = await updateSocialLeadStatus({
       leadId: lead.id,
-      productId: productId || null,
+      productId: nextProductId,
       applyProductToPost: true,
     });
     setBusyLeadId(null);
     if (res.error) {
+      if (previousWorkspace) {
+        qc.setQueryData(["socialLeadsWorkspace"], previousWorkspace);
+      }
       showToast(res.error);
       return;
     }
-    await invalidateLeads();
+    if (res.lead) {
+      qc.setQueryData<SocialLeadsWorkspaceResponse>(["socialLeadsWorkspace"], (old) =>
+        old
+          ? patchSocialLeadInWorkspace(old, {
+              leadId: lead.id,
+              productId: nextProductId,
+              applyProductToPost: true,
+              updatedLead: res.lead,
+            })
+          : old,
+      );
+    }
+    postLiveSyncBroadcast({
+      type: "social:updated",
+      leadId: lead.id,
+      productId: nextProductId,
+      applyProductToPost: true,
+      updatedLead: res.lead,
+    });
     showToast(productId ? "Linked catalog product to lead." : "Cleared product link.");
   }
 
@@ -2440,16 +2554,30 @@ function SocialLeadsPage() {
           }
           onClose={() => setActiveDrawerLeadId(null)}
           onReplied={async (info) => {
+            const leadId = activeDrawerLead.id;
+            const current = qc.getQueryData<SocialLeadsWorkspaceResponse>([
+              "socialLeadsWorkspace",
+            ]);
+            if (current) {
+              const nextStatus = info.toLowerCase().includes("public")
+                ? "replied_public"
+                : "replied_dm";
+              const patched = patchSocialLeadInWorkspace(current, { leadId, status: nextStatus });
+              qc.setQueryData(["socialLeadsWorkspace"], patched);
+              qc.setQueryData(["socialLeadsUnreadCount"], patched.metrics.activeLeadsCount);
+            }
+            postLiveSyncBroadcast({ type: "social:updated", leadId });
+            postLiveSyncBroadcast({ type: "badges:refresh" });
+            showToast(info);
             await Promise.all([
               invalidateLeads(),
-              qc.invalidateQueries({ queryKey: ["socialLeadThread", activeDrawerLead.id] }),
+              qc.invalidateQueries({ queryKey: ["socialLeadThread", leadId] }),
               qc.invalidateQueries({ queryKey: ["conversations"] }),
               qc.invalidateQueries({ queryKey: ["allInboxMessages"] }),
               qc.invalidateQueries({ queryKey: ["threadMessages"] }),
               qc.invalidateQueries({ queryKey: ["inboxWorkspace"] }),
               qc.invalidateQueries({ queryKey: ["inboxNeedsCount"] }),
             ]);
-            showToast(info);
           }}
         />
       )}
@@ -2463,6 +2591,7 @@ function SocialLeadsPage() {
           catalogProducts={catalogProducts}
           onClose={() => setLogModalOpen(false)}
           onSaved={async (msg) => {
+            postLiveSyncBroadcast({ type: "social:updated" });
             await invalidateLeads();
             setLogModalOpen(false);
             showToast(msg);

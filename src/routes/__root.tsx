@@ -17,6 +17,7 @@ import { clearRememberedAuthSession, rememberAuthenticatedSession } from "@/lib/
 import { reportLovableError } from "../lib/lovable-error-reporting";
 import { PWAStandaloneBootGate } from "@/components/pwa-splash-screen";
 import { OfflineIndicator } from "@/components/pwa-ui";
+import { LiveSyncProvider } from "@/components/live-sync-provider";
 import {
   notifyServiceWorkerAuthCleared,
   registerSellibooServiceWorker,
@@ -183,11 +184,13 @@ function RootComponent() {
 
   return (
     <QueryClientProvider client={queryClient}>
-      {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-      <Outlet />
-      <PWAStandaloneBootGate />
-      <OfflineIndicator />
-      <Toaster />
+      <LiveSyncProvider>
+        {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
+        <Outlet />
+        <PWAStandaloneBootGate />
+        <OfflineIndicator />
+        <Toaster />
+      </LiveSyncProvider>
     </QueryClientProvider>
   );
 }
