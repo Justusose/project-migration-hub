@@ -993,16 +993,17 @@ function PaymentsPage() {
                                           <span>Balance link</span>
                                         </button>
                                       )}
-                                      {row.status === "expired" && (
-                                        <button
-                                          type="button"
-                                          disabled={isBusy}
-                                          onClick={() => void handleGenerateLink(row, false)}
-                                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
-                                        >
-                                          <span>Refresh link</span>
-                                        </button>
-                                      )}
+                                      {row.status === "expired" &&
+                                        Boolean(row.paymentUrl || row.reference) && (
+                                          <button
+                                            type="button"
+                                            disabled={isBusy}
+                                            onClick={() => void handleGenerateLink(row, false)}
+                                            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap"
+                                          >
+                                            <span>Refresh link</span>
+                                          </button>
+                                        )}
                                       <button
                                         type="button"
                                         disabled={isBusy}

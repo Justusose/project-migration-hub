@@ -121,6 +121,18 @@ describe("payments ledger & shared subaccount split math", () => {
       }).status,
     ).toBe("expired");
 
+    // Orders without a generated payment link must remain awaiting, never expired.
+    expect(
+      matchPaymentStatus({
+        amountPaid: 0,
+        expectedCheckoutAmount: 13278,
+        orderAmount: 13000,
+        expiresAt: "2020-01-01T00:00:00.000Z",
+        hasPaymentLink: false,
+        nowMs: Date.parse("2026-01-01T00:00:00.000Z"),
+      }).status,
+    ).toBe("awaiting");
+
     // Completed status guard for hiding Generate link buttons
     expect(isPaymentCompletedStatus("confirmed")).toBe(true);
     expect(isPaymentCompletedStatus("overpaid")).toBe(true);

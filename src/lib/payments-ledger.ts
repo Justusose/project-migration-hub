@@ -72,6 +72,7 @@ export function matchPaymentStatus(params: {
   orderAmount: number;
   paystackStatus?: string | undefined;
   expiresAt?: string | undefined;
+  hasPaymentLink?: boolean | undefined;
   supabaseOrderStatus?: string | undefined;
   nowMs?: number | undefined;
 }): {
@@ -119,7 +120,9 @@ export function matchPaymentStatus(params: {
   }
 
   const ps = (params.paystackStatus || "").toLowerCase();
-  const expiredByTime = params.expiresAt ? now > new Date(params.expiresAt).getTime() : false;
+  const canExpireByTime = params.hasPaymentLink !== false;
+  const expiredByTime =
+    canExpireByTime && params.expiresAt ? now > new Date(params.expiresAt).getTime() : false;
   if (ps === "abandoned" || ps === "failed" || expiredByTime) {
     return {
       status: "expired",

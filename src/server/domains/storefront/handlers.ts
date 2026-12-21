@@ -515,7 +515,7 @@ export async function handlePublicCreateOrder(request: Request, slug: string): P
     subaccountCode: verifiedPayoutAccount?.subaccountCode || "",
     reference: input.paymentMethod === "paystack" ? reference : "",
     paymentUrl: paymentUrl ?? "",
-    expiresAt,
+    ...(input.paymentMethod === "paystack" ? { expiresAt } : {}),
     amountPaid: 0,
     status: "awaiting",
     paystackStatus: "pending",

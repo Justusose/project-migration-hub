@@ -763,16 +763,58 @@ export async function handleGetPaymentsWorkspace(request: Request): Promise<Resp
   const customers = customersRes.data ?? [];
   const customerByLowerName = new Map(customers.map((c) => [c.name.trim().toLowerCase(), c]));
 
+  const rankPendingOrder = (p: PendingStorefrontOrder): number => {
+    let score = 0;
+    if (p.status === "paid") score += 100;
+    if (p.paymentReference?.trim()) score += 20;
+    if (p.paymentUrl?.trim()) score += 10;
+    return score;
+  };
   const pendingByOrderNumber = new Map<number, PendingStorefrontOrder>();
   for (const p of pending.orders) {
-    pendingByOrderNumber.set(p.orderNumber, p);
+    const existing = pendingByOrderNumber.get(p.orderNumber);
+    if (
+      !existing ||
+      rankPendingOrder(p) > rankPendingOrder(existing) ||
+      (rankPendingOrder(p) === rankPendingOrder(existing) &&
+        new Date(p.createdAt || 0).getTime() >= new Date(existing.createdAt || 0).getTime())
+    ) {
+      pendingByOrderNumber.set(p.orderNumber, p);
+    }
   }
+
+  const rankTransaction = (tx: PaymentRecord): number => {
+    let score = 0;
+    if (tx.status === "confirmed" || tx.status === "overpaid") score += 100;
+    else if (tx.status === "part-paid" || (tx.amountPaid ?? 0) > 0) score += 60;
+    if (tx.paystackStatus === "success") score += 40;
+    if (tx.reference?.trim()) score += 20;
+    if (tx.paymentUrl?.trim()) score += 10;
+    return score;
+  };
+  const pickBetterTx = (a: PaymentRecord | undefined, b: PaymentRecord | undefined): PaymentRecord | undefined => {
+    if (!a) return b;
+    if (!b) return a;
+    const ra = rankTransaction(a);
+    const rb = rankTransaction(b);
+    if (rb !== ra) return rb > ra ? b : a;
+    return new Date(b.updatedAt || b.createdAt || 0).getTime() >=
+      new Date(a.updatedAt || a.createdAt || 0).getTime()
+      ? b
+      : a;
+  };
 
   const txByOrderId = new Map<string, PaymentRecord>();
   const txByOrderNumber = new Map<number, PaymentRecord>();
   for (const tx of Object.values(paymentWs.transactions)) {
-    if (tx.orderId) txByOrderId.set(tx.orderId, tx);
-    if (tx.orderNumber) txByOrderNumber.set(tx.orderNumber, tx);
+    if (tx.orderId) {
+      const winner = pickBetterTx(txByOrderId.get(tx.orderId), tx)!;
+      txByOrderId.set(tx.orderId, winner);
+    }
+    if (tx.orderNumber) {
+      const winner = pickBetterTx(txByOrderNumber.get(tx.orderNumber), tx)!;
+      txByOrderNumber.set(tx.orderNumber, winner);
+    }
   }
 
   const hydratedRows: HydratedPaymentRow[] = [];
@@ -783,10 +825,10 @@ export async function handleGetPaymentsWorkspace(request: Request): Promise<Resp
     const storedPipeline = ordersWs.records[orderKey];
     const pendingMatch = pendingByOrderNumber.get(ord.order_number);
     const cust = customerByLowerName.get(ord.customer_name.trim().toLowerCase());
-    const storedTx =
-      paymentWs.transactions[orderKey] ??
-      txByOrderId.get(ord.id) ??
-      txByOrderNumber.get(ord.order_number);
+    const storedTx = pickBetterTx(
+      pickBetterTx(paymentWs.transactions[orderKey], txByOrderId.get(ord.id)),
+      txByOrderNumber.get(ord.order_number),
+    );
 
     if (storedTx) usedTxKeys.add(storedTx.key);
 
@@ -822,12 +864,16 @@ export async function handleGetPaymentsWorkspace(request: Request): Promise<Resp
           ? orderAmount
           : 0;
 
+    const reference = storedTx?.reference || pendingMatch?.paymentReference || "";
+    const paymentUrl = storedTx?.paymentUrl || pendingMatch?.paymentUrl || "";
+
     const match = matchPaymentStatus({
       amountPaid: inferredPaid,
       expectedCheckoutAmount: checkoutAmount,
       orderAmount,
       paystackStatus: storedTx?.paystackStatus,
       expiresAt: storedTx?.expiresAt,
+      hasPaymentLink: Boolean(reference || paymentUrl),
       supabaseOrderStatus: ord.status,
     });
 
@@ -843,9 +889,6 @@ export async function handleGetPaymentsWorkspace(request: Request): Promise<Resp
       settlementBatchId: storedTx?.settlementBatchId,
       settledAt: storedTx?.settledAt,
     });
-
-    const reference = storedTx?.reference || pendingMatch?.paymentReference || "";
-    const paymentUrl = storedTx?.paymentUrl || pendingMatch?.paymentUrl || "";
 
     const nudgeDraft =
       storedTx?.nudgeDraft ||
@@ -990,6 +1033,7 @@ export async function handleGetPaymentsWorkspace(request: Request): Promise<Resp
       orderAmount: tx.orderAmount,
       paystackStatus: tx.paystackStatus,
       expiresAt: tx.expiresAt,
+      hasPaymentLink: Boolean(tx.reference || tx.paymentUrl),
     });
     const nudgeDraft =
       tx.nudgeDraft ||
@@ -1287,6 +1331,7 @@ export async function handleGenerateOrderPaymentLink(request: Request): Promise<
     orderAmount,
     paystackStatus: existingTx?.paystackStatus,
     expiresAt: existingTx?.expiresAt,
+    hasPaymentLink: Boolean(existingTx?.reference || existingTx?.paymentUrl),
     supabaseOrderStatus,
   });
 

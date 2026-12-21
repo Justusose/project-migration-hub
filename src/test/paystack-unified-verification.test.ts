@@ -337,4 +337,106 @@ describe("charge.success webhook uses the shared intent gate", () => {
       else process.env["VITE_SUPABASE_ANON_KEY"] = prevSupabaseAnon;
     }
   });
+
+  it("keeps unlinked WhatsApp orders awaiting and prefers a confirmed/linked transaction for the same orderNumber", async () => {
+    const prevSupabaseUrl = process.env["VITE_SUPABASE_URL"];
+    const prevSupabaseAnon = process.env["VITE_SUPABASE_ANON_KEY"];
+    process.env["VITE_SUPABASE_URL"] = "https://mock.supabase.co";
+    process.env["VITE_SUPABASE_ANON_KEY"] = "anon-test-key";
+
+    try {
+      const fees = computeSharedFeeSplit(13000);
+      const past = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
+      const unlinkedWa: PaymentRecord = {
+        ...intent("UNUSED"),
+        key: "ref:wa-1001",
+        orderId: "ord-wa-1001",
+        orderNumber: 1001,
+        channel: "Website · WhatsApp",
+        orderAmount: 13000,
+        checkoutAmount: fees.checkoutAmount,
+        netSettlement: fees.netSettlement,
+        reference: "",
+        paymentUrl: "",
+        expiresAt: past,
+        amountPaid: 0,
+        status: "awaiting",
+        paystackStatus: "pending",
+      };
+      const paidTx: PaymentRecord = {
+        ...intent("OJA-1002-PAID"),
+        key: "ref:rem-1002",
+        orderNumber: 1002,
+        channel: "WhatsApp · Paystack",
+        orderAmount: 13000,
+        checkoutAmount: fees.checkoutAmount,
+        netSettlement: fees.netSettlement,
+        amountPaid: fees.checkoutAmount,
+        status: "confirmed",
+        paystackStatus: "success",
+      };
+      const emptyPlaceholderFor1002: PaymentRecord = {
+        ...unlinkedWa,
+        key: "ord:supa-1002",
+        orderId: "supa-1002",
+        orderNumber: 1002,
+        reference: "",
+        paymentUrl: "",
+        amountPaid: 0,
+        status: "awaiting",
+        paystackStatus: "pending",
+      };
+      await seed(unlinkedWa);
+      await seed(paidTx);
+      await seed(emptyPlaceholderFor1002);
+
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = input.toString();
+        if (url.includes("/auth/v1/user")) {
+          return Response.json({ id: merchantId, email: "merchant@selliboo.test" });
+        }
+        if (url.includes("/rest/v1/orders")) {
+          return Response.json([
+            {
+              id: "supa-1002",
+              order_number: 1002,
+              customer_name: "Buyer",
+              items: "2 × Shirt",
+              total: 13000,
+              status: "awaiting",
+              channel: "Website · WhatsApp",
+              created_at: past,
+              updated_at: past,
+            },
+          ]);
+        }
+        if (url.includes("/rest/v1/customers")) return Response.json([]);
+        if (url.includes("/rest/v1/profiles")) return Response.json({ business_name: "Test Store" });
+        return Response.json({}, { status: 404 });
+      }) as typeof fetch;
+
+      const res = await handleApiRequest(
+        new Request("https://selliboo.com.ng/api/payments/workspace", {
+          headers: { Authorization: "Bearer test-token" },
+        }),
+      );
+      expect(res?.status).toBe(200);
+      const json = (await res!.json()) as {
+        rows: Array<{ key: string; orderNumber?: number; status: string; reference: string }>;
+        summary: { confirmedNetTotal: number; expiredCount: number };
+      };
+
+      expect(json.rows.find((r) => r.orderNumber === 1001)?.status).toBe("awaiting");
+      const row1002 = json.rows.find((r) => r.orderNumber === 1002);
+      expect(row1002?.status).toBe("confirmed");
+      expect(row1002?.reference).toBe("OJA-1002-PAID");
+      expect(json.summary.confirmedNetTotal).toBe(fees.netSettlement);
+      expect(json.summary.expiredCount).toBe(0);
+    } finally {
+      if (prevSupabaseUrl === undefined) delete process.env["VITE_SUPABASE_URL"];
+      else process.env["VITE_SUPABASE_URL"] = prevSupabaseUrl;
+      if (prevSupabaseAnon === undefined) delete process.env["VITE_SUPABASE_ANON_KEY"];
+      else process.env["VITE_SUPABASE_ANON_KEY"] = prevSupabaseAnon;
+    }
+  });
 });
