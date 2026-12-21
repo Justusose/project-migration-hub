@@ -496,16 +496,38 @@ export function hydrateOrdersPipelineWorkspace(params: {
     }
   }
 
-  const txByOrderId = new Map<string, (typeof paymentTransactions)[string]>();
-  const txByOrderNumber = new Map<number, (typeof paymentTransactions)[string]>();
-  const txByRefLower = new Map<string, (typeof paymentTransactions)[string]>();
+  type TxEntry = (typeof paymentTransactions)[string];
+  const rankTx = (tx: TxEntry): number => {
+    let score = 0;
+    if (tx.status === "confirmed" || tx.status === "overpaid") score += 100;
+    else if (tx.status === "part-paid" || (tx.amountPaid ?? 0) > 0) score += 60;
+    if (tx.paystackStatus === "success") score += 40;
+    if (tx.reference?.trim()) score += 20;
+    if (tx.paymentUrl?.trim()) score += 10;
+    return score;
+  };
+  const pickBetterTx = (a: TxEntry | undefined, b: TxEntry | undefined): TxEntry | undefined => {
+    if (!a) return b;
+    if (!b) return a;
+    const ra = rankTx(a);
+    const rb = rankTx(b);
+    if (rb !== ra) return rb > ra ? b : a;
+    return new Date(b.updatedAt || b.createdAt || 0).getTime() >=
+      new Date(a.updatedAt || a.createdAt || 0).getTime()
+      ? b
+      : a;
+  };
+
+  const txByOrderId = new Map<string, TxEntry>();
+  const txByOrderNumber = new Map<number, TxEntry>();
+  const txByRefLower = new Map<string, TxEntry>();
   for (const tx of Object.values(paymentTransactions)) {
-    if (tx.orderId) txByOrderId.set(tx.orderId, tx);
-    if (tx.orderNumber && !txByOrderNumber.has(tx.orderNumber)) {
-      txByOrderNumber.set(tx.orderNumber, tx);
+    if (tx.orderId) txByOrderId.set(tx.orderId, pickBetterTx(txByOrderId.get(tx.orderId), tx)!);
+    if (tx.orderNumber) {
+      txByOrderNumber.set(tx.orderNumber, pickBetterTx(txByOrderNumber.get(tx.orderNumber), tx)!);
     }
     const refLower = tx.reference.trim().toLowerCase();
-    if (refLower) txByRefLower.set(refLower, tx);
+    if (refLower) txByRefLower.set(refLower, pickBetterTx(txByRefLower.get(refLower), tx)!);
   }
 
   const latestMsgByConvoId = new Map<string, PipelineMessageRowInput>();
@@ -526,10 +548,19 @@ export function hydrateOrdersPipelineWorkspace(params: {
     const stored = ordersRecords[key];
     const customerLower = ord.customer_name.trim().toLowerCase();
 
-    const exactPending = pendingOrders.find(
+    const exactPendings = pendingOrders.filter(
       (p) =>
         p.orderNumber === ord.order_number && p.customerName.trim().toLowerCase() === customerLower,
     );
+    const exactPending = exactPendings.sort((a, b) => {
+      const score = (p: typeof a) =>
+        (p.status === "paid" ? 100 : 0) +
+        (p.paymentReference?.trim() ? 20 : 0) +
+        (p.paymentUrl?.trim() ? 10 : 0);
+      const ds = score(b) - score(a);
+      if (ds !== 0) return ds;
+      return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+    })[0];
     const numPending = pendingByOrderNumber.get(ord.order_number);
     const pendingMatch =
       exactPending ??
@@ -538,17 +569,21 @@ export function hydrateOrdersPipelineWorkspace(params: {
         : undefined);
     if (pendingMatch) matchedPendingIds.add(pendingMatch.id);
 
-    const txCandidate =
-      paymentTransactions[key] ??
-      txByOrderId.get(ord.id) ??
-      Object.values(paymentTransactions).find(
-        (t) =>
-          t.orderNumber === ord.order_number &&
-          t.customerName.trim().toLowerCase() === customerLower,
-      ) ??
-      (pendingMatch?.paymentReference
-        ? txByRefLower.get(pendingMatch.paymentReference.trim().toLowerCase())
-        : undefined);
+    let txCandidate = pickBetterTx(paymentTransactions[key], txByOrderId.get(ord.id));
+    for (const t of Object.values(paymentTransactions)) {
+      if (
+        t.orderNumber === ord.order_number &&
+        t.customerName.trim().toLowerCase() === customerLower
+      ) {
+        txCandidate = pickBetterTx(txCandidate, t);
+      }
+    }
+    if (pendingMatch?.paymentReference) {
+      txCandidate = pickBetterTx(
+        txCandidate,
+        txByRefLower.get(pendingMatch.paymentReference.trim().toLowerCase()),
+      );
+    }
     if (txCandidate) usedTxKeys.add(txCandidate.key);
 
     const effectiveSupabaseStatus = resolveStorefrontEffectiveOrderStatus({

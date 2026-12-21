@@ -1425,16 +1425,41 @@ export async function pgGetPendingOrderByNumber(
   if (!client) return { handled: false, value: null };
   const { data, error } = await client
     .from("storefront_pending_orders")
-    .select("payload")
+    .select("payload,status,payment_reference,created_at")
     .eq("user_id", userId)
     .eq("order_number", orderNumber)
-    .limit(1)
-    .maybeSingle();
+    .order("created_at", { ascending: false })
+    .limit(20);
   if (error) throw new Error(error.message);
-  return {
-    handled: true,
-    value: data?.payload ? (data.payload as PendingStorefrontOrder) : null,
+  const rows = (data ?? []) as Array<{
+    payload?: PendingStorefrontOrder | null;
+    status?: string | null;
+    payment_reference?: string | null;
+    created_at?: string | null;
+  }>;
+  if (rows.length === 0) return { handled: true, value: null };
+  const rank = (p: PendingStorefrontOrder, row: (typeof rows)[number]): number => {
+    let score = 0;
+    if (p.status === "paid" || row.status === "paid") score += 100;
+    if (p.paymentReference?.trim() || row.payment_reference?.trim()) score += 20;
+    if (p.paymentUrl?.trim()) score += 10;
+    return score;
   };
+  let best: PendingStorefrontOrder | null = null;
+  let bestScore = -1;
+  let bestTime = -1;
+  for (const row of rows) {
+    if (!row.payload) continue;
+    const p = row.payload;
+    const s = rank(p, row);
+    const t = new Date(p.createdAt || row.created_at || 0).getTime();
+    if (!best || s > bestScore || (s === bestScore && t >= bestTime)) {
+      best = p;
+      bestScore = s;
+      bestTime = t;
+    }
+  }
+  return { handled: true, value: best };
 }
 
 export async function pgGetNextOrderNumber(

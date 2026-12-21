@@ -153,4 +153,159 @@ describe("authenticated Paystack verification ownership boundary", () => {
     const after = await getTenantPaymentsWorkspace(merchantId);
     expect(after.transactions[own.key]).toEqual(own);
   });
+
+  it("verifies a WhatsApp ref:rem_ payment link merged onto an ord:<uuid> row and marks the Supabase order paid", async () => {
+    const prevUrl = process.env["VITE_SUPABASE_URL"];
+    const prevAnon = process.env["VITE_SUPABASE_ANON_KEY"];
+    process.env["VITE_SUPABASE_URL"] = "https://supabase.test";
+    process.env["VITE_SUPABASE_ANON_KEY"] = "anon-key";
+    try {
+      const supaOrderId = "11111111-2222-4333-8444-555555555555";
+      const waTx = paymentRecord("ref:rem_wa_1044", "OJA-1044-WA", 1044);
+      const emptyPlaceholder: PaymentRecord = {
+        ...paymentRecord(`ord:${supaOrderId}`, "", 1044),
+        orderId: supaOrderId,
+        paymentUrl: "",
+        channel: "Website · WhatsApp",
+      };
+      await seedPayment(merchantId, emptyPlaceholder);
+      await seedPayment(merchantId, waTx);
+
+      const orderUpdates: Array<{ url: string; body: unknown }> = [];
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input.toString();
+        const method = (init?.method || "GET").toUpperCase();
+        if (url.includes("/auth/v1/user")) {
+          return Response.json({ id: merchantId, email: "seller@example.com" });
+        }
+        if (url.includes("/rest/v1/orders") && method === "GET") {
+          return Response.json({
+            id: supaOrderId,
+            order_number: 1044,
+            total: 25000,
+            customer_name: "Test Buyer",
+          });
+        }
+        if (url.includes("/rest/v1/orders") && method === "PATCH") {
+          orderUpdates.push({
+            url,
+            body: init?.body ? JSON.parse(String(init.body)) : null,
+          });
+          return Response.json([{ id: supaOrderId }]);
+        }
+        if (url.includes("api.paystack.co/transaction/verify/")) {
+          return Response.json({
+            status: true,
+            data: {
+              status: "success",
+              reference: waTx.reference,
+              amount: waTx.checkoutAmount * 100,
+              currency: "NGN",
+              channel: "card",
+              paid_at: new Date().toISOString(),
+              metadata: {
+                userId: merchantId,
+                orderKey: waTx.key,
+                orderNumber: waTx.orderNumber,
+                orderAmount: waTx.orderAmount,
+              },
+            },
+          });
+        }
+        throw new Error(`Unexpected request: ${method} ${url}`);
+      }) as typeof fetch;
+
+      const response = await handleApiRequest(
+        verificationRequest(`ord:${supaOrderId}`, waTx.reference),
+      );
+      expect(response?.status).toBe(200);
+      const body = (await response?.json()) as { record?: PaymentRecord };
+      expect(body.record?.status).toBe("confirmed");
+
+      const after = await getTenantPaymentsWorkspace(merchantId);
+      expect(after.transactions[waTx.key]?.status).toBe("confirmed");
+      expect(orderUpdates.length).toBeGreaterThanOrEqual(1);
+      expect(orderUpdates[0]?.body).toEqual({ status: "paid" });
+    } finally {
+      if (prevUrl === undefined) delete process.env["VITE_SUPABASE_URL"];
+      else process.env["VITE_SUPABASE_URL"] = prevUrl;
+      if (prevAnon === undefined) delete process.env["VITE_SUPABASE_ANON_KEY"];
+      else process.env["VITE_SUPABASE_ANON_KEY"] = prevAnon;
+    }
+  });
+
+  it("verifies a storefront synthetic ord_<uuid> intent merged onto a Supabase ord:<uuid> row", async () => {
+    const prevUrl = process.env["VITE_SUPABASE_URL"];
+    const prevAnon = process.env["VITE_SUPABASE_ANON_KEY"];
+    process.env["VITE_SUPABASE_URL"] = "https://supabase.test";
+    process.env["VITE_SUPABASE_ANON_KEY"] = "anon-key";
+    try {
+      const supaOrderId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+      const syntheticOrderId = "ord_99999999-8888-4777-8666-555555555555";
+      const sfTx: PaymentRecord = {
+        ...paymentRecord(`ref:${syntheticOrderId}`, "OJA-1045-SF", 1045),
+        orderId: syntheticOrderId,
+        channel: "Website · Paystack",
+      };
+      await seedPayment(merchantId, sfTx);
+
+      const orderUpdates: Array<{ url: string; body: unknown }> = [];
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input.toString();
+        const method = (init?.method || "GET").toUpperCase();
+        if (url.includes("/auth/v1/user")) {
+          return Response.json({ id: merchantId, email: "seller@example.com" });
+        }
+        if (url.includes("/rest/v1/orders") && method === "GET") {
+          return Response.json({
+            id: supaOrderId,
+            order_number: 1045,
+            total: 25000,
+            customer_name: "Test Buyer",
+          });
+        }
+        if (url.includes("/rest/v1/orders") && method === "PATCH") {
+          orderUpdates.push({
+            url,
+            body: init?.body ? JSON.parse(String(init.body)) : null,
+          });
+          return Response.json([{ id: supaOrderId }]);
+        }
+        if (url.includes("api.paystack.co/transaction/verify/")) {
+          return Response.json({
+            status: true,
+            data: {
+              status: "success",
+              reference: sfTx.reference,
+              amount: sfTx.checkoutAmount * 100,
+              currency: "NGN",
+              channel: "bank_transfer",
+              paid_at: new Date().toISOString(),
+              metadata: {
+                userId: merchantId,
+                orderKey: sfTx.key,
+                orderId: syntheticOrderId,
+                orderNumber: sfTx.orderNumber,
+                orderAmount: sfTx.orderAmount,
+              },
+            },
+          });
+        }
+        throw new Error(`Unexpected request: ${method} ${url}`);
+      }) as typeof fetch;
+
+      const response = await handleApiRequest(
+        verificationRequest(`ord:${supaOrderId}`, sfTx.reference),
+      );
+      expect(response?.status).toBe(200);
+      expect(orderUpdates.length).toBeGreaterThanOrEqual(1);
+      expect(orderUpdates[0]?.url).toContain(supaOrderId);
+      expect(orderUpdates[0]?.body).toEqual({ status: "paid" });
+    } finally {
+      if (prevUrl === undefined) delete process.env["VITE_SUPABASE_URL"];
+      else process.env["VITE_SUPABASE_URL"] = prevUrl;
+      if (prevAnon === undefined) delete process.env["VITE_SUPABASE_ANON_KEY"];
+      else process.env["VITE_SUPABASE_ANON_KEY"] = prevAnon;
+    }
+  });
 });

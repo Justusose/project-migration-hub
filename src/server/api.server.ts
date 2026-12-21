@@ -942,6 +942,7 @@ export async function syncPaymentOutcomeToSupabaseAndReceipt(params: {
   autoSendReceipt: boolean;
   userDb?: SupabaseClient<Database> | null | undefined;
   origin?: string | undefined;
+  supabaseOrderId?: string | undefined;
 }): Promise<PaymentRecord> {
   const { userId, paymentRecord, autoSendReceipt } = params;
   const isConfirmed = paymentRecord.status === "confirmed" || paymentRecord.status === "overpaid";
@@ -956,22 +957,40 @@ export async function syncPaymentOutcomeToSupabaseAndReceipt(params: {
     }
   }
 
-  // Update Supabase orders table status cleanly (never upgrade part-paid to paid)
+  // Update Supabase orders table status cleanly (never upgrade part-paid to paid).
+  // Storefront checkout records can carry a synthetic `ord_<uuid>` orderId rather than
+  // the Supabase orders.id UUID, so only query by `id` for valid UUIDs and fall back to
+  // `(user_id, order_number)` if no row was updated.
   if (db && isConfirmed) {
-    if (paymentRecord.orderId) {
-      await db
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const candidateId = params.supabaseOrderId?.trim() || paymentRecord.orderId?.trim() || "";
+    let updatedOrder = false;
+
+    if (candidateId && uuidRe.test(candidateId)) {
+      const { data: updatedRows, error: idErr } = await db
         .from("orders")
         .update({ status: "paid" })
-        .eq("id", paymentRecord.orderId)
+        .eq("id", candidateId)
         .eq("user_id", userId)
-        .in("status", ["quoted", "awaiting"]);
-    } else if (paymentRecord.orderNumber) {
-      await db
+        .in("status", ["quoted", "awaiting"])
+        .select("id");
+      if (idErr) {
+        console.warn("[payments/sync-order] failed to update order by id:", idErr.message);
+      } else if ((updatedRows?.length ?? 0) > 0) {
+        updatedOrder = true;
+      }
+    }
+
+    if (!updatedOrder && paymentRecord.orderNumber) {
+      const { error: numErr } = await db
         .from("orders")
         .update({ status: "paid" })
         .eq("user_id", userId)
         .eq("order_number", paymentRecord.orderNumber)
         .in("status", ["quoted", "awaiting"]);
+      if (numErr) {
+        console.warn("[payments/sync-order] failed to update order by order_number:", numErr.message);
+      }
     }
   }
 
@@ -2378,7 +2397,11 @@ async function createPaystackLinkForFollowUp(params: {
   const existingOrder = params.orderNumber
     ? await getPendingOrderByNumber(params.userId, params.orderNumber)
     : null;
-  if (existingOrder?.paymentUrl && existingOrder.status === "awaiting") {
+  if (
+    existingOrder?.paymentUrl &&
+    existingOrder.status === "awaiting" &&
+    existingOrder.total === orderAmount
+  ) {
     return existingOrder.paymentUrl;
   }
 
@@ -2396,7 +2419,7 @@ async function createPaystackLinkForFollowUp(params: {
   const reference = `OJA-${orderNum}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
   const callbackUrl = storefront?.published
     ? `${params.origin}/shop/${encodeURIComponent(slug)}?reference=${encodeURIComponent(reference)}`
-    : `${params.origin}/payments`;
+    : `${params.origin}/payments?reference=${encodeURIComponent(reference)}`;
 
   const feePolicy = await getEffectiveMerchantFeePolicy(params.userId);
   const feeSplit = computeSharedFeeSplit(orderAmount, feePolicy.feePercent);

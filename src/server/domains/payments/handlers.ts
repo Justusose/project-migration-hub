@@ -687,6 +687,31 @@ async function reconcilePendingPaystackTransactions(params: {
   return { reconciledCount, issues };
 }
 
+function rankTransaction(tx: PaymentRecord): number {
+  let score = 0;
+  if (tx.status === "confirmed" || tx.status === "overpaid") score += 100;
+  else if (tx.status === "part-paid" || (tx.amountPaid ?? 0) > 0) score += 60;
+  if (tx.paystackStatus === "success") score += 40;
+  if (tx.reference?.trim()) score += 20;
+  if (tx.paymentUrl?.trim()) score += 10;
+  return score;
+}
+
+function pickBetterTx(
+  a: PaymentRecord | undefined,
+  b: PaymentRecord | undefined,
+): PaymentRecord | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  const ra = rankTransaction(a);
+  const rb = rankTransaction(b);
+  if (rb !== ra) return rb > ra ? b : a;
+  return new Date(b.updatedAt || b.createdAt || 0).getTime() >=
+    new Date(a.updatedAt || a.createdAt || 0).getTime()
+    ? b
+    : a;
+}
+
 export async function handleGetPaymentsWorkspace(request: Request): Promise<Response> {
   const user = await verifySupabaseUser(request);
   const db = getUserScopedSupabaseClient(request);
@@ -730,6 +755,7 @@ export async function handleGetPaymentsWorkspace(request: Request): Promise<Resp
   // Bounded live verification pass for pending or expired Paystack links so missed
   // webhooks or short link windows never leave a completed payment stuck as Expired.
   let paymentWs = initialPaymentWs;
+  let activeOrdersRes = ordersRes;
   let reconcileIssues: Array<{ reference: string; reason: string }> = [];
   if (paystackKey) {
     const reconcileResult = await reconcilePendingPaystackTransactions({
@@ -740,7 +766,14 @@ export async function handleGetPaymentsWorkspace(request: Request): Promise<Resp
     }).catch(() => ({ reconciledCount: 0, issues: [] }));
     reconcileIssues = reconcileResult.issues;
     if (reconcileResult.reconciledCount > 0) {
-      paymentWs = await getTenantPaymentsWorkspace(user.id);
+      const [freshPaymentWs, freshOrdersRes] = await Promise.all([
+        getTenantPaymentsWorkspace(user.id),
+        fetchAllRowsPaged(() => db.from("orders").select("*").order("order_number", { ascending: false })),
+      ]);
+      paymentWs = freshPaymentWs;
+      if (!freshOrdersRes.error) {
+        activeOrdersRes = freshOrdersRes;
+      }
     }
   }
 
@@ -783,27 +816,6 @@ export async function handleGetPaymentsWorkspace(request: Request): Promise<Resp
     }
   }
 
-  const rankTransaction = (tx: PaymentRecord): number => {
-    let score = 0;
-    if (tx.status === "confirmed" || tx.status === "overpaid") score += 100;
-    else if (tx.status === "part-paid" || (tx.amountPaid ?? 0) > 0) score += 60;
-    if (tx.paystackStatus === "success") score += 40;
-    if (tx.reference?.trim()) score += 20;
-    if (tx.paymentUrl?.trim()) score += 10;
-    return score;
-  };
-  const pickBetterTx = (a: PaymentRecord | undefined, b: PaymentRecord | undefined): PaymentRecord | undefined => {
-    if (!a) return b;
-    if (!b) return a;
-    const ra = rankTransaction(a);
-    const rb = rankTransaction(b);
-    if (rb !== ra) return rb > ra ? b : a;
-    return new Date(b.updatedAt || b.createdAt || 0).getTime() >=
-      new Date(a.updatedAt || a.createdAt || 0).getTime()
-      ? b
-      : a;
-  };
-
   const txByOrderId = new Map<string, PaymentRecord>();
   const txByOrderNumber = new Map<number, PaymentRecord>();
   for (const tx of Object.values(paymentWs.transactions)) {
@@ -820,7 +832,7 @@ export async function handleGetPaymentsWorkspace(request: Request): Promise<Resp
   const hydratedRows: HydratedPaymentRow[] = [];
   const usedTxKeys = new Set<string>();
 
-  for (const ord of ordersRes.data ?? []) {
+  for (const ord of activeOrdersRes.data ?? []) {
     const orderKey = `ord:${ord.id}`;
     const storedPipeline = ordersWs.records[orderKey];
     const pendingMatch = pendingByOrderNumber.get(ord.order_number);
@@ -1295,10 +1307,14 @@ export async function handleGenerateOrderPaymentLink(request: Request): Promise<
     orderAmount = ord.total;
     supabaseOrderStatus = ord.status;
 
-    if (!existingTx) {
-      existingTx = Object.values(paymentWs.transactions).find(
-        (t) => t.orderId === ord.id || t.orderNumber === ord.order_number,
-      );
+    if (!existingTx || !existingTx.reference?.trim()) {
+      let best = existingTx;
+      for (const t of Object.values(paymentWs.transactions)) {
+        if (t.orderId === ord.id || t.orderNumber === ord.order_number) {
+          best = pickBetterTx(best, t);
+        }
+      }
+      existingTx = best;
     }
 
     const storedPipeline = ordersWs.records[key];
@@ -1551,7 +1567,47 @@ export async function handleVerifyOrderPayment(request: Request): Promise<Respon
   // A caller may only verify a persisted intent in their own workspace. Never create
   // a financial record from a caller-supplied reference before this proof exists.
   const pws = await getTenantPaymentsWorkspace(user.id);
-  const storedRec = pws.transactions[parsed.data.key];
+  const keyOrderId = parsed.data.key.startsWith("ord:") ? parsed.data.key.slice(4) : "";
+  let storedRec = pws.transactions[parsed.data.key];
+  let loadedOrder: { id: string; order_number: number; total: number; customer_name: string } | null =
+    null;
+
+  if (keyOrderId) {
+    const { data: ord, error: orderError } = await db
+      .from("orders")
+      .select("id,order_number,total,customer_name")
+      .eq("id", keyOrderId)
+      .maybeSingle();
+    if (orderError || !ord) {
+      return jsonResponse({ error: "Order not found in your workspace." }, 404);
+    }
+    loadedOrder = ord;
+
+    // WhatsApp reminder/follow-up links and storefront checkouts persist under `ref:...`
+    // while the Payments page merges them onto `ord:<supabase_id>`. Resolve strictly
+    // within this merchant's own transactions belonging to this order.
+    if (!storedRec || !storedRec.reference?.trim()) {
+      const requestedRef = parsed.data.reference?.trim() || "";
+      const ordCustomerLower = ord.customer_name.trim().toLowerCase();
+      let candidate: PaymentRecord | undefined;
+      for (const t of Object.values(pws.transactions)) {
+        if (!t.reference?.trim()) continue;
+        const belongsToOrder =
+          t.orderId === ord.id ||
+          ((!t.orderId || t.orderId.startsWith("ord_")) &&
+            t.orderNumber === ord.order_number &&
+            (!t.customerName?.trim() ||
+              t.customerName.trim().toLowerCase() === ordCustomerLower));
+        if (!belongsToOrder) continue;
+        if (requestedRef && t.reference.trim() !== requestedRef) continue;
+        candidate = pickBetterTx(candidate, t);
+      }
+      if (candidate) {
+        storedRec = candidate;
+      }
+    }
+  }
+
   if (!storedRec || !storedRec.reference) {
     return jsonResponse({ error: "Generate a Paystack payment link first before verifying." }, 409);
   }
@@ -1561,21 +1617,31 @@ export async function handleVerifyOrderPayment(request: Request): Promise<Respon
     return jsonResponse({ error: "Payment reference does not match this payment intent." }, 409);
   }
 
-  const keyOrderId = parsed.data.key.startsWith("ord:") ? parsed.data.key.slice(4) : "";
-  const orderId = storedRec.orderId || keyOrderId;
-  if (keyOrderId && storedRec.orderId && keyOrderId !== storedRec.orderId) {
+  const isSyntheticStorefrontOrderId = Boolean(storedRec.orderId?.startsWith("ord_"));
+  const orderId = loadedOrder?.id || (!isSyntheticStorefrontOrderId ? storedRec.orderId : "") || keyOrderId;
+  if (
+    keyOrderId &&
+    storedRec.orderId &&
+    !isSyntheticStorefrontOrderId &&
+    keyOrderId !== storedRec.orderId
+  ) {
     return jsonResponse({ error: "Payment intent belongs to a different order." }, 409);
   }
 
   if (orderId) {
-    const { data: ord, error: orderError } = await db
-      .from("orders")
-      .select("id,order_number,total")
-      .eq("id", orderId)
-      .maybeSingle();
-    if (orderError || !ord) {
+    const ord =
+      loadedOrder ??
+      (
+        await db
+          .from("orders")
+          .select("id,order_number,total,customer_name")
+          .eq("id", orderId)
+          .maybeSingle()
+      ).data;
+    if (!ord) {
       return jsonResponse({ error: "Order not found in your workspace." }, 404);
     }
+    loadedOrder = ord;
     if (storedRec.orderNumber !== undefined && ord.order_number !== storedRec.orderNumber) {
       return jsonResponse({ error: "Payment intent belongs to a different order." }, 409);
     }
@@ -1622,6 +1688,7 @@ export async function handleVerifyOrderPayment(request: Request): Promise<Respon
       autoSendReceipt: outcome.autoSendReceipt,
       userDb: db,
       origin: new URL(request.url).origin,
+      supabaseOrderId: loadedOrder?.id,
     });
 
     if (

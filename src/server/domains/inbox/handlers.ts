@@ -4,7 +4,7 @@ import { formatCatalogContextForAi } from "../../../lib/catalog";
 import { META_GRAPH_API_VERSION, buildMetaReconnectUrl, checkMetaCapabilityAccess, type MetaCapabilityId } from "../../../lib/meta-permissions";
 import { computeSharedFeeSplit } from "../../../lib/payments-ledger";
 import { formatNaira, serializeMediaToken, type InboxMessageDelivery, type InboxThreadMeta } from "../../../lib/storefront-types";
-import { getPlatformGlobalSettings } from "../../enterprise-store.server";
+import { getEffectiveMerchantFeePolicy, getPlatformGlobalSettings } from "../../enterprise-store.server";
 import { createInstagramAdapter, sendFacebookPageMessengerMessage } from "../../instagram-adapters.server";
 import { recordMetaGraphErrorIntoSnapshot } from "../../meta-permissions.server";
 import { sendMerchantWhatsAppCloudMedia, sendMerchantWhatsAppCloudText, resolveAuthorizedMerchantWhatsAppCredentials } from "../../merchant-whatsapp.server";
@@ -713,7 +713,10 @@ async function createPaystackReminderLink(params: {
   itemsSummary?: string | undefined;
   channelLabel?: string | undefined;
 }): Promise<{ ok: true; paymentUrl: string | null } | { ok: false; response: Response }> {
-  const orderAmount = params.amount;
+  const orderAmount = Math.round(params.amount);
+  if (!Number.isFinite(orderAmount) || orderAmount <= 0) {
+    return { ok: true, paymentUrl: null };
+  }
   const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim();
   const payoutCheck = await requireVerifiedPayoutDestination(params.userId);
   if (!payoutCheck.ok) return { ok: false, response: payoutCheck.response };
@@ -721,7 +724,11 @@ async function createPaystackReminderLink(params: {
   const existingOrder = params.orderNumber
     ? await getPendingOrderByNumber(params.userId, params.orderNumber)
     : null;
-  if (existingOrder?.paymentUrl && existingOrder.status === "awaiting") {
+  if (
+    existingOrder?.paymentUrl &&
+    existingOrder.status === "awaiting" &&
+    existingOrder.total === orderAmount
+  ) {
     return { ok: true, paymentUrl: existingOrder.paymentUrl };
   }
   if (!paystackKey) {
@@ -729,9 +736,10 @@ async function createPaystackReminderLink(params: {
   }
 
   let paymentUrl: string | null = null;
-  const [storefront] = await Promise.all([
+  const [storefront, , feePolicy] = await Promise.all([
     getStorefrontByUserId(params.userId),
     getTenantSettingsWorkspace(params.userId),
+    getEffectiveMerchantFeePolicy(params.userId),
   ]);
   const slug = storefront?.slug || "shop";
   const orderNum = params.orderNumber ?? (await getNextOrderNumberForUser(params.userId));
@@ -742,7 +750,7 @@ async function createPaystackReminderLink(params: {
     ? `${reqUrl.origin}/shop/${encodeURIComponent(slug)}?reference=${encodeURIComponent(reference)}`
     : `${reqUrl.origin}/payments?reference=${encodeURIComponent(reference)}`;
 
-  const feeSplit = computeSharedFeeSplit(orderAmount);
+  const feeSplit = computeSharedFeeSplit(orderAmount, feePolicy.feePercent);
   const subaccountCode = payoutCheck.account.subaccountCode;
   const expiresAt = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
 

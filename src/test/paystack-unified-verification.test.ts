@@ -1,8 +1,9 @@
 import crypto from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { hydrateOrdersPipelineWorkspace } from "../lib/orders-pipeline";
 import { computeSharedFeeSplit } from "../lib/payments-ledger";
 import type { PaymentRecord } from "../lib/storefront-types";
-import { handleApiRequest } from "../server/api.server";
+import { handleApiRequest, syncPaymentOutcomeToSupabaseAndReceipt } from "../server/api.server";
 import {
   deleteAllTenantData,
   getTenantPaymentsWorkspace,
@@ -438,5 +439,113 @@ describe("charge.success webhook uses the shared intent gate", () => {
       if (prevSupabaseAnon === undefined) delete process.env["VITE_SUPABASE_ANON_KEY"];
       else process.env["VITE_SUPABASE_ANON_KEY"] = prevSupabaseAnon;
     }
+  });
+
+  it("updates orders by order_number when paymentRecord carries a synthetic ord_ orderId", async () => {
+    const prevService = process.env["SUPABASE_SERVICE_ROLE_KEY"];
+    const prevUrl = process.env["VITE_SUPABASE_URL"];
+    process.env["SUPABASE_SERVICE_ROLE_KEY"] = "service-key";
+    process.env["VITE_SUPABASE_URL"] = "https://supabase.test";
+    try {
+      const fees = computeSharedFeeSplit(13000);
+      const rec: PaymentRecord = {
+        ...intent("OJA-1003-WA"),
+        key: "ref:ord_11111111-1111-4111-8111-111111111111",
+        orderId: "ord_11111111-1111-4111-8111-111111111111",
+        orderNumber: 1003,
+        orderAmount: 13000,
+        checkoutAmount: fees.checkoutAmount,
+        netSettlement: fees.netSettlement,
+        amountPaid: fees.checkoutAmount,
+        status: "confirmed",
+        paystackStatus: "success",
+      };
+
+      const patchedUrls: string[] = [];
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input.toString();
+        const method = (init?.method || "GET").toUpperCase();
+        if (url.includes("/rest/v1/orders") && method === "PATCH") {
+          patchedUrls.push(url);
+          return Response.json([{ id: "real-uuid" }]);
+        }
+        return Response.json({}, { status: 404 });
+      }) as typeof fetch;
+
+      await syncPaymentOutcomeToSupabaseAndReceipt({
+        userId: merchantId,
+        paymentRecord: rec,
+        autoSendReceipt: false,
+      });
+
+      expect(patchedUrls.length).toBe(1);
+      expect(patchedUrls[0]).toContain("order_number=eq.1003");
+      expect(patchedUrls[0]).not.toContain("id=eq.ord_");
+    } finally {
+      if (prevService === undefined) delete process.env["SUPABASE_SERVICE_ROLE_KEY"];
+      else process.env["SUPABASE_SERVICE_ROLE_KEY"] = prevService;
+      if (prevUrl === undefined) delete process.env["VITE_SUPABASE_URL"];
+      else process.env["VITE_SUPABASE_URL"] = prevUrl;
+    }
+  });
+
+  it("promotes Orders pipeline card to paid when a confirmed WhatsApp ref:rem_ tx shares the order number with an empty placeholder", () => {
+    const fees = computeSharedFeeSplit(13000);
+    const now = new Date().toISOString();
+    const emptyTx: PaymentRecord = {
+      ...intent(""),
+      key: "ord:supa-1004",
+      orderId: "supa-1004",
+      orderNumber: 1004,
+      customerName: "Jibril Sekinat",
+      channel: "Website · WhatsApp",
+      orderAmount: 13000,
+      checkoutAmount: fees.checkoutAmount,
+      status: "awaiting",
+      paystackStatus: "pending",
+    };
+    const confirmedWaTx: PaymentRecord = {
+      ...intent("OJA-1004-WA"),
+      key: "ref:rem_1004",
+      orderNumber: 1004,
+      customerName: "Jibril Sekinat",
+      channel: "WhatsApp · Paystack",
+      orderAmount: 13000,
+      checkoutAmount: fees.checkoutAmount,
+      amountPaid: fees.checkoutAmount,
+      status: "confirmed",
+      paystackStatus: "success",
+    };
+
+    const hydrated = hydrateOrdersPipelineWorkspace({
+      orders: [
+        {
+          id: "supa-1004",
+          order_number: 1004,
+          customer_name: "Jibril Sekinat",
+          items: "2 × Round neck t-shirt",
+          total: 13000,
+          status: "awaiting",
+          channel: "Website · WhatsApp",
+          created_at: now,
+          updated_at: now,
+        },
+      ],
+      conversations: [],
+      messages: [],
+      customers: [],
+      followUps: [],
+      pendingOrders: [],
+      paymentTransactions: {
+        [emptyTx.key]: emptyTx,
+        [confirmedWaTx.key]: confirmedWaTx,
+      },
+      ordersRecords: {},
+      createDocToken: (key) => `tok_${key}`,
+    });
+
+    expect(hydrated.ordersToPromoteToPaid).toContain("supa-1004");
+    expect(hydrated.cards[0]?.effectiveStage).toBe("paid");
+    expect(hydrated.cards[0]?.supabaseStatus).toBe("paid");
   });
 });
