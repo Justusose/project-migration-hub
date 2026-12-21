@@ -22,7 +22,9 @@ import {
   computeResponseStats,
   createOrderWithRetry,
   fetchAllRowsPaged,
+  fetchNextOrderNumberAtomic,
   formatDurationMinutes,
+  matchOrdersForThread,
   ORDER_STATUS_LABEL,
   resolveThreadCustomerClient,
   THREAD_STATUS_LABEL,
@@ -162,9 +164,15 @@ function InboxCustomerPage() {
 
   const customerOrders = useMemo(() => {
     if (!convo) return [];
-    const key = convo.customer_name.trim().toLowerCase();
-    return allOrders.filter((o) => o.customer_name.trim().toLowerCase() === key);
-  }, [convo, allOrders]);
+    return matchOrdersForThread({
+      customerId: customerRecord?.id ?? null,
+      customerName: convo.customer_name,
+      isAmbiguousName: customerResolution.matchedBy === "ambiguous",
+      orders: allOrders as Array<
+        (typeof allOrders)[number] & { customer_id?: string | null | undefined }
+      >,
+    });
+  }, [convo, customerRecord?.id, customerResolution.matchedBy, allOrders]);
 
   const phone = customerRecord?.phone || "";
   const waDigits = normalizeNigerianWhatsApp(phone);
@@ -379,8 +387,21 @@ function InboxCustomerPage() {
     }
     const qty = Math.max(1, parseInt(orderQty, 10) || 1);
     const total = prod.price * qty;
+    const customerId = customerRecord?.id ?? null;
 
     const outcome = await createOrderWithRetry({
+      allocateOrderNumber: () =>
+        fetchNextOrderNumberAtomic(
+          supabase as unknown as {
+            rpc?: (
+              fn: string,
+              args?: Record<string, unknown>,
+            ) => PromiseLike<{
+              data: unknown;
+              error: { code?: string; message: string } | null;
+            }>;
+          },
+        ),
       getLatestOrderNumber: async () => {
         const { data: latest, error } = await supabase
           .from("orders")
@@ -391,14 +412,18 @@ function InboxCustomerPage() {
         return latest?.[0]?.order_number ?? 1000;
       },
       insertOrder: async (orderNumber) => {
-        const { error } = await supabase.from("orders").insert({
+        const insertPayload = {
           order_number: orderNumber,
           customer_name: convo.customer_name,
+          ...(customerId ? { customer_id: customerId } : {}),
           items: `${qty} × ${prod.name}`,
           total,
           status: "awaiting",
           channel: convo.channel,
-        });
+        };
+        const { error } = await supabase
+          .from("orders")
+          .insert(insertPayload as never);
         return { error };
       },
     });

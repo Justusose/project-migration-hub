@@ -59,11 +59,13 @@ import {
   computeResponseStats,
   createOrderWithRetry,
   fetchAllRowsPaged,
+  fetchNextOrderNumberAtomic,
   fileToBase64,
   formatBubbleTime,
   formatDurationMinutes,
   formatRelativeTime,
   formatSecondsClock,
+  matchOrdersForThread,
   ORDER_STATUS_LABEL,
   resolveThreadCustomerClient,
   THREAD_STATUS_LABEL,
@@ -357,15 +359,23 @@ function InboxPage() {
     return map;
   }, [previewMessages]);
 
-  const ordersByLowerName = useMemo(() => {
-    const map = new Map<string, CrmOrderRow[]>();
-    for (const o of allOrders) {
-      const key = o.customer_name.trim().toLowerCase();
-      const list = map.get(key) ?? [];
-      list.push(o);
-      map.set(key, list);
+  const orderIndex = useMemo(() => {
+    const byCustomerId = new Map<string, CrmOrderRow[]>();
+    const unlinkedByLowerName = new Map<string, CrmOrderRow[]>();
+    for (const o of allOrders as CrmOrderRow[]) {
+      const custId = o.customer_id?.trim();
+      if (custId) {
+        const list = byCustomerId.get(custId) ?? [];
+        list.push(o);
+        byCustomerId.set(custId, list);
+      } else {
+        const key = o.customer_name.trim().toLowerCase();
+        const list = unlinkedByLowerName.get(key) ?? [];
+        list.push(o);
+        unlinkedByLowerName.set(key, list);
+      }
     }
-    return map;
+    return { byCustomerId, unlinkedByLowerName };
   }, [allOrders]);
 
   const staffList: InboxStaffMember[] = useMemo(() => workspace?.staff ?? [], [workspace?.staff]);
@@ -410,7 +420,16 @@ function InboxPage() {
           customers,
         });
         const cust = custResolution.customer;
-        const custOrders = ordersByLowerName.get(c.customer_name.trim().toLowerCase()) ?? [];
+        const candidateOrders: CrmOrderRow[] = [
+          ...(cust?.id ? (orderIndex.byCustomerId.get(cust.id) ?? []) : []),
+          ...(orderIndex.unlinkedByLowerName.get(c.customer_name.trim().toLowerCase()) ?? []),
+        ];
+        const custOrders = matchOrdersForThread({
+          customerId: cust?.id ?? null,
+          customerName: c.customer_name,
+          isAmbiguousName: custResolution.matchedBy === "ambiguous",
+          orders: candidateOrders,
+        });
         const stats = computeResponseStats(previewMsgs);
         const dupKey = `${c.channel.toLowerCase()}:${c.customer_name.trim().toLowerCase()}`;
         const hasDuplicateName = (nameCounts.get(dupKey) ?? 0) > 1;
@@ -436,7 +455,7 @@ function InboxPage() {
         if (diff !== 0) return diff;
         return new Date(b.convo.updated_at).getTime() - new Date(a.convo.updated_at).getTime();
       });
-  }, [convs, workspace, previewMsgsByConvo, customers, ordersByLowerName]);
+  }, [convs, workspace, previewMsgsByConvo, customers, orderIndex]);
 
   const needsActionCount = useMemo(
     () => enrichedThreads.filter((t) => t.status === "needs_action").length,
@@ -873,7 +892,20 @@ function InboxPage() {
   }): Promise<boolean> {
     if (!activeConvo) return false;
     const total = payload.unitPrice * payload.qty;
+    const customerId = activeThread?.customer?.id ?? null;
     const outcome = await createOrderWithRetry({
+      allocateOrderNumber: () =>
+        fetchNextOrderNumberAtomic(
+          supabase as unknown as {
+            rpc?: (
+              fn: string,
+              args?: Record<string, unknown>,
+            ) => PromiseLike<{
+              data: unknown;
+              error: { code?: string; message: string } | null;
+            }>;
+          },
+        ),
       getLatestOrderNumber: async () => {
         const { data: latest, error } = await supabase
           .from("orders")
@@ -884,14 +916,18 @@ function InboxPage() {
         return latest?.[0]?.order_number ?? 1000;
       },
       insertOrder: async (orderNumber) => {
-        const { error } = await supabase.from("orders").insert({
+        const insertPayload = {
           order_number: orderNumber,
           customer_name: activeConvo.customer_name,
+          ...(customerId ? { customer_id: customerId } : {}),
           items: `${payload.qty} × ${payload.itemLabel}`,
           total,
           status: "awaiting",
           channel: activeConvo.channel,
-        });
+        };
+        const { error } = await supabase
+          .from("orders")
+          .insert(insertPayload as never);
         return { error };
       },
     });

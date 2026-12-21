@@ -255,10 +255,69 @@ export async function fetchAllRowsPaged<T>(
 }
 
 /**
- * Attempts to insert a new order with an incremented order number, retrying
- * when PostgreSQL rejects a duplicate order_number (code 23505).
+ * Matches orders to an Inbox thread primarily by customer_id so duplicate names
+ * never leak orders across customers. Legacy orders with no customer_id fall
+ * back to normalized customer_name only when the name is not ambiguous.
+ */
+export function matchOrdersForThread<
+  T extends { customer_id?: string | null | undefined; customer_name: string },
+>(params: {
+  customerId?: string | null | undefined;
+  customerName: string;
+  isAmbiguousName?: boolean | undefined;
+  orders: T[];
+}): T[] {
+  const normName = params.customerName.trim().toLowerCase();
+  const targetId = params.customerId?.trim() || "";
+
+  return params.orders.filter((order) => {
+    const orderCustId = order.customer_id?.trim() || "";
+    if (orderCustId) {
+      return Boolean(targetId && orderCustId === targetId);
+    }
+    if (params.isAmbiguousName || !normName) {
+      return false;
+    }
+    return order.customer_name.trim().toLowerCase() === normName;
+  });
+}
+
+type RpcCapableClient = {
+  rpc?: (
+    fn: string,
+    args?: Record<string, unknown>,
+  ) => PromiseLike<{ data: unknown; error: { code?: string | undefined; message: string } | null }>;
+};
+
+/**
+ * Allocates the next per-merchant order number atomically via PostgreSQL
+ * `public.selliboo_next_order_number`. Returns null if the RPC is unavailable
+ * so callers can fall back gracefully in older schemas or mocked tests.
+ */
+export async function fetchNextOrderNumberAtomic(
+  client: RpcCapableClient,
+  userId?: string | undefined,
+): Promise<number | null> {
+  if (typeof client.rpc !== "function") return null;
+  try {
+    const args = userId ? { p_user_id: userId } : {};
+    const { data, error } = await client.rpc("selliboo_next_order_number", args);
+    if (error) {
+      return null;
+    }
+    return typeof data === "number" && Number.isFinite(data) && data > 0 ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Attempts to insert a new order using the atomic order-number RPC when
+ * available (falling back to latest + 1), and retries on unique-constraint
+ * conflicts (PostgreSQL error 23505).
  */
 export async function createOrderWithRetry(params: {
+  allocateOrderNumber?: (() => Promise<number | null>) | undefined;
   getLatestOrderNumber: () => Promise<number | null>;
   insertOrder: (orderNumber: number) => Promise<{
     error: { code?: string | undefined; message: string } | null;
@@ -266,21 +325,33 @@ export async function createOrderWithRetry(params: {
   maxAttempts?: number;
 }): Promise<{ ok: true; orderNumber: number } | { ok: false; error: string }> {
   const maxAttempts = Math.max(1, params.maxAttempts ?? 3);
-  let lastNum: number;
+
+  const nextCandidate = async (fallbackMin?: number): Promise<number> => {
+    if (params.allocateOrderNumber) {
+      const atomic = await params.allocateOrderNumber();
+      if (typeof atomic === "number" && Number.isFinite(atomic) && atomic > 0) {
+        return atomic;
+      }
+    }
+    const latest = (await params.getLatestOrderNumber()) ?? 1000;
+    const base = fallbackMin !== undefined ? Math.max(latest, fallbackMin) : latest;
+    return base + 1;
+  };
+
+  let candidate: number;
   try {
-    lastNum = (await params.getLatestOrderNumber()) ?? 1000;
+    candidate = await nextCandidate();
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : "Could not read latest order number.",
+      error: err instanceof Error ? err.message : "Could not allocate an order number.",
     };
   }
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const nextNum = lastNum + 1;
-    const { error } = await params.insertOrder(nextNum);
+    const { error } = await params.insertOrder(candidate);
     if (!error) {
-      return { ok: true, orderNumber: nextNum };
+      return { ok: true, orderNumber: candidate };
     }
     const isConflict =
       error.code === "23505" || /duplicate key|unique constraint/i.test(error.message);
@@ -288,10 +359,9 @@ export async function createOrderWithRetry(params: {
       return { ok: false, error: error.message };
     }
     try {
-      const refreshed = await params.getLatestOrderNumber();
-      lastNum = Math.max(nextNum, refreshed ?? nextNum);
+      candidate = await nextCandidate(candidate);
     } catch {
-      lastNum = nextNum;
+      candidate += 1;
     }
   }
 

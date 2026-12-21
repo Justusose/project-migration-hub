@@ -8,6 +8,7 @@ import { getUserScopedSupabaseClient, verifySupabaseUser } from "../../shared/au
 import { jsonResponse } from "../../shared/http.server";
 import { fetchAllRowsPaged } from "../../shared/query.server";
 import { createDocumentToken, ensureCustomerInUserSupabase } from "../../api.server";
+import { fetchNextOrderNumberAtomic } from "../../../lib/inbox-helpers";
 import { CreateOrderPipelineSchema, UpdateOrderPipelineSchema } from "./schemas";
 
 export async function handleGetOrdersWorkspace(request: Request): Promise<Response> {
@@ -140,7 +141,7 @@ export async function handleCreateOrderPipeline(request: Request): Promise<Respo
     discount: input.discount,
   });
 
-  await ensureCustomerInUserSupabase(db, {
+  const ensuredCustomerId = await ensureCustomerInUserSupabase(db, {
     userId: user.id,
     name: input.customerName,
     phone: input.customerPhone,
@@ -215,29 +216,45 @@ export async function handleCreateOrderPipeline(request: Request): Promise<Respo
     return jsonResponse({ key, record }, 201);
   }
 
-  const { data: maxRow } = await db
-    .from("orders")
-    .select("order_number")
-    .order("order_number", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
-  const storeNext = await getNextOrderNumberForUser(user.id);
-  const nextOrderNumber = Math.max((maxRow?.order_number ?? 1000) + 1, storeNext);
+  const atomicNum = await fetchNextOrderNumberAtomic(
+    db as unknown as {
+      rpc?: (
+        fn: string,
+        args?: Record<string, unknown>,
+      ) => PromiseLike<{
+        data: unknown;
+        error: { code?: string; message: string } | null;
+      }>;
+    },
+    user.id,
+  );
+  let nextOrderNumber = atomicNum;
+  if (nextOrderNumber === null) {
+    const { data: maxRow } = await db
+      .from("orders")
+      .select("order_number")
+      .order("order_number", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    const storeNext = await getNextOrderNumberForUser(user.id);
+    nextOrderNumber = Math.max((maxRow?.order_number ?? 1000) + 1, storeNext);
+  }
   const supabaseStatus = input.initialStage === "quoted" ? "quoted" : "awaiting";
   const summary = formatLineItemsSummary(input.items);
 
+  const createPayload = {
+    user_id: user.id,
+    order_number: nextOrderNumber,
+    customer_name: input.customerName,
+    ...(ensuredCustomerId ? { customer_id: ensuredCustomerId } : {}),
+    items: summary,
+    total: totals.total,
+    status: supabaseStatus,
+    channel: input.channel,
+  };
   const { data: createdOrder, error: orderErr } = await db
     .from("orders")
-    .insert({
-      user_id: user.id,
-      order_number: nextOrderNumber,
-      customer_name: input.customerName,
-      items: summary,
-      total: totals.total,
-      status: supabaseStatus,
-      channel: input.channel,
-    })
+    .insert(createPayload as never)
     .select("*")
     .single();
 
@@ -482,14 +499,33 @@ export async function handleUpdateOrderPipeline(request: Request): Promise<Respo
       let supaUpdatedAt = existingSupa?.updated_at ?? tx?.updatedAt ?? now;
 
       if (!supaId) {
-        const { data: maxRow } = await db
-          .from("orders")
-          .select("order_number")
-          .order("order_number", { ascending: false })
-          .limit(1)
-          .maybeSingle();
-        const storeNext = await getNextOrderNumberForUser(user.id);
-        const desiredNum = targetNum ?? Math.max((maxRow?.order_number ?? 1000) + 1, storeNext);
+        let desiredNum = targetNum;
+        if (desiredNum === undefined) {
+          const atomicNum = await fetchNextOrderNumberAtomic(
+            db as unknown as {
+              rpc?: (
+                fn: string,
+                args?: Record<string, unknown>,
+              ) => PromiseLike<{
+                data: unknown;
+                error: { code?: string; message: string } | null;
+              }>;
+            },
+            user.id,
+          );
+          if (atomicNum !== null) {
+            desiredNum = atomicNum;
+          } else {
+            const { data: maxRow } = await db
+              .from("orders")
+              .select("order_number")
+              .order("order_number", { ascending: false })
+              .limit(1)
+              .maybeSingle();
+            const storeNext = await getNextOrderNumberForUser(user.id);
+            desiredNum = Math.max((maxRow?.order_number ?? 1000) + 1, storeNext);
+          }
+        }
         const { data: created } = await db
           .from("orders")
           .insert({
@@ -674,14 +710,29 @@ export async function handleUpdateOrderPipeline(request: Request): Promise<Respo
       return;
     }
 
-    const { data: maxRow } = await db
-      .from("orders")
-      .select("order_number")
-      .order("order_number", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    const storeNext = await getNextOrderNumberForUser(user.id);
-    const nextNum = Math.max((maxRow?.order_number ?? 1000) + 1, storeNext);
+    const atomicNum = await fetchNextOrderNumberAtomic(
+      db as unknown as {
+        rpc?: (
+          fn: string,
+          args?: Record<string, unknown>,
+        ) => PromiseLike<{
+          data: unknown;
+          error: { code?: string; message: string } | null;
+        }>;
+      },
+      user.id,
+    );
+    let nextNum = atomicNum;
+    if (nextNum === null) {
+      const { data: maxRow } = await db
+        .from("orders")
+        .select("order_number")
+        .order("order_number", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      const storeNext = await getNextOrderNumberForUser(user.id);
+      nextNum = Math.max((maxRow?.order_number ?? 1000) + 1, storeNext);
+    }
     const { data: created, error: createErr } = await db
       .from("orders")
       .insert({

@@ -16,6 +16,7 @@ export { getSupabasePublicConfig, verifyRawSupabaseUser, verifySupabaseUser, get
 import { jsonResponse, safeTimingEqual } from "./shared/http.server";
 export { jsonResponse, safeTimingEqual } from "./shared/http.server";
 import { aggregateInventoryLines, resolveCheckoutDeliveryFee } from "../lib/checkout-inventory";
+import { fetchNextOrderNumberAtomic } from "../lib/inbox-helpers";
 import { pgAbortCheckout } from "./storefront-pg-repo.server";
 import { PostgresRequiredError, getPgAdminClient as getRlAdminClient } from "./postgres-db.server";
 import { checkSharedLimit, enforceRateLimits, installProviderBudgetFetch, setProviderCallObserver } from "./rate-limit.server";
@@ -456,35 +457,46 @@ async function ensureCustomerInSupabaseAdmin(
     notes?: string | undefined;
     tag?: string | undefined;
   },
-): Promise<void> {
+): Promise<string | null> {
   const cleanName = params.name.trim();
-  if (!cleanName) return;
+  if (!cleanName) return null;
   try {
-    const { data: existing } = await admin
+    const { data: existingRows } = await admin
       .from("customers")
       .select("id,phone")
       .eq("user_id", params.userId)
       .ilike("name", cleanName)
-      .limit(1)
-      .maybeSingle();
+      .limit(2);
 
+    if (existingRows && existingRows.length > 1) {
+      // Ambiguous duplicate names — never guess or auto-link to the wrong customer.
+      return null;
+    }
+
+    const existing = existingRows?.[0];
     if (existing) {
       if (params.phone && !existing.phone) {
         await admin.from("customers").update({ phone: params.phone }).eq("id", existing.id);
       }
-      return;
+      return existing.id;
     }
 
-    await admin.from("customers").insert({
-      user_id: params.userId,
-      name: cleanName,
-      phone: params.phone ?? "",
-      channel: params.channel,
-      notes: params.notes ?? "",
-      tags: params.tag ? [params.tag] : [],
-    });
+    const { data: created } = await admin
+      .from("customers")
+      .insert({
+        user_id: params.userId,
+        name: cleanName,
+        phone: params.phone ?? "",
+        channel: params.channel,
+        notes: params.notes ?? "",
+        tags: params.tag ? [params.tag] : [],
+      })
+      .select("id")
+      .single();
+    return created?.id ?? null;
   } catch {
     // Non-fatal; browser sync also ensures customer record
+    return null;
   }
 }
 
@@ -507,6 +519,15 @@ export async function tryMirrorOrderToSupabaseAdmin(order: PendingStorefrontOrde
       (row) => row.customer_name.trim().toLowerCase() === order.customerName.trim().toLowerCase(),
     );
 
+    const ensuredCustomerId = await ensureCustomerInSupabaseAdmin(admin, {
+      userId: order.userId,
+      name: order.customerName,
+      phone: order.customerPhone,
+      channel: "Website",
+      notes: order.deliveryAddress ? `Delivery: ${order.deliveryAddress}` : "",
+      tag: "Website shopper",
+    });
+
     if (sameCustomerOrder) {
       if (
         order.status === "paid" &&
@@ -521,35 +542,44 @@ export async function tryMirrorOrderToSupabaseAdmin(order: PendingStorefrontOrde
     } else {
       let orderNumberToInsert = order.orderNumber;
       if ((existingMatches ?? []).length > 0) {
-        const { data: maxRow } = await admin
-          .from("orders")
-          .select("order_number")
-          .eq("user_id", order.userId)
-          .order("order_number", { ascending: false })
-          .limit(1)
-          .maybeSingle();
-        orderNumberToInsert = Math.max((maxRow?.order_number ?? 1000) + 1, order.orderNumber + 1);
+        const atomicNum = await fetchNextOrderNumberAtomic(
+          admin as unknown as {
+            rpc?: (
+              fn: string,
+              args?: Record<string, unknown>,
+            ) => PromiseLike<{
+              data: unknown;
+              error: { code?: string; message: string } | null;
+            }>;
+          },
+          order.userId,
+        );
+        if (atomicNum !== null) {
+          orderNumberToInsert = atomicNum;
+        } else {
+          const { data: maxRow } = await admin
+            .from("orders")
+            .select("order_number")
+            .eq("user_id", order.userId)
+            .order("order_number", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          orderNumberToInsert = Math.max((maxRow?.order_number ?? 1000) + 1, order.orderNumber + 1);
+        }
       }
-      const { error } = await admin.from("orders").insert({
+      const insertPayload = {
         user_id: order.userId,
         order_number: orderNumberToInsert,
         customer_name: order.customerName,
+        ...(ensuredCustomerId ? { customer_id: ensuredCustomerId } : {}),
         items: order.itemsSummary,
         total: order.total,
         status: order.status,
         channel: order.channel,
-      });
+      };
+      const { error } = await admin.from("orders").insert(insertPayload as never);
       if (error) return false;
     }
-
-    await ensureCustomerInSupabaseAdmin(admin, {
-      userId: order.userId,
-      name: order.customerName,
-      phone: order.customerPhone,
-      channel: "Website",
-      notes: order.deliveryAddress ? `Delivery: ${order.deliveryAddress}` : "",
-      tag: "Website shopper",
-    });
 
     return true;
   } catch {
@@ -2262,31 +2292,40 @@ export async function ensureCustomerInUserSupabase(
     phone?: string | undefined;
     channel: string;
   },
-): Promise<void> {
+): Promise<string | null> {
   const cleanName = params.name.trim();
-  if (!cleanName) return;
-  const { data: existing } = await db
+  if (!cleanName) return null;
+  const { data: existingRows } = await db
     .from("customers")
     .select("id,phone")
     .ilike("name", cleanName)
-    .limit(1)
-    .maybeSingle();
+    .limit(2);
 
+  if (existingRows && existingRows.length > 1) {
+    return null;
+  }
+
+  const existing = existingRows?.[0];
   if (existing) {
     if (params.phone && params.phone.trim() && existing.phone !== params.phone.trim()) {
       await db.from("customers").update({ phone: params.phone.trim() }).eq("id", existing.id);
     }
-    return;
+    return existing.id;
   }
 
-  await db.from("customers").insert({
-    user_id: params.userId,
-    name: cleanName,
-    phone: (params.phone ?? "").trim(),
-    channel: params.channel || "WhatsApp",
-    notes: "",
-    tags: [],
-  });
+  const { data: created } = await db
+    .from("customers")
+    .insert({
+      user_id: params.userId,
+      name: cleanName,
+      phone: (params.phone ?? "").trim(),
+      channel: params.channel || "WhatsApp",
+      notes: "",
+      tags: [],
+    })
+    .select("id")
+    .single();
+  return created?.id ?? null;
 }
 
 type PaystackRefundListItem = {

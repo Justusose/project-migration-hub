@@ -7,7 +7,12 @@ import {
   shouldAdvanceInboxDeliveryStatus,
 } from "../../server/domains/inbox/service";
 import { issueInboxMediaToken, verifyInboxMediaToken } from "../../server/domains/inbox/media-token";
-import { createOrderWithRetry, fetchAllRowsPaged } from "../../lib/inbox-helpers";
+import {
+  createOrderWithRetry,
+  fetchAllRowsPaged,
+  fetchNextOrderNumberAtomic,
+  matchOrdersForThread,
+} from "../../lib/inbox-helpers";
 import { serializeMediaToken, type InboxMessageDelivery } from "../../lib/storefront-types";
 
 describe("Inbox delivery state machine", () => {
@@ -240,5 +245,65 @@ describe("Inbox client pagination & order retry helpers", () => {
       insertOrder: async () => ({ error: null }),
     });
     expect(lookupFailed).toEqual({ ok: false, error: "db timeout" });
+  });
+
+  it("matches orders by customer_id without mixing duplicate names", () => {
+    const orders = [
+      { id: "o1", customer_id: "c1", customer_name: "Chidi Okonkwo" },
+      { id: "o2", customer_id: "c2", customer_name: "Chidi Okonkwo" },
+      { id: "o3", customer_id: null, customer_name: "Chidi Okonkwo" },
+      { id: "o4", customer_id: "c1", customer_name: "Old Name" },
+    ];
+
+    expect(
+      matchOrdersForThread({
+        customerId: "c1",
+        customerName: "Chidi Okonkwo",
+        isAmbiguousName: true,
+        orders,
+      }).map((o) => o.id),
+    ).toEqual(["o1", "o4"]);
+
+    expect(
+      matchOrdersForThread({
+        customerId: null,
+        customerName: "Chidi Okonkwo",
+        isAmbiguousName: true,
+        orders,
+      }),
+    ).toEqual([]);
+
+    expect(
+      matchOrdersForThread({
+        customerId: "c1",
+        customerName: "Chidi Okonkwo",
+        isAmbiguousName: false,
+        orders,
+      }).map((o) => o.id),
+    ).toEqual(["o1", "o3", "o4"]);
+  });
+
+  it("prefers atomic selliboo_next_order_number RPC and falls back cleanly when unavailable", async () => {
+    const rpcNum = await fetchNextOrderNumberAtomic({
+      rpc: async () => ({ data: 2055, error: null }),
+    });
+    expect(rpcNum).toBe(2055);
+
+    const unavailable = await fetchNextOrderNumberAtomic({
+      rpc: async () => ({ data: null, error: { message: "function not found" } }),
+    });
+    expect(unavailable).toBeNull();
+
+    let latestCalled = false;
+    const atomicResult = await createOrderWithRetry({
+      allocateOrderNumber: async () => 3001,
+      getLatestOrderNumber: async () => {
+        latestCalled = true;
+        return 1000;
+      },
+      insertOrder: async () => ({ error: null }),
+    });
+    expect(atomicResult).toEqual({ ok: true, orderNumber: 3001 });
+    expect(latestCalled).toBe(false);
   });
 });

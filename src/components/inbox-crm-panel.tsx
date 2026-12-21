@@ -34,6 +34,7 @@ export interface CrmCustomerRow {
 export interface CrmOrderRow {
   id: string;
   order_number: number;
+  customer_id?: string | null | undefined;
   customer_name: string;
   items: string;
   total: number;
