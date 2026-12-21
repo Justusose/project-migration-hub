@@ -44,6 +44,8 @@ import { formatIdentityDisambiguationTag } from "@/lib/customer-identity";
 import {
   buildGroupedInboxTimeline,
   computeResponseStats,
+  createOrderWithRetry,
+  fetchAllRowsPaged,
   fileToBase64,
   formatBubbleTime,
   formatDurationMinutes,
@@ -244,17 +246,24 @@ function InboxPage() {
     },
   });
 
-  // Recent preview messages across visible conversations (capped for speed)
+  const visibleConvoIds = useMemo(() => convs.map((c) => c.id), [convs]);
+  const visibleConvoIdsKey = useMemo(() => visibleConvoIds.join(","), [visibleConvoIds]);
+
+  // Preview messages scoped to visible conversations (paged to avoid global 300-row starvation)
   const { data: previewMessages = [], error: previewMsgsError } = useQuery({
-    queryKey: ["allInboxMessages", convoLimit],
+    queryKey: ["allInboxMessages", convoLimit, visibleConvoIdsKey],
+    enabled: visibleConvoIds.length > 0,
     refetchInterval: visiblePollMs(realtimeDegraded ? 10000 : 15000),
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("messages")
-        .select("id,conversation_id,sender,body,created_at")
-        .order("created_at", { ascending: false })
-        .limit(300);
-      if (error) throw error;
+      const data = await fetchAllRowsPaged(
+        () =>
+          supabase
+            .from("messages")
+            .select("id,conversation_id,sender,body,created_at")
+            .in("conversation_id", visibleConvoIds)
+            .order("created_at", { ascending: false }),
+        { pageSize: 1000, maxRows: 3000 },
+      );
       return [...data].reverse();
     },
   });
@@ -262,36 +271,27 @@ function InboxPage() {
   const { data: allOrders = [] } = useQuery({
     queryKey: ["orders"],
     refetchInterval: visiblePollMs(realtimeDegraded ? 15000 : 25000),
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("orders")
-        .select("*")
-        .order("created_at", { ascending: false })
-        .limit(250);
-      if (error) throw error;
-      return data;
-    },
+    queryFn: async () =>
+      fetchAllRowsPaged(
+        () => supabase.from("orders").select("*").order("created_at", { ascending: false }),
+        { pageSize: 1000, maxRows: 5000 },
+      ),
   });
 
   const { data: customers = [] } = useQuery({
     queryKey: ["customerPhones"],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("customers").select("id,name,phone,notes");
-      if (error) throw error;
-      return data;
-    },
+    queryFn: async () =>
+      fetchAllRowsPaged(() =>
+        supabase.from("customers").select("id,name,phone,notes").order("name", { ascending: true }),
+      ),
   });
 
   const { data: legacyProducts = [] } = useQuery({
     queryKey: ["products"],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("products")
-        .select("id,name,price")
-        .order("created_at");
-      if (error) throw error;
-      return data;
-    },
+    queryFn: async () =>
+      fetchAllRowsPaged(() =>
+        supabase.from("products").select("id,name,price").order("created_at"),
+      ),
   });
 
   const { data: workspaceData, error: workspaceError } = useQuery({
@@ -709,15 +709,34 @@ function InboxPage() {
   async function handleSetThreadStatus(nextStatus: ThreadStatusLabel) {
     if (!activeConvo) return;
     const dbMode = nextStatus === "needs_action" ? "you" : "oja";
-    await supabase.from("conversations").update({ mode: dbMode }).eq("id", activeConvo.id);
-    await saveThreadMeta({ conversationId: activeConvo.id, statusLabel: nextStatus });
+    const { error: modeErr } = await supabase
+      .from("conversations")
+      .update({ mode: dbMode })
+      .eq("id", activeConvo.id);
+    if (modeErr) {
+      say(modeErr.message || "Could not update conversation status");
+      return;
+    }
+    const metaRes = await saveThreadMeta({
+      conversationId: activeConvo.id,
+      statusLabel: nextStatus,
+    });
+    if (metaRes.error) {
+      say(metaRes.error);
+      refreshAll();
+      return;
+    }
     refreshAll();
     say(`Marked as ${THREAD_STATUS_LABEL[nextStatus]}`);
   }
 
   async function handleAssignStaff(assignedToId: string) {
     if (!activeConvo) return;
-    await saveThreadMeta({ conversationId: activeConvo.id, assignedToId });
+    const res = await saveThreadMeta({ conversationId: activeConvo.id, assignedToId });
+    if (res.error) {
+      say(res.error);
+      return;
+    }
     refreshAll();
     const staffNameFound = staffList.find((s) => s.id === assignedToId)?.name;
     say(staffNameFound ? `Assigned to ${staffNameFound}` : "Conversation unassigned");
@@ -727,15 +746,32 @@ function InboxPage() {
     if (!activeConvo) return;
     const targetCust = activeThread?.customer;
     if (targetCust) {
-      await supabase.from("customers").update({ phone: nextPhone }).eq("id", targetCust.id);
+      const { error } = await supabase
+        .from("customers")
+        .update({ phone: nextPhone })
+        .eq("id", targetCust.id);
+      if (error) {
+        say(error.message || "Could not save phone number");
+        return;
+      }
     } else {
-      const { data: created } = await supabase
+      const { data: created, error: insertErr } = await supabase
         .from("customers")
         .insert({ name: activeConvo.customer_name, phone: nextPhone, channel: activeConvo.channel })
         .select("id")
         .single();
-      if (created?.id) {
-        await linkInboxCustomer({ conversationId: activeConvo.id, customerId: created.id });
+      if (insertErr || !created?.id) {
+        say(insertErr?.message || "Could not save phone number");
+        return;
+      }
+      const linkRes = await linkInboxCustomer({
+        conversationId: activeConvo.id,
+        customerId: created.id,
+      });
+      if (!linkRes.ok) {
+        say(linkRes.error || "Phone saved, but could not link customer profile");
+        refreshAll();
+        return;
       }
     }
     refreshAll();
@@ -783,28 +819,35 @@ function InboxPage() {
     unitPrice: number;
   }): Promise<boolean> {
     if (!activeConvo) return false;
-    const { data: latest } = await supabase
-      .from("orders")
-      .select("order_number")
-      .order("order_number", { ascending: false })
-      .limit(1);
-    const nextNum = (latest?.[0]?.order_number ?? 1000) + 1;
     const total = payload.unitPrice * payload.qty;
-
-    const { error } = await supabase.from("orders").insert({
-      order_number: nextNum,
-      customer_name: activeConvo.customer_name,
-      items: `${payload.qty} × ${payload.itemLabel}`,
-      total,
-      status: "awaiting",
-      channel: activeConvo.channel,
+    const outcome = await createOrderWithRetry({
+      getLatestOrderNumber: async () => {
+        const { data: latest, error } = await supabase
+          .from("orders")
+          .select("order_number")
+          .order("order_number", { ascending: false })
+          .limit(1);
+        if (error) throw error;
+        return latest?.[0]?.order_number ?? 1000;
+      },
+      insertOrder: async (orderNumber) => {
+        const { error } = await supabase.from("orders").insert({
+          order_number: orderNumber,
+          customer_name: activeConvo.customer_name,
+          items: `${payload.qty} × ${payload.itemLabel}`,
+          total,
+          status: "awaiting",
+          channel: activeConvo.channel,
+        });
+        return { error };
+      },
     });
-    if (error) {
-      say(error.message);
+    if (!outcome.ok) {
+      say(outcome.error);
       return false;
     }
     refreshAll();
-    say(`Order #${nextNum} created`);
+    say(`Order #${outcome.orderNumber} created`);
     return true;
   }
 
@@ -1182,20 +1225,36 @@ function InboxPage() {
         say(res.error || "Human Agent reply blocked by Meta policy.");
         return;
       }
-      await supabase.from("messages").insert({
+      const { error: msgErr } = await supabase.from("messages").insert({
         conversation_id: activeConvo.id,
         sender: "you",
         body: `[Human Agent] ${humanAgentMessage.trim()}`,
       });
+      if (msgErr) {
+        say(
+          res.data?.delivered
+            ? "Reply sent, but could not save to chat history."
+            : msgErr.message || "Could not log Human Agent reply.",
+        );
+      } else {
+        const { error: convoErr } = await supabase
+          .from("conversations")
+          .update({ mode: "oja", updated_at: new Date().toISOString() })
+          .eq("id", activeConvo.id);
+        if (convoErr) {
+          say(convoErr.message || "Reply logged, but could not update conversation timestamp.");
+        } else {
+          say(
+            res.data?.delivered
+              ? `Human Agent reply sent on ${activeConvo.channel}`
+              : res.data?.reason || "Human Agent reply logged.",
+          );
+        }
+      }
       setHumanAgentSheetOpen(false);
       setHumanAgentMessage("");
       void refetchPolicy();
       refreshAll();
-      say(
-        res.data?.delivered
-          ? `Human Agent reply sent on ${activeConvo.channel}`
-          : res.data?.reason || "Human Agent reply logged.",
-      );
     } finally {
       setHumanAgentSending(false);
     }
@@ -2328,14 +2387,23 @@ function InboxPage() {
                         href={liveDraftWaUrl || lastWaUrl || "#"}
                         target="_blank"
                         rel="noopener noreferrer"
-                        onClick={() => {
+                        aria-disabled={sending}
+                        onClick={(e) => {
+                          if (sending) {
+                            e.preventDefault();
+                            return;
+                          }
                           if (liveDraftWaUrl && draft.trim()) {
                             void sendMessageBody(draft);
                           }
                         }}
-                        className="inline-flex items-center gap-1 font-bold text-[#047857] hover:underline"
+                        className={`inline-flex items-center gap-1 font-bold text-[#047857] hover:underline ${
+                          sending ? "pointer-events-none opacity-60" : ""
+                        }`}
                       >
-                        <span>{liveDraftWaUrl ? "Send on WhatsApp" : "Open WhatsApp"}</span>
+                        <span>
+                          {sending ? "Sending…" : liveDraftWaUrl ? "Send on WhatsApp" : "Open WhatsApp"}
+                        </span>
                         <ExternalLink size={12} aria-hidden="true" />
                       </a>
                     </div>
@@ -3002,22 +3070,31 @@ function InboxPage() {
             shopName: profile?.business_name || undefined,
           }}
           onSent={async (res) => {
-            await supabase.from("messages").insert({
+            const { error: msgErr } = await supabase.from("messages").insert({
               conversation_id: activeConvo.id,
               sender: "you",
               body: res.renderedFullText,
             });
-            await supabase
+            const { error: convoErr } = await supabase
               .from("conversations")
               .update({ mode: "oja", updated_at: new Date().toISOString() })
               .eq("id", activeConvo.id);
-            await saveThreadMeta({
+            const metaRes = await saveThreadMeta({
               conversationId: activeConvo.id,
               statusLabel: "waiting_customer",
             });
             void refetchWaDispatches();
             void refetchWaWindow();
             refreshAll();
+            if (msgErr || convoErr || metaRes.error) {
+              say(
+                msgErr?.message ||
+                  convoErr?.message ||
+                  metaRes.error ||
+                  "Template sent, but chat history could not be fully updated.",
+              );
+              return;
+            }
             say("Approved WhatsApp template sent.");
           }}
         />

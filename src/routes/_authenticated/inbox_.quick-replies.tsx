@@ -67,21 +67,35 @@ function InboxQuickRepliesPage() {
           channel: "all",
         },
       ];
-      await saveQuickReplies(next);
+      const res = await saveQuickReplies(next);
+      if (res.error) {
+        showNotice(res.error);
+        return;
+      }
       setTitle("");
       setBody("");
       await qc.invalidateQueries({ queryKey: ["inboxWorkspace"] });
       showNotice("Quick reply saved");
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : "Could not save quick reply");
     } finally {
       setSaving(false);
     }
   }
 
   async function handleDelete(item: InboxQuickReply) {
-    const next = quickReplies.filter((q) => q.id !== item.id);
-    await saveQuickReplies(next);
-    await qc.invalidateQueries({ queryKey: ["inboxWorkspace"] });
-    showNotice(`Deleted "${item.title}"`);
+    try {
+      const next = quickReplies.filter((q) => q.id !== item.id);
+      const res = await saveQuickReplies(next);
+      if (res.error) {
+        showNotice(res.error);
+        return;
+      }
+      await qc.invalidateQueries({ queryKey: ["inboxWorkspace"] });
+      showNotice(`Deleted "${item.title}"`);
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : "Could not delete quick reply");
+    }
   }
 
   async function handleCopy(item: InboxQuickReply) {

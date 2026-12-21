@@ -711,6 +711,7 @@ export async function createNewInboxChat(payload: {
 }): Promise<{
   ok: boolean;
   conversation?: { id: string; customer_name: string; channel: string } | undefined;
+  delivery?: InboxMessageDelivery | undefined;
   whatsappUrl?: string | null | undefined;
   replyError?: string | undefined;
   error?: string | undefined;
@@ -727,6 +728,7 @@ export async function createNewInboxChat(payload: {
   });
   const json = (await res.json().catch(() => ({}))) as {
     conversation?: { id: string; customer_name: string; channel: string };
+    delivery?: InboxMessageDelivery;
     whatsappUrl?: string | null;
     replyError?: string;
     error?: string;
@@ -735,6 +737,7 @@ export async function createNewInboxChat(payload: {
   return {
     ok: true,
     conversation: json.conversation,
+    delivery: json.delivery,
     whatsappUrl: json.whatsappUrl,
     replyError: json.replyError,
   };

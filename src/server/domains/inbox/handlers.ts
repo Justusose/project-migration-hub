@@ -605,12 +605,7 @@ Write ONE warm, concise reply from ${bizName} using ONLY the exact item names, v
   } catch (err) {
     console.error("[inbox/suggest-reply]", err);
     return jsonResponse(
-      {
-        error:
-          err instanceof Error
-            ? `Could not draft reply: ${err.message}`
-            : "Could not draft reply right now.",
-      },
+      { error: "Could not draft reply right now. Please try again." },
       502,
     );
   }
@@ -2114,55 +2109,88 @@ export async function handleCreateNewInboxChat(request: Request): Promise<Respon
 
   const firstText = (d.firstMessage || "").trim();
   if (firstText) {
-    const nowIso = new Date().toISOString();
-    const { data: msgRow } = await db
-      .from("messages")
-      .insert({
-        conversation_id: convo.id,
-        user_id: user.id,
-        sender: "you",
-        body: firstText,
-      })
-      .select("id,conversation_id,user_id,sender,body,created_at")
-      .single();
-
-    if (msgRow) {
-      insertedMsg = msgRow;
-      await db
-        .from("conversations")
-        .update({ mode: "oja", updated_at: nowIso })
-        .eq("id", convo.id)
-        .eq("user_id", user.id);
-
-      const dispatch = await dispatchInboxExternalMessage({
+    let blockedByPrecheck = false;
+    if (d.channel === "WhatsApp") {
+      const waPrecheck = await precheckWhatsAppOutbound({
         userId: user.id,
-        request,
-        channel: d.channel,
+        db,
         conversationId: convo.id,
-        customerName,
         customerPhone: phone,
-        body: firstText,
-        plainText: firstText,
+        customerName,
+        customerId: resolvedCustomerId,
       });
+      if (!waPrecheck.ok) {
+        blockedByPrecheck = true;
+        try {
+          const payload = (await waPrecheck.response.json()) as { error?: string };
+          replyError =
+            typeof payload?.error === "string" && payload.error.trim()
+              ? payload.error
+              : "WhatsApp policy blocked this message. Send an approved template or wait for the customer to reply.";
+        } catch {
+          replyError =
+            "WhatsApp policy blocked this message. Send an approved template or wait for the customer to reply.";
+        }
+      }
+    }
 
-      delivery = {
-        messageId: msgRow.id,
-        status: dispatch.deliveryStatus,
-        provider: dispatch.provider,
-        ...(dispatch.providerMessageId ? { providerMessageId: dispatch.providerMessageId } : {}),
-        ...(dispatch.errorCode ? { errorCode: dispatch.errorCode } : {}),
-        ...(dispatch.errorMessage ? { errorMessage: dispatch.errorMessage } : {}),
-        ...(dispatch.reconnectChannel ? { reconnectChannel: dispatch.reconnectChannel } : {}),
-        ...(dispatch.retryText ? { retryText: dispatch.retryText } : {}),
-        attemptCount: 1,
-        ...(dispatch.ok ? { sentAt: nowIso } : {}),
-        updatedAt: nowIso,
-      };
-      threadMeta = await recordInboxMessageDelivery(user.id, convo.id, delivery, {
-        statusLabel: dispatch.ok ? "waiting_customer" : "needs_action",
-      });
-      whatsappUrl = dispatch.whatsappUrl;
-      if (!dispatch.ok && dispatch.errorMessage) replyError = dispatch.errorMessage;
+    if (!blockedByPrecheck) {
+      const nowIso = new Date().toISOString();
+      const { data: msgRow, error: msgErr } = await db
+        .from("messages")
+        .insert({
+          conversation_id: convo.id,
+          user_id: user.id,
+          sender: "you",
+          body: firstText,
+        })
+        .select("id,conversation_id,user_id,sender,body,created_at")
+        .single();
+
+      if (msgErr || !msgRow) {
+        console.error("[inbox/new-chat] message insert failed:", msgErr?.message);
+        replyError = "Conversation started, but your first message could not be saved.";
+      } else {
+        insertedMsg = msgRow;
+        const { error: modeErr } = await db
+          .from("conversations")
+          .update({ mode: "oja", updated_at: nowIso })
+          .eq("id", convo.id)
+          .eq("user_id", user.id);
+        if (modeErr) {
+          console.error("[inbox/new-chat] conversation update failed:", modeErr.message);
+        }
+
+        const dispatch = await dispatchInboxExternalMessage({
+          userId: user.id,
+          request,
+          channel: d.channel,
+          conversationId: convo.id,
+          customerName,
+          customerPhone: phone,
+          body: firstText,
+          plainText: firstText,
+        });
+
+        delivery = {
+          messageId: msgRow.id,
+          status: dispatch.deliveryStatus,
+          provider: dispatch.provider,
+          ...(dispatch.providerMessageId ? { providerMessageId: dispatch.providerMessageId } : {}),
+          ...(dispatch.errorCode ? { errorCode: dispatch.errorCode } : {}),
+          ...(dispatch.errorMessage ? { errorMessage: dispatch.errorMessage } : {}),
+          ...(dispatch.reconnectChannel ? { reconnectChannel: dispatch.reconnectChannel } : {}),
+          ...(dispatch.retryText ? { retryText: dispatch.retryText } : {}),
+          attemptCount: 1,
+          ...(dispatch.ok ? { sentAt: nowIso } : {}),
+          updatedAt: nowIso,
+        };
+        threadMeta = await recordInboxMessageDelivery(user.id, convo.id, delivery, {
+          statusLabel: dispatch.ok ? "waiting_customer" : "needs_action",
+        });
+        whatsappUrl = dispatch.whatsappUrl;
+        if (!dispatch.ok && dispatch.errorMessage) replyError = dispatch.errorMessage;
+      }
     }
   }
 

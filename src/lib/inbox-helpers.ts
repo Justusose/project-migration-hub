@@ -219,3 +219,82 @@ export function buildGroupedInboxTimeline<T extends { id: string; created_at: st
 
   return groupMessagesByDay(combined);
 }
+
+type RangeableQuery<T> = {
+  range: (
+    from: number,
+    to: number,
+  ) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>;
+};
+
+/**
+ * Fetches rows in explicit PostgREST pages so client queries are not silently
+ * truncated at Supabase's default 1,000-row API cap.
+ */
+export async function fetchAllRowsPaged<T>(
+  buildQuery: () => RangeableQuery<T>,
+  options: { pageSize?: number; maxRows?: number } = {},
+): Promise<T[]> {
+  const pageSize = Math.max(1, Math.min(options.pageSize ?? 1000, 1000));
+  const maxRows = Math.max(pageSize, options.maxRows ?? 10_000);
+  const rows: T[] = [];
+  let from = 0;
+
+  while (from < maxRows) {
+    const batchLimit = Math.min(pageSize, maxRows - from);
+    const to = from + batchLimit - 1;
+    const { data, error } = await buildQuery().range(from, to);
+    if (error) throw error;
+    const page = data ?? [];
+    rows.push(...page);
+    if (page.length < batchLimit) break;
+    from += page.length;
+  }
+
+  return rows;
+}
+
+/**
+ * Attempts to insert a new order with an incremented order number, retrying
+ * when PostgreSQL rejects a duplicate order_number (code 23505).
+ */
+export async function createOrderWithRetry(params: {
+  getLatestOrderNumber: () => Promise<number | null>;
+  insertOrder: (orderNumber: number) => Promise<{
+    error: { code?: string | undefined; message: string } | null;
+  }>;
+  maxAttempts?: number;
+}): Promise<{ ok: true; orderNumber: number } | { ok: false; error: string }> {
+  const maxAttempts = Math.max(1, params.maxAttempts ?? 3);
+  let lastNum: number;
+  try {
+    lastNum = (await params.getLatestOrderNumber()) ?? 1000;
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Could not read latest order number.",
+    };
+  }
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const nextNum = lastNum + 1;
+    const { error } = await params.insertOrder(nextNum);
+    if (!error) {
+      return { ok: true, orderNumber: nextNum };
+    }
+    const isConflict =
+      error.code === "23505" || /duplicate key|unique constraint/i.test(error.message);
+    if (!isConflict || attempt === maxAttempts - 1) {
+      return { ok: false, error: error.message };
+    }
+    try {
+      const refreshed = await params.getLatestOrderNumber();
+      lastNum = Math.max(nextNum, refreshed ?? nextNum);
+    } catch {
+      lastNum = nextNum;
+    }
+  }
+
+  return { ok: false, error: "Could not allocate an order number. Please try again." };
+}
+

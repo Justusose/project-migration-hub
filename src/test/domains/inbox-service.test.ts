@@ -7,6 +7,7 @@ import {
   shouldAdvanceInboxDeliveryStatus,
 } from "../../server/domains/inbox/service";
 import { issueInboxMediaToken, verifyInboxMediaToken } from "../../server/domains/inbox/media-token";
+import { createOrderWithRetry, fetchAllRowsPaged } from "../../lib/inbox-helpers";
 import { serializeMediaToken, type InboxMessageDelivery } from "../../lib/storefront-types";
 
 describe("Inbox delivery state machine", () => {
@@ -180,5 +181,62 @@ describe("Signed Inbox media tokens", () => {
       ok: false,
       reason: "invalid",
     });
+  });
+});
+
+describe("Inbox client pagination & order retry helpers", () => {
+  it("pages past a single batch and stops at the final short page or maxRows", async () => {
+    const all = Array.from({ length: 5 }, (_, i) => ({ id: i + 1 }));
+    const fetched = await fetchAllRowsPaged(
+      () => ({
+        range: async (from, to) => ({ data: all.slice(from, to + 1), error: null }),
+      }),
+      { pageSize: 2, maxRows: 10 },
+    );
+    expect(fetched).toEqual(all);
+
+    const capped = await fetchAllRowsPaged(
+      () => ({
+        range: async (from, to) => ({ data: all.slice(from, to + 1), error: null }),
+      }),
+      { pageSize: 2, maxRows: 4 },
+    );
+    expect(capped).toEqual(all.slice(0, 4));
+  });
+
+  it("throws when a paged query returns an error", async () => {
+    await expect(
+      fetchAllRowsPaged(() => ({
+        range: async () => ({ data: null, error: { message: "network down" } }),
+      })),
+    ).rejects.toEqual({ message: "network down" });
+  });
+
+  it("retries order creation on duplicate order_number (23505) and surfaces non-conflict errors", async () => {
+    const attempted: number[] = [];
+    const ok = await createOrderWithRetry({
+      getLatestOrderNumber: async () => 1040,
+      insertOrder: async (num) => {
+        attempted.push(num);
+        if (num === 1041) return { error: { code: "23505", message: "duplicate key value" } };
+        return { error: null };
+      },
+    });
+    expect(ok).toEqual({ ok: true, orderNumber: 1042 });
+    expect(attempted).toEqual([1041, 1042]);
+
+    const failed = await createOrderWithRetry({
+      getLatestOrderNumber: async () => 1040,
+      insertOrder: async () => ({ error: { code: "42501", message: "permission denied" } }),
+    });
+    expect(failed).toEqual({ ok: false, error: "permission denied" });
+
+    const lookupFailed = await createOrderWithRetry({
+      getLatestOrderNumber: async () => {
+        throw new Error("db timeout");
+      },
+      insertOrder: async () => ({ error: null }),
+    });
+    expect(lookupFailed).toEqual({ ok: false, error: "db timeout" });
   });
 });

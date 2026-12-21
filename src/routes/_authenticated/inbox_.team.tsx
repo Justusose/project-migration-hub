@@ -6,7 +6,7 @@ import { AppShell } from "@/components/app-shell";
 import { OptionMenu } from "@/components/inbox-ui";
 import { MfaStepUpModal } from "@/components/mfa-step-up-modal";
 import { supabase } from "@/integrations/supabase/client";
-import { getInitials } from "@/lib/inbox-helpers";
+import { fetchAllRowsPaged, getInitials } from "@/lib/inbox-helpers";
 import type { MfaChallengeDetail } from "@/lib/mfa-security";
 import { fetchInboxWorkspace, saveStaffTeam } from "@/lib/storefront-sync";
 import type { InboxStaffMember } from "@/lib/storefront-types";
@@ -40,11 +40,8 @@ function InboxTeamPage() {
 
   const { data: convs = [] } = useQuery({
     queryKey: ["conversations"],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("conversations").select("id,mode");
-      if (error) throw error;
-      return data;
-    },
+    queryFn: async () =>
+      fetchAllRowsPaged(() => supabase.from("conversations").select("id,mode").order("id")),
   });
 
   const staffList: InboxStaffMember[] = useMemo(

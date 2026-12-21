@@ -20,6 +20,8 @@ import { CustomerAvatar, OptionMenu } from "@/components/inbox-ui";
 import { supabase } from "@/integrations/supabase/client";
 import {
   computeResponseStats,
+  createOrderWithRetry,
+  fetchAllRowsPaged,
   formatDurationMinutes,
   ORDER_STATUS_LABEL,
   resolveThreadCustomerClient,
@@ -109,32 +111,25 @@ function InboxCustomerPage() {
 
   const { data: allOrders = [] } = useQuery({
     queryKey: ["orders"],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("orders")
-        .select("*")
-        .order("created_at", { ascending: false });
-      if (error) throw error;
-      return data;
-    },
+    queryFn: async () =>
+      fetchAllRowsPaged(
+        () => supabase.from("orders").select("*").order("created_at", { ascending: false }),
+        { pageSize: 1000, maxRows: 5000 },
+      ),
   });
 
   const { data: products = [] } = useQuery({
     queryKey: ["products"],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("products").select("*").order("created_at");
-      if (error) throw error;
-      return data;
-    },
+    queryFn: async () =>
+      fetchAllRowsPaged(() => supabase.from("products").select("*").order("created_at")),
   });
 
   const { data: customers = [] } = useQuery({
     queryKey: ["customerPhones"],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("customers").select("id,name,phone,notes");
-      if (error) throw error;
-      return data;
-    },
+    queryFn: async () =>
+      fetchAllRowsPaged(() =>
+        supabase.from("customers").select("id,name,phone,notes").order("name", { ascending: true }),
+      ),
   });
 
   const { data: workspaceData } = useQuery({
@@ -250,11 +245,34 @@ function InboxCustomerPage() {
     }
     const nextPhone = phoneInput.trim();
     if (customerRecord) {
-      await supabase.from("customers").update({ phone: nextPhone }).eq("id", customerRecord.id);
-    } else {
-      await supabase
+      const { error } = await supabase
         .from("customers")
-        .insert({ name: convo.customer_name, phone: nextPhone, channel: convo.channel });
+        .update({ phone: nextPhone })
+        .eq("id", customerRecord.id);
+      if (error) {
+        say(error.message || "Could not save WhatsApp number");
+        return;
+      }
+    } else {
+      const { data: created, error: insertErr } = await supabase
+        .from("customers")
+        .insert({ name: convo.customer_name, phone: nextPhone, channel: convo.channel })
+        .select("id")
+        .single();
+      if (insertErr || !created?.id) {
+        say(insertErr?.message || "Could not save WhatsApp number");
+        return;
+      }
+      const linkRes = await linkInboxCustomer({
+        conversationId: convo.id,
+        customerId: created.id,
+      });
+      if (!linkRes.ok) {
+        say(linkRes.error || "Number saved, but could not link customer profile");
+        setEditingPhone(false);
+        refreshAll();
+        return;
+      }
     }
     setEditingPhone(false);
     refreshAll();
@@ -280,15 +298,31 @@ function InboxCustomerPage() {
   async function handleStatusChange(nextStatus: ThreadStatusLabel) {
     if (!convo) return;
     const dbMode = nextStatus === "needs_action" ? "you" : "oja";
-    await supabase.from("conversations").update({ mode: dbMode }).eq("id", convo.id);
-    await saveThreadMeta({ conversationId: convo.id, statusLabel: nextStatus });
+    const { error: modeErr } = await supabase
+      .from("conversations")
+      .update({ mode: dbMode })
+      .eq("id", convo.id);
+    if (modeErr) {
+      say(modeErr.message || "Could not update conversation status");
+      return;
+    }
+    const metaRes = await saveThreadMeta({ conversationId: convo.id, statusLabel: nextStatus });
+    if (metaRes.error) {
+      say(metaRes.error);
+      refreshAll();
+      return;
+    }
     refreshAll();
     say(`Marked as ${THREAD_STATUS_LABEL[nextStatus]}`);
   }
 
   async function handleAssignStaff(assignedToId: string) {
     if (!convo) return;
-    await saveThreadMeta({ conversationId: convo.id, assignedToId });
+    const res = await saveThreadMeta({ conversationId: convo.id, assignedToId });
+    if (res.error) {
+      say(res.error);
+      return;
+    }
     refreshAll();
     const staffNameFound = staffList.find((s) => s.id === assignedToId)?.name;
     say(staffNameFound ? `Assigned to ${staffNameFound}` : "Conversation unassigned");
@@ -344,30 +378,38 @@ function InboxCustomerPage() {
       return;
     }
     const qty = Math.max(1, parseInt(orderQty, 10) || 1);
-    const { data: latest } = await supabase
-      .from("orders")
-      .select("order_number")
-      .order("order_number", { ascending: false })
-      .limit(1);
-    const nextNum = (latest?.[0]?.order_number ?? 1000) + 1;
     const total = prod.price * qty;
 
-    const { error } = await supabase.from("orders").insert({
-      order_number: nextNum,
-      customer_name: convo.customer_name,
-      items: `${qty} × ${prod.name}`,
-      total,
-      status: "awaiting",
-      channel: convo.channel,
+    const outcome = await createOrderWithRetry({
+      getLatestOrderNumber: async () => {
+        const { data: latest, error } = await supabase
+          .from("orders")
+          .select("order_number")
+          .order("order_number", { ascending: false })
+          .limit(1);
+        if (error) throw error;
+        return latest?.[0]?.order_number ?? 1000;
+      },
+      insertOrder: async (orderNumber) => {
+        const { error } = await supabase.from("orders").insert({
+          order_number: orderNumber,
+          customer_name: convo.customer_name,
+          items: `${qty} × ${prod.name}`,
+          total,
+          status: "awaiting",
+          channel: convo.channel,
+        });
+        return { error };
+      },
     });
-    if (error) {
-      say(error.message);
+    if (!outcome.ok) {
+      say(outcome.error);
       return;
     }
     setNewOrderOpen(false);
     setOrderQty("1");
     refreshAll();
-    say(`Order #${nextNum} created`);
+    say(`Order #${outcome.orderNumber} created`);
   }
 
   const totalSpent = customerOrders

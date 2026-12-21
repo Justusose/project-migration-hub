@@ -1,10 +1,10 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, MessageSquarePlus, Phone, Send, UserCheck } from "lucide-react";
+import { ArrowLeft, ExternalLink, MessageSquarePlus, Phone, Send, UserCheck } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { supabase } from "@/integrations/supabase/client";
-import { getChannelAccent } from "@/lib/inbox-helpers";
+import { fetchAllRowsPaged, getChannelAccent } from "@/lib/inbox-helpers";
 import { createNewInboxChat } from "@/lib/storefront-sync";
 
 export const Route = createFileRoute("/_authenticated/inbox_/new")({
@@ -41,17 +41,20 @@ function NewInboxChatPage() {
   const [firstMsg, setFirstMsg] = useState("");
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [handoffState, setHandoffState] = useState<{
+    conversationId: string;
+    customerName: string;
+    channel: string;
+    replyError?: string | undefined;
+    whatsappUrl?: string | null | undefined;
+  } | null>(null);
 
   const { data: customers = [] } = useQuery({
     queryKey: ["customerPhones"],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("customers")
-        .select("id,name,phone,notes")
-        .order("name", { ascending: true });
-      if (error) throw error;
-      return data;
-    },
+    queryFn: async () =>
+      fetchAllRowsPaged(() =>
+        supabase.from("customers").select("id,name,phone,notes").order("name", { ascending: true }),
+      ),
   });
 
   const sortedCustomers = useMemo(
@@ -99,6 +102,21 @@ function NewInboxChatPage() {
       await qc.invalidateQueries({ queryKey: ["customerPhones"] });
       await qc.invalidateQueries({ queryKey: ["inboxNeedsCount"] });
 
+      const needsHandoff =
+        Boolean(res.replyError) ||
+        (Boolean(res.whatsappUrl) && res.delivery?.status !== "sent");
+
+      if (needsHandoff) {
+        setHandoffState({
+          conversationId: res.conversation.id,
+          customerName: res.conversation.customer_name,
+          channel: res.conversation.channel,
+          replyError: res.replyError,
+          whatsappUrl: res.whatsappUrl,
+        });
+        return;
+      }
+
       void navigate({ to: "/inbox", search: { chat: res.conversation.id } });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Could not create conversation.");
@@ -125,6 +143,66 @@ function NewInboxChatPage() {
       }
     >
       <div className="mx-auto max-w-xl">
+        {handoffState ? (
+          <div className="space-y-4 rounded-2xl border border-[#FDE68A] bg-white p-5 sm:p-6">
+            <div className="space-y-1">
+              <h2 className="text-base font-bold text-[#16132B]">
+                Chat started with {handoffState.customerName}
+              </h2>
+              <p className="text-xs text-[#524E6E]">
+                The conversation was created on {handoffState.channel}, but your first message needs
+                attention before leaving this page.
+              </p>
+            </div>
+
+            {handoffState.replyError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-xs font-medium text-[#991B1B]"
+              >
+                {handoffState.replyError}
+              </div>
+            )}
+
+            {handoffState.whatsappUrl && (
+              <div className="rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-3 text-xs text-[#065F46]">
+                <p className="font-semibold">Ready to send via WhatsApp app</p>
+                <a
+                  href={handoffState.whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-2 inline-flex items-center gap-1.5 font-bold text-[#047857] hover:underline"
+                >
+                  <span>Open WhatsApp</span>
+                  <ExternalLink size={13} aria-hidden="true" />
+                </a>
+              </div>
+            )}
+
+            <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  setHandoffState(null);
+                  setName("");
+                  setPhone("");
+                  setFirstMsg("");
+                  setExistingCustomerId("");
+                }}
+                className="btn btn-ghost"
+              >
+                Start another
+              </button>
+              <Link
+                to="/inbox"
+                search={{ chat: handoffState.conversationId }}
+                className="btn btn-primary"
+              >
+                Open conversation
+              </Link>
+            </div>
+          </div>
+        ) : (
         <form
           onSubmit={(e) => void handleSubmit(e)}
           className="space-y-5 rounded-2xl border border-[#E5E2F5] bg-white p-5 sm:p-6"
@@ -269,6 +347,7 @@ function NewInboxChatPage() {
             </button>
           </div>
         </form>
+        )}
       </div>
     </AppShell>
   );
