@@ -3274,6 +3274,7 @@ export type SocialLeadReplyResult = {
   delivered?: boolean | undefined;
   provider?: string | undefined;
   messageId?: string | undefined;
+  conversationId?: string | undefined;
   reason?: string | undefined;
   error?: string | undefined;
   code?: string | undefined;
@@ -3289,6 +3290,7 @@ type RawSocialLeadReplyJson = {
   delivered?: boolean;
   provider?: string;
   messageId?: string;
+  conversationId?: string;
   reason?: string;
   error?: string;
   code?: string;
@@ -3307,6 +3309,7 @@ function parseSocialLeadReplyJson(
   const metaFields: Partial<SocialLeadReplyResult> = {
     ...(json.provider ? { provider: json.provider } : {}),
     ...(json.messageId ? { messageId: json.messageId } : {}),
+    ...(json.conversationId ? { conversationId: json.conversationId } : {}),
     ...(json.reason ? { reason: json.reason } : {}),
     ...(json.code ? { code: json.code } : {}),
     ...(json.remedialAction ? { remedialAction: json.remedialAction } : {}),

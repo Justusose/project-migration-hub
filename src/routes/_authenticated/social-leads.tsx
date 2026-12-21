@@ -2443,6 +2443,11 @@ function SocialLeadsPage() {
             await Promise.all([
               invalidateLeads(),
               qc.invalidateQueries({ queryKey: ["socialLeadThread", activeDrawerLead.id] }),
+              qc.invalidateQueries({ queryKey: ["conversations"] }),
+              qc.invalidateQueries({ queryKey: ["allInboxMessages"] }),
+              qc.invalidateQueries({ queryKey: ["threadMessages"] }),
+              qc.invalidateQueries({ queryKey: ["inboxWorkspace"] }),
+              qc.invalidateQueries({ queryKey: ["inboxNeedsCount"] }),
             ]);
             showToast(info);
           }}
@@ -2634,6 +2639,7 @@ function CommentThreadDrawer({
   const [copied, setCopied] = useState(false);
   const [feedback, setFeedback] = useState<ReplyFeedbackState | null>(null);
   const [sentBanner, setSentBanner] = useState("");
+  const [sentConversationId, setSentConversationId] = useState<string | null>(null);
   const leadRef = useRef(lead);
   leadRef.current = lead;
 
@@ -2659,6 +2665,7 @@ function CommentThreadDrawer({
     setPublicMessage(current.publicReplyText || buildSocialLeadPublicReplyDraft(current));
     setFeedback(null);
     setSentBanner("");
+    setSentConversationId(null);
   }, [lead.id, businessName, storefrontSlug, catalogProducts]);
 
   useEffect(() => {
@@ -2744,6 +2751,7 @@ function CommentThreadDrawer({
     setSubmitting(true);
     setFeedback(null);
     setSentBanner("");
+    setSentConversationId(null);
     const res = await sendSocialLeadDm({
       leadId: lead.id,
       message: dmMessage.trim(),
@@ -2767,6 +2775,7 @@ function CommentThreadDrawer({
     if (res.delivered) {
       const msg = `Private DM delivered to ${lead.commenterHandle}.`;
       setSentBanner(msg);
+      setSentConversationId(res.conversationId ?? null);
       await onReplied(msg);
       return;
     }
@@ -2774,6 +2783,7 @@ function CommentThreadDrawer({
     if (manualConfirm) {
       const msg = `DM copied and logged manually for ${lead.commenterHandle}.`;
       setSentBanner(msg);
+      setSentConversationId(res.conversationId ?? null);
       await onReplied(msg);
       return;
     }
@@ -3323,8 +3333,17 @@ function CommentThreadDrawer({
               role="status"
               className="flex items-center gap-2 rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] px-3 py-2 text-xs font-semibold text-[#065F46]"
             >
-              <CheckCircle2 size={14} aria-hidden="true" />
+              <CheckCircle2 size={14} aria-hidden="true" className="shrink-0" />
               <span>{sentBanner}</span>
+              {sentConversationId && (
+                <Link
+                  to="/inbox"
+                  search={{ chat: sentConversationId }}
+                  className="ml-auto shrink-0 underline underline-offset-2 hover:text-[#047857]"
+                >
+                  Open in Inbox
+                </Link>
+              )}
             </div>
           )}
 

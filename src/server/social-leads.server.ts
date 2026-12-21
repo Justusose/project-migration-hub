@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import type { Database } from "../integrations/supabase/types";
-import { isSafeHttpOrLocalUrl } from "../lib/storefront-types";
+import { isSafeHttpOrLocalUrl, type InboxMessageDelivery } from "../lib/storefront-types";
 import {
   classifyCommentIntent,
   getLeadLastActionMs,
@@ -31,15 +31,20 @@ import {
 } from "../lib/meta-permissions";
 import { recordMetaGraphErrorIntoSnapshot } from "./meta-permissions.server";
 import {
+  appendInboxWhisperNote,
   appendTenantSocialLead,
+  bindConversationCustomerIdentity,
+  findConversationIdForCustomerIdentity,
   getConnectedChannelAssetId,
   getInstagramGraphApiBase,
   getStorefrontByUserId,
   getTenantBusinessTikTok,
   getTenantCatalogWorkspace,
   getTenantChannels,
+  getTenantInboxWorkspace,
   getTenantSocialLeadsWorkspace,
   incrementTenantSuppressedNoise,
+  recordInboxMessageDelivery,
   resolveTenantExternalContact,
   saveTenantExternalContactIdentity,
   updateTenantSocialLeadsWorkspace,
@@ -1390,6 +1395,159 @@ async function syncTikTokCommentsForUser(
   };
 }
 
+function normalizeInboxMatchName(value?: string | null): string {
+  return (value ?? "").trim().toLowerCase().replace(/^@+/, "").replace(/\s+/g, " ");
+}
+
+async function mirrorSocialLeadDmToInbox(params: {
+  userId: string;
+  db: SupabaseClient<Database>;
+  lead: SocialLeadRecord;
+  message: string;
+  delivered: boolean;
+  remoteMessageId?: string | undefined;
+  identity: {
+    id: string;
+    provider: "whatsapp" | "instagram" | "facebook" | "tiktok";
+    assetId: string;
+    providerScopedId: string;
+    handle?: string | undefined;
+  } | null;
+  nowIso: string;
+}): Promise<string | null> {
+  const { userId, db, lead, message, delivered, remoteMessageId, identity, nowIso } = params;
+  try {
+    const platformLabel = platformDisplayName(lead.platform);
+    const customerName = (lead.commenterName || lead.commenterHandle || `${platformLabel} buyer`).trim();
+
+    let conversationId: string | null = null;
+    let isNewConversation = false;
+
+    if (identity?.id) {
+      const boundId = await findConversationIdForCustomerIdentity(userId, identity.id);
+      if (boundId) {
+        const { data: owned } = await db
+          .from("conversations")
+          .select("id")
+          .eq("id", boundId)
+          .eq("user_id", userId)
+          .maybeSingle();
+        if (owned?.id) {
+          conversationId = owned.id;
+        }
+      }
+      // Never fall back to display-name matching when an external identity exists,
+      // so distinct buyers sharing a name stay separated.
+    } else {
+      const { data: candidates } = await db
+        .from("conversations")
+        .select("id,customer_name")
+        .eq("user_id", userId)
+        .eq("channel", platformLabel)
+        .order("updated_at", { ascending: false })
+        .limit(25);
+      if (Array.isArray(candidates) && candidates.length > 0) {
+        const targetNames = new Set(
+          [normalizeInboxMatchName(lead.commenterName), normalizeInboxMatchName(lead.commenterHandle)].filter(
+            Boolean,
+          ),
+        );
+        if (targetNames.size > 0) {
+          const ws = await getTenantInboxWorkspace(userId);
+          for (const row of candidates) {
+            const meta = ws.threadMeta[row.id];
+            if (meta?.customerIdentityId || meta?.externalCustomerId) continue;
+            if (targetNames.has(normalizeInboxMatchName(row.customer_name))) {
+              conversationId = row.id;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    if (!conversationId) {
+      const { data: insertedConvo, error: convoErr } = await db
+        .from("conversations")
+        .insert({
+          user_id: userId,
+          customer_name: customerName,
+          channel: platformLabel,
+          mode: "oja",
+          updated_at: nowIso,
+        })
+        .select("id")
+        .single();
+      if (convoErr || !insertedConvo?.id) {
+        console.warn("[social-leads] failed to create inbox conversation:", convoErr?.message);
+        return null;
+      }
+      conversationId = insertedConvo.id;
+      isNewConversation = true;
+    } else {
+      await db
+        .from("conversations")
+        .update({ mode: "oja", updated_at: nowIso })
+        .eq("id", conversationId)
+        .eq("user_id", userId);
+    }
+
+    if (identity) {
+      await bindConversationCustomerIdentity({
+        userId,
+        conversationId,
+        identity,
+      });
+    }
+
+    const { data: insertedMsg, error: msgErr } = await db
+      .from("messages")
+      .insert({
+        conversation_id: conversationId,
+        user_id: userId,
+        sender: "you",
+        body: message,
+      })
+      .select("id")
+      .single();
+    if (msgErr || !insertedMsg?.id) {
+      console.warn("[social-leads] failed to mirror DM message to inbox:", msgErr?.message);
+      return conversationId;
+    }
+
+    const deliveryRecord: InboxMessageDelivery = {
+      messageId: insertedMsg.id,
+      conversationId,
+      status: "sent",
+      provider: delivered ? lead.platform : "manual",
+      ...(remoteMessageId ? { providerMessageId: remoteMessageId } : {}),
+      attemptCount: 1,
+      sentAt: nowIso,
+      updatedAt: nowIso,
+    };
+    await recordInboxMessageDelivery(userId, conversationId, deliveryRecord, {
+      statusLabel: "waiting_customer",
+    });
+
+    if (isNewConversation && lead.commentText?.trim()) {
+      await appendInboxWhisperNote(userId, conversationId, {
+        id: `wn_sl_${lead.id}`,
+        body: `Started from ${platformLabel} comment (${lead.commenterHandle || customerName}): "${lead.commentText.trim().slice(0, 500)}"`,
+        authorLabel: "Social Leads",
+        createdAt: lead.createdAt || nowIso,
+      });
+    }
+
+    return conversationId;
+  } catch (err) {
+    console.warn(
+      "[social-leads] inbox mirror failed:",
+      err instanceof Error ? err.message : String(err),
+    );
+    return null;
+  }
+}
+
 export async function handleSocialLeadsRoute(
   request: Request,
   deps: SocialLeadsRouteDeps,
@@ -1958,17 +2116,35 @@ export async function handleSocialLeadsRoute(
       });
     }
 
+    const hasStrongIdentityMatch =
+      dmIdentityRes.status === "resolved" &&
+      (dmIdentityRes.matchedBy === "identity_id" ||
+        dmIdentityRes.matchedBy === "scoped_key" ||
+        dmIdentityRes.matchedBy === "explicit_recipient_id" ||
+        dmIdentityRes.matchedBy === "conversation_id");
+    const resolvedIdentityFromLookup =
+      dmIdentityRes.status === "resolved" && (delivery.delivered || hasStrongIdentityMatch)
+        ? (dmIdentityRes.identity ?? null)
+        : null;
+    const identityRecipientId =
+      delivery.recipientId ||
+      (dmIdentityRes.status === "resolved" && (delivery.delivered || hasStrongIdentityMatch)
+        ? dmIdentityRes.recipientId
+        : undefined);
     const persistedDeliveryIdentity =
-      delivery.delivered && delivery.recipientId
+      delivery.delivered &&
+      identityRecipientId &&
+      (delivery.recipientId || !resolvedIdentityFromLookup)
         ? await saveTenantExternalContactIdentity({
             userId: user.id,
             channelOrProvider: target.platform,
             assetId: dmAssetId,
-            providerScopedId: delivery.recipientId,
+            providerScopedId: identityRecipientId,
             displayName: target.commenterName || target.commenterHandle,
             handle: target.commenterHandle,
           })
         : null;
+    const identityForInbox = persistedDeliveryIdentity ?? resolvedIdentityFromLookup;
 
     const nowIso = new Date().toISOString();
     const resolvedProvider = delivery.delivered ? delivery.provider : `${target.platform}_manual`;
@@ -2022,11 +2198,23 @@ export async function handleSocialLeadsRoute(
       }),
     }));
 
+    const inboxConversationId = await mirrorSocialLeadDmToInbox({
+      userId: user.id,
+      db,
+      lead: updatedLead,
+      message: input.message,
+      delivered: delivery.delivered,
+      remoteMessageId: delivery.messageId,
+      identity: identityForInbox,
+      nowIso,
+    });
+
     return jsonResponse({
       lead: updatedLead,
       delivered: delivery.delivered,
       provider: resolvedProvider,
       ...(delivery.messageId ? { messageId: delivery.messageId } : {}),
+      ...(inboxConversationId ? { conversationId: inboxConversationId } : {}),
       reason: delivery.reason,
     });
   }
