@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import type { Database } from "../integrations/supabase/types";
 import { isSafeHttpOrLocalUrl, type InboxMessageDelivery } from "../lib/storefront-types";
@@ -38,6 +38,7 @@ import {
   getConnectedChannelAssetId,
   getInstagramGraphApiBase,
   getStorefrontByUserId,
+  getSupabaseAdminConfig,
   getTenantBusinessTikTok,
   getTenantCatalogWorkspace,
   getTenantChannels,
@@ -1548,6 +1549,141 @@ async function mirrorSocialLeadDmToInbox(params: {
   }
 }
 
+export async function mirrorSocialCommentReplyToInbox(params: {
+  userId: string;
+  platform: SocialLeadPlatform;
+  commentId: string;
+  parentId?: string | undefined;
+  postId?: string | undefined;
+  commenterId?: string | undefined;
+  commenterHandle?: string | undefined;
+  commentText: string;
+  createdAt?: string | undefined;
+  leadId?: string | undefined;
+  db?: SupabaseClient<Database> | null | undefined;
+}): Promise<{ mirrored: boolean; conversationId?: string | undefined }> {
+  const cleanCommentId = params.commentId.trim();
+  const cleanText = params.commentText.trim();
+  if (!cleanCommentId || !cleanText || !params.userId.trim()) {
+    return { mirrored: false };
+  }
+
+  try {
+    const db =
+      params.db ??
+      (() => {
+        const cfg = getSupabaseAdminConfig();
+        if (!cfg) return null;
+        return createClient<Database>(cfg.url, cfg.serviceKey, {
+          auth: { persistSession: false, autoRefreshToken: false },
+          global: { fetch: (input, init) => fetch(input, { ...init, cache: "no-store" }) },
+        });
+      })();
+    if (!db) return { mirrored: false };
+
+    const workspace = await getTenantSocialLeadsWorkspace(params.userId);
+    const leads = workspace.leads.filter((l) => l.platform === params.platform);
+    const cleanParentId = params.parentId?.trim();
+    const cleanCommenterId = params.commenterId?.trim();
+    const cleanPostId = params.postId?.trim();
+
+    const matchedLead =
+      (params.leadId ? leads.find((l) => l.id === params.leadId) : undefined) ??
+      (cleanParentId ? leads.find((l) => l.commentId === cleanParentId) : undefined) ??
+      leads.find((l) => l.commentId === cleanCommentId && Boolean(l.customerIdentityId)) ??
+      (cleanCommenterId && cleanPostId
+        ? leads.find(
+            (l) =>
+              l.commenterId === cleanCommenterId &&
+              l.postId === cleanPostId &&
+              Boolean(l.customerIdentityId),
+          )
+        : undefined) ??
+      (cleanCommenterId
+        ? leads.find((l) => l.commenterId === cleanCommenterId && Boolean(l.customerIdentityId))
+        : undefined);
+
+    if (!matchedLead?.customerIdentityId) {
+      return { mirrored: false };
+    }
+    // Skip re-mirroring the lead's very first comment — already noted on thread creation.
+    if (matchedLead.commentId === cleanCommentId && !cleanParentId) {
+      return { mirrored: false };
+    }
+
+    const boundId = await findConversationIdForCustomerIdentity(
+      params.userId,
+      matchedLead.customerIdentityId,
+    );
+    if (!boundId) return { mirrored: false };
+
+    const { data: owned } = await db
+      .from("conversations")
+      .select("id")
+      .eq("id", boundId)
+      .eq("user_id", params.userId)
+      .maybeSingle();
+    if (!owned?.id) return { mirrored: false };
+    const conversationId = owned.id;
+
+    const ws = await getTenantInboxWorkspace(params.userId);
+    const existingDeliveries = ws.threadMeta[conversationId]?.messageDeliveries ?? {};
+    if (Object.values(existingDeliveries).some((d) => d.providerMessageId === cleanCommentId)) {
+      return { mirrored: false, conversationId };
+    }
+
+    const nowIso = new Date().toISOString();
+    const createdAtIso = params.createdAt || nowIso;
+    const prefix = cleanParentId ? "Comment reply" : "Comment feedback";
+    const body = `${prefix}: "${cleanText.slice(0, 1500)}"`;
+
+    const { data: insertedMsg, error: msgErr } = await db
+      .from("messages")
+      .insert({
+        conversation_id: conversationId,
+        user_id: params.userId,
+        sender: "customer",
+        body,
+      })
+      .select("id")
+      .single();
+    if (msgErr || !insertedMsg?.id) {
+      console.warn("[social-leads] failed to mirror comment reply to inbox:", msgErr?.message);
+      return { mirrored: false, conversationId };
+    }
+
+    await db
+      .from("conversations")
+      .update({ mode: "you", updated_at: nowIso })
+      .eq("id", conversationId)
+      .eq("user_id", params.userId);
+
+    const deliveryRecord: InboxMessageDelivery = {
+      messageId: insertedMsg.id,
+      conversationId,
+      status: "delivered",
+      provider: params.platform,
+      providerMessageId: cleanCommentId,
+      attemptCount: 1,
+      deliveredAt: createdAtIso,
+      updatedAt: nowIso,
+    };
+    // Intentionally do NOT update lastCustomerMessageAt: public comment replies
+    // do not open Meta's 24-hour private DM messaging window.
+    await recordInboxMessageDelivery(params.userId, conversationId, deliveryRecord, {
+      statusLabel: "needs_action",
+    });
+
+    return { mirrored: true, conversationId };
+  } catch (err) {
+    console.warn(
+      "[social-leads] comment reply inbox mirror failed:",
+      err instanceof Error ? err.message : String(err),
+    );
+    return { mirrored: false };
+  }
+}
+
 export async function handleSocialLeadsRoute(
   request: Request,
   deps: SocialLeadsRouteDeps,
@@ -1774,6 +1910,25 @@ export async function handleSocialLeadsRoute(
       channelConnected = Boolean(bizTt?.connected && bizTt.accessToken);
       canAutoPublicReply = Boolean(channelConnected && hasRealCommentId);
       canAutoPrivateDm = Boolean(channelConnected && resolvedRecipientId);
+    }
+
+    const threadDb = getUserScopedSupabaseClient(request);
+    if (liveReplies.length > 0 && target.customerIdentityId) {
+      const customerReplies = liveReplies.filter((r) => !r.isOwnAccount && r.text.trim());
+      for (const reply of customerReplies) {
+        await mirrorSocialCommentReplyToInbox({
+          userId: user.id,
+          platform: target.platform,
+          commentId: reply.id,
+          parentId: target.commentId,
+          postId: target.postId,
+          commenterHandle: reply.authorHandle,
+          commentText: reply.text,
+          createdAt: reply.createdAt,
+          leadId: target.id,
+          db: threadDb,
+        });
+      }
     }
 
     let summary = "Connected and ready for live replies.";

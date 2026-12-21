@@ -35,6 +35,7 @@ import {
   upsertTenantChannels,
 } from "../../storefront-store.server";
 import { sendTikTokBusinessDirectMessage } from "../../tiktok.server";
+import { syncSocialInboxReplies } from "../../social-inbox-sync.server";
 import crypto from "node:crypto";
 import { GoogleGenAI } from "@google/genai";
 import { getUserScopedSupabaseClient, verifySupabaseUser } from "../../shared/auth.server";
@@ -2204,4 +2205,13 @@ export async function handleCreateNewInboxChat(request: Request): Promise<Respon
     ...(whatsappUrl !== undefined ? { whatsappUrl } : {}),
     ...(replyError ? { replyError } : {}),
   });
+}
+
+export async function handleSyncSocialInbox(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  const db = getUserScopedSupabaseClient(request);
+  if (!user || !db) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const summary = await syncSocialInboxReplies(user.id, db);
+  return jsonResponse(summary);
 }

@@ -153,6 +153,15 @@ const MetaMessagingEventSchema = z.object({
     })
     .passthrough()
     .optional(),
+  reaction: z
+    .object({
+      mid: z.string().max(256).optional(),
+      action: z.string().max(64).optional(),
+      reaction: z.string().max(64).optional(),
+      emoji: z.string().max(64).optional(),
+    })
+    .passthrough()
+    .optional(),
   delivery: z
     .object({
       mids: z.array(z.string().max(256)).max(200).optional(),

@@ -17,6 +17,7 @@ import {
   handleSendWhatsApp,
   handleSendWhatsAppTemplate,
   handleSuggestReply,
+  handleSyncSocialInbox,
   handleUploadInboxMedia,
 } from "./handlers";
 
@@ -27,6 +28,7 @@ export const inboxRoutes: readonly (readonly RouteDef[])[] = [
     route({ method: "POST", path: "/api/inbox/thread-meta", guard: "user", handler: ({ request }) => handleSaveThreadMeta(request) }),
     route({ method: "POST", path: "/api/inbox/send", guard: "user", handler: ({ request }) => handleInboxSend(request) }),
     route({ method: "POST", path: "/api/inbox/retry", guard: "user", handler: ({ request }) => handleInboxRetry(request) }),
+    route({ method: "POST", path: "/api/inbox/sync-social", guard: "user", handler: ({ request }) => handleSyncSocialInbox(request) }),
     route({ method: "POST", path: "/api/inbox/whisper", guard: "user", handler: ({ request }) => handleInboxWhisper(request) }),
     route({ method: "POST", path: "/api/inbox/link-customer", guard: "user", handler: ({ request }) => handleLinkInboxCustomer(request) }),
     route({ method: "POST", path: "/api/inbox/new-chat", guard: "user", handler: ({ request }) => handleCreateNewInboxChat(request) }),

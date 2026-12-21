@@ -6,7 +6,12 @@ import {
   META_GRAPH_API_VERSION,
   type MetaChannelCapabilitySnapshot,
 } from "../lib/meta-permissions";
-import { handleSocialLeadsRoute } from "../server/social-leads.server";
+import {
+  handleSocialLeadsRoute,
+  mirrorSocialCommentReplyToInbox,
+} from "../server/social-leads.server";
+import { syncSocialInboxReplies } from "../server/social-inbox-sync.server";
+import { StrictMetaWebhookPayloadSchema } from "../lib/webhook-security";
 import {
   findConversationIdForCustomerIdentity,
   getTenantInboxWorkspace,
@@ -529,5 +534,227 @@ describe("Social Lead DM replies mirror into Inbox", () => {
       status: "sent",
       provider: "manual",
     });
+  });
+
+  it("mirrors non-buying lead comment replies into the bound Inbox thread without opening the 24h DM window and deduplicates", async () => {
+    const userId = uid("m_sl_comment_reply");
+    const db = createFakeInboxDb();
+    const assetId = "178414009991";
+    const now = new Date().toISOString();
+
+    const identity = await saveTenantExternalContactIdentity({
+      userId,
+      channelOrProvider: "instagram",
+      assetId,
+      providerScopedId: "igsid_commenter_9",
+      displayName: "Chidi Buyer",
+      handle: "@chidi_b",
+    });
+    const { data: convo } = await db.client
+      .from("conversations")
+      .insert({
+        user_id: userId,
+        customer_name: "Chidi Buyer",
+        channel: "Instagram",
+        mode: "oja",
+        updated_at: now,
+      })
+      .select("id")
+      .single();
+    const { bindConversationCustomerIdentity } = await import("../server/storefront-store.server");
+    await bindConversationCustomerIdentity({
+      userId,
+      conversationId: convo!.id,
+      identity: identity!,
+    });
+    await updateTenantSocialLeadsWorkspace(userId, (cur) => ({
+      ...cur,
+      leads: [
+        {
+          id: "sl_chidi_1",
+          platform: "instagram",
+          assetId,
+          postId: "post_chidi",
+          commentId: "1809990001",
+          commenterId: "igsid_commenter_9",
+          customerIdentityId: identity!.id,
+          commenterName: "Chidi Buyer",
+          commenterHandle: "@chidi_b",
+          commentText: "How much?",
+          intentCategory: "price_inquiry",
+          intentScore: 90,
+          matchedKeywords: ["how much"],
+          status: "replied_dm",
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    }));
+
+    const first = await mirrorSocialCommentReplyToInbox({
+      userId,
+      platform: "instagram",
+      commentId: "1809990002",
+      parentId: "1809990001",
+      postId: "post_chidi",
+      commentText: "Thanks, I will pay tomorrow!",
+      db: db.client,
+    });
+    expect(first).toEqual({ mirrored: true, conversationId: convo!.id });
+    expect(db.messages).toHaveLength(1);
+    expect(db.messages[0]).toMatchObject({
+      conversation_id: convo!.id,
+      sender: "customer",
+      body: 'Comment reply: "Thanks, I will pay tomorrow!"',
+    });
+    expect(db.conversations[0]?.mode).toBe("you");
+
+    const ws = await getTenantInboxWorkspace(userId);
+    expect(ws.threadMeta[convo!.id]?.statusLabel).toBe("needs_action");
+    expect(ws.threadMeta[convo!.id]?.lastCustomerMessageAt).toBeUndefined();
+
+    // Repeat with same commentId must be ignored
+    const duplicate = await mirrorSocialCommentReplyToInbox({
+      userId,
+      platform: "instagram",
+      commentId: "1809990002",
+      parentId: "1809990001",
+      postId: "post_chidi",
+      commentText: "Thanks, I will pay tomorrow!",
+      db: db.client,
+    });
+    expect(duplicate.mirrored).toBe(false);
+    expect(db.messages).toHaveLength(1);
+  });
+
+  it("syncs live Instagram DM replies into the existing lead Inbox thread, preserves real names, and deduplicates", async () => {
+    const userId = uid("m_sl_live_sync");
+    const db = createFakeInboxDb();
+    const assetId = "178414008881";
+    const linkedPageId = "1029384756";
+    const now = new Date().toISOString();
+
+    await upsertTenantChannels(userId, (cur) => ({
+      ...cur,
+      instagram: {
+        connected: true,
+        authProvider: "meta",
+        accountName: "Test Shop IG",
+        handle: "@testshop",
+        accountId: assetId,
+        pageId: linkedPageId,
+        linkedPageId,
+        igUserId: assetId,
+        accessToken: "EAAtesttoken1234567890",
+        connectedAt: now,
+      },
+    }));
+
+    const identity = await saveTenantExternalContactIdentity({
+      userId,
+      channelOrProvider: "instagram",
+      assetId,
+      providerScopedId: "igsid_reply_7",
+      displayName: "Ada Buyer",
+      handle: "@ada_b",
+    });
+    const { data: convo } = await db.client
+      .from("conversations")
+      .insert({
+        user_id: userId,
+        customer_name: "Ada Buyer",
+        channel: "Instagram",
+        mode: "oja",
+        updated_at: now,
+      })
+      .select("id")
+      .single();
+    const { bindConversationCustomerIdentity } = await import("../server/storefront-store.server");
+    await bindConversationCustomerIdentity({
+      userId,
+      conversationId: convo!.id,
+      identity: identity!,
+    });
+
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      expect(url).toContain(`/${linkedPageId}/conversations?platform=instagram`);
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: "ig_convo_1",
+              participants: {
+                data: [{ id: assetId }, { id: "igsid_reply_7" }],
+              },
+              messages: {
+                data: [
+                  {
+                    id: "mid_inbound_1",
+                    message: "Yes please, reserve size M for me!",
+                    created_time: now,
+                    from: { id: "igsid_reply_7" },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+
+    const first = await syncSocialInboxReplies(userId, db.client);
+    expect(first.importedCount).toBe(1);
+    expect(db.conversations).toHaveLength(1);
+    expect(db.conversations[0]?.customer_name).toBe("Ada Buyer");
+    expect(db.conversations[0]?.mode).toBe("you");
+    expect(db.messages).toHaveLength(1);
+    expect(db.messages[0]).toMatchObject({
+      conversation_id: convo!.id,
+      sender: "customer",
+      body: "Yes please, reserve size M for me!",
+    });
+
+    const ws = await getTenantInboxWorkspace(userId);
+    expect(ws.threadMeta[convo!.id]?.statusLabel).toBe("needs_action");
+    expect(ws.threadMeta[convo!.id]?.lastCustomerMessageAt).toBe(now);
+
+    // Repeating sync must not duplicate
+    const second = await syncSocialInboxReplies(userId, db.client);
+    expect(second.importedCount).toBe(0);
+    expect(db.messages).toHaveLength(1);
+  });
+
+  it("retains reaction payloads when validating Meta webhook events", () => {
+    const parsed = StrictMetaWebhookPayloadSchema.safeParse({
+      object: "instagram",
+      entry: [
+        {
+          id: "178414008881",
+          messaging: [
+            {
+              sender: { id: "igsid_1" },
+              recipient: { id: "178414008881" },
+              reaction: {
+                mid: "mid_target_1",
+                action: "react",
+                reaction: "love",
+                emoji: "❤️",
+              },
+            },
+          ],
+        },
+      ],
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.entry[0]?.messaging?.[0]?.reaction).toEqual({
+        mid: "mid_target_1",
+        action: "react",
+        reaction: "love",
+        emoji: "❤️",
+      });
+    }
   });
 });

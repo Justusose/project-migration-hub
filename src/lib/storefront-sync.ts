@@ -1733,6 +1733,36 @@ async function runReconcilePendingStorefrontItems(): Promise<number> {
   return ackedOrderIds.length + ackedInquiryIds.length;
 }
 
+export async function syncSocialInboxReplies(): Promise<{
+  importedCount: number;
+  instagramError?: string | undefined;
+  facebookError?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { importedCount: 0 };
+  try {
+    const res = await withImpersonationFetch("/api/inbox/sync-social", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return { importedCount: 0 };
+    const json = (await res.json()) as {
+      importedCount?: number;
+      channels?: {
+        instagram?: { error?: string };
+        facebook?: { error?: string };
+      };
+    };
+    return {
+      importedCount: typeof json.importedCount === "number" ? json.importedCount : 0,
+      ...(json.channels?.instagram?.error ? { instagramError: json.channels.instagram.error } : {}),
+      ...(json.channels?.facebook?.error ? { facebookError: json.channels.facebook.error } : {}),
+    };
+  } catch {
+    return { importedCount: 0 };
+  }
+}
+
 export function useStorefrontSyncOnMount() {
   const qc = useQueryClient();
 

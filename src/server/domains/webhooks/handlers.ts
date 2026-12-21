@@ -29,7 +29,10 @@ import {
   maskMessengerRecipientId,
   normalizeMessengerTemplateStatus,
 } from "../../../lib/messenger-utility";
-import { ingestSocialCommentWebhook } from "../../social-leads.server";
+import {
+  ingestSocialCommentWebhook,
+  mirrorSocialCommentReplyToInbox,
+} from "../../social-leads.server";
 import {
   addPendingInquiry,
   findTenantByMetaChannelId,
@@ -459,6 +462,8 @@ export async function executeVerifiedWebhookJob(params: {
         notification_messages_token?: string;
         notification_messages_status?: string;
       };
+      postback?: { mid?: string; title?: string; payload?: string };
+      reaction?: { mid?: string; action?: string; reaction?: string; emoji?: string };
       delivery?: { mids?: string[]; watermark?: number; seq?: number };
       read?: { watermark?: number; seq?: number };
       message?: {
@@ -612,21 +617,41 @@ export async function executeVerifiedWebhookJob(params: {
         !rawText && mediaTokens.length === 0 && ev.message?.attachments?.length
           ? `[${ev.message.attachments[0]?.type || "media"} sent on ${channelKind}]`
           : "";
-      const textBody = [...mediaTokens, rawText || fallbackAtt].filter(Boolean).join("\n");
+      const postbackText =
+        !rawText && mediaTokens.length === 0 && !fallbackAtt && ev.postback
+          ? (() => {
+              const label = ev.postback.title?.trim() || ev.postback.payload?.trim() || "";
+              return label ? `Button reply: ${label}` : "";
+            })()
+          : "";
+      const reactionText =
+        !rawText &&
+        mediaTokens.length === 0 &&
+        !fallbackAtt &&
+        !postbackText &&
+        ev.reaction &&
+        ev.reaction.action !== "unreact"
+          ? `Reacted ${ev.reaction.emoji?.trim() || ev.reaction.reaction?.trim() || "❤️"} to your message`
+          : "";
+      const textBody = [...mediaTokens, rawText || fallbackAtt || postbackText || reactionText]
+        .filter(Boolean)
+        .join("\n");
       if (textBody) {
         const senderHandle = ev.sender?.username
           ? `@${ev.sender.username.replace(/^@/, "")}`
           : undefined;
-        const customerName =
-          ev.sender?.name?.trim() || senderHandle || `${channelKind} ${senderId.slice(-6)}`;
+        const explicitSenderName = ev.sender?.name?.trim() || senderHandle || "";
+        const fallbackCustomerName = `${channelKind} ${senderId.slice(-6)}`;
         const identity = await saveTenantExternalContactIdentity({
           userId: job.tenantUserId,
           channelOrProvider: channelKind,
           assetId: job.assetId,
           providerScopedId: senderId,
-          displayName: customerName,
+          displayName: explicitSenderName,
           handle: senderHandle,
         });
+        const customerName =
+          explicitSenderName || identity?.displayName?.trim() || fallbackCustomerName;
         const inquiry: PendingStorefrontInquiry = {
           id: `meta_${crypto.randomUUID()}`,
           slug: job.tenantSlug,
@@ -760,13 +785,29 @@ export async function executeVerifiedWebhookJob(params: {
   }
 
   if (job.eventKind === "meta.comment") {
-    const leadArgs = payload["leadArgs"] as Parameters<typeof ingestSocialCommentWebhook>[0];
+    const leadArgs = payload["leadArgs"] as Parameters<typeof ingestSocialCommentWebhook>[0] & {
+      parentId?: string | undefined;
+    };
     const leadResult = await ingestSocialCommentWebhook({
       ...leadArgs,
       assetId: leadArgs.assetId || job.assetId,
     });
+    const mirrored = await mirrorSocialCommentReplyToInbox({
+      userId: job.tenantUserId,
+      platform: leadArgs.platform,
+      commentId: leadArgs.commentId,
+      parentId: leadArgs.parentId,
+      postId: leadArgs.postId,
+      commenterId: leadArgs.commenterId,
+      commenterHandle: leadArgs.commenterHandle,
+      commentText: leadArgs.commentText,
+      createdAt: leadArgs.postTimestamp,
+      ...(leadResult.lead?.id ? { leadId: leadResult.lead.id } : {}),
+    }).catch(() => ({ mirrored: false }));
     await recordMetaAssetEvent();
-    return { ingested: leadResult.stored && leadResult.inserted ? 1 : 0 };
+    return {
+      ingested: (leadResult.stored && leadResult.inserted) || mirrored.mirrored ? 1 : 0,
+    };
   }
 
   await recordMetaAssetEvent();
@@ -1953,6 +1994,9 @@ export async function handleMetaWebhookPost(
       const remoteMid =
         ev.message?.mid?.trim() ||
         ev.postback?.mid?.trim() ||
+        (ev.reaction?.mid?.trim()
+          ? `react:${ev.reaction.action || "react"}:${ev.reaction.mid.trim()}:${ev.reaction.emoji || ev.reaction.reaction || ""}`
+          : undefined) ||
         (ev.delivery?.mids?.[0]?.trim() ? `deliv:${ev.delivery.mids[0].trim()}` : undefined) ||
         (ev.read?.watermark ? `read:${senderId || targetId}:${ev.read.watermark}` : undefined);
       const eventField = ev.delivery
@@ -1961,7 +2005,11 @@ export async function handleMetaWebhookPost(
           ? "message_reads"
           : ev.optin
             ? "messaging_optins"
-            : "messages";
+            : ev.postback
+              ? "messaging_postbacks"
+              : ev.reaction
+                ? "message_reactions"
+                : "messages";
       itemsToEnqueue.push({
         provider: providerKey,
         endpoint,
@@ -1977,6 +2025,11 @@ export async function handleMetaWebhookPost(
           recipientId,
           timestamp: ev.timestamp ?? entry.time ?? 0,
           text: ev.message?.text ?? "",
+          postbackPayload: ev.postback?.payload ?? "",
+          postbackTitle: ev.postback?.title ?? "",
+          reactionMid: ev.reaction?.mid ?? "",
+          reactionAction: ev.reaction?.action ?? "",
+          reactionEmoji: ev.reaction?.emoji ?? ev.reaction?.reaction ?? "",
           attachments: (ev.message?.attachments ?? []).map((a) => ({
             type: a.type ?? "",
             url: a.payload?.url ?? "",
@@ -2173,6 +2226,7 @@ export async function handleMetaWebhookPost(
                 ? new Date(entry.time * 1000).toISOString()
                 : undefined,
             commentId: fallbackCommentId,
+            parentId: val.parent_id?.trim() || undefined,
             commenterHandle: rawHandle,
             commenterName: val.from?.name?.trim() || rawHandle,
             commenterId: senderId || undefined,

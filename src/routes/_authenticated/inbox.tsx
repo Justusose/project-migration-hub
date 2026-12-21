@@ -79,6 +79,7 @@ import {
   retryInboxMessage,
   saveThreadMeta,
   sendInboxMessage,
+  syncSocialInboxReplies,
   uploadInboxMedia,
 } from "@/lib/storefront-sync";
 import {
@@ -693,12 +694,36 @@ function InboxPage() {
     void navigate({ to: "/inbox", search: {} });
   }
 
+  const lastAutoSocialSyncRef = useRef(0);
+  useEffect(() => {
+    const now = Date.now();
+    if (now - lastAutoSocialSyncRef.current < 45_000) return;
+    lastAutoSocialSyncRef.current = now;
+    let active = true;
+    void syncSocialInboxReplies().then((res) => {
+      if (active && res.importedCount > 0) refreshAll();
+    });
+    return () => {
+      active = false;
+    };
+  }, [refreshAll]);
+
   async function handleSyncNow() {
     setSyncing(true);
     try {
-      const count = await reconcilePendingStorefrontItems();
+      const [pendingCount, socialRes] = await Promise.all([
+        reconcilePendingStorefrontItems(),
+        syncSocialInboxReplies(),
+      ]);
+      const total = pendingCount + socialRes.importedCount;
       refreshAll();
-      say(count > 0 ? `Synced ${count} new update${count > 1 ? "s" : ""}` : "Inbox up to date");
+      if (total > 0) {
+        say(`Synced ${total} new update${total > 1 ? "s" : ""}`);
+      } else if (socialRes.instagramError || socialRes.facebookError) {
+        say(socialRes.instagramError || socialRes.facebookError || "Inbox up to date");
+      } else {
+        say("Inbox up to date");
+      }
     } catch {
       say("Could not sync right now");
     } finally {

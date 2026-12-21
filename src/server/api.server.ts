@@ -569,6 +569,7 @@ export async function tryMirrorInquiryToSupabaseAdmin(
     });
 
     let conversationId = "";
+    let existingCustomerName = "";
     if (inquiry.customerIdentityId) {
       // Strictly resolve by immutable customerIdentityId — never merge same-name social buyers.
       const boundId =
@@ -577,17 +578,18 @@ export async function tryMirrorInquiryToSupabaseAdmin(
       if (boundId) {
         const { data: boundConvo } = await admin
           .from("conversations")
-          .select("id")
+          .select("id,customer_name")
           .eq("id", boundId)
           .eq("user_id", inquiry.userId)
           .maybeSingle();
         conversationId = boundConvo?.id ?? "";
+        existingCustomerName = boundConvo?.customer_name ?? "";
       }
     } else {
       // Storefront web inquiry without an external social identity ID
       const { data: existingConvo } = await admin
         .from("conversations")
-        .select("id")
+        .select("id,customer_name")
         .eq("user_id", inquiry.userId)
         .eq("channel", inquiry.channel)
         .ilike("customer_name", inquiry.customerName.trim())
@@ -595,14 +597,21 @@ export async function tryMirrorInquiryToSupabaseAdmin(
         .limit(1)
         .maybeSingle();
       conversationId = existingConvo?.id ?? "";
+      existingCustomerName = existingConvo?.customer_name ?? "";
     }
 
     if (conversationId) {
+      const incomingName = inquiry.customerName.trim();
+      const isGenericFallback = /^(Instagram|Facebook|TikTok|WhatsApp)\s+[A-Za-z0-9_-]{1,12}$/i.test(
+        incomingName,
+      );
+      const nextCustomerName =
+        isGenericFallback && existingCustomerName.trim() ? existingCustomerName.trim() : incomingName;
       const { error: updateErr } = await admin
         .from("conversations")
         .update({
           mode: "you",
-          customer_name: inquiry.customerName.trim(),
+          customer_name: nextCustomerName,
           updated_at: new Date().toISOString(),
         })
         .eq("id", conversationId)
