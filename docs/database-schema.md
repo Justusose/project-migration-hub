@@ -309,7 +309,7 @@ Policies: `meta_ad_actions_owner_read`
 - `user_id` uuid
 - `version` bigint
 
-Policies: `meta_ad_campaigns_owner`
+Policies: `meta_ad_campaigns_owner_read`, `meta_ad_campaigns_owner_write`
 
 ### meta_ad_sets
 
@@ -328,7 +328,7 @@ Policies: `meta_ad_campaigns_owner`
 - `user_id` uuid
 - `version` bigint
 
-Policies: `meta_ad_sets_owner`
+Policies: `meta_ad_sets_owner_read`, `meta_ad_sets_owner_write`
 
 ### meta_ads
 
@@ -351,7 +351,7 @@ Policies: `meta_ad_sets_owner`
 - `user_id` uuid
 - `version` bigint
 
-Policies: `meta_ads_owner`
+Policies: `meta_ads_owner_read`, `meta_ads_owner_write`
 
 ### meta_approval_registry
 
@@ -881,7 +881,7 @@ Policies: `platform_broadcasts_admin_write`, `platform_broadcasts_read`
 - `user_id` uuid
 - `version` bigint
 
-Policies: `platform_fee_overrides_admin`
+Policies: `platform_fee_overrides_admin_read`, `platform_fee_overrides_admin_write_aal2`
 
 ### platform_plans
 
@@ -924,7 +924,7 @@ Policies: `platform_plans_admin_write`, `platform_plans_read`
 - `version` bigint
 - `whatsapp_webhooks_enabled` boolean
 
-Policies: `platform_settings_admin`
+Policies: `platform_settings_admin_read`, `platform_settings_admin_write_aal2`
 
 ### platform_staff
 
@@ -1403,7 +1403,7 @@ Policies: `tenant_inbox_quick_replies_owner`
 - `user_id` uuid
 - `version` bigint
 
-Policies: `tenant_inbox_staff_owner`
+Policies: `tenant_inbox_staff_owner_read`, `tenant_inbox_staff_owner_write_aal2`
 
 ### tenant_inbox_suggested_replies
 
@@ -1827,6 +1827,7 @@ Policies: `Admins delete controls`, `Admins insert controls`, `Admins update con
 - `public.selliboo_abort_checkout`
 - `public.selliboo_activate_merchant_payout_account`
 - `public.selliboo_apply_refund_provider_event`
+- `public.selliboo_auth_aal`
 - `public.selliboo_bump_version`
 - `public.selliboo_claim_scheduler_job`
 - `public.selliboo_consume_oauth_session`
@@ -1843,6 +1844,7 @@ Policies: `Admins delete controls`, `Admins insert controls`, `Admins update con
 - `public.selliboo_inventory_merchant_order_transition`
 - `public.selliboo_inventory_order_transition`
 - `public.selliboo_inventory_payment_transition`
+- `public.selliboo_is_aal2`
 - `public.selliboo_is_admin`
 - `public.selliboo_rate_limit_cleanup`
 - `public.selliboo_rate_limit_hit`

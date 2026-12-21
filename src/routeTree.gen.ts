@@ -16,6 +16,7 @@ import { Route as DataDeletionRouteImport } from './routes/data-deletion'
 import { Route as DeleteAccountRouteImport } from './routes/delete-account'
 import { Route as FeaturesRouteImport } from './routes/features'
 import { Route as HowItWorksRouteImport } from './routes/how-it-works'
+import { Route as LaunchRouteImport } from './routes/launch'
 import { Route as PricingRouteImport } from './routes/pricing'
 import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as ResetPasswordRouteImport } from './routes/reset-password'
@@ -46,6 +47,7 @@ import { Route as AuthenticatedAdminAuditRouteImport } from './routes/_authentic
 import { Route as AuthenticatedAdminBroadcastsRouteImport } from './routes/_authenticated/admin.broadcasts'
 import { Route as AuthenticatedAdminChannelsRouteImport } from './routes/_authenticated/admin.channels'
 import { Route as AuthenticatedAdminHealthRouteImport } from './routes/_authenticated/admin.health'
+import { Route as AuthenticatedAdminHealthLogsRouteImport } from './routes/_authenticated/admin.health-logs'
 import { Route as AuthenticatedAdminMerchantsRouteImport } from './routes/_authenticated/admin.merchants'
 import { Route as AuthenticatedAdminOrdersRouteImport } from './routes/_authenticated/admin.orders'
 import { Route as AuthenticatedAdminPlansRouteImport } from './routes/_authenticated/admin.plans'
@@ -56,14 +58,15 @@ import { Route as AuthenticatedAdminStorefrontsRouteImport } from './routes/_aut
 import { Route as AuthenticatedAdminSystemRouteImport } from './routes/_authenticated/admin.system'
 import { Route as AuthenticatedAdminTeamRouteImport } from './routes/_authenticated/admin.team'
 import { Route as AuthenticatedAdsManagerAuditRouteImport } from './routes/_authenticated/ads-manager_.audit'
+import { Route as AuthenticatedAdsManagerReportingRouteImport } from './routes/_authenticated/ads-manager_.reporting'
 import { Route as AuthenticatedInboxCustomerRouteImport } from './routes/_authenticated/inbox_.customer'
 import { Route as AuthenticatedInboxNewRouteImport } from './routes/_authenticated/inbox_.new'
 import { Route as AuthenticatedInboxQuickRepliesRouteImport } from './routes/_authenticated/inbox_.quick-replies'
 import { Route as AuthenticatedInboxTeamRouteImport } from './routes/_authenticated/inbox_.team'
-import { Route as ApiPublicSchedulerRouteImport } from './routes/api/public/scheduler'
 import { Route as ShopSlugProductsRouteImport } from './routes/shop.$slug_.products'
 import { Route as ShopSlugTrackRouteImport } from './routes/shop.$slug_.track'
 import { Route as AuthenticatedAdminMerchantsUserIdRouteImport } from './routes/_authenticated/admin.merchants_.$userId'
+import { Route as ApiInternalSchedulerRunRouteImport } from './routes/api/internal/scheduler/run'
 import { Route as ShopSlugProductsProductIdRouteImport } from './routes/shop.$slug_.products_.$productId'
 
 const IndexRoute = IndexRouteImport.update({
@@ -98,6 +101,11 @@ const FeaturesRoute = FeaturesRouteImport.update({
 const HowItWorksRoute = HowItWorksRouteImport.update({
   id: '/how-it-works',
   path: '/how-it-works',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LaunchRoute = LaunchRouteImport.update({
+  id: '/launch',
+  path: '/launch',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PricingRoute = PricingRouteImport.update({
@@ -257,6 +265,12 @@ const AuthenticatedAdminHealthRoute =
     path: '/health',
     getParentRoute: () => AuthenticatedAdminRoute,
   } as any)
+const AuthenticatedAdminHealthLogsRoute =
+  AuthenticatedAdminHealthLogsRouteImport.update({
+    id: '/health-logs',
+    path: '/health-logs',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
 const AuthenticatedAdminMerchantsRoute =
   AuthenticatedAdminMerchantsRouteImport.update({
     id: '/merchants',
@@ -315,6 +329,12 @@ const AuthenticatedAdsManagerAuditRoute =
     path: '/ads-manager/audit',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedAdsManagerReportingRoute =
+  AuthenticatedAdsManagerReportingRouteImport.update({
+    id: '/ads-manager_/reporting',
+    path: '/ads-manager/reporting',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedInboxCustomerRoute =
   AuthenticatedInboxCustomerRouteImport.update({
     id: '/inbox_/customer',
@@ -337,11 +357,6 @@ const AuthenticatedInboxTeamRoute = AuthenticatedInboxTeamRouteImport.update({
   path: '/inbox/team',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
-const ApiPublicSchedulerRoute = ApiPublicSchedulerRouteImport.update({
-  id: '/api/public/scheduler',
-  path: '/api/public/scheduler',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const ShopSlugProductsRoute = ShopSlugProductsRouteImport.update({
   id: '/shop/$slug_/products',
   path: '/shop/$slug/products',
@@ -358,6 +373,11 @@ const AuthenticatedAdminMerchantsUserIdRoute =
     path: '/merchants/$userId',
     getParentRoute: () => AuthenticatedAdminRoute,
   } as any)
+const ApiInternalSchedulerRunRoute = ApiInternalSchedulerRunRouteImport.update({
+  id: '/api/internal/scheduler/run',
+  path: '/api/internal/scheduler/run',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ShopSlugProductsProductIdRoute =
   ShopSlugProductsProductIdRouteImport.update({
     id: '/shop/$slug_/products_/$productId',
@@ -372,6 +392,7 @@ export interface FileRoutesByFullPath {
   '/delete-account': typeof DeleteAccountRoute
   '/features': typeof FeaturesRoute
   '/how-it-works': typeof HowItWorksRoute
+  '/launch': typeof LaunchRoute
   '/pricing': typeof PricingRoute
   '/privacy': typeof PrivacyRoute
   '/reset-password': typeof ResetPasswordRoute
@@ -401,6 +422,7 @@ export interface FileRoutesByFullPath {
   '/admin/broadcasts': typeof AuthenticatedAdminBroadcastsRoute
   '/admin/channels': typeof AuthenticatedAdminChannelsRoute
   '/admin/health': typeof AuthenticatedAdminHealthRoute
+  '/admin/health-logs': typeof AuthenticatedAdminHealthLogsRoute
   '/admin/merchants': typeof AuthenticatedAdminMerchantsRoute
   '/admin/orders': typeof AuthenticatedAdminOrdersRoute
   '/admin/plans': typeof AuthenticatedAdminPlansRoute
@@ -411,15 +433,16 @@ export interface FileRoutesByFullPath {
   '/admin/system': typeof AuthenticatedAdminSystemRoute
   '/admin/team': typeof AuthenticatedAdminTeamRoute
   '/ads-manager/audit': typeof AuthenticatedAdsManagerAuditRoute
+  '/ads-manager/reporting': typeof AuthenticatedAdsManagerReportingRoute
   '/inbox/customer': typeof AuthenticatedInboxCustomerRoute
   '/inbox/new': typeof AuthenticatedInboxNewRoute
   '/inbox/quick-replies': typeof AuthenticatedInboxQuickRepliesRoute
   '/inbox/team': typeof AuthenticatedInboxTeamRoute
-  '/api/public/scheduler': typeof ApiPublicSchedulerRoute
   '/shop/$slug/products': typeof ShopSlugProductsRoute
   '/shop/$slug/track': typeof ShopSlugTrackRoute
   '/admin/': typeof AuthenticatedAdminIndexRoute
   '/admin/merchants/$userId': typeof AuthenticatedAdminMerchantsUserIdRoute
+  '/api/internal/scheduler/run': typeof ApiInternalSchedulerRunRoute
   '/shop/$slug/products/$productId': typeof ShopSlugProductsProductIdRoute
 }
 export interface FileRoutesByTo {
@@ -429,6 +452,7 @@ export interface FileRoutesByTo {
   '/delete-account': typeof DeleteAccountRoute
   '/features': typeof FeaturesRoute
   '/how-it-works': typeof HowItWorksRoute
+  '/launch': typeof LaunchRoute
   '/pricing': typeof PricingRoute
   '/privacy': typeof PrivacyRoute
   '/reset-password': typeof ResetPasswordRoute
@@ -457,6 +481,7 @@ export interface FileRoutesByTo {
   '/admin/broadcasts': typeof AuthenticatedAdminBroadcastsRoute
   '/admin/channels': typeof AuthenticatedAdminChannelsRoute
   '/admin/health': typeof AuthenticatedAdminHealthRoute
+  '/admin/health-logs': typeof AuthenticatedAdminHealthLogsRoute
   '/admin/merchants': typeof AuthenticatedAdminMerchantsRoute
   '/admin/orders': typeof AuthenticatedAdminOrdersRoute
   '/admin/plans': typeof AuthenticatedAdminPlansRoute
@@ -467,15 +492,16 @@ export interface FileRoutesByTo {
   '/admin/system': typeof AuthenticatedAdminSystemRoute
   '/admin/team': typeof AuthenticatedAdminTeamRoute
   '/ads-manager/audit': typeof AuthenticatedAdsManagerAuditRoute
+  '/ads-manager/reporting': typeof AuthenticatedAdsManagerReportingRoute
   '/inbox/customer': typeof AuthenticatedInboxCustomerRoute
   '/inbox/new': typeof AuthenticatedInboxNewRoute
   '/inbox/quick-replies': typeof AuthenticatedInboxQuickRepliesRoute
   '/inbox/team': typeof AuthenticatedInboxTeamRoute
-  '/api/public/scheduler': typeof ApiPublicSchedulerRoute
   '/shop/$slug/products': typeof ShopSlugProductsRoute
   '/shop/$slug/track': typeof ShopSlugTrackRoute
   '/admin': typeof AuthenticatedAdminIndexRoute
   '/admin/merchants/$userId': typeof AuthenticatedAdminMerchantsUserIdRoute
+  '/api/internal/scheduler/run': typeof ApiInternalSchedulerRunRoute
   '/shop/$slug/products/$productId': typeof ShopSlugProductsProductIdRoute
 }
 export interface FileRoutesById {
@@ -487,6 +513,7 @@ export interface FileRoutesById {
   '/delete-account': typeof DeleteAccountRoute
   '/features': typeof FeaturesRoute
   '/how-it-works': typeof HowItWorksRoute
+  '/launch': typeof LaunchRoute
   '/pricing': typeof PricingRoute
   '/privacy': typeof PrivacyRoute
   '/reset-password': typeof ResetPasswordRoute
@@ -516,6 +543,7 @@ export interface FileRoutesById {
   '/_authenticated/admin/broadcasts': typeof AuthenticatedAdminBroadcastsRoute
   '/_authenticated/admin/channels': typeof AuthenticatedAdminChannelsRoute
   '/_authenticated/admin/health': typeof AuthenticatedAdminHealthRoute
+  '/_authenticated/admin/health-logs': typeof AuthenticatedAdminHealthLogsRoute
   '/_authenticated/admin/merchants': typeof AuthenticatedAdminMerchantsRoute
   '/_authenticated/admin/orders': typeof AuthenticatedAdminOrdersRoute
   '/_authenticated/admin/plans': typeof AuthenticatedAdminPlansRoute
@@ -526,15 +554,16 @@ export interface FileRoutesById {
   '/_authenticated/admin/system': typeof AuthenticatedAdminSystemRoute
   '/_authenticated/admin/team': typeof AuthenticatedAdminTeamRoute
   '/_authenticated/ads-manager_/audit': typeof AuthenticatedAdsManagerAuditRoute
+  '/_authenticated/ads-manager_/reporting': typeof AuthenticatedAdsManagerReportingRoute
   '/_authenticated/inbox_/customer': typeof AuthenticatedInboxCustomerRoute
   '/_authenticated/inbox_/new': typeof AuthenticatedInboxNewRoute
   '/_authenticated/inbox_/quick-replies': typeof AuthenticatedInboxQuickRepliesRoute
   '/_authenticated/inbox_/team': typeof AuthenticatedInboxTeamRoute
-  '/api/public/scheduler': typeof ApiPublicSchedulerRoute
   '/shop/$slug_/products': typeof ShopSlugProductsRoute
   '/shop/$slug_/track': typeof ShopSlugTrackRoute
   '/_authenticated/admin/': typeof AuthenticatedAdminIndexRoute
   '/_authenticated/admin/merchants_/$userId': typeof AuthenticatedAdminMerchantsUserIdRoute
+  '/api/internal/scheduler/run': typeof ApiInternalSchedulerRunRoute
   '/shop/$slug_/products_/$productId': typeof ShopSlugProductsProductIdRoute
 }
 export interface FileRouteTypes {
@@ -546,6 +575,7 @@ export interface FileRouteTypes {
     | '/delete-account'
     | '/features'
     | '/how-it-works'
+    | '/launch'
     | '/pricing'
     | '/privacy'
     | '/reset-password'
@@ -575,6 +605,7 @@ export interface FileRouteTypes {
     | '/admin/broadcasts'
     | '/admin/channels'
     | '/admin/health'
+    | '/admin/health-logs'
     | '/admin/merchants'
     | '/admin/orders'
     | '/admin/plans'
@@ -585,15 +616,16 @@ export interface FileRouteTypes {
     | '/admin/system'
     | '/admin/team'
     | '/ads-manager/audit'
+    | '/ads-manager/reporting'
     | '/inbox/customer'
     | '/inbox/new'
     | '/inbox/quick-replies'
     | '/inbox/team'
-    | '/api/public/scheduler'
     | '/shop/$slug/products'
     | '/shop/$slug/track'
     | '/admin/'
     | '/admin/merchants/$userId'
+    | '/api/internal/scheduler/run'
     | '/shop/$slug/products/$productId'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -603,6 +635,7 @@ export interface FileRouteTypes {
     | '/delete-account'
     | '/features'
     | '/how-it-works'
+    | '/launch'
     | '/pricing'
     | '/privacy'
     | '/reset-password'
@@ -631,6 +664,7 @@ export interface FileRouteTypes {
     | '/admin/broadcasts'
     | '/admin/channels'
     | '/admin/health'
+    | '/admin/health-logs'
     | '/admin/merchants'
     | '/admin/orders'
     | '/admin/plans'
@@ -641,15 +675,16 @@ export interface FileRouteTypes {
     | '/admin/system'
     | '/admin/team'
     | '/ads-manager/audit'
+    | '/ads-manager/reporting'
     | '/inbox/customer'
     | '/inbox/new'
     | '/inbox/quick-replies'
     | '/inbox/team'
-    | '/api/public/scheduler'
     | '/shop/$slug/products'
     | '/shop/$slug/track'
     | '/admin'
     | '/admin/merchants/$userId'
+    | '/api/internal/scheduler/run'
     | '/shop/$slug/products/$productId'
   id:
     | '__root__'
@@ -660,6 +695,7 @@ export interface FileRouteTypes {
     | '/delete-account'
     | '/features'
     | '/how-it-works'
+    | '/launch'
     | '/pricing'
     | '/privacy'
     | '/reset-password'
@@ -689,6 +725,7 @@ export interface FileRouteTypes {
     | '/_authenticated/admin/broadcasts'
     | '/_authenticated/admin/channels'
     | '/_authenticated/admin/health'
+    | '/_authenticated/admin/health-logs'
     | '/_authenticated/admin/merchants'
     | '/_authenticated/admin/orders'
     | '/_authenticated/admin/plans'
@@ -699,15 +736,16 @@ export interface FileRouteTypes {
     | '/_authenticated/admin/system'
     | '/_authenticated/admin/team'
     | '/_authenticated/ads-manager_/audit'
+    | '/_authenticated/ads-manager_/reporting'
     | '/_authenticated/inbox_/customer'
     | '/_authenticated/inbox_/new'
     | '/_authenticated/inbox_/quick-replies'
     | '/_authenticated/inbox_/team'
-    | '/api/public/scheduler'
     | '/shop/$slug_/products'
     | '/shop/$slug_/track'
     | '/_authenticated/admin/'
     | '/_authenticated/admin/merchants_/$userId'
+    | '/api/internal/scheduler/run'
     | '/shop/$slug_/products_/$productId'
   fileRoutesById: FileRoutesById
 }
@@ -719,6 +757,7 @@ export interface RootRouteChildren {
   DeleteAccountRoute: typeof DeleteAccountRoute
   FeaturesRoute: typeof FeaturesRoute
   HowItWorksRoute: typeof HowItWorksRoute
+  LaunchRoute: typeof LaunchRoute
   PricingRoute: typeof PricingRoute
   PrivacyRoute: typeof PrivacyRoute
   ResetPasswordRoute: typeof ResetPasswordRoute
@@ -727,9 +766,9 @@ export interface RootRouteChildren {
   TermsRoute: typeof TermsRoute
   DocTokenRoute: typeof DocTokenRoute
   ShopSlugRoute: typeof ShopSlugRoute
-  ApiPublicSchedulerRoute: typeof ApiPublicSchedulerRoute
   ShopSlugProductsRoute: typeof ShopSlugProductsRoute
   ShopSlugTrackRoute: typeof ShopSlugTrackRoute
+  ApiInternalSchedulerRunRoute: typeof ApiInternalSchedulerRunRoute
   ShopSlugProductsProductIdRoute: typeof ShopSlugProductsProductIdRoute
 }
 
@@ -782,6 +821,13 @@ declare module '@tanstack/react-router' {
       path: '/how-it-works'
       fullPath: '/how-it-works'
       preLoaderRoute: typeof HowItWorksRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/launch': {
+      id: '/launch'
+      path: '/launch'
+      fullPath: '/launch'
+      preLoaderRoute: typeof LaunchRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/pricing': {
@@ -994,6 +1040,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdminHealthRouteImport
       parentRoute: typeof AuthenticatedAdminRoute
     }
+    '/_authenticated/admin/health-logs': {
+      id: '/_authenticated/admin/health-logs'
+      path: '/health-logs'
+      fullPath: '/admin/health-logs'
+      preLoaderRoute: typeof AuthenticatedAdminHealthLogsRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
     '/_authenticated/admin/merchants': {
       id: '/_authenticated/admin/merchants'
       path: '/merchants'
@@ -1064,6 +1117,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdsManagerAuditRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/ads-manager_/reporting': {
+      id: '/_authenticated/ads-manager_/reporting'
+      path: '/ads-manager/reporting'
+      fullPath: '/ads-manager/reporting'
+      preLoaderRoute: typeof AuthenticatedAdsManagerReportingRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/inbox_/customer': {
       id: '/_authenticated/inbox_/customer'
       path: '/inbox/customer'
@@ -1092,13 +1152,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedInboxTeamRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/api/public/scheduler': {
-      id: '/api/public/scheduler'
-      path: '/api/public/scheduler'
-      fullPath: '/api/public/scheduler'
-      preLoaderRoute: typeof ApiPublicSchedulerRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/shop/$slug_/products': {
       id: '/shop/$slug_/products'
       path: '/shop/$slug/products'
@@ -1120,6 +1173,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdminMerchantsUserIdRouteImport
       parentRoute: typeof AuthenticatedAdminRoute
     }
+    '/api/internal/scheduler/run': {
+      id: '/api/internal/scheduler/run'
+      path: '/api/internal/scheduler/run'
+      fullPath: '/api/internal/scheduler/run'
+      preLoaderRoute: typeof ApiInternalSchedulerRunRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/shop/$slug_/products_/$productId': {
       id: '/shop/$slug_/products_/$productId'
       path: '/shop/$slug/products/$productId'
@@ -1135,6 +1195,7 @@ interface AuthenticatedAdminRouteChildren {
   AuthenticatedAdminBroadcastsRoute: typeof AuthenticatedAdminBroadcastsRoute
   AuthenticatedAdminChannelsRoute: typeof AuthenticatedAdminChannelsRoute
   AuthenticatedAdminHealthRoute: typeof AuthenticatedAdminHealthRoute
+  AuthenticatedAdminHealthLogsRoute: typeof AuthenticatedAdminHealthLogsRoute
   AuthenticatedAdminMerchantsRoute: typeof AuthenticatedAdminMerchantsRoute
   AuthenticatedAdminOrdersRoute: typeof AuthenticatedAdminOrdersRoute
   AuthenticatedAdminPlansRoute: typeof AuthenticatedAdminPlansRoute
@@ -1153,6 +1214,7 @@ const AuthenticatedAdminRouteChildren: AuthenticatedAdminRouteChildren = {
   AuthenticatedAdminBroadcastsRoute: AuthenticatedAdminBroadcastsRoute,
   AuthenticatedAdminChannelsRoute: AuthenticatedAdminChannelsRoute,
   AuthenticatedAdminHealthRoute: AuthenticatedAdminHealthRoute,
+  AuthenticatedAdminHealthLogsRoute: AuthenticatedAdminHealthLogsRoute,
   AuthenticatedAdminMerchantsRoute: AuthenticatedAdminMerchantsRoute,
   AuthenticatedAdminOrdersRoute: AuthenticatedAdminOrdersRoute,
   AuthenticatedAdminPlansRoute: AuthenticatedAdminPlansRoute,
@@ -1189,6 +1251,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedStaffVerifyRoute: typeof AuthenticatedStaffVerifyRoute
   AuthenticatedWebsiteRoute: typeof AuthenticatedWebsiteRoute
   AuthenticatedAdsManagerAuditRoute: typeof AuthenticatedAdsManagerAuditRoute
+  AuthenticatedAdsManagerReportingRoute: typeof AuthenticatedAdsManagerReportingRoute
   AuthenticatedInboxCustomerRoute: typeof AuthenticatedInboxCustomerRoute
   AuthenticatedInboxNewRoute: typeof AuthenticatedInboxNewRoute
   AuthenticatedInboxQuickRepliesRoute: typeof AuthenticatedInboxQuickRepliesRoute
@@ -1214,6 +1277,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedStaffVerifyRoute: AuthenticatedStaffVerifyRoute,
   AuthenticatedWebsiteRoute: AuthenticatedWebsiteRoute,
   AuthenticatedAdsManagerAuditRoute: AuthenticatedAdsManagerAuditRoute,
+  AuthenticatedAdsManagerReportingRoute: AuthenticatedAdsManagerReportingRoute,
   AuthenticatedInboxCustomerRoute: AuthenticatedInboxCustomerRoute,
   AuthenticatedInboxNewRoute: AuthenticatedInboxNewRoute,
   AuthenticatedInboxQuickRepliesRoute: AuthenticatedInboxQuickRepliesRoute,
@@ -1231,6 +1295,7 @@ const rootRouteChildren: RootRouteChildren = {
   DeleteAccountRoute: DeleteAccountRoute,
   FeaturesRoute: FeaturesRoute,
   HowItWorksRoute: HowItWorksRoute,
+  LaunchRoute: LaunchRoute,
   PricingRoute: PricingRoute,
   PrivacyRoute: PrivacyRoute,
   ResetPasswordRoute: ResetPasswordRoute,
@@ -1239,9 +1304,9 @@ const rootRouteChildren: RootRouteChildren = {
   TermsRoute: TermsRoute,
   DocTokenRoute: DocTokenRoute,
   ShopSlugRoute: ShopSlugRoute,
-  ApiPublicSchedulerRoute: ApiPublicSchedulerRoute,
   ShopSlugProductsRoute: ShopSlugProductsRoute,
   ShopSlugTrackRoute: ShopSlugTrackRoute,
+  ApiInternalSchedulerRunRoute: ApiInternalSchedulerRunRoute,
   ShopSlugProductsProductIdRoute: ShopSlugProductsProductIdRoute,
 }
 export const routeTree = rootRouteImport
