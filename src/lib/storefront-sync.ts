@@ -1923,6 +1923,7 @@ export interface PaymentsWorkspaceResponse {
   rows: HydratedPaymentRow[];
   settlements: PaystackSettlementItem[];
   settlementSyncError?: string | undefined;
+  reconcileIssues?: Array<{ reference: string; reason: string }> | undefined;
   summary: PaymentsWorkspaceSummary;
   settingsPayments: PaymentsSetupConfig;
   subaccountConfigured: boolean;

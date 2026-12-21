@@ -1294,14 +1294,22 @@ class BaseInstagramAdapter implements InstagramProviderAdapter {
           });
         }
       };
-      if (params.preferRecipientIdFirst && cleanRecipientId) {
+      const pushRecipientAttempts = () => {
+        if (!cleanRecipientId) return;
         attempts.push({ endpoint: this.dmEndpointUrl, recipient: { id: cleanRecipientId } });
+        if (this.provider === "meta" && this.linkedPageId && this.linkedPageId !== this.accountId) {
+          attempts.push({
+            endpoint: `${FB_GRAPH_BASE}/${encodeURIComponent(this.linkedPageId)}/messages`,
+            recipient: { id: cleanRecipientId },
+          });
+        }
+      };
+      if (params.preferRecipientIdFirst && cleanRecipientId) {
+        pushRecipientAttempts();
         pushCommentAttempts();
       } else {
         pushCommentAttempts();
-        if (cleanRecipientId) {
-          attempts.push({ endpoint: this.dmEndpointUrl, recipient: { id: cleanRecipientId } });
-        }
+        pushRecipientAttempts();
       }
 
       let primaryFailure: {
@@ -1333,11 +1341,19 @@ class BaseInstagramAdapter implements InstagramProviderAdapter {
 
       const finalFailure = primaryFailure!;
       const gErr = finalFailure.graphError;
-      const fallbackAction =
-        gErr?.error_subcode === 2534041
-          ? "In Instagram mobile app, go to Settings > Messages and story replies > Message controls > Connected Tools and enable 'Allow access to messages'."
-          : gErr?.error_subcode === 2534025 || gErr?.error_subcode === 2534022
-            ? "Instagram allows only 1 Private Reply per comment within 7 days of the comment. Copy the DM and send manually once the buyer replies."
+      const lowerErrMsg = (gErr?.message || finalFailure.error || "").toLowerCase();
+      const isConnectedToolsDisabled =
+        gErr?.error_subcode === 2534041 ||
+        lowerErrMsg.includes("disabled access to instagram direct messages") ||
+        lowerErrMsg.includes("connected tools");
+      const isMissingIgMessagesPerm =
+        gErr?.code === 230 || lowerErrMsg.includes("instagram_manage_messages");
+      const fallbackAction = isConnectedToolsDisabled
+        ? "In Instagram mobile app, go to Settings > Messages and story replies > Message controls > Connected Tools and enable 'Allow access to messages'."
+        : gErr?.error_subcode === 2534025 || gErr?.error_subcode === 2534022
+          ? "Instagram allows only 1 Private Reply per comment within 7 days of the comment. Copy the DM and send manually once the buyer replies."
+          : isMissingIgMessagesPerm
+            ? "Disconnect and reconnect Instagram in Settings > Channels so Meta issues a new token with instagram_manage_messages. If using a Login for Business Configuration, confirm instagram_manage_messages is included in it, and ensure the Meta app is Live (with Advanced Access) or the recipient is an app Tester/Developer."
             : "Reconnect Instagram to grant DM messaging permissions and confirm Connected Tools access is turned on.";
       const errMeta = buildPermissionErrorFields({
         graphError: gErr,

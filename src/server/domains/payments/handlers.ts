@@ -195,7 +195,7 @@ export async function applyRefundOutcomeToPayment(p: {
       let reconciled: PaymentRecord | undefined;
       await updateTenantPaymentsWorkspace(pending.userId, (cur) => {
         const entry = Object.values(cur.transactions).find(
-          (t) => t.reference.trim().toLowerCase() === p.reference.trim().toLowerCase(),
+          (t) => t.reference?.trim().toLowerCase() === p.reference.trim().toLowerCase(),
         );
         if (!entry) return cur;
         const next = applyRefundOutcome(entry, p, new Date().toISOString());
@@ -586,17 +586,22 @@ export async function handlePaystackWebhook(request: Request): Promise<Response>
 
 const MAX_PENDING_PAYSTACK_RECONCILES = 10;
 
+interface PaystackReconcileResult {
+  reconciledCount: number;
+  issues: Array<{ reference: string; reason: string }>;
+}
+
 async function reconcilePendingPaystackTransactions(params: {
   userId: string;
   paystackKey: string;
   transactions: PaymentRecord[];
   origin: string;
-}): Promise<number> {
+}): Promise<PaystackReconcileResult> {
   const candidates = params.transactions
     .filter((tx) => {
       const ref = tx.reference?.trim() || "";
       if (!ref) return false;
-      if (tx.paystackStatus === "success") return false;
+      if (tx.paystackStatus === "success" && (tx.amountPaid ?? 0) > 0) return false;
       if (tx.status === "confirmed" || tx.status === "overpaid") return false;
       return true;
     })
@@ -607,9 +612,10 @@ async function reconcilePendingPaystackTransactions(params: {
     })
     .slice(0, MAX_PENDING_PAYSTACK_RECONCILES);
 
-  if (candidates.length === 0) return 0;
+  if (candidates.length === 0) return { reconciledCount: 0, issues: [] };
 
   let reconciledCount = 0;
+  const issues: Array<{ reference: string; reason: string }> = [];
   for (const tx of candidates) {
     const ref = tx.reference.trim();
     try {
@@ -618,9 +624,27 @@ async function reconcilePendingPaystackTransactions(params: {
         paystackKey: params.paystackKey,
         expectedUserId: params.userId,
       });
-      if (!check.ok) continue;
+      if (!check.ok) {
+        if (issues.length < 5) {
+          issues.push({ reference: ref, reason: check.error });
+        }
+        console.warn("[payments/reconcile] rejected", {
+          reference: ref,
+          status: check.status,
+          error: check.error,
+        });
+        continue;
+      }
       const verifiedStatus = check.data.status || "pending";
-      if (verifiedStatus !== "success") continue;
+      if (verifiedStatus !== "success") {
+        if (tx.status === "expired" && issues.length < 5) {
+          issues.push({
+            reference: ref,
+            reason: `Paystack reports status "${verifiedStatus}".`,
+          });
+        }
+        continue;
+      }
       const outcome = await recordPaystackVerificationOutcome({
         reference: ref,
         expectedUserId: check.userId,
@@ -630,7 +654,15 @@ async function reconcilePendingPaystackTransactions(params: {
         paystackChannel: check.data.channel,
         paidAt: check.data.paid_at,
       });
-      if (!outcome) continue;
+      if (!outcome) {
+        if (issues.length < 5) {
+          issues.push({
+            reference: ref,
+            reason: "Could not save the verified payment outcome.",
+          });
+        }
+        continue;
+      }
       reconciledCount += 1;
       if (outcome.pendingOrder && outcome.pendingOrder.status === "paid") {
         const mirrored = await tryMirrorOrderToSupabaseAdmin(outcome.pendingOrder);
@@ -644,11 +676,15 @@ async function reconcilePendingPaystackTransactions(params: {
         autoSendReceipt: outcome.autoSendReceipt,
         origin: params.origin,
       }).catch(() => undefined);
-    } catch {
-      // Transient provider failures must not block loading the Payments page.
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Verification error.";
+      console.warn("[payments/reconcile] error", { reference: ref, error: msg });
+      if (issues.length < 5) {
+        issues.push({ reference: ref, reason: "Could not complete Paystack verification right now." });
+      }
     }
   }
-  return reconciledCount;
+  return { reconciledCount, issues };
 }
 
 export async function handleGetPaymentsWorkspace(request: Request): Promise<Response> {
@@ -694,14 +730,16 @@ export async function handleGetPaymentsWorkspace(request: Request): Promise<Resp
   // Bounded live verification pass for pending or expired Paystack links so missed
   // webhooks or short link windows never leave a completed payment stuck as Expired.
   let paymentWs = initialPaymentWs;
+  let reconcileIssues: Array<{ reference: string; reason: string }> = [];
   if (paystackKey) {
-    const reconciled = await reconcilePendingPaystackTransactions({
+    const reconcileResult = await reconcilePendingPaystackTransactions({
       userId: user.id,
       paystackKey,
       transactions: Object.values(initialPaymentWs.transactions),
       origin: reqOrigin,
-    }).catch(() => 0);
-    if (reconciled > 0) {
+    }).catch(() => ({ reconciledCount: 0, issues: [] }));
+    reconcileIssues = reconcileResult.issues;
+    if (reconcileResult.reconciledCount > 0) {
       paymentWs = await getTenantPaymentsWorkspace(user.id);
     }
   }
@@ -1079,6 +1117,7 @@ export async function handleGetPaymentsWorkspace(request: Request): Promise<Resp
     rows: hydratedRows,
     settlements,
     ...(settlementSync.syncError ? { settlementSyncError: settlementSync.syncError } : {}),
+    ...(reconcileIssues.length > 0 ? { reconcileIssues } : {}),
     summary,
     settingsPayments: {
       ...settingsWs.payments,

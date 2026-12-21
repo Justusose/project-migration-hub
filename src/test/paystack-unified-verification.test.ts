@@ -265,4 +265,76 @@ describe("charge.success webhook uses the shared intent gate", () => {
       else process.env["VITE_SUPABASE_ANON_KEY"] = prevSupabaseAnon;
     }
   });
+
+  it("survives sibling records with undefined references, recovers success/0-paid rows, and surfaces reconcileIssues", async () => {
+    const prevSupabaseUrl = process.env["VITE_SUPABASE_URL"];
+    const prevSupabaseAnon = process.env["VITE_SUPABASE_ANON_KEY"];
+    process.env["VITE_SUPABASE_URL"] = "https://mock.supabase.co";
+    process.env["VITE_SUPABASE_ANON_KEY"] = "anon-test-key";
+
+    try {
+      const fees = computeSharedFeeSplit(25000);
+      const blankRefRec = {
+        ...intent("OJA-1050-BLANK"),
+        key: "ref:blank-row",
+        reference: undefined as unknown as string,
+      };
+      const zeroPaidSuccessRec: PaymentRecord = {
+        ...intent("OJA-1050-ZEROPAY"),
+        status: "expired",
+        paystackStatus: "success",
+        amountPaid: 0,
+      };
+      const mismatchRec: PaymentRecord = {
+        ...intent("OJA-1050-MISMATCH"),
+        status: "expired",
+        paystackStatus: "pending",
+        amountPaid: 0,
+      };
+      await seed(blankRefRec);
+      await seed(zeroPaidSuccessRec);
+      await seed(mismatchRec);
+
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = input.toString();
+        if (url.includes("/auth/v1/user")) {
+          return Response.json({ id: merchantId, email: "merchant@selliboo.test" });
+        }
+        if (url.includes("/rest/v1/orders") || url.includes("/rest/v1/customers")) {
+          return Response.json([]);
+        }
+        if (url.includes("/rest/v1/profiles")) {
+          return Response.json({ business_name: "Test Store" });
+        }
+        if (url.includes("api.paystack.co/transaction/verify/OJA-1050-ZEROPAY")) {
+          return Response.json({ status: true, data: providerTx(zeroPaidSuccessRec) });
+        }
+        if (url.includes("api.paystack.co/transaction/verify/OJA-1050-MISMATCH")) {
+          return Response.json({ status: true, data: providerTx(mismatchRec, { currency: "USD" }) });
+        }
+        return Response.json({}, { status: 404 });
+      }) as typeof fetch;
+
+      const res = await handleApiRequest(
+        new Request("https://selliboo.com.ng/api/payments/workspace", {
+          headers: { Authorization: "Bearer test-token" },
+        }),
+      );
+      expect(res?.status).toBe(200);
+      const json = (await res!.json()) as {
+        rows: Array<{ key: string; status: string; amountPaid: number }>;
+        reconcileIssues?: Array<{ reference: string; reason: string }>;
+      };
+
+      const recovered = json.rows.find((r) => r.key === zeroPaidSuccessRec.key);
+      expect(recovered?.status).toBe("confirmed");
+      expect(recovered?.amountPaid).toBe(fees.checkoutAmount);
+      expect(json.reconcileIssues?.some((i) => i.reference === "OJA-1050-MISMATCH")).toBe(true);
+    } finally {
+      if (prevSupabaseUrl === undefined) delete process.env["VITE_SUPABASE_URL"];
+      else process.env["VITE_SUPABASE_URL"] = prevSupabaseUrl;
+      if (prevSupabaseAnon === undefined) delete process.env["VITE_SUPABASE_ANON_KEY"];
+      else process.env["VITE_SUPABASE_ANON_KEY"] = prevSupabaseAnon;
+    }
+  });
 });

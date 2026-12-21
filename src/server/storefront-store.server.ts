@@ -2330,7 +2330,7 @@ export function recordPaystackVerificationOutcome(params: {
 
     for (const [uid, pws] of Object.entries(data.paymentWorkspaces)) {
       const found = Object.values(pws.transactions).find(
-        (t) => t.reference.trim().toLowerCase() === cleanRefLower,
+        (t) => t.reference?.trim().toLowerCase() === cleanRefLower,
       );
       if (found) {
         targetUserId = uid;
@@ -2405,7 +2405,7 @@ export function recordPaystackVerificationOutcome(params: {
     const expectedCheckout = existingRec?.checkoutAmount ?? feeSplit.checkoutAmount;
 
     // Accumulate partial payments across new balance references; stay idempotent on repeated polls of the same reference
-    const isSameRef = existingRec?.reference.trim().toLowerCase() === cleanRefLower;
+    const isSameRef = existingRec?.reference?.trim().toLowerCase() === cleanRefLower;
     const isPriorVerifiedSuccess =
       isSameRef && existingRec?.paystackStatus === "success" && (existingRec?.amountPaid ?? 0) > 0;
     const effectivePaid =

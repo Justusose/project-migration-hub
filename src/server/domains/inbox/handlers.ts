@@ -1408,7 +1408,9 @@ async function dispatchInboxExternalMessage(params: {
             provider: "instagram",
             deliveryStatus: "failed",
             errorCode: mediaSend.code,
-            errorMessage: mediaSend.error || "Instagram could not send this attachment.",
+            errorMessage: mediaSend.remedialAction
+              ? `${mediaSend.error || "Instagram could not send this attachment."} ${mediaSend.remedialAction}`
+              : mediaSend.error || "Instagram could not send this attachment.",
             ...(mediaSend.reconnectUrl
               ? { reconnectChannel: "instagram" as const, reconnectUrl: mediaSend.reconnectUrl }
               : {}),
@@ -1434,7 +1436,9 @@ async function dispatchInboxExternalMessage(params: {
           provider: "instagram",
           deliveryStatus: "failed",
           errorCode: textSend.code,
-          errorMessage: textSend.error || "Instagram API could not deliver this DM.",
+          errorMessage: textSend.remedialAction
+            ? `${textSend.error || "Instagram API could not deliver this DM."} ${textSend.remedialAction}`
+            : textSend.error || "Instagram API could not deliver this DM.",
           ...(textSend.reconnectUrl
             ? { reconnectChannel: "instagram" as const, reconnectUrl: textSend.reconnectUrl }
             : {}),

@@ -645,6 +645,36 @@ function PaymentsPage() {
         </div>
       )}
 
+      {workspace &&
+        ((workspace.reconcileIssues && workspace.reconcileIssues.length > 0) ||
+          (!workspace.paystackConfigured && (summary?.expiredCount ?? 0) > 0)) && (
+          <div
+            role="status"
+            className="mb-4 rounded-xl border border-[#F59E0B]/40 bg-[#FFF8EA] px-4 py-3 text-xs text-[#8A5300]"
+          >
+            {!workspace.paystackConfigured ? (
+              <p className="font-medium">
+                Automatic Paystack verification is unavailable because the Paystack secret key is
+                not configured on this server.
+              </p>
+            ) : (
+              <>
+                <p className="font-semibold">
+                  Some Paystack payment links could not be auto-confirmed:
+                </p>
+                <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                  {workspace.reconcileIssues!.map((issue) => (
+                    <li key={issue.reference}>
+                      <span className="font-mono font-semibold">{issue.reference}</span>:{" "}
+                      {issue.reason}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </div>
+        )}
+
       {/* 4 KPI Metrics */}
       <section className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <div className="rounded-xl border border-[#E5E2F5] bg-white p-4">

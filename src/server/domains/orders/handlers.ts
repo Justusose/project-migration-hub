@@ -442,7 +442,7 @@ export async function handleUpdateOrderPipeline(request: Request): Promise<Respo
       (pendingOrd?.paymentReference
         ? Object.values(paymentWs.transactions).find(
             (t) =>
-              t.reference.trim().toLowerCase() ===
+              t.reference?.trim().toLowerCase() ===
               pendingOrd.paymentReference?.trim().toLowerCase(),
           )
         : undefined);

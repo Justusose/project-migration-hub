@@ -1199,7 +1199,7 @@ export function classifyMetaGraphError(err: {
     !tokenStatus &&
     (missingPermissions.length > 0 ||
       hasExplicitPermissionPhrase ||
-      ((code === 10 || code === 200) && lower.includes("permission")));
+      ((code === 10 || code === 200 || code === 230) && lower.includes("permission")));
 
   return {
     ...(tokenStatus ? { tokenStatus } : {}),
