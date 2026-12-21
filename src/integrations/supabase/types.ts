@@ -500,6 +500,25 @@ export type Database = {
           },
         ]
       }
+      merchant_order_counters: {
+        Row: {
+          last_number: number
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          last_number?: number
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          last_number?: number
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       merchant_payout_account_history: {
         Row: {
           action: string
@@ -2555,6 +2574,7 @@ export type Database = {
         Row: {
           channel: string
           created_at: string
+          customer_id: string | null
           customer_name: string
           id: string
           items: string
@@ -2568,6 +2588,7 @@ export type Database = {
         Insert: {
           channel?: string
           created_at?: string
+          customer_id?: string | null
           customer_name: string
           id?: string
           items: string
@@ -2580,6 +2601,7 @@ export type Database = {
         Update: {
           channel?: string
           created_at?: string
+          customer_id?: string | null
           customer_name?: string
           id?: string
           items?: string
@@ -2589,7 +2611,15 @@ export type Database = {
           updated_at?: string
           user_id?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "orders_customer_id_fkey"
+            columns: ["customer_id"]
+            isOneToOne: false
+            referencedRelation: "customers"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       payment_refunds: {
         Row: {
@@ -5803,6 +5833,10 @@ export type Database = {
       }
       selliboo_is_aal2: { Args: Record<PropertyKey, never>; Returns: boolean }
       selliboo_is_admin: { Args: Record<PropertyKey, never>; Returns: boolean }
+      selliboo_next_order_number: {
+        Args: { p_user_id?: string }
+        Returns: number
+      }
       selliboo_rate_limit_cleanup: {
         Args: Record<PropertyKey, never>
         Returns: number
