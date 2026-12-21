@@ -2,7 +2,7 @@
 
 Generated from `supabase/migrations/` by `bun scripts/generate-db-artifacts.ts`. Do not edit by hand.
 
-Schema version: 6
+Schema version: 7
 
 ## Tables
 
@@ -162,6 +162,20 @@ Policies: `inventory_reservations_owner`
 
 Policies: `merchant_appeals_admin_update`, `merchant_appeals_owner_insert`, `merchant_appeals_owner_read`
 
+### merchant_mfa_recovery_codes
+
+- `batch_id` uuid
+- `code_hash` text
+- `created_at` timestamp with time zone
+- `id` uuid
+- `updated_at` timestamp with time zone
+- `used_at` timestamp with time zone
+- `used_ip` text
+- `user_id` uuid
+- `version` bigint
+
+Policies: `merchant_mfa_recovery_codes_owner_aal2`
+
 ### merchant_order_counters
 
 - `last_number` integer
@@ -236,7 +250,7 @@ Policies: `Service role manages merchant rate limits`
 - `user_id` uuid
 - `version` bigint
 
-Policies: `merchant_security_notifications_owner_read`
+Policies: `merchant_security_notifications_owner_mark_read`, `merchant_security_notifications_owner_read`
 
 ### messages
 
@@ -1620,7 +1634,7 @@ Policies: `tenant_workspaces_owner`
 - `role` USER-DEFINED
 - `user_id` uuid
 
-Policies: `Admins add roles`, `Admins remove roles`, `Own or admin read roles`
+Policies: `Admins add roles`, `Admins remove roles`, `Own or admin read roles`, `user_roles_admin_write_aal2`, `user_roles_self_or_admin_read`
 
 ### webhook_dead_letters
 
