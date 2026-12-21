@@ -251,7 +251,7 @@ function getRawSupabaseServiceClient() {
   });
 }
 
-function defaultPlansConfig(): PlatformPlansConfig {
+export function defaultPlansConfig(): PlatformPlansConfig {
   return {
     plans: UNIFIED_PLAN_SPECS.map((p) => ({ ...p, features: [...p.features] })),
     topupPacks: [

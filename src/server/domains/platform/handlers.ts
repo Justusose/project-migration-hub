@@ -2,12 +2,14 @@
 // Platform plans/status, broadcast dismissals, impersonation banner and suspension appeals.
 import {
   createMerchantAppeal,
+  defaultPlansConfig,
   dismissBroadcastForUser,
   getActiveBroadcastsForMerchant,
   getPlatformPlansConfig,
   listMerchantAppeals,
   type PlatformGlobalSettings,
 } from "../../enterprise-store.server";
+import { PostgresRequiredError } from "../../postgres-db.server";
 import {
   getAllWorkspaceControlsLocal,
   getStorefrontByUserId,
@@ -27,13 +29,25 @@ export async function handlePlatformRoutes(
   const { pathname } = new URL(request.url);
   const method = request.method.toUpperCase();
   if (pathname === "/api/platform/plans" && method === "GET") {
-    const cfg = await getPlatformPlansConfig();
-    return jsonResponse({
-      plans: cfg.plans,
-      topupPacks: cfg.topupPacks,
-      activePromoCount: cfg.promos.filter((p) => p.active).length,
-      updatedAt: cfg.updatedAt,
-    });
+    try {
+      const cfg = await getPlatformPlansConfig();
+      return jsonResponse({
+        plans: cfg.plans,
+        topupPacks: cfg.topupPacks,
+        activePromoCount: cfg.promos.filter((p) => p.active).length,
+        updatedAt: cfg.updatedAt,
+      });
+    } catch (err) {
+      if (!(err instanceof PostgresRequiredError)) throw err;
+      console.warn("[platform] serving default plans catalog (platform_plans unavailable):", err.reason);
+      const defaults = defaultPlansConfig();
+      return jsonResponse({
+        plans: defaults.plans,
+        topupPacks: defaults.topupPacks,
+        activePromoCount: 0,
+        updatedAt: defaults.updatedAt,
+      });
+    }
   }
 
   if (pathname === "/api/platform/status" && method === "GET") {

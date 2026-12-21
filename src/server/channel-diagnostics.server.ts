@@ -108,13 +108,20 @@ function buildWebhookDetail(
   if (!verifyTokenReady) {
     return { status: "warning", detail: "Verify token not configured on server" };
   }
+  const failureHint = stats.lastError || stats.lastEventSummary || stats.lastEventType;
   if (needsRepair) {
+    if (stats.failedCount > 0 && stats.okCount === 0 && failureHint) {
+      return {
+        status: "error",
+        detail: `${stats.failedCount} failed in 24h · ${failureHint}`,
+      };
+    }
     return { status: "warning", detail: "Subscription needs repair" };
   }
   if (stats.failedCount > 0 && stats.okCount === 0) {
     return {
       status: "error",
-      detail: `${stats.failedCount} failed in 24h${stats.lastError ? ` · ${stats.lastError}` : ""}`,
+      detail: `${stats.failedCount} failed in 24h${failureHint ? ` · ${failureHint}` : ""}`,
     };
   }
   if (stats.okCount > 0) {

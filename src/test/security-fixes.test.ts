@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { attachSubdomainStorefrontHeader } from "@/server";
-import { getPgAdminConfig, getResolvedSupabaseUrl } from "@/server/postgres-db.server";
+import { handleApiRequest } from "@/server/api.server";
+import { getPlatformGlobalSettings } from "@/server/enterprise-store.server";
+import { PostgresRequiredError, getPgAdminConfig, getResolvedSupabaseUrl, resetPgProbeCache } from "@/server/postgres-db.server";
 import { getSupabasePublicConfig, getUserScopedSupabaseClient, verifyRawSupabaseUser } from "@/server/shared/auth.server";
 import { fetchAllRowsPaged } from "@/server/shared/query.server";
 import { getSupabaseAdminConfig } from "@/server/storefront-store.server";
@@ -11,6 +13,7 @@ const ENV_KEYS = [
   "SUPABASE_PUBLISHABLE_KEY",
   "VITE_SUPABASE_PUBLISHABLE_KEY",
   "SUPABASE_SERVICE_ROLE_KEY",
+  "REQUIRE_POSTGRES_PERSISTENCE",
 ] as const;
 
 const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
@@ -99,5 +102,34 @@ describe("security hardening checks", () => {
     );
     expect(capped.truncated).toBe(true);
     expect(capped.data).toHaveLength(1200);
+  });
+
+  it("serves default plans on GET /api/platform/plans when Postgres is unavailable while keeping other routes fail-closed", async () => {
+    delete process.env["SUPABASE_URL"];
+    delete process.env["VITE_SUPABASE_URL"];
+    delete process.env["SUPABASE_SERVICE_ROLE_KEY"];
+    process.env["REQUIRE_POSTGRES_PERSISTENCE"] = "true";
+    resetPgProbeCache();
+
+    const plansRes = await handleApiRequest(new Request("https://example.test/api/platform/plans"));
+    expect(plansRes?.status).toBe(200);
+    const body = (await plansRes?.json()) as {
+      plans: unknown[];
+      topupPacks: unknown[];
+      activePromoCount: number;
+      updatedAt: string;
+    };
+    expect(Array.isArray(body.plans)).toBe(true);
+    expect(body.plans.length).toBeGreaterThanOrEqual(4);
+    expect(Array.isArray(body.topupPacks)).toBe(true);
+    expect(body.activePromoCount).toBe(0);
+    expect(typeof body.updatedAt).toBe("string");
+
+    await expect(getPlatformGlobalSettings()).rejects.toBeInstanceOf(PostgresRequiredError);
+
+    const statusRes = await handleApiRequest(new Request("https://example.test/api/platform/status"));
+    expect(statusRes?.status).toBe(503);
+    const errBody = (await statusRes?.json()) as { code?: string };
+    expect(errBody.code).toBe("DATABASE_UNAVAILABLE");
   });
 });

@@ -2732,7 +2732,8 @@ async function handleApiRequestInner(request: Request): Promise<Response | null>
   // Webhook handlers verify signatures and read their own platform switches, so they
   // must not wait on (or fail because of) this request-wide settings read.
   const isWebhookPath = pathname.startsWith("/api/webhooks/");
-  const globalSettings = isWebhookPath ? null : await getPlatformGlobalSettings();
+  const isPublicPlansRead = pathname === "/api/platform/plans" && method === "GET";
+  const globalSettings = isWebhookPath || isPublicPlansRead ? null : await getPlatformGlobalSettings();
 
   // Platform plans/status, broadcasts, impersonation banner and appeals: domains/platform.
   const platformRes = await (await import("./domains/platform/handlers")).handlePlatformRoutes(request, globalSettings);

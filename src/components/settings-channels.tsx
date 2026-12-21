@@ -1160,11 +1160,20 @@ export function ChannelsSubPage({
               void (async () => {
                 setCheckingHealth(true);
                 try {
-                  const targetId =
+                  const targetIds =
                     row.channel === "facebook"
-                      ? channelsStatus?.facebook.pageId
-                      : channelsStatus?.instagram.accountId;
-                  await repairMetaSubscriptions(targetId ? [targetId] : undefined).catch(
+                      ? [channelsStatus?.facebook.pageId]
+                      : [
+                          channelsStatus?.instagram.accountId,
+                          channelsStatus?.instagram.authProvider !== "instagram_login"
+                            ? channelsStatus?.instagram.linkedPageId ||
+                              channelsStatus?.facebook.pageId
+                            : undefined,
+                        ];
+                  const cleanIds = Array.from(
+                    new Set(targetIds.filter((v): v is string => Boolean(v?.trim()))),
+                  );
+                  await repairMetaSubscriptions(cleanIds.length > 0 ? cleanIds : undefined).catch(
                     () => null,
                   );
                   await handleRunHealthCheck();

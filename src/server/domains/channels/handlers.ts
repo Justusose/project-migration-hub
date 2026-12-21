@@ -3967,6 +3967,7 @@ export async function runTenantChannelsHealthCheck(
 
   let igHealth: ChannelHealthStatus | undefined;
   let igSnapshotUpdate: MetaChannelCapabilitySnapshot | undefined;
+  let igResolvedLinkedPageId: string | undefined;
   if (checkPlatform("instagram") && cur?.instagram?.connected) {
     const token = cur.instagram.accessToken?.trim();
     const accId = cur.instagram.accountId?.trim();
@@ -3994,37 +3995,74 @@ export async function runTenantChannelsHealthCheck(
         if (subRes?.ok) {
           webhookSuffix = " · Live webhooks active";
         } else if (subRes && subRes.record?.lastProviderResponse?.httpStatus) {
-          const linkedPageId = cur.instagram.linkedPageId?.trim();
+          const isUnsupportedIgSub = isUnsupportedLinkedIgWebhookSubscriptionError(subRes.error);
+          let effectiveLinkedPageId = cur.instagram.linkedPageId?.trim() || "";
           let linkedPageSubHealthy = false;
-          if (
-            !isDirect &&
-            linkedPageId &&
-            isUnsupportedLinkedIgWebhookSubscriptionError(subRes.error)
-          ) {
-            if (cur.facebook?.pageId === linkedPageId && verifiedFbPageSubHealthy !== null) {
-              linkedPageSubHealthy = verifiedFbPageSubHealthy;
-            } else {
-              const fbFallbackToken =
-                cur.facebook?.pageId === linkedPageId && cur.facebook.accessToken?.trim()
-                  ? cur.facebook.accessToken.trim()
-                  : token;
-              const linkedPageSub = await ensureMetaAssetWebhookSubscription({
-                userId,
-                asset: {
-                  assetId: linkedPageId,
-                  assetType: "facebook_page",
-                  provider: "facebook_business",
-                  grantedScopes: igGrantedScopes,
-                  appId: cur.instagram.appId || cur.facebook?.appId,
-                  apiVersion: META_GRAPH_API_VERSION,
-                },
-                token: fbFallbackToken,
-              }).catch(() => null);
-              linkedPageSubHealthy = Boolean(linkedPageSub?.ok);
+          if (!isDirect && isUnsupportedIgSub) {
+            if (
+              !effectiveLinkedPageId &&
+              cur.facebook?.connected &&
+              cur.facebook.pageId?.trim() &&
+              cur.facebook.accessToken?.trim()
+            ) {
+              const fbPageId = cur.facebook.pageId.trim();
+              try {
+                const linkRes = await fetch(
+                  `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(fbPageId)}?fields=instagram_business_account{id}`,
+                  { headers: { Authorization: `Bearer ${cur.facebook.accessToken.trim()}` } },
+                );
+                if (linkRes.ok) {
+                  const linkJson = (await linkRes.json()) as {
+                    instagram_business_account?: { id?: string };
+                  };
+                  if (linkJson.instagram_business_account?.id?.trim() === accId) {
+                    effectiveLinkedPageId = fbPageId;
+                    igResolvedLinkedPageId = fbPageId;
+                  }
+                }
+              } catch {
+                // Keep empty and fall through to standard repair warning
+              }
+            }
+            if (effectiveLinkedPageId) {
+              if (
+                cur.facebook?.pageId === effectiveLinkedPageId &&
+                verifiedFbPageSubHealthy !== null
+              ) {
+                linkedPageSubHealthy = verifiedFbPageSubHealthy;
+              } else {
+                const fbFallbackToken =
+                  cur.facebook?.pageId === effectiveLinkedPageId &&
+                  cur.facebook.accessToken?.trim()
+                    ? cur.facebook.accessToken.trim()
+                    : token;
+                const fbFallbackScopes =
+                  cur.facebook?.pageId === effectiveLinkedPageId &&
+                  cur.facebook.capabilitiesSnapshot?.grantedScopes?.length
+                    ? cur.facebook.capabilitiesSnapshot.grantedScopes
+                    : igGrantedScopes;
+                const linkedPageSub = await ensureMetaAssetWebhookSubscription({
+                  userId,
+                  asset: {
+                    assetId: effectiveLinkedPageId,
+                    assetType: "facebook_page",
+                    provider: "facebook_business",
+                    grantedScopes: fbFallbackScopes,
+                    appId: cur.instagram.appId || cur.facebook?.appId,
+                    apiVersion: META_GRAPH_API_VERSION,
+                  },
+                  token: fbFallbackToken,
+                }).catch(() => null);
+                linkedPageSubHealthy = Boolean(linkedPageSub?.ok);
+              }
             }
           }
           if (linkedPageSubHealthy) {
             webhookSuffix = " · Live webhooks via linked Facebook Page";
+          } else if (isDirect && isUnsupportedIgSub) {
+            igSubDegraded = true;
+            webhookSuffix =
+              " · Webhooks managed in Meta App Dashboard (API auto-subscribe unavailable)";
           } else {
             igSubDegraded = true;
             webhookSuffix = ` · Webhook repair needed (${subRes.error || "failed"})`;
@@ -4140,12 +4178,15 @@ export async function runTenantChannelsHealthCheck(
             },
           }
         : {}),
-      ...(prev.instagram && (igHealth || igSnapshotUpdate)
+      ...(prev.instagram && (igHealth || igSnapshotUpdate || igResolvedLinkedPageId)
         ? {
             instagram: {
               ...prev.instagram,
               ...(igHealth ? { lastHealthCheck: igHealth } : {}),
               ...(igSnapshotUpdate ? { capabilitiesSnapshot: igSnapshotUpdate } : {}),
+              ...(igResolvedLinkedPageId && !prev.instagram.linkedPageId
+                ? { linkedPageId: igResolvedLinkedPageId }
+                : {}),
             },
           }
         : {}),
