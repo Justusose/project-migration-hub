@@ -2720,20 +2720,26 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
           discoveredCount++;
         }
         if (igChannelToSave) {
-          const igSubRes = await ensureMetaAssetWebhookSubscription({
-            userId: verifiedState.userId,
-            asset: {
-              assetId: igChannelToSave.accountId,
-              assetType: "instagram_account",
-              provider: "instagram_via_meta",
-              grantedScopes: effectiveGranted,
-              appId: metaAppId,
-              apiVersion: META_GRAPH_API_VERSION,
-            },
-            token: igChannelToSave.accessToken || pageToken,
-          }).catch(() => null);
-          let resolvedViaLinkedPage = false;
+          let resolvedViaLinkedPage =
+            shouldSaveFacebook &&
+            linkedPageSubHealthy &&
+            igChannelToSave.linkedPageId === selectedPage.id;
+          const igSubRes = resolvedViaLinkedPage
+            ? null
+            : await ensureMetaAssetWebhookSubscription({
+                userId: verifiedState.userId,
+                asset: {
+                  assetId: igChannelToSave.accountId,
+                  assetType: "instagram_account",
+                  provider: "instagram_via_meta",
+                  grantedScopes: effectiveGranted,
+                  appId: metaAppId,
+                  apiVersion: META_GRAPH_API_VERSION,
+                },
+                token: igChannelToSave.accessToken || pageToken,
+              }).catch(() => null);
           if (
+            !resolvedViaLinkedPage &&
             igSubRes &&
             !igSubRes.ok &&
             igChannelToSave.linkedPageId &&
@@ -3980,92 +3986,101 @@ export async function runTenantChannelsHealthCheck(
         let igSubDegraded = false;
         const igGrantedScopes =
           cur.instagram.grantedScopes ?? cur.instagram.capabilitiesSnapshot?.grantedScopes ?? [];
-        const subRes = await ensureMetaAssetWebhookSubscription({
-          userId,
-          asset: {
-            assetId: accId,
-            assetType: "instagram_account",
-            provider: isDirect ? "instagram_direct" : "instagram_via_meta",
-            grantedScopes: igGrantedScopes,
-            appId: cur.instagram.appId,
-            apiVersion: META_GRAPH_API_VERSION,
-          },
-          token,
-        }).catch(() => null);
-        if (subRes?.ok) {
-          webhookSuffix = " · Live webhooks active";
-        } else if (subRes && subRes.record?.lastProviderResponse?.httpStatus) {
-          const isUnsupportedIgSub = isUnsupportedLinkedIgWebhookSubscriptionError(subRes.error);
-          let effectiveLinkedPageId = cur.instagram.linkedPageId?.trim() || "";
-          let linkedPageSubHealthy = false;
-          if (!isDirect && isUnsupportedIgSub) {
-            if (
-              !effectiveLinkedPageId &&
-              cur.facebook?.connected &&
-              cur.facebook.pageId?.trim() &&
-              cur.facebook.accessToken?.trim()
-            ) {
-              const fbPageId = cur.facebook.pageId.trim();
-              try {
-                const linkRes = await fetch(
-                  `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(fbPageId)}?fields=instagram_business_account{id}`,
-                  { headers: { Authorization: `Bearer ${cur.facebook.accessToken.trim()}` } },
-                );
-                if (linkRes.ok) {
-                  const linkJson = (await linkRes.json()) as {
-                    instagram_business_account?: { id?: string };
-                  };
-                  if (linkJson.instagram_business_account?.id?.trim() === accId) {
-                    effectiveLinkedPageId = fbPageId;
-                    igResolvedLinkedPageId = fbPageId;
-                  }
-                }
-              } catch {
-                // Keep empty and fall through to standard repair warning
+        let effectiveLinkedPageId = !isDirect ? cur.instagram.linkedPageId?.trim() || "" : "";
+        let linkedPageSubHealthy = false;
+        if (
+          !isDirect &&
+          !effectiveLinkedPageId &&
+          cur.facebook?.connected &&
+          cur.facebook.pageId?.trim() &&
+          cur.facebook.accessToken?.trim()
+        ) {
+          const fbPageId = cur.facebook.pageId.trim();
+          try {
+            const linkRes = await fetch(
+              `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(fbPageId)}?fields=instagram_business_account{id}`,
+              { headers: { Authorization: `Bearer ${cur.facebook.accessToken.trim()}` } },
+            );
+            if (linkRes.ok) {
+              const linkJson = (await linkRes.json()) as {
+                instagram_business_account?: { id?: string };
+              };
+              if (linkJson.instagram_business_account?.id?.trim() === accId) {
+                effectiveLinkedPageId = fbPageId;
+                igResolvedLinkedPageId = fbPageId;
               }
             }
-            if (effectiveLinkedPageId) {
-              if (
-                cur.facebook?.pageId === effectiveLinkedPageId &&
-                verifiedFbPageSubHealthy !== null
-              ) {
-                linkedPageSubHealthy = verifiedFbPageSubHealthy;
-              } else {
-                const fbFallbackToken =
-                  cur.facebook?.pageId === effectiveLinkedPageId &&
-                  cur.facebook.accessToken?.trim()
-                    ? cur.facebook.accessToken.trim()
-                    : token;
-                const fbFallbackScopes =
-                  cur.facebook?.pageId === effectiveLinkedPageId &&
-                  cur.facebook.capabilitiesSnapshot?.grantedScopes?.length
-                    ? cur.facebook.capabilitiesSnapshot.grantedScopes
-                    : igGrantedScopes;
-                const linkedPageSub = await ensureMetaAssetWebhookSubscription({
-                  userId,
-                  asset: {
-                    assetId: effectiveLinkedPageId,
-                    assetType: "facebook_page",
-                    provider: "facebook_business",
-                    grantedScopes: fbFallbackScopes,
-                    appId: cur.instagram.appId || cur.facebook?.appId,
-                    apiVersion: META_GRAPH_API_VERSION,
-                  },
-                  token: fbFallbackToken,
-                }).catch(() => null);
-                linkedPageSubHealthy = Boolean(linkedPageSub?.ok);
-              }
-            }
+          } catch {
+            // Leave empty and continue checking subscription directly
           }
-          if (linkedPageSubHealthy) {
-            webhookSuffix = " · Live webhooks via linked Facebook Page";
-          } else if (isDirect && isUnsupportedIgSub) {
-            igSubDegraded = true;
-            webhookSuffix =
-              " · Webhooks managed in Meta App Dashboard (API auto-subscribe unavailable)";
-          } else {
-            igSubDegraded = true;
-            webhookSuffix = ` · Webhook repair needed (${subRes.error || "failed"})`;
+        }
+        const checkLinkedPageSub = async (): Promise<boolean> => {
+          if (!effectiveLinkedPageId) return false;
+          if (
+            cur.facebook?.pageId === effectiveLinkedPageId &&
+            verifiedFbPageSubHealthy !== null
+          ) {
+            return verifiedFbPageSubHealthy;
+          }
+          const fbFallbackToken =
+            cur.facebook?.pageId === effectiveLinkedPageId && cur.facebook.accessToken?.trim()
+              ? cur.facebook.accessToken.trim()
+              : token;
+          const fbFallbackScopes =
+            cur.facebook?.pageId === effectiveLinkedPageId &&
+            cur.facebook.capabilitiesSnapshot?.grantedScopes?.length
+              ? cur.facebook.capabilitiesSnapshot.grantedScopes
+              : igGrantedScopes;
+          const linkedPageSub = await ensureMetaAssetWebhookSubscription({
+            userId,
+            asset: {
+              assetId: effectiveLinkedPageId,
+              assetType: "facebook_page",
+              provider: "facebook_business",
+              grantedScopes: fbFallbackScopes,
+              appId: cur.instagram.appId || cur.facebook?.appId,
+              apiVersion: META_GRAPH_API_VERSION,
+            },
+            token: fbFallbackToken,
+          }).catch(() => null);
+          return Boolean(linkedPageSub?.ok);
+        };
+
+        if (!isDirect && effectiveLinkedPageId) {
+          linkedPageSubHealthy = await checkLinkedPageSub();
+        }
+        if (linkedPageSubHealthy) {
+          webhookSuffix = " · Live webhooks via linked Facebook Page";
+        } else {
+          const subRes = await ensureMetaAssetWebhookSubscription({
+            userId,
+            asset: {
+              assetId: accId,
+              assetType: "instagram_account",
+              provider: isDirect ? "instagram_direct" : "instagram_via_meta",
+              grantedScopes: igGrantedScopes,
+              appId: cur.instagram.appId,
+              apiVersion: META_GRAPH_API_VERSION,
+            },
+            token,
+          }).catch(() => null);
+          if (subRes?.ok) {
+            webhookSuffix = " · Live webhooks active";
+          } else if (subRes && subRes.record?.lastProviderResponse?.httpStatus) {
+            const isUnsupportedIgSub = isUnsupportedLinkedIgWebhookSubscriptionError(subRes.error);
+            if (!isDirect && isUnsupportedIgSub && effectiveLinkedPageId) {
+              linkedPageSubHealthy = await checkLinkedPageSub();
+            }
+            if (linkedPageSubHealthy) {
+              webhookSuffix = " · Live webhooks via linked Facebook Page";
+            } else if (isDirect && isUnsupportedIgSub) {
+              igSubDegraded = true;
+              webhookSuffix =
+                " · Webhooks managed in Meta App Dashboard (API auto-subscribe unavailable)";
+            } else {
+              igSubDegraded = true;
+              webhookSuffix = ` · Webhook repair needed (${subRes.error || "failed"})`;
+            }
           }
         }
         const prevSnap = cur.instagram.capabilitiesSnapshot;

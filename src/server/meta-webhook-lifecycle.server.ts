@@ -843,7 +843,15 @@ async function executeEnsureSubscription(params: {
       },
     });
 
-    if (exhausted || !transient) {
+    const isUnsupportedIgMetaNodeError =
+      spec.providerKey === "instagram_via_meta" &&
+      (lastGraphErrorCode === 3 ||
+        lastGraphErrorCode === 100 ||
+        /nonexisting field|subscribed_apps|unsupported post request|granular permission|does not have the capability/i.test(
+          lastErrorMsg,
+        ));
+
+    if (!isUnsupportedIgMetaNodeError && (exhausted || !transient)) {
       const alertCode =
         lastGraphErrorCode === 190 || lastHttpStatus === 401
           ? "token_expired"
@@ -863,12 +871,14 @@ async function executeEnsureSubscription(params: {
 
     await recordWebhookEvent({
       provider: spec.providerKey === "whatsapp_waba" ? "whatsapp" : "meta",
-      eventType: "subscription.failed",
+      eventType: isUnsupportedIgMetaNodeError ? "subscription.degraded" : "subscription.failed",
       tenantUserId: params.userId,
-      status: "failed",
+      status: isUnsupportedIgMetaNodeError ? "skipped" : "failed",
       httpStatus: lastHttpStatus ?? 502,
       payloadSummary: redactSensitiveDiagnosticText(
-        `${spec.providerKey}:${spec.targetId} subscribe failed (attempts=${attempts}, failures=${nextFailures}/${failureBudget})`,
+        isUnsupportedIgMetaNodeError
+          ? `${spec.providerKey}:${spec.targetId} uses linked Facebook Page webhooks (direct IG subscribed_apps not permitted)`
+          : `${spec.providerKey}:${spec.targetId} subscribe failed (attempts=${attempts}, failures=${nextFailures}/${failureBudget})`,
       ),
       rawPayload: JSON.stringify({
         providerKey: spec.providerKey,

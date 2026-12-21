@@ -42,6 +42,13 @@ function summarize24hWebhooks(
   let lastEvent: WebhookEventRecord | undefined;
 
   for (const ev of events) {
+    if (
+      ev.eventType === "subscription.failed" ||
+      ev.eventType === "subscription.verified" ||
+      ev.eventType === "subscription.degraded"
+    ) {
+      continue;
+    }
     if (classifyWebhookChannel(ev) !== channel) continue;
     const evMs = Date.parse(ev.createdAt);
     if (!lastEvent || evMs > Date.parse(lastEvent.createdAt)) {
