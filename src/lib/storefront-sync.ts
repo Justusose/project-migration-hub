@@ -570,6 +570,7 @@ export interface InboxSendResponse {
   delivery?: InboxMessageDelivery | undefined;
   threadMeta?: InboxThreadMeta | undefined;
   whatsappUrl?: string | null | undefined;
+  sentExternally?: boolean | undefined;
   paymentUrl?: string | null | undefined;
   replyError?: string | undefined;
   replyCode?: string | undefined;

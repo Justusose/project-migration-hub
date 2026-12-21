@@ -28,8 +28,10 @@ describe("Inbox delivery state machine", () => {
   it("permits retrying failed/queued messages and clears previous errors", () => {
     const failed: InboxMessageDelivery = {
       messageId: "msg_1",
-      channel: "WhatsApp",
+      conversationId: "convo_1",
       status: "failed",
+      provider: "whatsapp",
+      attemptCount: 1,
       errorCode: "TOKEN_EXPIRED",
       errorMessage: "Reconnect WhatsApp",
       reconnectChannel: "whatsapp",

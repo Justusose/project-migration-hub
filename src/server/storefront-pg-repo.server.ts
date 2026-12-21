@@ -729,10 +729,10 @@ export async function pgGetTenantChannels(
 
 export class ChannelAssetConflictError extends Error {
   readonly code = "channel_asset_conflict";
-  readonly platform?: "whatsapp" | "instagram" | "facebook" | "tiktok" | "tiktok_business";
-  readonly accountId?: string;
-  readonly accountLabel?: string;
-  readonly ownerUserId?: string;
+  readonly platform?: "whatsapp" | "instagram" | "facebook" | "tiktok" | "tiktok_business" | undefined;
+  readonly accountId?: string | undefined;
+  readonly accountLabel?: string | undefined;
+  readonly ownerUserId?: string | undefined;
 
   constructor(params: {
     message: string;

@@ -135,7 +135,7 @@ type ComposerMode = "you" | "whisper" | "customer";
 function DeliveryStatusIcon({
   delivery,
 }: {
-  delivery?: InboxMessageDelivery | undefined;
+  delivery?: Pick<InboxMessageDelivery, "status"> | undefined;
 }) {
   if (!delivery) {
     return <Check size={12} className="text-white/75" aria-hidden="true" />;

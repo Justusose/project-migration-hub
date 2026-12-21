@@ -57,7 +57,6 @@ export function AuthLayout({
         <div className="relative z-10 flex items-center justify-between gap-4">
           <Link
             to={isStandalone ? "/signin" : "/"}
-            search={isStandalone ? {} : undefined}
             aria-label="selliboo"
             className="inline-flex shrink-0 items-center"
           >
@@ -122,7 +121,6 @@ export function AuthLayout({
       >
         <Link
           to={isStandalone ? "/signin" : "/"}
-          search={isStandalone ? {} : undefined}
           aria-label="selliboo"
           className="inline-flex min-h-[44px] shrink-0 items-center"
         >

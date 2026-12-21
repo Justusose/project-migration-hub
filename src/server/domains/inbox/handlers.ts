@@ -87,6 +87,7 @@ export async function handleSendWhatsApp(request: Request): Promise<Response> {
 
   const input = parsed.data;
   const db = getUserScopedSupabaseClient(request);
+  if (!db) return jsonResponse({ error: "Database unavailable." }, 503);
 
   if (input.templateId || input.templateName) {
     const tplRes = await sendMerchantWhatsAppTemplate(user.id, {
@@ -275,6 +276,7 @@ export async function handleSendWhatsAppTemplate(request: Request): Promise<Resp
 
   const d = parsed.data;
   const db = getUserScopedSupabaseClient(request);
+  if (!db) return jsonResponse({ error: "Database unavailable." }, 503);
   const res = await sendMerchantWhatsAppTemplate(user.id, {
     templateId: d.templateId,
     templateName: d.templateName,
@@ -355,6 +357,7 @@ export async function handleCheckWhatsAppWindow(request: Request): Promise<Respo
   const customerId = url.searchParams.get("customerId")?.trim() || undefined;
 
   const db = getUserScopedSupabaseClient(request);
+  if (!db) return jsonResponse({ error: "Database unavailable." }, 503);
   const [credRes, lastInboundAt, utilityConsent, marketingConsent] = await Promise.all([
     resolveAuthorizedMerchantWhatsAppCredentials(user.id, { requireMessagingCapability: false }),
     resolveLatestWhatsAppInboundAt({
@@ -894,7 +897,7 @@ function resolvePublicMediaOrigin(request: Request): string | null {
 
 async function precheckWhatsAppOutbound(params: {
   userId: string;
-  db: ReturnType<typeof getUserScopedSupabaseClient>;
+  db: NonNullable<ReturnType<typeof getUserScopedSupabaseClient>>;
   conversationId: string;
   customerPhone?: string | undefined;
   customerName: string;
@@ -976,7 +979,7 @@ async function precheckWhatsAppOutbound(params: {
 }
 
 async function resolveConversationPhoneFallback(params: {
-  db: ReturnType<typeof getUserScopedSupabaseClient>;
+  db: NonNullable<ReturnType<typeof getUserScopedSupabaseClient>>;
   userId: string;
   explicitPhone?: string | undefined;
   customerId?: string | undefined;
@@ -1673,6 +1676,7 @@ export async function handleInboxSend(request: Request): Promise<Response> {
 
   const d = parsed.data;
   const db = getUserScopedSupabaseClient(request);
+  if (!db) return jsonResponse({ error: "Database unavailable." }, 503);
   const { data: convo, error: convoErr } = await db
     .from("conversations")
     .select("id,customer_name,channel,mode")
@@ -1794,6 +1798,7 @@ export async function handleInboxSend(request: Request): Promise<Response> {
 
   const delivery: InboxMessageDelivery = {
     messageId: insertedMsg.id,
+    conversationId: convo.id,
     status: dispatch.deliveryStatus,
     provider: dispatch.provider,
     ...(dispatch.providerMessageId ? { providerMessageId: dispatch.providerMessageId } : {}),
@@ -1844,6 +1849,7 @@ export async function handleInboxRetry(request: Request): Promise<Response> {
 
   const d = parsed.data;
   const db = getUserScopedSupabaseClient(request);
+  if (!db) return jsonResponse({ error: "Database unavailable." }, 503);
   const [{ data: convo }, { data: msg }] = await Promise.all([
     db
       .from("conversations")
@@ -1916,6 +1922,7 @@ export async function handleInboxRetry(request: Request): Promise<Response> {
   const nowIso = new Date().toISOString();
   const nextDelivery: InboxMessageDelivery = {
     messageId: msg.id,
+    conversationId: convo.id,
     status: dispatch.deliveryStatus,
     provider: dispatch.provider,
     ...(dispatch.providerMessageId ? { providerMessageId: dispatch.providerMessageId } : {}),
@@ -1965,6 +1972,7 @@ export async function handleInboxWhisper(request: Request): Promise<Response> {
 
   const d = parsed.data;
   const db = getUserScopedSupabaseClient(request);
+  if (!db) return jsonResponse({ error: "Database unavailable." }, 503);
   const { data: convo } = await db
     .from("conversations")
     .select("id")
@@ -2010,6 +2018,7 @@ export async function handleLinkInboxCustomer(request: Request): Promise<Respons
 
   const d = parsed.data;
   const db = getUserScopedSupabaseClient(request);
+  if (!db) return jsonResponse({ error: "Database unavailable." }, 503);
   const { data: convo } = await db
     .from("conversations")
     .select("id")
@@ -2057,6 +2066,7 @@ export async function handleCreateNewInboxChat(request: Request): Promise<Respon
 
   const d = parsed.data;
   const db = getUserScopedSupabaseClient(request);
+  if (!db) return jsonResponse({ error: "Database unavailable." }, 503);
   let resolvedCustomerId = "";
   let customerName = d.customerName.trim();
   let phone = (d.phone || "").trim();
@@ -2189,6 +2199,7 @@ export async function handleCreateNewInboxChat(request: Request): Promise<Respon
 
         delivery = {
           messageId: msgRow.id,
+          conversationId: convo.id,
           status: dispatch.deliveryStatus,
           provider: dispatch.provider,
           ...(dispatch.providerMessageId ? { providerMessageId: dispatch.providerMessageId } : {}),
@@ -2224,6 +2235,7 @@ export async function handleCreateNewInboxChat(request: Request): Promise<Respon
 export async function handleSyncSocialInbox(request: Request): Promise<Response> {
   const user = await verifySupabaseUser(request);
   const db = getUserScopedSupabaseClient(request);
+  if (!db) return jsonResponse({ error: "Database unavailable." }, 503);
   if (!user || !db) return jsonResponse({ error: "Authentication required." }, 401);
 
   const summary = await syncSocialInboxReplies(user.id, db);

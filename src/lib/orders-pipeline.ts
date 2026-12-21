@@ -424,6 +424,7 @@ export function hydrateOrdersPipelineWorkspace(params: {
     status: "awaiting" | "paid";
     channel: string;
     paymentReference?: string | undefined;
+    paymentUrl?: string | undefined;
     createdAt: string;
   }>;
   paymentTransactions: Record<
@@ -439,6 +440,9 @@ export function hydrateOrdersPipelineWorkspace(params: {
       orderAmount: number;
       status: string;
       reference: string;
+      paymentUrl?: string | undefined;
+      amountPaid?: number | undefined;
+      paystackStatus?: string | undefined;
       paidAt?: string | undefined;
       createdAt: string;
       updatedAt: string;

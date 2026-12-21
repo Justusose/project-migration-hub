@@ -151,9 +151,9 @@ function resolveAction(params: {
   secretsReady: boolean;
   decryptFailed: boolean;
   tokenStatus: DiagnosticLevel;
-  liveStatus?: DiagnosticLevel;
-  liveHealthDetail?: string;
-  isTikTokAdvertiser?: boolean;
+  liveStatus?: DiagnosticLevel | undefined;
+  liveHealthDetail?: string | undefined;
+  isTikTokAdvertiser?: boolean | undefined;
   declinedCount: number;
 }): { action: DiagnosticRecommendedAction; label?: string } {
   if (!params.secretsReady && !params.connected) {

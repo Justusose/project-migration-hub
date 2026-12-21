@@ -2323,7 +2323,9 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
                 }
                 await pushWabaNode(
                   aw,
-                  ownerBizId ? { id: ownerBizId, name: ownerBizName } : undefined,
+                  ownerBizId
+                    ? { id: ownerBizId, ...(ownerBizName ? { name: ownerBizName } : {}) }
+                    : undefined,
                 );
               }
             }
@@ -4038,7 +4040,7 @@ export async function runTenantChannelsHealthCheck(
               assetType: "facebook_page",
               provider: "facebook_business",
               grantedScopes: fbFallbackScopes,
-              appId: cur.instagram.appId || cur.facebook?.appId,
+              appId: cur.instagram?.appId || cur.facebook?.appId,
               apiVersion: META_GRAPH_API_VERSION,
             },
             token: fbFallbackToken,
