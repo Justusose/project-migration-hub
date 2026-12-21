@@ -6,6 +6,7 @@ import { getUnifiedPlanSpec, normalizePlanId } from "../../../lib/plans";
 import { type BillingInvoice } from "../../../lib/storefront-types";
 import { getDynamicPlanSpec, getPlatformGlobalSettings, getPlatformPlansConfig, savePlatformPlansConfig } from "../../enterprise-store.server";
 import { resolveAuthorizedMerchantWhatsAppCredentials } from "../../merchant-whatsapp.server";
+import { getMerchantPayoutState } from "../../payout-accounts.server";
 import { deleteAllTenantData, getSupabaseAdminClient, getSupabaseAdminConfig, getTenantChannels, getTenantFullExportData, getTenantSettingsWorkspace, isPersistentStorageConfigured, setWorkspaceControlLocal, updateTenantSettingsWorkspace } from "../../storefront-store.server";
 import crypto from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
@@ -25,16 +26,39 @@ export async function handleGetSettingsWorkspace(request: Request): Promise<Resp
   const user = await verifySupabaseUser(request);
   if (!user) return jsonResponse({ error: "Authentication required." }, 401);
 
-  const [settings, channels] = await Promise.all([
+  const [settings, channels, payoutState] = await Promise.all([
     getTenantSettingsWorkspace(user.id),
     buildPublicChannelsStatus(user.id, resolveOAuthBaseOrigin(request, "")),
+    getMerchantPayoutState(user.id).catch(() => null),
   ]);
+
+  const verifiedPayoutAccount =
+    payoutState?.account?.status === "verified" ? payoutState.account : null;
+  const mergedSettings = payoutState
+    ? {
+        ...settings,
+        payments: {
+          ...settings.payments,
+          verificationStatus: verifiedPayoutAccount ? ("verified" as const) : ("unverified" as const),
+          ...(verifiedPayoutAccount
+            ? {
+                subaccountCode: verifiedPayoutAccount.subaccountCode,
+                bankName: verifiedPayoutAccount.bankName,
+                accountName: verifiedPayoutAccount.accountName,
+                checkoutCurrency: verifiedPayoutAccount.currency,
+                verifiedAt: verifiedPayoutAccount.verifiedAt,
+                lastRemoteCheckAt: verifiedPayoutAccount.lastRemoteCheckAt,
+              }
+            : {}),
+        },
+      }
+    : settings;
 
   const userAgent = request.headers.get("user-agent") || "Browser session";
   const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "";
 
   return jsonResponse({
-    settings,
+    settings: mergedSettings,
     channels,
     envStatus: {
       paystackConfigured: Boolean(process.env["PAYSTACK_SECRET_KEY"]?.trim()),

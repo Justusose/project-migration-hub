@@ -378,6 +378,29 @@ export const NIGERIAN_BANK_DIRECTORY: PaystackBankOption[] = [
   { name: "Zenith Bank", code: "057" },
 ];
 
+export const PAYSTACK_BANK_ALIASES_BY_CODE: Record<string, readonly string[]> = {
+  "011": ["First Bank of Nigeria", "First Bank"],
+  "033": ["United Bank for Africa", "United Bank for Africa (UBA)", "United Bank For Africa", "UBA"],
+  "035": ["Wema Bank", "Wema Bank PLC"],
+  "044": ["Access Bank", "Access Bank PLC"],
+  "057": ["Zenith Bank", "Zenith Bank PLC"],
+  "058": ["Guaranty Trust Bank", "Guaranty Trust Bank (GTBank)", "GTBank", "GTCO"],
+  "101": ["Providus Bank"],
+  "221": ["Stanbic IBTC Bank", "Stanbic IBTC"],
+  "232": ["Sterling Bank", "Sterling Bank PLC"],
+  "50211": ["Kuda Bank", "Kuda Microfinance Bank", "Kuda MFB"],
+  "50515": ["Moniepoint MFB", "Moniepoint Microfinance Bank"],
+  "999991": ["PalmPay", "PalmPay Limited"],
+  "999992": ["OPay Digital Services Limited (OPay)", "OPay Digital Services", "OPay", "Paycom"],
+};
+
+export function getKnownBankNamesForCode(bankCode: string): string[] {
+  const code = bankCode.trim();
+  const directoryName = NIGERIAN_BANK_DIRECTORY.find((bank) => bank.code === code)?.name;
+  const aliases = PAYSTACK_BANK_ALIASES_BY_CODE[code] ?? [];
+  return Array.from(new Set([...(directoryName ? [directoryName] : []), ...aliases]));
+}
+
 export interface HydratedPaymentRow extends PaymentRecord {
   balanceDue: number;
   overpaidBy: number;

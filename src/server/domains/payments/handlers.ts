@@ -1,6 +1,6 @@
 // Extracted from api.server.ts — behaviour unchanged.
 import { createTimelineEvent } from "../../../lib/orders-pipeline";
-import { DEFAULT_PLATFORM_FEE_PERCENT, NIGERIAN_BANK_DIRECTORY, buildAutomaticReceiptMessage, buildPaymentNudgeMessage, computeSettlementStatus, computeSharedFeeSplit, isConfirmedSettlementStatus, isPaymentCompletedStatus, matchPaymentStatus, type HydratedPaymentRow, type PaymentsWorkspaceSummary, type PaystackBankOption } from "../../../lib/payments-ledger";
+import { DEFAULT_PLATFORM_FEE_PERCENT, NIGERIAN_BANK_DIRECTORY, buildAutomaticReceiptMessage, buildPaymentNudgeMessage, computeSettlementStatus, computeSharedFeeSplit, getKnownBankNamesForCode, isConfirmedSettlementStatus, isPaymentCompletedStatus, matchPaymentStatus, type HydratedPaymentRow, type PaymentsWorkspaceSummary, type PaystackBankOption } from "../../../lib/payments-ledger";
 import { type PaystackSubaccountEvidence, validatePaystackSubaccountEvidence } from "../../../lib/payout-security";
 import { type PaystackSettlementApiRecord } from "../../../lib/paystack-settlements";
 import { validateRefundRequest } from "../../../lib/refunds";
@@ -1772,6 +1772,37 @@ export async function handleSendPaymentNudgeOrReceipt(request: Request): Promise
   });
 }
 
+async function fetchLivePaystackBanks(paystackKey: string): Promise<PaystackBankOption[] | null> {
+  try {
+    const res = await fetch("https://api.paystack.co/bank?country=nigeria&currency=NGN&perPage=500", {
+      headers: { Authorization: `Bearer ${paystackKey}` },
+    });
+    const json = (await res.json()) as {
+      status?: boolean;
+      data?: Array<{ name?: string; code?: string; active?: boolean }>;
+    };
+    if (!res.ok || !json.status || !Array.isArray(json.data) || json.data.length === 0) {
+      return null;
+    }
+    const seen = new Set<string>();
+    const banks: PaystackBankOption[] = [];
+    for (const item of json.data) {
+      const name = item.name?.trim() || "";
+      const code = item.code?.trim() || "";
+      if (!name || !code || item.active === false) continue;
+      const key = `${code}:${name.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      banks.push({ name, code });
+    }
+    if (banks.length === 0) return null;
+    banks.sort((a, b) => a.name.localeCompare(b.name));
+    return banks;
+  } catch {
+    return null;
+  }
+}
+
 export async function handleGetPaystackBanks(request: Request): Promise<Response> {
   const user = await verifySupabaseUser(request);
   if (!user) return jsonResponse({ error: "Authentication required." }, 401);
@@ -1781,22 +1812,9 @@ export async function handleGetPaystackBanks(request: Request): Promise<Response
     return jsonResponse({ banks: NIGERIAN_BANK_DIRECTORY, source: "directory" });
   }
 
-  try {
-    const res = await fetch("https://api.paystack.co/bank?currency=NGN&perPage=100", {
-      headers: { Authorization: `Bearer ${paystackKey}` },
-    });
-    const json = (await res.json()) as {
-      status?: boolean;
-      data?: Array<{ name?: string; code?: string }>;
-    };
-    if (res.ok && json.status && Array.isArray(json.data) && json.data.length > 0) {
-      const banks: PaystackBankOption[] = json.data
-        .filter((b): b is { name: string; code: string } => Boolean(b.name && b.code))
-        .map((b) => ({ name: b.name, code: b.code }));
-      return jsonResponse({ banks, source: "paystack" });
-    }
-  } catch {
-    // Fall back to curated Nigerian bank directory
+  const liveBanks = await fetchLivePaystackBanks(paystackKey);
+  if (liveBanks) {
+    return jsonResponse({ banks: liveBanks, source: "paystack" });
   }
 
   return jsonResponse({ banks: NIGERIAN_BANK_DIRECTORY, source: "directory" });
@@ -1998,13 +2016,31 @@ export async function handleConnectPaystackSubaccount(request: Request): Promise
   }
 
   const code = (createdData.subaccount_code || "").trim();
-  const verification = validatePaystackSubaccountEvidence(createdData, {
+  const allowedBankNames = getKnownBankNamesForCode(input.bankCode);
+  let verification = validatePaystackSubaccountEvidence(createdData, {
     subaccountCode: code,
     accountNumber: cleanAcctNum,
     businessName: bizName,
     bankCode: input.bankCode,
     bankName: input.bankName,
+    allowedBankNames,
   });
+  if (!verification.ok && verification.ownershipMismatch) {
+    const liveBanks = await fetchLivePaystackBanks(paystackKey);
+    const liveNamesForCode = (liveBanks ?? [])
+      .filter((bank) => bank.code === input.bankCode)
+      .map((bank) => bank.name);
+    if (liveNamesForCode.length > 0) {
+      verification = validatePaystackSubaccountEvidence(createdData, {
+        subaccountCode: code,
+        accountNumber: cleanAcctNum,
+        businessName: bizName,
+        bankCode: input.bankCode,
+        bankName: input.bankName,
+        allowedBankNames: [...allowedBankNames, ...liveNamesForCode],
+      });
+    }
+  }
   if (!verification.ok) {
     return jsonResponse(
       { error: verification.error, code: "PAYOUT_OWNERSHIP_MISMATCH" },

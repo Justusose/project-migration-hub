@@ -78,7 +78,18 @@ beforeEach(async () => {
 afterEach(async () => {
   globalThis.fetch = originalFetch;
   vi.restoreAllMocks();
-  const testIds = ["failure", "mismatch", "password", "valid", "settings", "checkout"];
+  const testIds = [
+    "failure",
+    "mismatch",
+    "password",
+    "valid",
+    "settings",
+    "checkout",
+    "create_alias",
+    "create_live_bank",
+    "create_wrong_bank",
+    "banks_list",
+  ];
   await Promise.all(testIds.map((id) => deleteAllTenantData(merchantFor(id))));
   if (originalServiceRoleKey === undefined) delete process.env["SUPABASE_SERVICE_ROLE_KEY"];
   else process.env["SUPABASE_SERVICE_ROLE_KEY"] = originalServiceRoleKey;
@@ -263,5 +274,175 @@ describe("merchant Paystack payout destination security", () => {
     const body = (await response?.json()) as { code?: string };
     expect(body.code).toBe("PAYOUT_ACCOUNT_UNVERIFIED");
     expect(providerCalls).toEqual([]);
+  });
+
+  it("activates a created subaccount when Paystack returns the official bank name instead of the bank code", async () => {
+    const merchantId = merchantFor("create_alias");
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.includes("/auth/v1/user")) return authUser(merchantId);
+      if (url.includes("/auth/v1/token?grant_type=password")) {
+        return Response.json({ user: { id: merchantId }, access_token: "step-up-token" });
+      }
+      if (url === "https://api.paystack.co/subaccount") {
+        return Response.json({
+          status: true,
+          data: {
+            active: true,
+            subaccount_code: "ACCT_gtbcreate123",
+            business_name: "Adanna Beauty Store",
+            account_number: "0123456789",
+            settlement_bank: "Guaranty Trust Bank",
+            currency: "NGN",
+          },
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }) as typeof fetch;
+
+    const response = await handleApiRequest(
+      connectRequest(merchantId, {
+        mode: "create",
+        existingSubaccountCode: "",
+        bankCode: "058",
+        bankName: "Guaranty Trust Bank (GTBank)",
+      }),
+    );
+    expect(response?.status).toBe(200);
+    const body = (await response?.json()) as { subaccountCode?: string; verificationStatus?: string };
+    expect(body).toMatchObject({
+      subaccountCode: "ACCT_gtbcreate123",
+      verificationStatus: "verified",
+    });
+    expect((await getMerchantPayoutState(merchantId)).account?.status).toBe("verified");
+  });
+
+  it("matches a created subaccount bank name via Paystack's live bank directory when not in the local alias list", async () => {
+    const merchantId = merchantFor("create_live_bank");
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.includes("/auth/v1/user")) return authUser(merchantId);
+      if (url.includes("/auth/v1/token?grant_type=password")) {
+        return Response.json({ user: { id: merchantId }, access_token: "step-up-token" });
+      }
+      if (url === "https://api.paystack.co/subaccount") {
+        return Response.json({
+          status: true,
+          data: {
+            active: true,
+            subaccount_code: "ACCT_livebank123",
+            business_name: "Adanna Beauty Store",
+            account_number: "0123456789",
+            settlement_bank: "Lotus Bank",
+            currency: "NGN",
+          },
+        });
+      }
+      if (url.startsWith("https://api.paystack.co/bank?")) {
+        return Response.json({
+          status: true,
+          data: [{ name: "Lotus Bank", code: "303", active: true }],
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }) as typeof fetch;
+
+    const response = await handleApiRequest(
+      connectRequest(merchantId, {
+        mode: "create",
+        existingSubaccountCode: "",
+        bankCode: "303",
+        bankName: "Lotus Bank Limited",
+      }),
+    );
+    expect(response?.status).toBe(200);
+    expect((await getTenantSettingsWorkspace(merchantId)).payments.subaccountCode).toBe(
+      "ACCT_livebank123",
+    );
+  });
+
+  it("still rejects a created subaccount when Paystack returns a genuinely different bank", async () => {
+    const merchantId = merchantFor("create_wrong_bank");
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.includes("/auth/v1/user")) return authUser(merchantId);
+      if (url.includes("/auth/v1/token?grant_type=password")) {
+        return Response.json({ user: { id: merchantId }, access_token: "step-up-token" });
+      }
+      if (url === "https://api.paystack.co/subaccount") {
+        return Response.json({
+          status: true,
+          data: {
+            active: true,
+            subaccount_code: "ACCT_wrongbank123",
+            business_name: "Adanna Beauty Store",
+            account_number: "0123456789",
+            settlement_bank: "First Bank of Nigeria",
+            currency: "NGN",
+          },
+        });
+      }
+      if (url.startsWith("https://api.paystack.co/bank?")) {
+        return Response.json({
+          status: true,
+          data: [
+            { name: "Guaranty Trust Bank", code: "058", active: true },
+            { name: "First Bank of Nigeria", code: "011", active: true },
+          ],
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }) as typeof fetch;
+
+    const response = await handleApiRequest(
+      connectRequest(merchantId, {
+        mode: "create",
+        existingSubaccountCode: "",
+        bankCode: "058",
+        bankName: "Guaranty Trust Bank (GTBank)",
+      }),
+    );
+    expect(response?.status).toBe(409);
+    expect((await getTenantSettingsWorkspace(merchantId)).payments.subaccountCode).toBe("");
+  });
+
+  it("fetches the full active Nigerian bank list sorted alphabetically and deduplicated", async () => {
+    const merchantId = merchantFor("banks_list");
+    const requestedUrls: string[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.includes("/auth/v1/user")) return authUser(merchantId);
+      requestedUrls.push(url);
+      if (url.startsWith("https://api.paystack.co/bank?")) {
+        return Response.json({
+          status: true,
+          data: [
+            { name: "Zenith Bank", code: "057", active: true },
+            { name: "Access Bank", code: "044", active: true },
+            { name: "Access Bank", code: "044", active: true },
+            { name: "Inactive Bank", code: "999", active: false },
+          ],
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }) as typeof fetch;
+
+    const response = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/payments/banks", {
+        headers: { Authorization: "Bearer merchant-token" },
+      }),
+    );
+    expect(response?.status).toBe(200);
+    expect(requestedUrls[0]).toContain("perPage=500");
+    expect(requestedUrls[0]).toContain("country=nigeria");
+    const body = (await response?.json()) as {
+      source: string;
+      banks: Array<{ name: string; code: string }>;
+    };
+    expect(body.source).toBe("paystack");
+    expect(body.banks).toEqual([
+      { name: "Access Bank", code: "044" },
+      { name: "Zenith Bank", code: "057" },
+    ]);
   });
 });

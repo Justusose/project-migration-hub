@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Building2, CheckCircle2, RefreshCw, X } from "lucide-react";
 import { naira } from "@/components/app-shell";
 import {
   computeSharedFeeSplit,
+  getKnownBankNamesForCode,
+  NIGERIAN_BANK_DIRECTORY,
   type HydratedPaymentRow,
   type PaystackBankOption,
 } from "@/lib/payments-ledger";
@@ -35,8 +37,9 @@ export function SubaccountConnectModal({
   const [mode, setMode] = useState<"create" | "link">(
     currentPayments.subaccountCode ? "link" : "create",
   );
-  const [banks, setBanks] = useState<PaystackBankOption[]>([]);
+  const [banks, setBanks] = useState<PaystackBankOption[]>(NIGERIAN_BANK_DIRECTORY);
   const [loadingBanks, setLoadingBanks] = useState(false);
+  const [banksError, setBanksError] = useState("");
   const [bankCode, setBankCode] = useState("");
   const [bankName, setBankName] = useState(currentPayments.bankName || "");
   const [accountNumber, setAccountNumber] = useState(currentPayments.accountNumber || "");
@@ -52,31 +55,60 @@ export function SubaccountConnectModal({
   const [errorMsg, setErrorMsg] = useState("");
   const [currentPassword, setCurrentPassword] = useState("");
   const [mfaChallenge, setMfaChallenge] = useState<MfaChallengeDetail | null>(null);
+  const wasOpenRef = useRef(false);
+
+  const normalizeBankLabel = (value: string) =>
+    value.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+
+  const loadBanks = useCallback((preferredBankName: string) => {
+    setLoadingBanks(true);
+    setBanksError("");
+    fetchPaystackBanks()
+      .then((res) => {
+        const list = res.banks.length > 0 ? res.banks : NIGERIAN_BANK_DIRECTORY;
+        setBanks(list);
+        if (res.source === "error" || res.banks.length === 0) {
+          setBanksError("Could not refresh live bank list from Paystack. Showing common Nigerian banks.");
+        }
+        if (preferredBankName) {
+          const normalizedPreferred = normalizeBankLabel(preferredBankName);
+          const matched = list.find((b) => {
+            if (normalizeBankLabel(b.name) === normalizedPreferred) return true;
+            return getKnownBankNamesForCode(b.code).some(
+              (alias) => normalizeBankLabel(alias) === normalizedPreferred,
+            );
+          });
+          if (matched) {
+            setBankCode(matched.code);
+            setBankName(matched.name);
+          }
+        }
+      })
+      .catch(() => {
+        setBanks(NIGERIAN_BANK_DIRECTORY);
+        setBanksError("Could not refresh live bank list from Paystack. Showing common Nigerian banks.");
+      })
+      .finally(() => setLoadingBanks(false));
+  }, []);
 
   useEffect(() => {
-    if (!open) return;
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!justOpened) return;
+
+    setMode(currentPayments.subaccountCode ? "link" : "create");
     setErrorMsg("");
+    setBanksError("");
     setBizName(currentPayments.accountName || businessName || "");
+    setBankCode("");
     setBankName(currentPayments.bankName || "");
     setAccountNumber(currentPayments.accountNumber || "");
     setExistingCode(currentPayments.subaccountCode || "");
     setPayoutSchedule(currentPayments.payoutSchedule || "daily");
     setAutoSendReceipt(currentPayments.autoSendReceipt ?? true);
     setCurrentPassword("");
-
-    setLoadingBanks(true);
-    fetchPaystackBanks()
-      .then((res) => {
-        setBanks(res.banks);
-        if (currentPayments.bankName) {
-          const matched = res.banks.find(
-            (b) => b.name.toLowerCase() === currentPayments.bankName.toLowerCase(),
-          );
-          if (matched) setBankCode(matched.code);
-        }
-      })
-      .finally(() => setLoadingBanks(false));
-  }, [open, businessName, currentPayments]);
+    loadBanks(currentPayments.bankName || "");
+  }, [open, businessName, currentPayments, loadBanks]);
 
   if (!open) return null;
 
@@ -241,6 +273,18 @@ export function SubaccountConnectModal({
                     </option>
                   ))}
                 </select>
+                {banksError && (
+                  <div className="mt-1.5 flex items-center justify-between gap-2 text-xs text-[#8A5300]">
+                    <span>{banksError}</span>
+                    <button
+                      type="button"
+                      onClick={() => loadBanks(bankName)}
+                      className="shrink-0 font-semibold text-[#6039F5] hover:underline"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div>

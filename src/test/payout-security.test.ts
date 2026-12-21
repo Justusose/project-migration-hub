@@ -59,4 +59,39 @@ describe("Paystack payout ownership evidence", () => {
     expect(maskPayoutAccountNumber("0123456789")).toBe("••••••6789");
     expect(maskPayoutAccountNumber("0123456789")).not.toContain("012345");
   });
+
+  it("accepts Paystack's official settlement_bank name when it matches allowedBankNames for the selected code", () => {
+    const result = validatePaystackSubaccountEvidence(
+      { ...evidence(), settlement_bank: "Guaranty Trust Bank" },
+      {
+        ...expected,
+        bankCode: "058",
+        bankName: "Guaranty Trust Bank (GTBank)",
+        allowedBankNames: ["Guaranty Trust Bank", "Guaranty Trust Bank (GTBank)", "GTBank"],
+      },
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      value: {
+        bankCode: "058",
+        bankName: "Guaranty Trust Bank",
+      },
+    });
+  });
+
+  it("still rejects a different bank name even when allowedBankNames is provided", () => {
+    const result = validatePaystackSubaccountEvidence(
+      { ...evidence(), settlement_bank: "First Bank of Nigeria" },
+      {
+        ...expected,
+        bankCode: "058",
+        bankName: "Guaranty Trust Bank (GTBank)",
+        allowedBankNames: ["Guaranty Trust Bank", "Guaranty Trust Bank (GTBank)", "GTBank"],
+      },
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      ownershipMismatch: true,
+    });
+  });
 });

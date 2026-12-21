@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { AuthenticatedImage } from "@/components/inbox-media";
 import { MfaStepUpModal } from "@/components/mfa-step-up-modal";
+import { SubaccountConnectModal } from "@/components/payments-modals";
 import { ResilientImage } from "@/components/resilient-image";
 import { WhatsAppTemplatesWorkspace } from "@/components/whatsapp-templates-workspace";
 import { supabase } from "@/integrations/supabase/client";
@@ -613,17 +614,22 @@ export function BusinessProfileSubPage({
 /* -------------------------------------------------------------------------- */
 export function PaymentsSetupSubPage({
   initialPayments,
+  businessName = "",
   paystackConfigured,
   onSaved,
+  onRefresh,
   onToast,
 }: {
   initialPayments: PaymentsSetupConfig;
+  businessName?: string;
   paystackConfigured: boolean;
   onSaved: (next: TenantSettingsWorkspace) => void;
+  onRefresh?: () => void;
   onToast: (msg: string) => void;
 }) {
   const [draft, setDraft] = useState<PaymentsSetupConfig>(initialPayments);
   const [saving, setSaving] = useState(false);
+  const [subaccountModalOpen, setSubaccountModalOpen] = useState(false);
 
   useEffect(() => {
     setDraft(initialPayments);
@@ -753,13 +759,27 @@ export function PaymentsSetupSubPage({
             Bank, business-name, and subaccount changes require your password and a successful live
             Paystack ownership check. A security notification is recorded after every change.
           </p>
-          <Link
-            to="/payments"
-            className="mt-3 inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-4 text-xs font-semibold text-white hover:bg-[#4C26DC]"
-          >
-            <Shield size={14} />
-            Manage verified payout account
-          </Link>
+          <div className="mt-3 flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setSubaccountModalOpen(true)}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-4 text-xs font-semibold text-white hover:bg-[#4C26DC]"
+            >
+              <Shield size={14} />
+              <span>
+                {draft.verificationStatus === "verified"
+                  ? "Update payout bank account"
+                  : "Add payout bank account"}
+              </span>
+            </button>
+            <Link
+              to="/payments"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-4 text-xs font-semibold text-[#16132B] hover:bg-[#F2EEFE]"
+            >
+              <ExternalLink size={14} />
+              <span>View settlements & history</span>
+            </Link>
+          </div>
         </div>
 
         <div className="mt-4">
@@ -794,6 +814,18 @@ export function PaymentsSetupSubPage({
           </button>
         </div>
       </div>
+
+      <SubaccountConnectModal
+        open={subaccountModalOpen}
+        onClose={() => setSubaccountModalOpen(false)}
+        businessName={businessName || "selliboo Store"}
+        currentPayments={draft}
+        paystackConfigured={paystackConfigured}
+        onConnected={() => {
+          onRefresh?.();
+        }}
+        onToast={onToast}
+      />
     </div>
   );
 }

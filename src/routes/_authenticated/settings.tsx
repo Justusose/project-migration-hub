@@ -448,8 +448,10 @@ function SettingsPage() {
               {activeTab === "payments" && (
                 <PaymentsSetupSubPage
                   initialPayments={workspace.settings.payments}
+                  businessName={profile?.business_name ?? ""}
                   paystackConfigured={workspace.envStatus.paystackConfigured}
                   onSaved={handleWorkspaceSettingsSaved}
+                  onRefresh={handleRefreshWorkspace}
                   onToast={showToast}
                 />
               )}

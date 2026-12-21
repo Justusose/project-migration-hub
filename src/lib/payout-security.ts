@@ -95,6 +95,7 @@ export function validatePaystackSubaccountEvidence(
     businessName: string;
     bankCode?: string | undefined;
     bankName?: string | undefined;
+    allowedBankNames?: readonly string[] | undefined;
   },
 ):
   | { ok: true; value: VerifiedPaystackSubaccount }
@@ -135,10 +136,15 @@ export function validatePaystackSubaccountEvidence(
   }
 
   if (expected.bankCode) {
+    const normalizedSettlementBank = normalizeBusinessName(settlementBank);
+    const allowedNames = new Set(
+      [expected.bankName, ...(expected.allowedBankNames ?? [])]
+        .filter((name): name is string => Boolean(name && name.trim()))
+        .map((name) => normalizeBusinessName(name)),
+    );
     const bankMatches =
       settlementBank === expected.bankCode ||
-      (expected.bankName &&
-        normalizeBusinessName(settlementBank) === normalizeBusinessName(expected.bankName));
+      (normalizedSettlementBank.length > 0 && allowedNames.has(normalizedSettlementBank));
     if (!bankMatches) {
       return {
         ok: false,
@@ -157,13 +163,20 @@ export function validatePaystackSubaccountEvidence(
     };
   }
 
+  const resolvedBankName = (
+    data.bank_name ||
+    (expected.bankCode && settlementBank !== expected.bankCode ? settlementBank : "") ||
+    expected.bankName ||
+    settlementBank
+  ).trim();
+
   return {
     ok: true,
     value: {
       subaccountCode,
       businessName,
       bankCode: expected.bankCode || settlementBank,
-      bankName: (data.bank_name || expected.bankName || settlementBank).trim(),
+      bankName: resolvedBankName,
       accountNumber,
       accountNumberMasked: maskPayoutAccountNumber(accountNumber),
       accountName: businessName,
