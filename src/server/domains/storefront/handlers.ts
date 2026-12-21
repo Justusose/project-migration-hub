@@ -433,7 +433,7 @@ export async function handlePublicCreateOrder(request: Request, slug: string): P
   const onSubdomain = extractStoreSlugFromHost(hostHeader) === cleanSlug;
   const feePolicy = await getEffectiveMerchantFeePolicy(snapshot.userId);
   const feeSplit = computeSharedFeeSplit(authoritativeTotal, feePolicy.feePercent);
-  const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+  const expiresAt = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
   const docKey = `ref:${orderId}`;
   const documentToken = createDocumentToken({
     userId: snapshot.userId,

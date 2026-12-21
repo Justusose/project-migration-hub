@@ -736,10 +736,11 @@ async function createPaystackReminderLink(params: {
   const slug = storefront?.slug || "shop";
   const orderNum = params.orderNumber ?? (await getNextOrderNumberForUser(params.userId));
   const reference = `OJA-${orderNum}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+  const pendingId = `rem_${crypto.randomUUID()}`;
   const reqUrl = new URL(params.request.url);
   const callbackUrl = storefront?.published
     ? `${reqUrl.origin}/shop/${encodeURIComponent(slug)}?reference=${encodeURIComponent(reference)}`
-    : `${reqUrl.origin}/payments`;
+    : `${reqUrl.origin}/payments?reference=${encodeURIComponent(reference)}`;
 
   const feeSplit = computeSharedFeeSplit(orderAmount);
   const subaccountCode = payoutCheck.account.subaccountCode;
@@ -754,6 +755,8 @@ async function createPaystackReminderLink(params: {
       callback_url: callbackUrl,
       metadata: {
         slug,
+        userId: params.userId,
+        orderKey: `ref:${pendingId}`,
         orderNumber: orderNum,
         customerName: params.customerName,
         customerPhone: params.customerPhone || "",
@@ -783,7 +786,6 @@ async function createPaystackReminderLink(params: {
     if (psRes.ok && psJson.status && psJson.data?.authorization_url) {
       paymentUrl = psJson.data.authorization_url;
       const nowIso = new Date().toISOString();
-      const pendingId = `rem_${crypto.randomUUID()}`;
       await addPendingOrder({
         id: pendingId,
         slug,

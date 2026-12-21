@@ -372,6 +372,18 @@ export async function processPaystackWebhookPayload(rawBody: string): Promise<{
       return { status: "ok", eventType, summary: `${eventType} ${ref} ignored: ${intent.error}` };
     }
     tenantUserId = intent.userId;
+    if (
+      intent.record.paystackStatus === "success" ||
+      intent.record.status === "confirmed" ||
+      intent.record.status === "overpaid"
+    ) {
+      return {
+        status: "ok",
+        eventType,
+        tenantUserId,
+        summary: `${eventType} ${ref} ignored: payment already confirmed`,
+      };
+    }
     await recordPaystackVerificationOutcome({
       reference: ref,
       expectedUserId: intent.userId,
@@ -525,17 +537,30 @@ export async function handlePaystackWebhook(request: Request): Promise<Response>
 
   try {
     const result = await processPaystackWebhookPayload(rawBody);
+    const failed = result.status === "failed";
     await recordWebhookEvent({
       provider: "paystack",
       eventType: result.eventType,
       ...(result.tenantUserId ? { tenantUserId: result.tenantUserId } : {}),
-      status: "ok",
-      httpStatus: 200,
+      status: failed ? "failed" : "ok",
+      httpStatus: failed ? 500 : 200,
       signatureVerified: true,
       receiptId: receipt.receiptId,
       payloadSummary: result.summary,
       rawPayload: rawBody,
+      ...(failed && result.errorMessage ? { errorMessage: result.errorMessage } : {}),
     });
+    if (failed) {
+      return jsonResponse(
+        {
+          error: result.errorMessage || "Failed to verify Paystack webhook.",
+          receiptId: receipt.receiptId,
+          durable: receipt.durablyCommitted,
+          storage: receipt.storageBackend,
+        },
+        500,
+      );
+    }
     return jsonResponse({
       received: true,
       duplicate: false,
@@ -557,6 +582,73 @@ export async function handlePaystackWebhook(request: Request): Promise<Response>
     });
     return jsonResponse({ error: "Failed to process Paystack webhook." }, 500);
   }
+}
+
+const MAX_PENDING_PAYSTACK_RECONCILES = 10;
+
+async function reconcilePendingPaystackTransactions(params: {
+  userId: string;
+  paystackKey: string;
+  transactions: PaymentRecord[];
+  origin: string;
+}): Promise<number> {
+  const candidates = params.transactions
+    .filter((tx) => {
+      const ref = tx.reference?.trim() || "";
+      if (!ref) return false;
+      if (tx.paystackStatus === "success") return false;
+      if (tx.status === "confirmed" || tx.status === "overpaid") return false;
+      return true;
+    })
+    .sort((a, b) => {
+      const ta = new Date(a.updatedAt || a.createdAt || 0).getTime();
+      const tb = new Date(b.updatedAt || b.createdAt || 0).getTime();
+      return tb - ta;
+    })
+    .slice(0, MAX_PENDING_PAYSTACK_RECONCILES);
+
+  if (candidates.length === 0) return 0;
+
+  let reconciledCount = 0;
+  for (const tx of candidates) {
+    const ref = tx.reference.trim();
+    try {
+      const check = await verifyPaystackReferenceAgainstIntent({
+        reference: ref,
+        paystackKey: params.paystackKey,
+        expectedUserId: params.userId,
+      });
+      if (!check.ok) continue;
+      const verifiedStatus = check.data.status || "pending";
+      if (verifiedStatus !== "success") continue;
+      const outcome = await recordPaystackVerificationOutcome({
+        reference: ref,
+        expectedUserId: check.userId,
+        expectedPaymentKey: check.record.key,
+        amountPaidNaira: Math.round((check.data.amount ?? 0) / 100),
+        paystackStatus: verifiedStatus,
+        paystackChannel: check.data.channel,
+        paidAt: check.data.paid_at,
+      });
+      if (!outcome) continue;
+      reconciledCount += 1;
+      if (outcome.pendingOrder && outcome.pendingOrder.status === "paid") {
+        const mirrored = await tryMirrorOrderToSupabaseAdmin(outcome.pendingOrder);
+        if (mirrored && !outcome.pendingOrder.syncedToSupabase) {
+          await ackPendingItemsForUser(outcome.userId, [outcome.pendingOrder.id], []);
+        }
+      }
+      await syncPaymentOutcomeToSupabaseAndReceipt({
+        userId: outcome.userId,
+        paymentRecord: outcome.paymentRecord,
+        autoSendReceipt: outcome.autoSendReceipt,
+        origin: params.origin,
+      }).catch(() => undefined);
+    } catch {
+      // Transient provider failures must not block loading the Payments page.
+    }
+  }
+  return reconciledCount;
 }
 
 export async function handleGetPaymentsWorkspace(request: Request): Promise<Response> {
@@ -597,8 +689,24 @@ export async function handleGetPaymentsWorkspace(request: Request): Promise<Resp
   const subaccountCode = verifiedPayoutAccount?.subaccountCode.trim() || "";
   const paystackKey = process.env["PAYSTACK_SECRET_KEY"]?.trim() || "";
 
-  // Reconcile actual Paystack settlement batches & transactions before hydrating rows.
+  const reqOrigin = new URL(request.url).origin;
+
+  // Bounded live verification pass for pending or expired Paystack links so missed
+  // webhooks or short link windows never leave a completed payment stuck as Expired.
   let paymentWs = initialPaymentWs;
+  if (paystackKey) {
+    const reconciled = await reconcilePendingPaystackTransactions({
+      userId: user.id,
+      paystackKey,
+      transactions: Object.values(initialPaymentWs.transactions),
+      origin: reqOrigin,
+    }).catch(() => 0);
+    if (reconciled > 0) {
+      paymentWs = await getTenantPaymentsWorkspace(user.id);
+    }
+  }
+
+  // Reconcile actual Paystack settlement batches & transactions before hydrating rows.
   const settlementSync = await reconcilePaystackSettlementsForMerchant({
     userId: user.id,
     subaccountCode,
@@ -606,7 +714,7 @@ export async function handleGetPaymentsWorkspace(request: Request): Promise<Resp
     bankName: settingsWs.payments.bankName,
     accountNumber: settingsWs.payments.accountNumber,
   }).catch(() => ({
-    paymentWorkspace: initialPaymentWs,
+    paymentWorkspace: paymentWs,
     settlements: [],
     reconciledCount: 0,
     syncError: "Could not reconcile Paystack settlements right now.",
@@ -631,8 +739,6 @@ export async function handleGetPaymentsWorkspace(request: Request): Promise<Resp
 
   const hydratedRows: HydratedPaymentRow[] = [];
   const usedTxKeys = new Set<string>();
-
-  const reqOrigin = new URL(request.url).origin;
 
   for (const ord of ordersRes.data ?? []) {
     const orderKey = `ord:${ord.id}`;

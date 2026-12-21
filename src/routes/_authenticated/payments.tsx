@@ -49,9 +49,13 @@ import {
 } from "@/lib/storefront-sync";
 
 export const Route = createFileRoute("/_authenticated/payments")({
-  validateSearch: (search: Record<string, unknown>): { tab?: string; q?: string } => ({
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { tab?: string; q?: string; reference?: string; trxref?: string } => ({
     ...(typeof search["tab"] === "string" ? { tab: search["tab"] } : {}),
     ...(typeof search["q"] === "string" ? { q: search["q"] } : {}),
+    ...(typeof search["reference"] === "string" ? { reference: search["reference"] } : {}),
+    ...(typeof search["trxref"] === "string" ? { trxref: search["trxref"] } : {}),
   }),
   head: () => ({
     meta: [
@@ -145,6 +149,56 @@ function PaymentsPage() {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [toast, setToast] = useState("");
   const infoPopoverRef = useRef<HTMLDivElement | null>(null);
+  const verifiedCallbackRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const callbackReference = (searchParams.reference || searchParams.trxref || "").trim();
+    if (!callbackReference || verifiedCallbackRef.current === callbackReference) return;
+    verifiedCallbackRef.current = callbackReference;
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        const res = await fetch(
+          `/api/payments/verify?reference=${encodeURIComponent(callbackReference)}`,
+        );
+        const json = (await res.json().catch(() => ({}))) as {
+          status?: string;
+          error?: string;
+        };
+        if (cancelled) return;
+        if (res.ok && json.status === "paid") {
+          setToast("Payment verified with Paystack.");
+        } else if (res.ok) {
+          setToast(`Paystack status: ${json.status || "pending"}.`);
+        } else if (res.status >= 500) {
+          setToast(json.error || "Could not verify payment with Paystack right now.");
+        } else {
+          setToast("Checked payment reference with Paystack.");
+        }
+      } catch {
+        if (!cancelled) {
+          setToast("Could not reach payment verification right now.");
+        }
+      } finally {
+        if (!cancelled) {
+          void qc.invalidateQueries({ queryKey: ["paymentsWorkspace"] });
+          void qc.invalidateQueries({ queryKey: ["ordersWorkspace"] });
+          void qc.invalidateQueries({ queryKey: ["orders"] });
+          void qc.invalidateQueries({ queryKey: ["dashboard"] });
+          window.setTimeout(() => {
+            setToast((cur) =>
+              cur.includes("Paystack") || cur.includes("payment") ? "" : cur,
+            );
+          }, 4200);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [searchParams.reference, searchParams.trxref, qc]);
 
   useEffect(() => {
     if (!subaccountInfoOpen) return;

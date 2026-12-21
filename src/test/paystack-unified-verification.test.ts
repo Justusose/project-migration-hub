@@ -130,4 +130,139 @@ describe("charge.success webhook uses the shared intent gate", () => {
     await handleApiRequest(webhook({ event: "charge.success", data: { reference: rec.reference, amount: 1 } }));
     expect((await getTenantPaymentsWorkspace(merchantId)).transactions[rec.key]?.status).toBe("confirmed");
   });
+
+  it("does not downgrade an already-confirmed payment on stale charge.abandoned or charge.failed webhooks", async () => {
+    const fees = computeSharedFeeSplit(25000);
+    const rec: PaymentRecord = {
+      ...intent("OJA-1050-KEEP"),
+      amountPaid: fees.checkoutAmount,
+      status: "confirmed",
+      paystackStatus: "success",
+      paidAt: new Date().toISOString(),
+    };
+    await seed(rec);
+    mockPaystack(providerTx(rec));
+
+    const abandonedRes = await handleApiRequest(
+      webhook({ event: "charge.abandoned", data: { id: "ab-1", reference: rec.reference } }),
+    );
+    expect(abandonedRes?.status).toBe(200);
+
+    const failedRes = await handleApiRequest(
+      webhook({ event: "charge.failed", data: { id: "fl-1", reference: rec.reference } }),
+    );
+    expect(failedRes?.status).toBe(200);
+
+    const stored = (await getTenantPaymentsWorkspace(merchantId)).transactions[rec.key];
+    expect(stored?.status).toBe("confirmed");
+    expect(stored?.paystackStatus).toBe("success");
+    expect(stored?.amountPaid).toBe(fees.checkoutAmount);
+  });
+
+  it("returns HTTP 500 so Paystack retries when live verification fails transiently", async () => {
+    const rec = intent("OJA-1050-RETRY502");
+    await seed(rec);
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      if (input.toString().includes("api.paystack.co/transaction/verify/")) {
+        return new Response(JSON.stringify({ status: false, message: "Upstream error" }), {
+          status: 502,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return Response.json({}, { status: 404 });
+    }) as typeof fetch;
+
+    const res = await handleApiRequest(
+      webhook({ event: "charge.success", data: { id: "tx-502", reference: rec.reference } }),
+    );
+    expect(res?.status).toBe(500);
+    const stored = (await getTenantPaymentsWorkspace(merchantId)).transactions[rec.key];
+    expect(stored?.status).toBe("awaiting");
+  });
+
+  it("accepts a string subaccount code when matching intent and rejects mismatches", async () => {
+    const rec: PaymentRecord = { ...intent("OJA-1050-STRSUB"), subaccountCode: "ACCT_match01" };
+    await seed(rec);
+
+    mockPaystack(providerTx(rec, { subaccount: "ACCT_wrong99" }));
+    const badRes = await handleApiRequest(
+      new Request(`https://selliboo.com.ng/api/payments/verify?reference=${rec.reference}`),
+    );
+    expect(badRes?.status).toBe(409);
+
+    mockPaystack(providerTx(rec, { subaccount: "ACCT_match01" }));
+    const okRes = await handleApiRequest(
+      new Request(`https://selliboo.com.ng/api/payments/verify?reference=${rec.reference}`),
+    );
+    expect(okRes?.status).toBe(200);
+    expect((await getTenantPaymentsWorkspace(merchantId)).transactions[rec.key]?.status).toBe(
+      "confirmed",
+    );
+  });
+
+  it("auto-reconciles an expired link on GET /api/payments/workspace and updates KPI totals", async () => {
+    const prevSupabaseUrl = process.env["VITE_SUPABASE_URL"];
+    const prevSupabaseAnon = process.env["VITE_SUPABASE_ANON_KEY"];
+    process.env["VITE_SUPABASE_URL"] = "https://mock.supabase.co";
+    process.env["VITE_SUPABASE_ANON_KEY"] = "anon-test-key";
+
+    try {
+      const fees = computeSharedFeeSplit(25000);
+      const past = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
+      const expiredRec: PaymentRecord = {
+        ...intent("OJA-1050-EXPIRED"),
+        status: "expired",
+        paystackStatus: "pending",
+        expiresAt: past,
+      };
+      await seed(expiredRec);
+
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = input.toString();
+        if (url.includes("/auth/v1/user")) {
+          return Response.json({ id: merchantId, email: "merchant@selliboo.test" });
+        }
+        if (url.includes("/rest/v1/orders") || url.includes("/rest/v1/customers")) {
+          return Response.json([]);
+        }
+        if (url.includes("/rest/v1/profiles")) {
+          return Response.json({ business_name: "Test Store" });
+        }
+        if (url.includes("api.paystack.co/transaction/verify/OJA-1050-EXPIRED")) {
+          return Response.json({ status: true, data: providerTx(expiredRec) });
+        }
+        return Response.json({}, { status: 404 });
+      }) as typeof fetch;
+
+      const res = await handleApiRequest(
+        new Request("https://selliboo.com.ng/api/payments/workspace", {
+          headers: { Authorization: "Bearer test-token" },
+        }),
+      );
+      expect(res?.status).toBe(200);
+      const json = (await res!.json()) as {
+        rows: Array<{ key: string; status: string; amountPaid: number; settlementStatus: string }>;
+        summary: {
+          confirmedNetTotal: number;
+          confirmedGrossTotal: number;
+          settlementConfirmedPendingTotal: number;
+          expiredCount: number;
+        };
+      };
+
+      const row = json.rows.find((r) => r.key === expiredRec.key);
+      expect(row?.status).toBe("confirmed");
+      expect(row?.amountPaid).toBe(fees.checkoutAmount);
+      expect(row?.settlementStatus).toBe("payment_confirmed");
+      expect(json.summary.confirmedNetTotal).toBe(fees.netSettlement);
+      expect(json.summary.confirmedGrossTotal).toBe(fees.checkoutAmount);
+      expect(json.summary.settlementConfirmedPendingTotal).toBe(fees.netSettlement);
+      expect(json.summary.expiredCount).toBe(0);
+    } finally {
+      if (prevSupabaseUrl === undefined) delete process.env["VITE_SUPABASE_URL"];
+      else process.env["VITE_SUPABASE_URL"] = prevSupabaseUrl;
+      if (prevSupabaseAnon === undefined) delete process.env["VITE_SUPABASE_ANON_KEY"];
+      else process.env["VITE_SUPABASE_ANON_KEY"] = prevSupabaseAnon;
+    }
+  });
 });

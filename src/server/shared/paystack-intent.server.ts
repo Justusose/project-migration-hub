@@ -1,6 +1,7 @@
 // Extracted from api.server.ts — behaviour unchanged.
 import { type PaystackVerificationData, validatePaystackTransactionForIntent } from "../../lib/paystack-verification";
 import { type PaymentRecord } from "../../lib/storefront-types";
+import { getVerifiedMerchantPayoutAccount } from "../payout-accounts.server";
 import { getPendingOrderByReference, getTenantPaymentsWorkspace, getTenantSettingsWorkspace } from "../storefront-store.server";
 
 export type PaystackIntentCheck =
@@ -22,9 +23,10 @@ export async function loadPaystackIntentForReference(params: {
   if (params.expectedUserId && bound.userId !== params.expectedUserId) {
     return { ok: false, status: 403, error: "Transaction does not belong to your workspace." };
   }
-  const [pws, settingsWs] = await Promise.all([
+  const [pws, settingsWs, verifiedPayout] = await Promise.all([
     getTenantPaymentsWorkspace(bound.userId),
     getTenantSettingsWorkspace(bound.userId),
+    getVerifiedMerchantPayoutAccount(bound.userId).catch(() => null),
   ]);
   const record = Object.values(pws.transactions).find(
     (t) => t.reference?.trim().toLowerCase() === ref.toLowerCase(),
@@ -54,7 +56,7 @@ export async function loadPaystackIntentForReference(params: {
     userId: bound.userId,
     record,
     expectedAmount,
-    currency: settingsWs.payments.checkoutCurrency || "NGN",
+    currency: verifiedPayout?.currency || settingsWs.payments.checkoutCurrency || "NGN",
   };
 }
 

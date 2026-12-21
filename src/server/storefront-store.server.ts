@@ -2419,11 +2419,16 @@ export function recordPaystackVerificationOutcome(params: {
             : Math.max(existingRec?.amountPaid ?? 0, params.amountPaidNaira)
         : (existingRec?.amountPaid ?? 0);
 
+    const effectivePaystackStatus =
+      isPriorVerifiedSuccess && params.paystackStatus !== "success"
+        ? "success"
+        : params.paystackStatus;
+
     const match = matchPaymentStatus({
       amountPaid: effectivePaid,
       expectedCheckoutAmount: expectedCheckout,
       orderAmount,
-      paystackStatus: params.paystackStatus,
+      paystackStatus: effectivePaystackStatus,
       expiresAt: existingRec?.expiresAt,
     });
 
@@ -2481,7 +2486,7 @@ export function recordPaystackVerificationOutcome(params: {
       ...(existingRec?.expiresAt ? { expiresAt: existingRec.expiresAt } : {}),
       amountPaid: effectivePaid,
       status: match.status,
-      paystackStatus: params.paystackStatus,
+      paystackStatus: effectivePaystackStatus,
       paystackChannel: params.paystackChannel || existingRec?.paystackChannel || "",
       ...(paidAt ? { paidAt } : {}),
       receiptSent: existingRec?.receiptSent ?? false,

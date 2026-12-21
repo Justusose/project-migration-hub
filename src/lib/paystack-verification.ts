@@ -6,7 +6,7 @@ export interface PaystackVerificationData {
   channel?: string;
   paid_at?: string;
   subaccount_code?: string;
-  subaccount?: { subaccount_code?: string };
+  subaccount?: string | { subaccount_code?: string };
   metadata?: Record<string, unknown>;
 }
 
@@ -106,7 +106,9 @@ export function validatePaystackTransactionForIntent(
   }
 
   const providerSubaccount = (
-    data.subaccount?.subaccount_code ||
+    (typeof data.subaccount === "string"
+      ? data.subaccount
+      : data.subaccount?.subaccount_code) ||
     data.subaccount_code ||
     ""
   ).trim();
