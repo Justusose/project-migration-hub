@@ -194,6 +194,8 @@ beforeEach(async () => {
   process.env["META_APP_SECRET"] = "super-secret-meta-app-secret-value";
   process.env["SESSION_SECRET"] = "test-session-secret-oauth-fixes";
   process.env["META_TOKEN_ENCRYPTION_KEY"] = "test-encryption-key-oauth-32byte";
+  process.env["SUPABASE_URL"] = "https://supabase.test.local";
+  process.env["SUPABASE_PUBLISHABLE_KEY"] = "test-publishable-key";
 });
 
 afterEach(async () => {
@@ -711,6 +713,17 @@ describe("OAuth & channel connection regressions", () => {
 
     process.env["META_FACEBOOK_SCOPES"] =
       "pages_show_list,pages_messaging,facebook_branded_content_ads_brand";
+    const strippedExcludedRes = await handleApiRequest(
+      makeAuthRequest("https://selliboo.com.ng/api/oauth/meta/start?channel=facebook"),
+    );
+    expect(strippedExcludedRes?.status).toBe(200);
+    const strippedJson = (await strippedExcludedRes!.json()) as { url: string };
+    const strippedScopes = new URL(strippedJson.url).searchParams.get("scope") || "";
+    expect(strippedScopes).toContain("pages_show_list");
+    expect(strippedScopes).toContain("pages_messaging");
+    expect(strippedScopes).not.toContain("facebook_branded_content_ads_brand");
+
+    process.env["META_FACEBOOK_SCOPES"] = "pages_show_list,totally_invalid_scope";
     const blockedRes = await handleApiRequest(
       makeAuthRequest("https://selliboo.com.ng/api/oauth/meta/start?channel=facebook"),
     );

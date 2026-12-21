@@ -1,5 +1,6 @@
 import {
   classifyMetaGraphError,
+  EXCLUDED_META_SCOPES,
   evaluateMetaChannelCapabilitySnapshot,
   META_GRAPH_API_VERSION,
   MetaEnvScopeConfigSchema,
@@ -56,13 +57,34 @@ export function resolveValidatedMetaEnvScopes(
     let normalizedOverride = envOverride;
     if (configKey === "facebook" || configKey === "instagram" || configKey === "whatsapp") {
       // Ads scopes are requested incrementally inside Ads Manager (channel=ads),
-      // so strip them cleanly if left over from an older bundled env var while
-      // still rejecting any unknown, feature-name, or cross-provider scope tokens.
-      const adsOnlyScopes = new Set(["ads_read", "ads_management"]);
+      // and excluded legacy scopes (e.g. facebook_branded_content_ads_brand) are never
+      // sent in OAuth dialogs. Strip them cleanly if left over from an older bundled env var
+      // while still rejecting unknown, feature-name, or cross-provider scope tokens.
+      const legacyIgnoredScopes = new Set<string>([
+        "ads_read",
+        "ads_management",
+        ...EXCLUDED_META_SCOPES,
+      ]);
+      const strippedExcluded: string[] = [];
       const kept = envOverride
         .split(",")
         .map((s) => s.trim())
-        .filter((s) => s.length > 0 && !adsOnlyScopes.has(s));
+        .filter((s) => {
+          if (!s) return false;
+          const lower = s.toLowerCase();
+          if (legacyIgnoredScopes.has(lower)) {
+            if (lower !== "ads_read" && lower !== "ads_management") {
+              strippedExcluded.push(lower);
+            }
+            return false;
+          }
+          return true;
+        });
+      if (strippedExcluded.length > 0) {
+        console.warn(
+          `[meta-oauth] Stripped excluded scope(s) from ${configKey} env override: ${strippedExcluded.join(", ")}`,
+        );
+      }
       if (kept.length === 0) {
         return resolveScopesForCapabilities(configKey, requestedCapabilities);
       }

@@ -3711,7 +3711,10 @@ function isUnsupportedLinkedIgWebhookSubscriptionError(errorMessage?: string): b
     lower.includes("nonexisting field") ||
     lower.includes("subscribed_apps") ||
     lower.includes("unsupported post request") ||
-    lower.includes("(#100)")
+    lower.includes("(#100)") ||
+    lower.includes("(#3)") ||
+    lower.includes("granular permission") ||
+    lower.includes("does not have the capability")
   );
 }
 

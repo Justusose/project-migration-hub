@@ -129,7 +129,7 @@ function buildWebhookDetail(
       detail: `${stats.skippedCount} skipped (24h) · check account ID match`,
     };
   }
-  return { status: "warning", detail: "No inbound events in last 24h" };
+  return { status: "healthy", detail: "No inbound events in last 24h" };
 }
 
 function resolveAction(params: {
@@ -137,6 +137,7 @@ function resolveAction(params: {
   secretsReady: boolean;
   decryptFailed: boolean;
   tokenStatus: DiagnosticLevel;
+  liveStatus?: DiagnosticLevel;
   liveHealthDetail?: string;
   isTikTokAdvertiser?: boolean;
   declinedCount: number;
@@ -153,11 +154,11 @@ function resolveAction(params: {
   if (params.isTikTokAdvertiser) {
     return { action: "switch_tiktok_mode", label: "Switch mode" };
   }
-  if (params.tokenStatus === "error" || params.declinedCount > 0) {
-    return { action: "reconnect", label: "Reconnect" };
-  }
   if (params.liveHealthDetail?.toLowerCase().includes("webhook repair needed")) {
     return { action: "repair_webhook", label: "Repair webhook" };
+  }
+  if (params.tokenStatus === "error" || params.liveStatus === "error" || params.declinedCount > 0) {
+    return { action: "reconnect", label: "Reconnect" };
   }
   if (!params.secretsReady) {
     return { action: "configure_secrets", label: "Check server keys" };
@@ -302,7 +303,7 @@ function buildMetaRow(params: {
     } else if (!hasToken) {
       outboundLevel = "warning";
       outboundDetail = "Missing token for API replies";
-    } else if (tokenLevel === "error") {
+    } else if (tokenLevel === "error" || liveLevel === "error") {
       outboundLevel = "error";
       outboundDetail = "Blocked until reconnected";
     } else if (declinedCount > 0) {
@@ -319,6 +320,7 @@ function buildMetaRow(params: {
     secretsReady,
     decryptFailed,
     tokenStatus: tokenLevel,
+    liveStatus: liveLevel,
     liveHealthDetail: slot?.lastHealthCheck?.detail,
     declinedCount,
   });
@@ -445,6 +447,7 @@ function buildTikTokRow(params: {
     secretsReady,
     decryptFailed,
     tokenStatus: tokenLevel,
+    liveStatus: liveLevel,
     liveHealthDetail: bizTt?.lastHealthCheck?.detail,
     isTikTokAdvertiser: isAdvertiser,
     declinedCount: 0,
