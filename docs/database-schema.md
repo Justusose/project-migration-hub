@@ -2,7 +2,7 @@
 
 Generated from `supabase/migrations/` by `bun scripts/generate-db-artifacts.ts`. Do not edit by hand.
 
-Schema version: 5
+Schema version: 6
 
 ## Tables
 
@@ -161,6 +161,12 @@ Policies: `inventory_reservations_owner`
 - `version` bigint
 
 Policies: `merchant_appeals_admin_update`, `merchant_appeals_owner_insert`, `merchant_appeals_owner_read`
+
+### merchant_order_counters
+
+- `last_number` integer
+- `updated_at` timestamp with time zone
+- `user_id` uuid
 
 ### merchant_payout_account_history
 
@@ -814,6 +820,7 @@ Policies: `Service role manages ops alerts`
 
 - `channel` text
 - `created_at` timestamp with time zone
+- `customer_id` uuid
 - `customer_name` text
 - `id` uuid
 - `items` text
@@ -1846,6 +1853,7 @@ Policies: `Admins delete controls`, `Admins insert controls`, `Admins update con
 - `public.selliboo_inventory_payment_transition`
 - `public.selliboo_is_aal2`
 - `public.selliboo_is_admin`
+- `public.selliboo_next_order_number`
 - `public.selliboo_rate_limit_cleanup`
 - `public.selliboo_rate_limit_hit`
 - `public.selliboo_record_provider_call`
@@ -1867,5 +1875,6 @@ Policies: `Admins delete controls`, `Admins insert controls`, `Admins update con
 - `public.selliboo_tx_record_webhook_reject`
 - `public.selliboo_tx_recover_expired_webhook_leases`
 - `public.update_updated_at_column`
+- `public.validate_order_customer_owner`
 - `public.validate_order_status`
 - `public.validate_workspace_controls`

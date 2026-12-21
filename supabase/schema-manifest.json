@@ -10,6 +10,7 @@
   "inventory_movements:rls",
   "inventory_reservations:rls",
   "merchant_appeals:rls",
+  "merchant_order_counters:rls",
   "merchant_payout_account_history:rls",
   "merchant_payout_accounts:rls",
   "merchant_rate_limits:rls",
@@ -214,6 +215,9 @@
   "merchant_appeals.updated_at:timestamp with time zone",
   "merchant_appeals.user_id:text",
   "merchant_appeals.version:bigint",
+  "merchant_order_counters.last_number:integer",
+  "merchant_order_counters.updated_at:timestamp with time zone",
+  "merchant_order_counters.user_id:uuid",
   "merchant_payout_account_history.action:text",
   "merchant_payout_account_history.actor_user_id:uuid",
   "merchant_payout_account_history.created_at:timestamp with time zone",
@@ -689,6 +693,7 @@
   "ops_alerts.updated_at:timestamp with time zone",
   "orders.channel:text",
   "orders.created_at:timestamp with time zone",
+  "orders.customer_id:uuid",
   "orders.customer_name:text",
   "orders.id:uuid",
   "orders.items:text",
@@ -1392,7 +1397,7 @@
   "workspace_controls.updated_at:timestamp with time zone",
   "workspace_controls.user_id:uuid"
  ],
- "version": 5,
+ "version": 6,
  "policies": [
   "admin_audit_log.Admins read audit",
   "admin_audit_log.Admins write audit",
@@ -1569,6 +1574,7 @@
   "public.selliboo_inventory_payment_transition",
   "public.selliboo_is_aal2",
   "public.selliboo_is_admin",
+  "public.selliboo_next_order_number",
   "public.selliboo_rate_limit_cleanup",
   "public.selliboo_rate_limit_hit",
   "public.selliboo_record_provider_call",
@@ -1590,6 +1596,7 @@
   "public.selliboo_tx_record_webhook_reject",
   "public.selliboo_tx_recover_expired_webhook_leases",
   "public.update_updated_at_column",
+  "public.validate_order_customer_owner",
   "public.validate_order_status",
   "public.validate_workspace_controls"
  ]
