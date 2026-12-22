@@ -80,7 +80,17 @@ import {
   type StoredAdminAuditEntry,
   type StoredWorkspaceControlSnapshot,
 } from "./storefront-store.server";
-import { isTikTokOAuthConfigured } from "./tiktok.server";
+import {
+  addTikTokUrlProperty,
+  getTikTokMessagingWebhook,
+  isTikTokMessagingEnabled,
+  isTikTokOAuthConfigured,
+  listTikTokUrlProperties,
+  normalizeTikTokPropertyDomain,
+  registerTikTokMessagingWebhook,
+  tiktokWebhookCallbackUrl,
+  verifyTikTokUrlProperty,
+} from "./tiktok.server";
 import { handleAdminWorkspaceRecords } from "./admin-records.server";
 import {
   hasPermission,
@@ -2954,6 +2964,118 @@ export async function handleAdminRoute(
       res.available ? res : { ...res, error: res.skippedReason || "PostgreSQL tables not ready." },
       res.available ? 200 : 412,
     );
+  }
+
+  if (pathname === "/api/admin/system/tiktok" && method === "GET") {
+    const configured = isTikTokOAuthConfigured();
+    const [propertiesResult, webhookResult] = configured
+      ? await Promise.all([listTikTokUrlProperties(), getTikTokMessagingWebhook()])
+      : [
+          {
+            ok: false,
+            properties: [],
+            message: "TIKTOK_BUSINESS_APP_ID and TIKTOK_BUSINESS_APP_SECRET are not configured.",
+          },
+          {
+            ok: false,
+            registered: false,
+            message: "TIKTOK_BUSINESS_APP_ID and TIKTOK_BUSINESS_APP_SECRET are not configured.",
+          },
+        ];
+    return jsonResponse({
+      configured,
+      messagingEnabled: isTikTokMessagingEnabled(),
+      defaultDomain: normalizeTikTokPropertyDomain(),
+      webhookCallbackUrl: tiktokWebhookCallbackUrl(),
+      propertiesResult,
+      webhookResult,
+    });
+  }
+
+  if (pathname === "/api/admin/system/tiktok/property" && method === "POST") {
+    if (actor.role !== "admin") {
+      return jsonResponse(
+        { error: "Super Admin permission required to manage TikTok domain verification." },
+        403,
+      );
+    }
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ error: "Invalid JSON payload." }, 400);
+    }
+    const schema = z.object({
+      action: z.enum(["add", "verify"]),
+      domain: z.string().trim().max(255).optional(),
+    });
+    const parsed = schema.safeParse(body);
+    if (!parsed.success) {
+      return jsonResponse(
+        { error: parsed.error.issues[0]?.message || "Invalid TikTok property request." },
+        400,
+      );
+    }
+    const domain = normalizeTikTokPropertyDomain(parsed.data.domain);
+    if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i.test(domain)) {
+      return jsonResponse({ error: "Enter a valid domain name (e.g. selliboo.com.ng)." }, 400);
+    }
+    const result =
+      parsed.data.action === "add"
+        ? await addTikTokUrlProperty(domain)
+        : await verifyTikTokUrlProperty(domain);
+
+    await writeAdminAudit(
+      actor,
+      parsed.data.action === "add" ? "tiktok_property_add" : "tiktok_property_verify",
+      "system",
+      domain,
+      `ok=${result.ok} status=${result.statusLabel}`,
+      { severity: "high", request },
+    );
+    return jsonResponse(result, result.ok ? 200 : 400);
+  }
+
+  if (pathname === "/api/admin/system/tiktok/webhook" && method === "POST") {
+    if (actor.role !== "admin") {
+      return jsonResponse(
+        { error: "Super Admin permission required to register TikTok webhooks." },
+        403,
+      );
+    }
+    let body: unknown = {};
+    try {
+      const text = await request.text();
+      if (text.trim()) body = JSON.parse(text);
+    } catch {
+      return jsonResponse({ error: "Invalid JSON payload." }, 400);
+    }
+    const schema = z.object({
+      callbackUrl: z.string().trim().url().max(500).optional(),
+    });
+    const parsed = schema.safeParse(body);
+    if (!parsed.success) {
+      return jsonResponse(
+        { error: parsed.error.issues[0]?.message || "Enter a valid HTTPS webhook URL." },
+        400,
+      );
+    }
+    if (parsed.data.callbackUrl) {
+      const parsedUrl = new URL(parsed.data.callbackUrl);
+      if (parsedUrl.protocol !== "https:") {
+        return jsonResponse({ error: "Webhook callback URL must use https://." }, 400);
+      }
+    }
+    const result = await registerTikTokMessagingWebhook(parsed.data.callbackUrl);
+    await writeAdminAudit(
+      actor,
+      "tiktok_webhook_register",
+      "system",
+      result.callbackUrl,
+      `ok=${result.ok}`,
+      { severity: "high", request },
+    );
+    return jsonResponse(result, result.ok ? 200 : 400);
   }
 
   if (pathname === "/api/admin/database/verify-migration" && method === "GET") {

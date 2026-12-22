@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Database, Eye, RotateCw, ShieldAlert } from "lucide-react";
+import { Copy, Database, Eye, Globe, RotateCw, ShieldAlert, Webhook } from "lucide-react";
 import { toast } from "sonner";
 import {
   AdminEmptyState,
@@ -20,10 +20,13 @@ import {
   adminDrainWebhookQueue,
   adminReplayWebhook,
   adminReplayWebhookQueueJob,
+  adminTikTokPropertyAction,
+  adminTikTokRegisterWebhook,
   adminUpdateSystemSettings,
   formatDateTime,
   useAdminSession,
   useAdminSystemInfo,
+  useAdminTikTokStatus,
   useAdminWebhookDlq,
   useAdminWebhookMetrics,
   useAdminWebhookQueue,
@@ -66,10 +69,15 @@ function SystemConsole() {
   const isSuperAdmin = session?.role === "admin";
   const systemQuery = useAdminSystemInfo();
 
-  const [tab, setTab] = useState<"switches" | "webhooks" | "database">("switches");
+  const [tab, setTab] = useState<"switches" | "webhooks" | "database" | "tiktok">("switches");
   const [draft, setDraft] = useState<AdminGlobalSystemSettings | null>(null);
   const [mfaChallenge, setMfaChallenge] = useState<MfaChallengeDetail | null>(null);
   const pendingSwitchesRef = useRef<Partial<AdminGlobalSystemSettings> | null>(null);
+  const pendingMfaRetryRef = useRef<(() => void) | null>(null);
+  const [ttDomain, setTtDomain] = useState("selliboo.com.ng");
+  const [ttWebhookUrl, setTtWebhookUrl] = useState("");
+  const [ttLastSignature, setTtLastSignature] = useState<string>("");
+  const tiktokQuery = useAdminTikTokStatus(tab === "tiktok");
 
   // Webhooks filter & drawer
   const [whSubTab, setWhSubTab] = useState<"log" | "queue" | "dlq">("log");
@@ -113,6 +121,15 @@ function SystemConsole() {
       setDraft(systemQuery.data.settings);
     }
   }, [systemQuery.data?.settings]);
+
+  useEffect(() => {
+    if (tiktokQuery.data?.defaultDomain) {
+      setTtDomain((cur) => cur || tiktokQuery.data!.defaultDomain);
+    }
+    if (tiktokQuery.data?.webhookCallbackUrl) {
+      setTtWebhookUrl((cur) => cur || tiktokQuery.data!.webhookCallbackUrl);
+    }
+  }, [tiktokQuery.data]);
 
   const saveSwitches = useMutation({
     mutationFn: (next: Partial<AdminGlobalSystemSettings>) => {
@@ -200,6 +217,51 @@ function SystemConsole() {
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Queue job replay failed"),
   });
+
+  const tiktokProperty = useMutation({
+    mutationFn: (params: { action: "add" | "verify"; domain: string }) =>
+      adminTikTokPropertyAction(params),
+    onSuccess: (res) => {
+      if (res.signature) setTtLastSignature(res.signature);
+      if (res.ok) toast.success(res.message);
+      else toast.error(res.message);
+      void qc.invalidateQueries({ queryKey: ["admin", "system", "tiktok"] });
+    },
+    onError: (e, vars) => {
+      if (isMfaRequiredError(e)) {
+        pendingMfaRetryRef.current = () => tiktokProperty.mutate(vars);
+        setMfaChallenge(e.detail);
+        return;
+      }
+      toast.error(e instanceof Error ? e.message : "TikTok domain request failed");
+    },
+  });
+
+  const tiktokWebhook = useMutation({
+    mutationFn: (callbackUrl?: string) => adminTikTokRegisterWebhook(callbackUrl),
+    onSuccess: (res) => {
+      if (res.ok) toast.success(res.message);
+      else toast.error(res.message);
+      void qc.invalidateQueries({ queryKey: ["admin", "system", "tiktok"] });
+    },
+    onError: (e, callbackUrl) => {
+      if (isMfaRequiredError(e)) {
+        pendingMfaRetryRef.current = () => tiktokWebhook.mutate(callbackUrl);
+        setMfaChallenge(e.detail);
+        return;
+      }
+      toast.error(e instanceof Error ? e.message : "TikTok webhook registration failed");
+    },
+  });
+
+  const copyText = async (label: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      toast.success(`${label} copied`);
+    } catch {
+      toast.error("Could not copy automatically — select and copy the text.");
+    }
+  };
 
   const sys = systemQuery.data;
   const diag = sys?.diagnostics;
@@ -309,6 +371,14 @@ function SystemConsole() {
           onClick={() => setTab("database")}
         >
           PostgreSQL schema & backfill
+        </button>
+        <button
+          type="button"
+          className="tabbtn"
+          aria-pressed={tab === "tiktok"}
+          onClick={() => setTab("tiktok")}
+        >
+          TikTok Business API
         </button>
       </div>
 
@@ -1210,6 +1280,258 @@ function SystemConsole() {
         </div>
       )}
 
+      {tab === "tiktok" && (
+        <div className="space-y-6">
+          <LoadState loading={tiktokQuery.isLoading} error={tiktokQuery.error} />
+
+          {tiktokQuery.data && !tiktokQuery.data.configured && (
+            <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] p-4 text-sm text-[#991B1B]">
+              <strong>TikTok Business credentials missing:</strong> Set{" "}
+              <code className="font-mono">TIKTOK_BUSINESS_APP_ID</code> and{" "}
+              <code className="font-mono">TIKTOK_BUSINESS_APP_SECRET</code> in Vercel environment
+              variables and redeploy.
+            </div>
+          )}
+
+          <div className="grid gap-6 lg:grid-cols-12">
+            <section className="space-y-4 rounded-xl border border-[#E5E2F5] bg-white p-5 lg:col-span-7">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <Globe size={18} className="text-[#6039F5]" aria-hidden="true" />
+                  <div>
+                    <h2 className="text-base font-bold text-[#16132B]">
+                      Domain ownership verification
+                    </h2>
+                    <p className="text-xs text-[#524E6E]">
+                      Required once for all merchants so TikTok Business API can pull media from
+                      Social Studio.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={tiktokQuery.isFetching}
+                  onClick={() => void tiktokQuery.refetch()}
+                  className="btn btn-ghost btn-sm gap-1"
+                >
+                  <RotateCw
+                    size={12}
+                    className={tiktokQuery.isFetching ? "animate-spin" : ""}
+                    aria-hidden="true"
+                  />
+                  <span>Refresh</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-end gap-3">
+                <label className="block flex-1 min-w-[200px] text-xs font-semibold text-[#16132B]">
+                  Root domain
+                  <input
+                    className="field mt-1 font-mono"
+                    value={ttDomain}
+                    disabled={!isSuperAdmin}
+                    onChange={(e) => setTtDomain(e.target.value)}
+                    placeholder="selliboo.com.ng"
+                  />
+                </label>
+                {isSuperAdmin && (
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={
+                        tiktokProperty.isPending ||
+                        !tiktokQuery.data?.configured ||
+                        !ttDomain.trim()
+                      }
+                      onClick={() =>
+                        tiktokProperty.mutate({ action: "add", domain: ttDomain.trim() })
+                      }
+                      className="btn btn-primary btn-sm"
+                    >
+                      {tiktokProperty.isPending && tiktokProperty.variables?.action === "add"
+                        ? "Adding…"
+                        : "Register domain"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        tiktokProperty.isPending ||
+                        !tiktokQuery.data?.configured ||
+                        !ttDomain.trim()
+                      }
+                      onClick={() =>
+                        tiktokProperty.mutate({ action: "verify", domain: ttDomain.trim() })
+                      }
+                      className="btn btn-ghost btn-sm"
+                    >
+                      {tiktokProperty.isPending && tiktokProperty.variables?.action === "verify"
+                        ? "Verifying…"
+                        : "Verify DNS TXT"}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {ttLastSignature && (
+                <div className="rounded-lg border border-[#DDD6FE] bg-[#FAF9FE] p-3 text-xs space-y-2">
+                  <p className="font-semibold text-[#16132B]">
+                    Add this DNS TXT record on <span className="font-mono">{ttDomain}</span> (host:{" "}
+                    <span className="font-mono">@</span>), then click{" "}
+                    <strong>Verify DNS TXT</strong>:
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <code className="flex-1 overflow-x-auto rounded bg-[#16132B] px-3 py-2 font-mono text-[11px] text-[#D8FA78]">
+                      {ttLastSignature}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => void copyText("DNS TXT record", ttLastSignature)}
+                      className="btn btn-ghost btn-sm gap-1 shrink-0"
+                    >
+                      <Copy size={13} aria-hidden="true" />
+                      <span>Copy</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {tiktokQuery.data?.propertiesResult && !tiktokQuery.data.propertiesResult.ok && (
+                <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3 text-xs text-[#991B1B]">
+                  {tiktokQuery.data.propertiesResult.message}
+                </div>
+              )}
+
+              <div className="overflow-x-auto rounded-lg border border-[#F1EFF9]">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Domain</th>
+                      <th>Status</th>
+                      <th>DNS TXT record</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(tiktokQuery.data?.propertiesResult.properties ?? []).map((prop) => (
+                      <tr key={`${prop.propertyType}-${prop.url}`}>
+                        <td className="font-mono text-xs font-semibold text-[#16132B]">
+                          {prop.url}
+                        </td>
+                        <td>
+                          <AdminStatusBadge
+                            status={
+                              prop.status === 1 ? "ok" : prop.status === 2 ? "bad" : "warn"
+                            }
+                            label={prop.statusLabel}
+                          />
+                        </td>
+                        <td className="text-xs">
+                          {prop.signature ? (
+                            <div className="flex items-center gap-2">
+                              <code className="max-w-[220px] truncate font-mono text-[11px] text-[#35314E]">
+                                {prop.signature}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={() => void copyText("DNS TXT record", prop.signature!)}
+                                className="btn btn-ghost btn-sm gap-1"
+                              >
+                                <Copy size={12} aria-hidden="true" />
+                                <span>Copy</span>
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-[#524E6E]">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                    {!tiktokQuery.isLoading &&
+                      (tiktokQuery.data?.propertiesResult.properties ?? []).length === 0 && (
+                        <tr>
+                          <td colSpan={3}>
+                            <AdminEmptyState message="No domains registered on this TikTok Business app yet." />
+                          </td>
+                        </tr>
+                      )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <section className="space-y-4 rounded-xl border border-[#E5E2F5] bg-white p-5 lg:col-span-5">
+              <div className="flex items-center gap-2.5">
+                <Webhook size={18} className="text-[#6039F5]" aria-hidden="true" />
+                <div>
+                  <h2 className="text-base font-bold text-[#16132B]">
+                    Direct message webhook
+                  </h2>
+                  <p className="text-xs text-[#524E6E]">
+                    Subscribes this app to <code className="font-mono">DIRECT_MESSAGE</code>{" "}
+                    events.
+                  </p>
+                </div>
+              </div>
+
+              <div className="divide-y divide-[#F1EFF9] text-sm">
+                <div className="flex items-center justify-between py-2.5">
+                  <span className="font-medium text-[#16132B]">TIKTOK_MESSAGING_ENABLED</span>
+                  <AdminStatusBadge
+                    status={tiktokQuery.data?.messagingEnabled ? "ok" : "warn"}
+                    label={tiktokQuery.data?.messagingEnabled ? "Enabled" : "Off"}
+                  />
+                </div>
+                <div className="flex items-center justify-between py-2.5">
+                  <span className="font-medium text-[#16132B]">Webhook status</span>
+                  <AdminStatusBadge
+                    status={tiktokQuery.data?.webhookResult.registered ? "ok" : "warn"}
+                    label={
+                      tiktokQuery.data?.webhookResult.registered ? "Registered" : "Not registered"
+                    }
+                  />
+                </div>
+              </div>
+
+              {tiktokQuery.data?.webhookResult.callbackUrl && (
+                <div className="rounded-lg border border-[#F1EFF9] bg-[#FAF9FE] p-3 text-xs">
+                  <p className="text-[#524E6E]">Active callback URL</p>
+                  <p className="mt-0.5 break-all font-mono font-semibold text-[#16132B]">
+                    {tiktokQuery.data.webhookResult.callbackUrl}
+                  </p>
+                </div>
+              )}
+
+              {tiktokQuery.data?.webhookResult && !tiktokQuery.data.webhookResult.ok && (
+                <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3 text-xs text-[#991B1B]">
+                  {tiktokQuery.data.webhookResult.message}
+                </div>
+              )}
+
+              <label className="block text-xs font-semibold text-[#16132B]">
+                Callback URL
+                <input
+                  className="field mt-1 font-mono"
+                  value={ttWebhookUrl}
+                  disabled={!isSuperAdmin}
+                  onChange={(e) => setTtWebhookUrl(e.target.value)}
+                  placeholder="https://www.selliboo.com.ng/api/webhooks/tiktok"
+                />
+              </label>
+
+              {isSuperAdmin && (
+                <button
+                  type="button"
+                  disabled={tiktokWebhook.isPending || !tiktokQuery.data?.configured}
+                  onClick={() => tiktokWebhook.mutate(ttWebhookUrl.trim() || undefined)}
+                  className="btn btn-primary w-full"
+                >
+                  {tiktokWebhook.isPending ? "Registering…" : "Register DIRECT_MESSAGE webhook"}
+                </button>
+              )}
+            </section>
+          </div>
+        </div>
+      )}
+
       {selectedWebhook && (
         <div
           className="fixed inset-0 z-50 flex justify-end bg-black/40"
@@ -1270,11 +1592,16 @@ function SystemConsole() {
         onClose={() => {
           setMfaChallenge(null);
           pendingSwitchesRef.current = null;
+          pendingMfaRetryRef.current = null;
         }}
         onVerified={() => {
           const next = pendingSwitchesRef.current;
+          const retry = pendingMfaRetryRef.current;
+          pendingSwitchesRef.current = null;
+          pendingMfaRetryRef.current = null;
           setMfaChallenge(null);
           if (next) saveSwitches.mutate(next);
+          else if (retry) retry();
         }}
       />
     </AdminShell>

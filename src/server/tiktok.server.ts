@@ -245,6 +245,327 @@ export async function getTikTokMessagingWebhook(): Promise<{
   }
 }
 
+export interface TikTokUrlPropertyEntry {
+  url: string;
+  propertyType: number;
+  status: number;
+  statusLabel: "Pending" | "Verified" | "Failed" | "Unknown";
+  signature?: string;
+}
+
+function tikTokPropertyStatusLabel(
+  status: number,
+): "Pending" | "Verified" | "Failed" | "Unknown" {
+  if (status === 0) return "Pending";
+  if (status === 1) return "Verified";
+  if (status === 2) return "Failed";
+  return "Unknown";
+}
+
+export function normalizeTikTokPropertyDomain(raw?: string): string {
+  const fallback = (() => {
+    const appUrl = process.env["APP_URL"]?.trim();
+    if (appUrl) {
+      try {
+        return new URL(appUrl).hostname.replace(/^www\./i, "").toLowerCase();
+      } catch {
+        // Fall through to default domain
+      }
+    }
+    return "selliboo.com.ng";
+  })();
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return fallback;
+  try {
+    if (trimmed.includes("://")) {
+      return new URL(trimmed).hostname.replace(/^www\./i, "").toLowerCase();
+    }
+  } catch {
+    // Fall through to plain string cleanup
+  }
+  return trimmed
+    .replace(/\/.*$/, "")
+    .replace(/^www\./i, "")
+    .toLowerCase()
+    .trim();
+}
+
+export async function listTikTokUrlProperties(): Promise<{
+  ok: boolean;
+  properties: TikTokUrlPropertyEntry[];
+  message: string;
+}> {
+  const cfg = getTikTokRuntimeConfig();
+  if (!cfg.businessAppId || !cfg.businessAppSecret) {
+    return {
+      ok: false,
+      properties: [],
+      message: "TikTok Business API credentials are not configured.",
+    };
+  }
+
+  try {
+    const url = new URL("https://business-api.tiktok.com/open_api/v1.3/business/property/list/");
+    url.searchParams.set("app_id", cfg.businessAppId);
+    url.searchParams.set("secret", cfg.businessAppSecret);
+
+    const res = await fetch(url.toString(), { method: "GET" });
+    const json = (await res.json().catch(() => ({}))) as {
+      code?: number;
+      message?: string;
+      data?: {
+        url_properties?: Array<Record<string, unknown>>;
+        list?: Array<Record<string, unknown>>;
+      };
+    };
+
+    if (!res.ok || json.code !== 0) {
+      const rawMessage = json.message || `TikTok property list failed (HTTP ${res.status}).`;
+      return {
+        ok: false,
+        properties: [],
+        message: redactSecret(rawMessage, cfg.businessAppSecret),
+      };
+    }
+
+    const rawItems = Array.isArray(json.data?.url_properties)
+      ? json.data.url_properties
+      : Array.isArray(json.data?.list)
+        ? json.data.list
+        : Array.isArray(json.data)
+          ? (json.data as Array<Record<string, unknown>>)
+          : [];
+
+    const properties: TikTokUrlPropertyEntry[] = rawItems.map((prop) => {
+      const meta =
+        prop["url_property_meta"] && typeof prop["url_property_meta"] === "object"
+          ? (prop["url_property_meta"] as Record<string, unknown>)
+          : prop;
+      const statusRaw =
+        typeof prop["property_status"] === "number"
+          ? prop["property_status"]
+          : typeof meta["property_status"] === "number"
+            ? meta["property_status"]
+            : -1;
+      const sigRaw =
+        typeof prop["signature"] === "string"
+          ? prop["signature"]
+          : typeof prop["verify_code"] === "string"
+            ? prop["verify_code"]
+            : typeof prop["verification_code"] === "string"
+              ? prop["verification_code"]
+              : typeof meta["signature"] === "string"
+                ? meta["signature"]
+                : "";
+      const propertyType =
+        typeof meta["property_type"] === "number" ? meta["property_type"] : 1;
+      const targetUrl = String(meta["url"] ?? meta["domain"] ?? prop["url"] ?? "").trim();
+      const entry: TikTokUrlPropertyEntry = {
+        url: targetUrl,
+        propertyType,
+        status: statusRaw,
+        statusLabel: tikTokPropertyStatusLabel(statusRaw),
+      };
+      if (sigRaw.trim()) entry.signature = redactSecret(sigRaw.trim(), cfg.businessAppSecret);
+      return entry;
+    });
+
+    return {
+      ok: true,
+      properties,
+      message:
+        properties.length > 0
+          ? `Found ${properties.length} registered URL propert${properties.length === 1 ? "y" : "ies"}.`
+          : "No URL properties registered on this TikTok Business app yet.",
+    };
+  } catch (err) {
+    const rawMessage =
+      err instanceof Error && err.message
+        ? `Could not reach TikTok property endpoint: ${err.message}`
+        : "Could not reach TikTok property endpoint.";
+    return {
+      ok: false,
+      properties: [],
+      message: redactSecret(rawMessage, cfg.businessAppSecret),
+    };
+  }
+}
+
+export async function addTikTokUrlProperty(rawDomain?: string): Promise<{
+  ok: boolean;
+  domain: string;
+  status: number;
+  statusLabel: "Pending" | "Verified" | "Failed" | "Unknown";
+  signature?: string;
+  message: string;
+}> {
+  const domain = normalizeTikTokPropertyDomain(rawDomain);
+  const cfg = getTikTokRuntimeConfig();
+  if (!cfg.businessAppId || !cfg.businessAppSecret) {
+    return {
+      ok: false,
+      domain,
+      status: -1,
+      statusLabel: "Unknown",
+      message: "TikTok Business API credentials are not configured.",
+    };
+  }
+
+  try {
+    const res = await fetch("https://business-api.tiktok.com/open_api/v1.3/business/property/add/", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        app_id: cfg.businessAppId,
+        secret: cfg.businessAppSecret,
+        url_property_meta: {
+          property_type: 1,
+          url: domain,
+        },
+      }),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      code?: number;
+      message?: string;
+      data?: Record<string, unknown>;
+    };
+
+    if (!res.ok || json.code !== 0) {
+      const rawMessage = json.message || `TikTok property add failed (HTTP ${res.status}).`;
+      return {
+        ok: false,
+        domain,
+        status: -1,
+        statusLabel: "Unknown",
+        message: redactSecret(rawMessage, cfg.businessAppSecret),
+      };
+    }
+
+    const data = json.data ?? {};
+    const meta =
+      data["url_property_meta"] && typeof data["url_property_meta"] === "object"
+        ? (data["url_property_meta"] as Record<string, unknown>)
+        : {};
+    const status = typeof data["property_status"] === "number" ? data["property_status"] : 0;
+    const sigRaw =
+      typeof data["signature"] === "string"
+        ? data["signature"]
+        : typeof data["verify_code"] === "string"
+          ? data["verify_code"]
+          : typeof data["verification_code"] === "string"
+            ? data["verification_code"]
+            : typeof meta["signature"] === "string"
+              ? meta["signature"]
+              : "";
+    const signature = sigRaw.trim()
+      ? redactSecret(sigRaw.trim(), cfg.businessAppSecret)
+      : undefined;
+
+    return {
+      ok: true,
+      domain,
+      status,
+      statusLabel: tikTokPropertyStatusLabel(status),
+      ...(signature ? { signature } : {}),
+      message: signature
+        ? `Added ${domain}. Add the DNS TXT record below, then click Verify.`
+        : `Added ${domain} (status: ${tikTokPropertyStatusLabel(status)}).`,
+    };
+  } catch (err) {
+    const rawMessage =
+      err instanceof Error && err.message
+        ? `Could not reach TikTok property endpoint: ${err.message}`
+        : "Could not reach TikTok property endpoint.";
+    return {
+      ok: false,
+      domain,
+      status: -1,
+      statusLabel: "Unknown",
+      message: redactSecret(rawMessage, cfg.businessAppSecret),
+    };
+  }
+}
+
+export async function verifyTikTokUrlProperty(rawDomain?: string): Promise<{
+  ok: boolean;
+  domain: string;
+  status: number;
+  statusLabel: "Pending" | "Verified" | "Failed" | "Unknown";
+  message: string;
+}> {
+  const domain = normalizeTikTokPropertyDomain(rawDomain);
+  const cfg = getTikTokRuntimeConfig();
+  if (!cfg.businessAppId || !cfg.businessAppSecret) {
+    return {
+      ok: false,
+      domain,
+      status: -1,
+      statusLabel: "Unknown",
+      message: "TikTok Business API credentials are not configured.",
+    };
+  }
+
+  try {
+    const res = await fetch(
+      "https://business-api.tiktok.com/open_api/v1.3/business/property/verify/",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          app_id: cfg.businessAppId,
+          secret: cfg.businessAppSecret,
+          url_property_meta: {
+            property_type: 1,
+            url: domain,
+          },
+        }),
+      },
+    );
+    const json = (await res.json().catch(() => ({}))) as {
+      code?: number;
+      message?: string;
+      data?: Record<string, unknown>;
+    };
+
+    if (!res.ok || json.code !== 0) {
+      const rawMessage = json.message || `TikTok property verify failed (HTTP ${res.status}).`;
+      return {
+        ok: false,
+        domain,
+        status: -1,
+        statusLabel: "Unknown",
+        message: redactSecret(rawMessage, cfg.businessAppSecret),
+      };
+    }
+
+    const data = json.data ?? {};
+    const status = typeof data["property_status"] === "number" ? data["property_status"] : -1;
+    const statusLabel = tikTokPropertyStatusLabel(status);
+    return {
+      ok: true,
+      domain,
+      status,
+      statusLabel,
+      message:
+        status === 1
+          ? `${domain} is verified! Social Studio can now publish media to TikTok.`
+          : `Verification status for ${domain}: ${statusLabel}. Ensure the DNS TXT record has propagated and try again.`,
+    };
+  } catch (err) {
+    const rawMessage =
+      err instanceof Error && err.message
+        ? `Could not reach TikTok property endpoint: ${err.message}`
+        : "Could not reach TikTok property endpoint.";
+    return {
+      ok: false,
+      domain,
+      status: -1,
+      statusLabel: "Unknown",
+      message: redactSecret(rawMessage, cfg.businessAppSecret),
+    };
+  }
+}
+
 export function isBusinessTikTokConfigured(): boolean {
   const cfg = getTikTokRuntimeConfig();
   return Boolean(cfg.businessAppId && cfg.businessAppSecret);

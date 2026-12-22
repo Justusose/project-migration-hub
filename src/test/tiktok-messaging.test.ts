@@ -2,14 +2,18 @@ import crypto from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { handleApiRequest } from "../server/api.server";
 import {
+  addTikTokUrlProperty,
   DEFAULT_TIKTOK_BUSINESS_SCOPES,
   getTikTokMessagingWebhook,
   getTikTokRuntimeConfig,
   isTikTokMessagingEnabled,
+  listTikTokUrlProperties,
+  normalizeTikTokPropertyDomain,
   registerTikTokMessagingWebhook,
   sendTikTokBusinessDirectMessage,
   TIKTOK_MESSAGING_SCOPES,
   tiktokWebhookCallbackUrl,
+  verifyTikTokUrlProperty,
 } from "../server/tiktok.server";
 import { getPendingItemsForUser, upsertTenantChannels } from "../server/storefront-store.server";
 
@@ -301,5 +305,94 @@ describe("TikTok Business Messaging integration", () => {
     expect(dmInquiries[0]?.body).toBe("Good afternoon, how much is delivery to Ikeja?");
     expect(dmInquiries[0]?.customerName).toBe("Ngozi Eze");
     expect(dmInquiries[0]?.externalCustomerId).toBe(`conv_${runTag}`);
+  });
+
+  it("normalizes, adds, lists, and verifies TikTok Business URL properties without leaking secrets", async () => {
+    process.env["TIKTOK_BUSINESS_APP_ID"] = "tt_prop_app";
+    process.env["TIKTOK_BUSINESS_APP_SECRET"] = "prop_secret_999";
+
+    expect(normalizeTikTokPropertyDomain("https://www.selliboo.com.ng/api/catalog/media")).toBe(
+      "selliboo.com.ng",
+    );
+    expect(normalizeTikTokPropertyDomain("www.Example.com/test")).toBe("example.com");
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/business/property/add/")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        expect(body).toEqual({
+          app_id: "tt_prop_app",
+          secret: "prop_secret_999",
+          url_property_meta: { property_type: 1, url: "selliboo.com.ng" },
+        });
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              property_status: 0,
+              signature: "tiktok-developers-site-verification=abc123",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.startsWith("https://business-api.tiktok.com/open_api/v1.3/business/property/list/")) {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              url_properties: [
+                {
+                  url_property_meta: { property_type: 1, url: "selliboo.com.ng" },
+                  property_status: 0,
+                  signature: "tiktok-developers-site-verification=abc123",
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/business/property/verify/")) {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: { property_status: 1 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    }) as typeof globalThis.fetch;
+
+    const added = await addTikTokUrlProperty("https://www.selliboo.com.ng");
+    expect(added.ok).toBe(true);
+    expect(added.domain).toBe("selliboo.com.ng");
+    expect(added.statusLabel).toBe("Pending");
+    expect(added.signature).toBe("tiktok-developers-site-verification=abc123");
+    expect(JSON.stringify(added)).not.toContain("prop_secret_999");
+
+    const listed = await listTikTokUrlProperties();
+    expect(listed.ok).toBe(true);
+    expect(listed.properties).toHaveLength(1);
+    expect(listed.properties[0]?.url).toBe("selliboo.com.ng");
+    expect(JSON.stringify(listed)).not.toContain("prop_secret_999");
+
+    const verified = await verifyTikTokUrlProperty("selliboo.com.ng");
+    expect(verified.ok).toBe(true);
+    expect(verified.status).toBe(1);
+    expect(verified.statusLabel).toBe("Verified");
+
+    globalThis.fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({ code: 40002, message: "Invalid call with prop_secret_999" }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    ) as typeof globalThis.fetch;
+
+    const errRes = await verifyTikTokUrlProperty("selliboo.com.ng");
+    expect(errRes.ok).toBe(false);
+    expect(errRes.message).not.toContain("prop_secret_999");
+    expect(errRes.message).toContain("[REDACTED]");
   });
 });

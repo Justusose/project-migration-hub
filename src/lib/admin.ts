@@ -1375,6 +1375,68 @@ export async function adminVerifyPostgresMigration() {
   );
 }
 
+export interface AdminTikTokUrlProperty {
+  url: string;
+  propertyType: number;
+  status: number;
+  statusLabel: "Pending" | "Verified" | "Failed" | "Unknown";
+  signature?: string;
+}
+
+export interface AdminTikTokStatusResponse {
+  configured: boolean;
+  messagingEnabled: boolean;
+  defaultDomain: string;
+  webhookCallbackUrl: string;
+  propertiesResult: {
+    ok: boolean;
+    properties: AdminTikTokUrlProperty[];
+    message: string;
+  };
+  webhookResult: {
+    ok: boolean;
+    registered: boolean;
+    callbackUrl?: string;
+    message: string;
+  };
+}
+
+export function useAdminTikTokStatus(enabled = true) {
+  return useQuery({
+    queryKey: ["admin", "system", "tiktok"],
+    queryFn: () => adminFetch<AdminTikTokStatusResponse>("/api/admin/system/tiktok"),
+    enabled,
+  });
+}
+
+export async function adminTikTokPropertyAction(params: {
+  action: "add" | "verify";
+  domain: string;
+}) {
+  return adminFetch<{
+    ok: boolean;
+    domain: string;
+    status: number;
+    statusLabel: "Pending" | "Verified" | "Failed" | "Unknown";
+    signature?: string;
+    message: string;
+  }>("/api/admin/system/tiktok/property", {
+    method: "POST",
+    body: JSON.stringify(params),
+  });
+}
+
+export async function adminTikTokRegisterWebhook(callbackUrl?: string) {
+  return adminFetch<{
+    ok: boolean;
+    callbackUrl: string;
+    message: string;
+  }>("/api/admin/system/tiktok/webhook", {
+    method: "POST",
+    body: JSON.stringify(callbackUrl ? { callbackUrl } : {}),
+  });
+}
+
 export type AdminSchemaDrift =
   | ({ ok: true } & import("./schema-drift").DriftReport)
   | { ok: false; error: string };
