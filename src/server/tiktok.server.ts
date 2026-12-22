@@ -104,8 +104,48 @@ export function tiktokWebhookCallbackUrl(): string {
   return `${base}/api/webhooks/tiktok`;
 }
 
-export async function registerTikTokMessagingWebhook(callbackUrl?: string): Promise<{
+export type TikTokWebhookEventType = "DIRECT_MESSAGE" | "COMMENT";
+
+function extractTikTokWebhookCallback(
+  data: unknown,
+  eventType: TikTokWebhookEventType,
+): string {
+  if (!data || typeof data !== "object") return "";
+  const obj = data as Record<string, unknown>;
+  const directCallback = String(obj["callback_url"] ?? obj["webhook_url"] ?? "").trim();
+  if (directCallback && !Array.isArray(obj["list"])) {
+    const directType = String(obj["event_type"] ?? "").trim().toUpperCase();
+    if (!directType || directType === eventType) return directCallback;
+  }
+
+  const arraysToCheck: unknown[] = [];
+  for (const key of ["list", "webhook_list", "webhooks", "event_list", "configs"]) {
+    if (Array.isArray(obj[key])) arraysToCheck.push(obj[key]);
+  }
+  for (const val of Object.values(obj)) {
+    if (Array.isArray(val)) arraysToCheck.push(val);
+  }
+  for (const arr of arraysToCheck) {
+    const items = arr as Array<Record<string, unknown>>;
+    const matched = items.find((item) => {
+      if (!item || typeof item !== "object") return false;
+      const itemType = String(item["event_type"] ?? item["event"] ?? "").trim().toUpperCase();
+      return !itemType || itemType === eventType;
+    });
+    if (matched) {
+      const url = String(matched["callback_url"] ?? matched["webhook_url"] ?? "").trim();
+      if (url) return url;
+    }
+  }
+  return directCallback;
+}
+
+export async function registerTikTokMessagingWebhook(
+  callbackUrl?: string,
+  eventType: TikTokWebhookEventType = "DIRECT_MESSAGE",
+): Promise<{
   ok: boolean;
+  eventType: TikTokWebhookEventType;
   callbackUrl: string;
   message: string;
 }> {
@@ -117,6 +157,7 @@ export async function registerTikTokMessagingWebhook(callbackUrl?: string): Prom
   if (!cfg.businessAppId || !cfg.businessAppSecret) {
     return {
       ok: false,
+      eventType,
       callbackUrl: resolvedCallbackUrl,
       message: "TikTok Business API credentials are not configured.",
     };
@@ -131,7 +172,7 @@ export async function registerTikTokMessagingWebhook(callbackUrl?: string): Prom
         body: JSON.stringify({
           app_id: cfg.businessAppId,
           secret: cfg.businessAppSecret,
-          event_type: "DIRECT_MESSAGE",
+          event_type: eventType,
           callback_url: resolvedCallbackUrl,
         }),
       },
@@ -143,13 +184,15 @@ export async function registerTikTokMessagingWebhook(callbackUrl?: string): Prom
     if (res.ok && json.code === 0) {
       return {
         ok: true,
+        eventType,
         callbackUrl: resolvedCallbackUrl,
-        message: "TikTok DIRECT_MESSAGE webhook registered.",
+        message: `TikTok ${eventType} webhook registered.`,
       };
     }
     const rawMessage = json.message || `TikTok webhook update failed (HTTP ${res.status}).`;
     return {
       ok: false,
+      eventType,
       callbackUrl: resolvedCallbackUrl,
       message: redactSecret(rawMessage, cfg.businessAppSecret),
     };
@@ -160,22 +203,28 @@ export async function registerTikTokMessagingWebhook(callbackUrl?: string): Prom
         : "Could not reach TikTok webhook endpoint.";
     return {
       ok: false,
+      eventType,
       callbackUrl: resolvedCallbackUrl,
       message: redactSecret(rawMessage, cfg.businessAppSecret),
     };
   }
 }
 
-export async function getTikTokMessagingWebhook(): Promise<{
+export async function getTikTokMessagingWebhook(
+  eventType: TikTokWebhookEventType = "DIRECT_MESSAGE",
+): Promise<{
   ok: boolean;
+  eventType: TikTokWebhookEventType;
   registered: boolean;
   callbackUrl?: string;
   message: string;
+  rawDetails?: string;
 }> {
   const cfg = getTikTokRuntimeConfig();
   if (!cfg.businessAppId || !cfg.businessAppSecret) {
     return {
       ok: false,
+      eventType,
       registered: false,
       message: "TikTok Business API credentials are not configured.",
     };
@@ -185,52 +234,44 @@ export async function getTikTokMessagingWebhook(): Promise<{
     const url = new URL("https://business-api.tiktok.com/open_api/v1.3/business/webhook/list/");
     url.searchParams.set("app_id", cfg.businessAppId);
     url.searchParams.set("secret", cfg.businessAppSecret);
-    url.searchParams.set("event_type", "DIRECT_MESSAGE");
+    url.searchParams.set("event_type", eventType);
 
     const res = await fetch(url.toString(), { method: "GET" });
     const json = (await res.json().catch(() => ({}))) as {
       code?: number;
       message?: string;
-      data?: {
-        callback_url?: string;
-        webhook_url?: string;
-        list?: Array<{ event_type?: string; callback_url?: string; webhook_url?: string }>;
-      };
+      data?: Record<string, unknown>;
     };
 
     if (!res.ok || json.code !== 0) {
       const rawMessage = json.message || `TikTok webhook list failed (HTTP ${res.status}).`;
       return {
         ok: false,
+        eventType,
         registered: false,
         message: redactSecret(rawMessage, cfg.businessAppSecret),
       };
     }
 
-    const directCallback =
-      json.data?.callback_url?.trim() || json.data?.webhook_url?.trim() || "";
-    const listItem = Array.isArray(json.data?.list)
-      ? json.data.list.find(
-          (item) =>
-            !item.event_type || item.event_type.trim().toUpperCase() === "DIRECT_MESSAGE",
-        )
-      : undefined;
-    const resolvedCallback =
-      directCallback || listItem?.callback_url?.trim() || listItem?.webhook_url?.trim() || "";
+    const resolvedCallback = extractTikTokWebhookCallback(json.data, eventType);
 
     if (resolvedCallback) {
       return {
         ok: true,
+        eventType,
         registered: true,
         callbackUrl: resolvedCallback,
-        message: `TikTok DIRECT_MESSAGE webhook registered at ${resolvedCallback}.`,
+        message: `TikTok ${eventType} webhook registered at ${resolvedCallback}.`,
       };
     }
 
+    const rawDetails = safeRawDetails(json.data, cfg.businessAppSecret);
     return {
       ok: true,
+      eventType,
       registered: false,
-      message: "No TikTok DIRECT_MESSAGE webhook callback is registered.",
+      ...(rawDetails ? { rawDetails } : {}),
+      message: `No TikTok ${eventType} webhook callback is registered.`,
     };
   } catch (err) {
     const rawMessage =
@@ -239,6 +280,7 @@ export async function getTikTokMessagingWebhook(): Promise<{
         : "Could not reach TikTok webhook endpoint.";
     return {
       ok: false,
+      eventType,
       registered: false,
       message: redactSecret(rawMessage, cfg.businessAppSecret),
     };
@@ -1442,7 +1484,7 @@ function parseTikTokSignatureHeader(header: string, rawBody: string, secrets: st
     }),
   ) as Record<string, string>;
   const t = parts["t"] ?? "";
-  const sig = parts["s"] ?? "";
+  const sig = (parts["s"] ?? "").toLowerCase();
   if (!t || !sig) return false;
 
   const ageSec = Math.abs(Date.now() / 1000 - Number(t));

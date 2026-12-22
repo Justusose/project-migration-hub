@@ -244,15 +244,16 @@ function SystemConsole() {
   });
 
   const tiktokWebhook = useMutation({
-    mutationFn: (callbackUrl?: string) => adminTikTokRegisterWebhook(callbackUrl),
+    mutationFn: (vars: { callbackUrl?: string; eventType: "DIRECT_MESSAGE" | "COMMENT" }) =>
+      adminTikTokRegisterWebhook(vars.callbackUrl, vars.eventType),
     onSuccess: (res) => {
       if (res.ok) toast.success(res.message);
       else toast.error(res.message);
       void qc.invalidateQueries({ queryKey: ["admin", "system", "tiktok"] });
     },
-    onError: (e, callbackUrl) => {
+    onError: (e, vars) => {
       if (isMfaRequiredError(e)) {
-        pendingMfaRetryRef.current = () => tiktokWebhook.mutate(callbackUrl);
+        pendingMfaRetryRef.current = () => tiktokWebhook.mutate(vars);
         setMfaChallenge(e.detail);
         return;
       }
@@ -1480,11 +1481,11 @@ function SystemConsole() {
                 <Webhook size={18} className="text-[#6039F5]" aria-hidden="true" />
                 <div>
                   <h2 className="text-base font-bold text-[#16132B]">
-                    Direct message webhook
+                    Inbox &amp; comment webhooks
                   </h2>
                   <p className="text-xs text-[#524E6E]">
-                    Subscribes this app to <code className="font-mono">DIRECT_MESSAGE</code>{" "}
-                    events.
+                    Subscribes this app to <code className="font-mono">DIRECT_MESSAGE</code> and{" "}
+                    <code className="font-mono">COMMENT</code> events.
                   </p>
                 </div>
               </div>
@@ -1498,7 +1499,7 @@ function SystemConsole() {
                   />
                 </div>
                 <div className="flex items-center justify-between py-2.5">
-                  <span className="font-medium text-[#16132B]">Webhook status</span>
+                  <span className="font-medium text-[#16132B]">DIRECT_MESSAGE webhook</span>
                   <AdminStatusBadge
                     status={tiktokQuery.data?.webhookResult.registered ? "ok" : "warn"}
                     label={
@@ -1506,22 +1507,65 @@ function SystemConsole() {
                     }
                   />
                 </div>
+                <div className="flex items-center justify-between py-2.5">
+                  <span className="font-medium text-[#16132B]">COMMENT webhook</span>
+                  <AdminStatusBadge
+                    status={tiktokQuery.data?.commentWebhookResult?.registered ? "ok" : "warn"}
+                    label={
+                      tiktokQuery.data?.commentWebhookResult?.registered
+                        ? "Registered"
+                        : "Not registered"
+                    }
+                  />
+                </div>
               </div>
 
-              {tiktokQuery.data?.webhookResult.callbackUrl && (
-                <div className="rounded-lg border border-[#F1EFF9] bg-[#FAF9FE] p-3 text-xs">
-                  <p className="text-[#524E6E]">Active callback URL</p>
-                  <p className="mt-0.5 break-all font-mono font-semibold text-[#16132B]">
-                    {tiktokQuery.data.webhookResult.callbackUrl}
-                  </p>
+              {(tiktokQuery.data?.webhookResult.callbackUrl ||
+                tiktokQuery.data?.commentWebhookResult?.callbackUrl) && (
+                <div className="rounded-lg border border-[#F1EFF9] bg-[#FAF9FE] p-3 text-xs space-y-1.5">
+                  {tiktokQuery.data?.webhookResult.callbackUrl && (
+                    <div>
+                      <p className="text-[#524E6E]">Active DM callback URL</p>
+                      <p className="mt-0.5 break-all font-mono font-semibold text-[#16132B]">
+                        {tiktokQuery.data.webhookResult.callbackUrl}
+                      </p>
+                    </div>
+                  )}
+                  {tiktokQuery.data?.commentWebhookResult?.callbackUrl && (
+                    <div>
+                      <p className="text-[#524E6E]">Active Comment callback URL</p>
+                      <p className="mt-0.5 break-all font-mono font-semibold text-[#16132B]">
+                        {tiktokQuery.data.commentWebhookResult.callbackUrl}
+                      </p>
+                    </div>
+                  )}
                 </div>
               )}
 
               {tiktokQuery.data?.webhookResult && !tiktokQuery.data.webhookResult.ok && (
                 <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3 text-xs text-[#991B1B]">
-                  {tiktokQuery.data.webhookResult.message}
+                  <strong>DM webhook:</strong> {tiktokQuery.data.webhookResult.message}
                 </div>
               )}
+              {tiktokQuery.data?.commentWebhookResult &&
+                !tiktokQuery.data.commentWebhookResult.ok && (
+                  <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3 text-xs text-[#991B1B]">
+                    <strong>Comment webhook:</strong>{" "}
+                    {tiktokQuery.data.commentWebhookResult.message}
+                  </div>
+                )}
+
+              {!tiktokQuery.data?.webhookResult.registered &&
+                tiktokQuery.data?.webhookResult.rawDetails && (
+                  <div className="rounded-lg border border-[#E5E2F5] bg-[#FAF9FE] p-3 text-xs">
+                    <p className="font-semibold text-[#16132B]">
+                      TikTok DM webhook response (sanitized):
+                    </p>
+                    <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] text-[#524E6E]">
+                      {tiktokQuery.data.webhookResult.rawDetails}
+                    </pre>
+                  </div>
+                )}
 
               <label className="block text-xs font-semibold text-[#16132B]">
                 Callback URL
@@ -1535,15 +1579,57 @@ function SystemConsole() {
               </label>
 
               {isSuperAdmin && (
-                <button
-                  type="button"
-                  disabled={tiktokWebhook.isPending || !tiktokQuery.data?.configured}
-                  onClick={() => tiktokWebhook.mutate(ttWebhookUrl.trim() || undefined)}
-                  className="btn btn-primary w-full"
-                >
-                  {tiktokWebhook.isPending ? "Registering…" : "Register DIRECT_MESSAGE webhook"}
-                </button>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    disabled={tiktokWebhook.isPending || !tiktokQuery.data?.configured}
+                    onClick={() =>
+                      tiktokWebhook.mutate({
+                        callbackUrl: ttWebhookUrl.trim() || undefined,
+                        eventType: "DIRECT_MESSAGE",
+                      })
+                    }
+                    className="btn btn-primary w-full"
+                  >
+                    {tiktokWebhook.isPending &&
+                    tiktokWebhook.variables?.eventType === "DIRECT_MESSAGE"
+                      ? "Registering…"
+                      : "Register DM webhook"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={tiktokWebhook.isPending || !tiktokQuery.data?.configured}
+                    onClick={() =>
+                      tiktokWebhook.mutate({
+                        callbackUrl: ttWebhookUrl.trim() || undefined,
+                        eventType: "COMMENT",
+                      })
+                    }
+                    className="btn btn-secondary w-full"
+                  >
+                    {tiktokWebhook.isPending && tiktokWebhook.variables?.eventType === "COMMENT"
+                      ? "Registering…"
+                      : "Register Comment webhook"}
+                  </button>
+                </div>
               )}
+
+              <div className="rounded-lg border border-[#F1EFF9] bg-[#FAF9FE] p-3 text-xs text-[#524E6E] space-y-1">
+                <p className="font-semibold text-[#16132B]">If Inbox is still empty:</p>
+                <p>
+                  1. Check the <strong>Webhooks</strong> tab filtered to <strong>TikTok</strong> to
+                  see whether events are arriving or failing signature / account matching.
+                </p>
+                <p>
+                  2. Ensure <code className="font-mono">TIKTOK_MESSAGING_ENABLED=true</code> is set
+                  in Vercel and reconnect TikTok in <strong>Settings → Channels</strong> (Account
+                  Holder mode) so the token includes <code className="font-mono">message.list.*</code>.
+                </p>
+                <p>
+                  3. Confirm the callback URL uses your canonical non-redirecting host (no 307/308
+                  redirect between apex and <code className="font-mono">www</code>).
+                </p>
+              </div>
             </section>
           </div>
         </div>

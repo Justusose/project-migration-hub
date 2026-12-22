@@ -396,4 +396,55 @@ describe("TikTok Business Messaging integration", () => {
     expect(errRes.message).not.toContain("prop_secret_999");
     expect(errRes.message).toContain("[REDACTED]");
   });
+
+  it("supports COMMENT webhook registration and alternate webhook list shapes", async () => {
+    process.env["APP_URL"] = "https://www.selliboo.com.ng";
+    process.env["TIKTOK_BUSINESS_APP_ID"] = "tt_app_comment";
+    process.env["TIKTOK_BUSINESS_APP_SECRET"] = "comment_secret_abc";
+
+    let capturedBody: Record<string, unknown> | null = null;
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/business/webhook/update/")) {
+        capturedBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return new Response(JSON.stringify({ code: 0, message: "OK", data: {} }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.startsWith("https://business-api.tiktok.com/open_api/v1.3/business/webhook/list/")) {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              webhook_list: [
+                {
+                  event_type: "COMMENT",
+                  callback_url: "https://www.selliboo.com.ng/api/webhooks/tiktok",
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    }) as typeof globalThis.fetch;
+
+    const reg = await registerTikTokMessagingWebhook(undefined, "COMMENT");
+    expect(reg.ok).toBe(true);
+    expect(reg.eventType).toBe("COMMENT");
+    expect(capturedBody).toEqual({
+      app_id: "tt_app_comment",
+      secret: "comment_secret_abc",
+      event_type: "COMMENT",
+      callback_url: "https://www.selliboo.com.ng/api/webhooks/tiktok",
+    });
+
+    const status = await getTikTokMessagingWebhook("COMMENT");
+    expect(status.ok).toBe(true);
+    expect(status.registered).toBe(true);
+    expect(status.callbackUrl).toBe("https://www.selliboo.com.ng/api/webhooks/tiktok");
+    expect(JSON.stringify(status)).not.toContain("comment_secret_abc");
+  });
 });

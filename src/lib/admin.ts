@@ -1383,6 +1383,15 @@ export interface AdminTikTokUrlProperty {
   signature?: string;
 }
 
+export interface AdminTikTokWebhookStatus {
+  ok: boolean;
+  eventType?: "DIRECT_MESSAGE" | "COMMENT";
+  registered: boolean;
+  callbackUrl?: string;
+  message: string;
+  rawDetails?: string;
+}
+
 export interface AdminTikTokStatusResponse {
   configured: boolean;
   messagingEnabled: boolean;
@@ -1394,12 +1403,8 @@ export interface AdminTikTokStatusResponse {
     message: string;
     rawDetails?: string;
   };
-  webhookResult: {
-    ok: boolean;
-    registered: boolean;
-    callbackUrl?: string;
-    message: string;
-  };
+  webhookResult: AdminTikTokWebhookStatus;
+  commentWebhookResult?: AdminTikTokWebhookStatus;
 }
 
 export function useAdminTikTokStatus(enabled = true) {
@@ -1428,14 +1433,21 @@ export async function adminTikTokPropertyAction(params: {
   });
 }
 
-export async function adminTikTokRegisterWebhook(callbackUrl?: string) {
+export async function adminTikTokRegisterWebhook(
+  callbackUrl?: string,
+  eventType: "DIRECT_MESSAGE" | "COMMENT" = "DIRECT_MESSAGE",
+) {
   return adminFetch<{
     ok: boolean;
+    eventType?: "DIRECT_MESSAGE" | "COMMENT";
     callbackUrl: string;
     message: string;
   }>("/api/admin/system/tiktok/webhook", {
     method: "POST",
-    body: JSON.stringify(callbackUrl ? { callbackUrl } : {}),
+    body: JSON.stringify({
+      ...(callbackUrl ? { callbackUrl } : {}),
+      eventType,
+    }),
   });
 }
 

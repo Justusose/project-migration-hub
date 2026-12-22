@@ -404,6 +404,14 @@ function buildTikTokRow(params: {
     ? `Ready · callback ${redirectUri.replace(/^https?:\/\//, "")}`
     : "TikTok Business app keys missing";
 
+  const grantedScopes = Array.isArray(bizTt?.scopes)
+    ? bizTt.scopes.map((s) => s.trim().toLowerCase()).filter(Boolean)
+    : [];
+  const hasRecordedScopes = grantedScopes.length > 0;
+  const missingDmScopes = hasRecordedScopes
+    ? ["message.list.read", "message.list.send"].filter((req) => !grantedScopes.includes(req))
+    : [];
+
   let tokenLevel: DiagnosticLevel = "disconnected";
   let tokenValidity = "disconnected";
   let tokenDetail = "Not connected";
@@ -420,6 +428,10 @@ function buildTikTokRow(params: {
       tokenLevel = "warning";
       tokenValidity = "advertiser_mode";
       tokenDetail = "Advertiser mode (DMs require Account Holder mode)";
+    } else if (missingDmScopes.length > 0) {
+      tokenLevel = "warning";
+      tokenValidity = "missing_dm_scopes";
+      tokenDetail = `Missing DM scope${missingDmScopes.length > 1 ? "s" : ""}: ${missingDmScopes.join(", ")} — enable TIKTOK_MESSAGING_ENABLED & reconnect`;
     } else {
       tokenLevel = "healthy";
       tokenValidity = "valid";
@@ -450,6 +462,9 @@ function buildTikTokRow(params: {
     } else if (!hasToken) {
       outboundLevel = "warning";
       outboundDetail = "Missing token for Business DMs";
+    } else if (missingDmScopes.length > 0) {
+      outboundLevel = "warning";
+      outboundDetail = `Reconnect required for Business DMs (${missingDmScopes.join(", ")})`;
     } else {
       outboundLevel = "healthy";
       outboundDetail = "Ready for text Business DMs";

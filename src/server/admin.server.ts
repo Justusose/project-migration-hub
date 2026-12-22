@@ -2968,8 +2968,12 @@ export async function handleAdminRoute(
 
   if (pathname === "/api/admin/system/tiktok" && method === "GET") {
     const configured = isTikTokOAuthConfigured();
-    const [propertiesResult, webhookResult] = configured
-      ? await Promise.all([listTikTokUrlProperties(), getTikTokMessagingWebhook()])
+    const [propertiesResult, webhookResult, commentWebhookResult] = configured
+      ? await Promise.all([
+          listTikTokUrlProperties(),
+          getTikTokMessagingWebhook("DIRECT_MESSAGE"),
+          getTikTokMessagingWebhook("COMMENT"),
+        ])
       : [
           {
             ok: false,
@@ -2978,6 +2982,13 @@ export async function handleAdminRoute(
           },
           {
             ok: false,
+            eventType: "DIRECT_MESSAGE" as const,
+            registered: false,
+            message: "TIKTOK_BUSINESS_APP_ID and TIKTOK_BUSINESS_APP_SECRET are not configured.",
+          },
+          {
+            ok: false,
+            eventType: "COMMENT" as const,
             registered: false,
             message: "TIKTOK_BUSINESS_APP_ID and TIKTOK_BUSINESS_APP_SECRET are not configured.",
           },
@@ -2989,6 +3000,7 @@ export async function handleAdminRoute(
       webhookCallbackUrl: tiktokWebhookCallbackUrl(),
       propertiesResult,
       webhookResult,
+      commentWebhookResult,
     });
   }
 
@@ -3052,6 +3064,7 @@ export async function handleAdminRoute(
     }
     const schema = z.object({
       callbackUrl: z.string().trim().url().max(500).optional(),
+      eventType: z.enum(["DIRECT_MESSAGE", "COMMENT"]).optional(),
     });
     const parsed = schema.safeParse(body);
     if (!parsed.success) {
@@ -3066,12 +3079,13 @@ export async function handleAdminRoute(
         return jsonResponse({ error: "Webhook callback URL must use https://." }, 400);
       }
     }
-    const result = await registerTikTokMessagingWebhook(parsed.data.callbackUrl);
+    const eventType = parsed.data.eventType ?? "DIRECT_MESSAGE";
+    const result = await registerTikTokMessagingWebhook(parsed.data.callbackUrl, eventType);
     await writeAdminAudit(
       actor,
       "tiktok_webhook_register",
       "system",
-      result.callbackUrl,
+      `${eventType}:${result.callbackUrl}`,
       `ok=${result.ok}`,
       { severity: "high", request },
     );

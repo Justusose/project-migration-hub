@@ -117,4 +117,27 @@ describe("parseTikTokDirectMessageEvent", () => {
     });
     expect(other.text).toBe("[TikTok message]");
   });
+
+  it("parses nested message.text.text and sender.sender_id variants and skips BUSINESS echoes", () => {
+    const parsed = parseTikTokDirectMessageEvent("im_receive_msg", {
+      conversation_id: "cid_nested_1",
+      sender: { sender_id: "u_nested_1", sender_type: "USER" },
+      message: {
+        message_id: "m_nested_1",
+        message_type: "TEXT",
+        text: { text: "Hello, is this still available?" },
+      },
+    });
+    expect(parsed.skip).toBeUndefined();
+    expect(parsed.conversationId).toBe("cid_nested_1");
+    expect(parsed.userId).toBe("u_nested_1");
+    expect(parsed.messageId).toBe("m_nested_1");
+    expect(parsed.text).toBe("Hello, is this still available?");
+
+    const echo = parseTikTokDirectMessageEvent("im_receive_msg", {
+      sender: { sender_id: "biz_1", sender_type: "BUSINESS" },
+      message: { message_type: "TEXT", text: { text: "Yes!" } },
+    });
+    expect(echo.skip).toBe("outbound_echo");
+  });
 });

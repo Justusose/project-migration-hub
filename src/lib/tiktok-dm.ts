@@ -43,6 +43,7 @@ export function parseTikTokDirectMessageEvent(
   content: Record<string, unknown>,
 ): ParsedTikTokDirectMessage {
   const normalizedEvent = (event || "").trim().toLowerCase();
+  const nestedMessage = asRecord(content["message"]);
   const sender =
     content["from_user"] && typeof content["from_user"] === "object"
       ? asRecord(content["from_user"])
@@ -50,9 +51,14 @@ export function parseTikTokDirectMessageEvent(
         ? asRecord(content["from"])
         : asRecord(content["sender"]);
 
-  const senderRole = readStr(sender["role"]).toUpperCase();
+  const senderRole = readStr(
+    sender["role"],
+    sender["sender_type"],
+    content["sender_type"],
+  ).toUpperCase();
   const userId = readStr(
     sender["id"],
+    sender["sender_id"],
     content["from_user_id"],
     content["user_id"],
     content["sender_id"],
@@ -64,15 +70,36 @@ export function parseTikTokDirectMessageEvent(
     content["display_name"],
   );
   const avatar = readStr(sender["profile_image"], content["profile_image"]);
-  const conversationId = readStr(content["conversation_id"]);
-  const messageId = readStr(content["message_id"], content["id"]);
-  const messageType = readStr(content["message_type"], content["type"]).toUpperCase();
+  const conversationId = readStr(content["conversation_id"], nestedMessage["conversation_id"]);
+  const messageId = readStr(
+    content["message_id"],
+    content["msg_id"],
+    content["id"],
+    nestedMessage["message_id"],
+    nestedMessage["id"],
+  );
+  const messageType = readStr(
+    content["message_type"],
+    content["type"],
+    nestedMessage["message_type"],
+    nestedMessage["type"],
+  ).toUpperCase();
 
   const textField = content["text"];
+  const nestedMsgText = nestedMessage["text"];
   const text =
-    typeof textField === "string"
+    typeof textField === "string" && textField.trim()
       ? textField.trim()
-      : readStr(asRecord(textField)["body"], content["body"]);
+      : typeof nestedMsgText === "string" && nestedMsgText.trim()
+        ? nestedMsgText.trim()
+        : readStr(
+            asRecord(textField)["body"],
+            asRecord(textField)["text"],
+            asRecord(nestedMsgText)["body"],
+            asRecord(nestedMsgText)["text"],
+            content["body"],
+            asRecord(content["content"])["text"],
+          );
 
   const base: ParsedTikTokDirectMessage = {
     text,
@@ -84,7 +111,11 @@ export function parseTikTokDirectMessageEvent(
     messageType,
   };
 
-  if (normalizedEvent === "im_send_msg" || senderRole === "BUSINESS_ACCOUNT") {
+  if (
+    normalizedEvent === "im_send_msg" ||
+    senderRole === "BUSINESS_ACCOUNT" ||
+    senderRole === "BUSINESS"
+  ) {
     return { ...base, skip: "outbound_echo" };
   }
 

@@ -2432,11 +2432,14 @@ export async function handleTikTokWebhookPost(request: Request): Promise<Respons
 
   let payload: {
     event?: string;
+    event_type?: string;
     challenge?: string;
     user_openid?: string;
+    user_id?: string;
     business_id?: string;
     open_id?: string;
     content?: unknown;
+    data?: unknown;
   };
   try {
     payload = JSON.parse(rawBody) as typeof payload;
@@ -2448,18 +2451,30 @@ export async function handleTikTokWebhookPost(request: Request): Promise<Respons
     return jsonResponse({ challenge: payload.challenge });
   }
 
-  const event = (payload.event || "").toLowerCase();
-  if (!/(message|msg|comment)/.test(event)) return jsonResponse({ ok: true, ingested: 0 });
+  const event = (payload.event || payload.event_type || "").trim().toLowerCase();
+  if (!/(message|msg|comment|direct_message)/.test(event)) {
+    await recordWebhookEvent({
+      provider: "tiktok",
+      eventType: event ? `ignored_${event.slice(0, 48)}` : "ignored_unknown",
+      status: "skipped",
+      httpStatus: 200,
+      signatureVerified: true,
+      payloadSummary: `Ignored TikTok event "${event || "unknown"}" (keys: ${Object.keys(payload).slice(0, 10).join(", ")})`,
+      rawPayload: "",
+    }).catch(() => undefined);
+    return jsonResponse({ ok: true, ingested: 0 });
+  }
 
+  const rawContent = payload.content !== undefined ? payload.content : payload.data;
   let content: Record<string, unknown> = {};
-  if (typeof payload.content === "string") {
+  if (typeof rawContent === "string") {
     try {
-      content = JSON.parse(payload.content) as Record<string, unknown>;
+      content = JSON.parse(rawContent) as Record<string, unknown>;
     } catch {
-      content = { text: payload.content };
+      content = { text: rawContent };
     }
-  } else if (payload.content && typeof payload.content === "object") {
-    content = payload.content as Record<string, unknown>;
+  } else if (rawContent && typeof rawContent === "object" && !Array.isArray(rawContent)) {
+    content = rawContent as Record<string, unknown>;
   }
 
   const pickStr = (...vals: unknown[]): string => {
@@ -2475,9 +2490,14 @@ export async function handleTikTokWebhookPost(request: Request): Promise<Respons
     payload.business_id,
     payload.user_openid,
     payload.open_id,
+    payload.user_id,
     content["business_id"],
     content["user_openid"],
     content["open_id"],
+    content["recipient_id"],
+    nested("to_user")["id"],
+    nested("recipient")["recipient_id"],
+    nested("recipient")["id"],
   );
   // Business comment/message webhooks match Business accounts strictly
   const matched = await findTenantByTikTokOpenId(targetAccountId, "business");
