@@ -60,13 +60,15 @@ async function runList() {
     process.exit(1);
   }
 
-  const properties = Array.isArray(json.data?.url_properties)
-    ? json.data.url_properties
-    : Array.isArray(json.data?.list)
-      ? json.data.list
-      : Array.isArray(json.data)
-        ? json.data
-        : [];
+  const properties = Array.isArray(json.data?.url_property_info_list)
+    ? json.data.url_property_info_list
+    : Array.isArray(json.data?.url_properties)
+      ? json.data.url_properties
+      : Array.isArray(json.data?.list)
+        ? json.data.list
+        : Array.isArray(json.data)
+          ? json.data
+          : [];
 
   if (properties.length === 0) {
     console.log("No URL properties registered on this TikTok Business app.");

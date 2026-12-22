@@ -341,9 +341,10 @@ describe("TikTok Business Messaging integration", () => {
           JSON.stringify({
             code: 0,
             data: {
-              url_properties: [
+              url_property_info_list: [
                 {
-                  url_property_meta: { property_type: 1, url: "selliboo.com.ng" },
+                  property_type: 1,
+                  url: "selliboo.com.ng",
                   property_status: 0,
                   signature: "tiktok-developers-site-verification=abc123",
                 },

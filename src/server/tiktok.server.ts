@@ -387,15 +387,17 @@ export async function listTikTokUrlProperties(): Promise<{
         : {};
     const rawItems = Array.isArray(json.data)
       ? json.data
-      : Array.isArray(dataObj["url_properties"])
-        ? (dataObj["url_properties"] as Array<Record<string, unknown>>)
-        : Array.isArray(dataObj["property_list"])
-          ? (dataObj["property_list"] as Array<Record<string, unknown>>)
-          : Array.isArray(dataObj["properties"])
-            ? (dataObj["properties"] as Array<Record<string, unknown>>)
-            : Array.isArray(dataObj["list"])
-              ? (dataObj["list"] as Array<Record<string, unknown>>)
-              : [];
+      : Array.isArray(dataObj["url_property_info_list"])
+        ? (dataObj["url_property_info_list"] as Array<Record<string, unknown>>)
+        : Array.isArray(dataObj["url_properties"])
+          ? (dataObj["url_properties"] as Array<Record<string, unknown>>)
+          : Array.isArray(dataObj["property_list"])
+            ? (dataObj["property_list"] as Array<Record<string, unknown>>)
+            : Array.isArray(dataObj["properties"])
+              ? (dataObj["properties"] as Array<Record<string, unknown>>)
+              : Array.isArray(dataObj["list"])
+                ? (dataObj["list"] as Array<Record<string, unknown>>)
+                : [];
 
     const properties: TikTokUrlPropertyEntry[] = rawItems.map((prop) => {
       const meta =
