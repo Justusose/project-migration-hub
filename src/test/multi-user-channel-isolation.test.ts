@@ -45,7 +45,7 @@ const sharedSessions = createMemoryOAuthSessionStore();
  */
 function createStrictPkPostgrestFetch(options?: {
   activeUser?: () => string;
-  extraMetaHandler?: (url: string, method: string, init?: RequestInit) => Response | Promise<Response> | null;
+  extraMetaHandler?: (url: string, method: string, init?: RequestInit) => Response | Promise<Response | null> | null;
 }) {
   const tables = new Map<string, Record<string, unknown>[]>();
   const getTable = (name: string): Record<string, unknown>[] => {
@@ -290,21 +290,20 @@ describe("Multi-user & multi-asset Meta Postgres isolation and Instagram webhook
     // 1. User A connects WABA #1 + WABA #2 under the same provider, plus FB & IG
     await storeMetaVaultToken({
       userId: USER_A,
-      provider: "whatsapp_waba",
+      provider: "whatsapp_embedded",
       assetId: "waba_shared_1",
-      tokenType: "business_system_user_token",
       rawToken: "tok_a_waba1",
-      grantedScopes: ["whatsapp_business_messaging"],
     });
     await upsertDiscoveredMetaAssets({
       userId: USER_A,
-      provider: "whatsapp_waba",
+      provider: "whatsapp_embedded",
       assets: [
         {
+          apiVersion: "v21.0",
           id: "asset_wa_1",
           assetType: "whatsapp_waba",
           assetId: "waba_shared_1",
-          provider: "whatsapp_waba",
+          provider: "whatsapp_embedded",
           name: "Impulse Studio Limited",
           tasks: [],
           selected: true,
@@ -318,13 +317,14 @@ describe("Multi-user & multi-asset Meta Postgres isolation and Instagram webhook
     // Same user, same provider, second WABA asset (previously collided on `gr_${userId}_${provider}`)
     await upsertDiscoveredMetaAssets({
       userId: USER_A,
-      provider: "whatsapp_waba",
+      provider: "whatsapp_embedded",
       assets: [
         {
+          apiVersion: "v21.0",
           id: "asset_wa_2",
           assetType: "whatsapp_waba",
           assetId: "waba_shared_2",
-          provider: "whatsapp_waba",
+          provider: "whatsapp_embedded",
           name: "Test Messaging Account",
           tasks: [],
           selected: false,
@@ -345,7 +345,7 @@ describe("Multi-user & multi-asset Meta Postgres isolation and Instagram webhook
       healthy: true,
     });
     await syncTenantAdAccounts(USER_A, [
-      { adAccountId: "act_shared_99", name: "User A Ad Account", currency: "NGN", selected: true, status: "active" },
+      { adAccountId: "act_shared_99", name: "User A Ad Account", currency: "NGN", selected: true, accountStatus: 1, timezoneName: "Africa/Lagos", accessTier: "standard" },
     ]);
     await getOrUpdateScopedContactProfile({
       userId: USER_A,
@@ -357,7 +357,10 @@ describe("Multi-user & multi-asset Meta Postgres isolation and Instagram webhook
     await upsertIgConversionConfig({
       userId: USER_A,
       datasetId: "ds_1",
-      pixelId: "px_1",
+      pageId: "page_1",
+      instagramAccountId: "ig_1",
+      testMode: false,
+      mappings: { paystackPaidEvent: "Purchase", leadQualifiedEvent: "LeadSubmitted", cartStartEvent: "AddToCart" },
       enabled: true,
       lawfulConsentBasisConfirmed: true,
     });
@@ -370,21 +373,20 @@ describe("Multi-user & multi-asset Meta Postgres isolation and Instagram webhook
     // 2. User B connects using the SAME Meta asset IDs/provider types without any *_pkey 23505 collision
     await storeMetaVaultToken({
       userId: USER_B,
-      provider: "whatsapp_waba",
+      provider: "whatsapp_embedded",
       assetId: "waba_shared_1",
-      tokenType: "business_system_user_token",
       rawToken: "tok_b_waba1",
-      grantedScopes: ["whatsapp_business_messaging"],
     });
     await upsertDiscoveredMetaAssets({
       userId: USER_B,
-      provider: "whatsapp_waba",
+      provider: "whatsapp_embedded",
       assets: [
         {
+          apiVersion: "v21.0",
           id: "asset_wa_1",
           assetType: "whatsapp_waba",
           assetId: "waba_shared_1",
-          provider: "whatsapp_waba",
+          provider: "whatsapp_embedded",
           name: "User B WABA",
           tasks: [],
           selected: true,
@@ -405,7 +407,7 @@ describe("Multi-user & multi-asset Meta Postgres isolation and Instagram webhook
       healthy: true,
     });
     await syncTenantAdAccounts(USER_B, [
-      { adAccountId: "act_shared_99", name: "User B Ad Account", currency: "USD", selected: true, status: "active" },
+      { adAccountId: "act_shared_99", name: "User B Ad Account", currency: "USD", selected: true, accountStatus: 1, timezoneName: "Africa/Lagos", accessTier: "standard" },
     ]);
     await getOrUpdateScopedContactProfile({
       userId: USER_B,
@@ -417,7 +419,10 @@ describe("Multi-user & multi-asset Meta Postgres isolation and Instagram webhook
     await upsertIgConversionConfig({
       userId: USER_B,
       datasetId: "ds_2",
-      pixelId: "px_2",
+      pageId: "page_2",
+      instagramAccountId: "ig_2",
+      testMode: false,
+      mappings: { paystackPaidEvent: "Purchase", leadQualifiedEvent: "LeadSubmitted", cartStartEvent: "AddToCart" },
       enabled: true,
       lawfulConsentBasisConfirmed: true,
     });
@@ -430,12 +435,12 @@ describe("Multi-user & multi-asset Meta Postgres isolation and Instagram webhook
     // Assert decrypted vault tokens & hydrated Postgres state stay strictly isolated per merchant
     const tokA = await getMetaVaultToken({
       userId: USER_A,
-      provider: "whatsapp_waba",
+      provider: "whatsapp_embedded",
       assetId: "waba_shared_1",
     });
     const tokB = await getMetaVaultToken({
       userId: USER_B,
-      provider: "whatsapp_waba",
+      provider: "whatsapp_embedded",
       assetId: "waba_shared_1",
     });
     expect(tokA).toBe("tok_a_waba1");
@@ -449,7 +454,7 @@ describe("Multi-user & multi-asset Meta Postgres isolation and Instagram webhook
     expect(hydrated.state?.tokenVault[USER_B]?.[0]?.id.startsWith(`${USER_B}:`)).toBe(false);
     expect(hydrated.state?.adAccounts[USER_A]?.[0]?.currency).toBe("NGN");
     expect(hydrated.state?.adAccounts[USER_B]?.[0]?.currency).toBe("USD");
-    const rawVaultIds = (mock.tables.get("meta_token_vault") ?? []).map((r) => String(r.id));
+    const rawVaultIds = (mock.tables.get("meta_token_vault") ?? []).map((r) => String(r["id"]));
     expect(rawVaultIds.some((id) => id.startsWith(`${USER_A}:`))).toBe(true);
     expect(rawVaultIds.some((id) => id.startsWith(`${USER_B}:`))).toBe(true);
     expect(mock.tables.get("meta_token_vault")?.length).toBe(2);
@@ -544,6 +549,7 @@ describe("Multi-user & multi-asset Meta Postgres isolation and Instagram webhook
     globalThis.fetch = mock.fetch;
 
     await upsertTenantChannels(USER_A, () => ({
+      userId: USER_A,
       metaUserId: "meta_u_ig",
       facebook: {
         connected: true,
@@ -632,13 +638,10 @@ describe("Multi-user & multi-asset Meta Postgres isolation and Instagram webhook
             );
           }
           if (rawUrl.includes("/pg_selliboo_1/subscribed_apps")) {
+            // Fail the linked Page too: a healthy Page subscription is a valid IG fallback.
             return new Response(
-              JSON.stringify(
-                method === "GET"
-                  ? { data: [{ id: "meta_app_123", subscribed_fields: ["messages", "messaging_postbacks", "feed"] }] }
-                  : { success: true },
-              ),
-              { status: 200, headers: { "content-type": "application/json" } },
+              JSON.stringify({ error: { message: "(#200) Permissions error", type: "OAuthException", code: 200 } }),
+              { status: 403, headers: { "content-type": "application/json" } },
             );
           }
           if (rawUrl.includes("/17841400999?fields=id,username")) {
@@ -672,6 +675,7 @@ describe("Multi-user & multi-asset Meta Postgres isolation and Instagram webhook
     globalThis.fetch = mock.fetch;
 
     await upsertTenantChannels(USER_A, () => ({
+      userId: USER_A,
       metaUserId: "meta_u_ig",
       facebook: {
         connected: true,
@@ -753,8 +757,9 @@ describe("Multi-user & multi-asset Meta Postgres isolation and Instagram webhook
     const session = await createMetaDiscoverySession({
       userId: USER_A,
       useCase: "whatsapp",
+      requiresSelection: true,
       appId: "meta_app_123",
-      tokenType: "meta_user_token",
+      tokenType: "user_token",
       metaUserId: "meta_u_impulse",
       grantedScopes: ["whatsapp_business_management", "whatsapp_business_messaging", "business_management"],
       declinedScopes: [],
@@ -859,6 +864,7 @@ describe("Multi-user & multi-asset Meta Postgres isolation and Instagram webhook
     globalThis.fetch = mock.fetch;
 
     await upsertTenantChannels(USER_A, () => ({
+      userId: USER_A,
       whatsapp: {
         connected: true,
         connectionMode: "oauth",
