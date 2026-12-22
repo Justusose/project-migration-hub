@@ -13,7 +13,7 @@ import { ensureMetaAssetWebhookSubscription } from "../../meta-webhook-lifecycle
 import { OAuthSessionStoreUnavailableError } from "../../oauth-sessions.server";
 import { matchesPlatformWhatsAppCredential } from "../../platform-whatsapp.server";
 import { ChannelAssetConflictError, computeInstagramTokenRef, disconnectInstagramByAccountId, disconnectMetaOAuthByMetaUserId, findOtherTenantUsingFacebookPage, findOtherTenantUsingInstagramAccount, findOtherTenantUsingTikTokAccount, findOtherTenantUsingWhatsAppPhone, getConnectedChannelAssetId, getTenantBusinessTikTok, getTenantChannels, isPersistentStorageConfigured, resolveTenantExternalContact, type InstagramConnectionHistoryEntry, type TenantInstagramChannel, type TenantSocialChannels, type TenantTikTokChannel, updateStorefrontPhoneForUser, upsertTenantChannels } from "../../storefront-store.server";
-import { TIKTOK_REDIRECT_URI, assertRegisteredTikTokRedirectUri, checkTikTokChannelHealth, exchangeTikTokOAuthCode, fetchTikTokAdvertiserProfile, fetchTikTokUserProfile, formatTikTokOAuthError, isAllowedTikTokCallbackUri, resolveTikTokAuthorizeUrl, resolveTikTokRedirectUri, sendTikTokBusinessDirectMessage, type TikTokAccountType, type TikTokAuthMode } from "../../tiktok.server";
+import { TIKTOK_REDIRECT_URI, assertRegisteredTikTokRedirectUri, checkTikTokChannelHealth, exchangeTikTokOAuthCode, fetchTikTokAdvertiserProfile, fetchTikTokUserProfile, formatTikTokOAuthError, isAllowedTikTokCallbackUri, isTikTokMessagingEnabled, registerTikTokMessagingWebhook, resolveTikTokAuthorizeUrl, resolveTikTokRedirectUri, sendTikTokBusinessDirectMessage, type TikTokAccountType, type TikTokAuthMode } from "../../tiktok.server";
 import crypto from "node:crypto";
 import { verifySupabaseUser } from "../../shared/auth.server";
 import { jsonResponse, safeTimingEqual } from "../../shared/http.server";
@@ -4485,6 +4485,17 @@ export async function handleTikTokOAuthCallback(request: Request): Promise<Respo
       delete (next as unknown as Record<string, unknown>)["tiktokPersonal"];
       return next;
     });
+
+    if (authMode !== "advertiser" && isTikTokMessagingEnabled()) {
+      const webhookResult = await registerTikTokMessagingWebhook();
+      if (!webhookResult.ok) {
+        const safeMsg = redactSensitiveDiagnosticText(webhookResult.message || "unknown error").slice(
+          0,
+          220,
+        );
+        console.error("[tiktok-oauth-callback] messaging webhook registration failed:", safeMsg);
+      }
+    }
 
     return oauthPopupHtml({
       ok: true,

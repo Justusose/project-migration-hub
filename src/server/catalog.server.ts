@@ -421,6 +421,18 @@ export async function handleCatalogRoute(
   const mediaGetMatch = /^\/api\/catalog\/media\/([^/]+)$/.exec(pathname);
   if (mediaGetMatch?.[1] && (method === "GET" || method === "HEAD")) {
     const mediaId = decodeURIComponent(mediaGetMatch[1]);
+    if (mediaId === "tiktokfezWr2LJwtCKE7xRyacQwPwoOf2vd7HQ.txt") {
+      const token = "tiktok-developers-site-verification=fezWr2LJwtCKE7xRyacQwPwoOf2vd7HQ";
+      return new Response(method === "HEAD" ? null : token, {
+        status: 200,
+        headers: {
+          "content-type": "text/plain; charset=utf-8",
+          "content-length": String(token.length),
+          "cache-control": "public, max-age=3600",
+          "x-content-type-options": "nosniff",
+        },
+      });
+    }
     const etag = `"${mediaId}"`;
     if (request.headers.get("if-none-match") === etag) {
       return new Response(null, {

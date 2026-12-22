@@ -19,6 +19,30 @@ export const TIKTOK_ACCOUNT_HOLDER_AUTH_URL = "https://www.tiktok.com/v2/auth/au
 export const TIKTOK_ADVERTISER_AUTH_URL = "https://business-api.tiktok.com/portal/auth";
 export const DEFAULT_TIKTOK_BUSINESS_SCOPES =
   "user.info.basic,biz.creator.info,biz.creator.insights,video.list,tto.campaign.link,user.info.username,user.info.stats,user.info.profile,user.account.type,user.insights,video.insights,comment.list,comment.list.manage,video.publish,video.upload,biz.spark.auth,discovery.search.words,biz.brand.insights";
+export const TIKTOK_MESSAGING_SCOPES = "message.list.read,message.list.send,message.list.manage";
+export const DEFAULT_TIKTOK_WEBHOOK_APP_URL = "https://www.selliboo.com.ng";
+
+export function isTikTokMessagingEnabled(): boolean {
+  const raw = process.env["TIKTOK_MESSAGING_ENABLED"]?.trim().toLowerCase() ?? "";
+  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+}
+
+function mergeTikTokScopes(baseScopes: string, extraScopes: string): string {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of `${baseScopes},${extraScopes}`.split(/[,\s]+/)) {
+    const scope = part.trim();
+    if (!scope || seen.has(scope)) continue;
+    seen.add(scope);
+    out.push(scope);
+  }
+  return out.join(",");
+}
+
+function redactSecret(text: string, secret: string): string {
+  if (!secret || !text) return text;
+  return text.split(secret).join("[REDACTED]");
+}
 
 function safeTimingEqual(a: string, b: string): boolean {
   const bufA = Buffer.from(a, "utf8");
@@ -51,10 +75,13 @@ export function getTikTokRuntimeConfig(): TikTokRuntimeConfig {
     "TIKTOK_CLIENT_SECRET",
     "TIKTOK_SECRET",
   ]);
-  const businessScopes =
+  const baseScopes =
     process.env["TIKTOK_BUSINESS_SCOPES"]?.trim() ||
     process.env["TIKTOK_SCOPES"]?.trim() ||
     DEFAULT_TIKTOK_BUSINESS_SCOPES;
+  const businessScopes = isTikTokMessagingEnabled()
+    ? mergeTikTokScopes(baseScopes, TIKTOK_MESSAGING_SCOPES)
+    : baseScopes;
   const businessAuthUrl =
     process.env["TIKTOK_BUSINESS_AUTH_URL"]?.trim() || TIKTOK_ACCOUNT_HOLDER_AUTH_URL;
   const advertiserAuthUrl =
@@ -67,6 +94,155 @@ export function getTikTokRuntimeConfig(): TikTokRuntimeConfig {
     businessAuthUrl,
     advertiserAuthUrl,
   };
+}
+
+export function tiktokWebhookCallbackUrl(): string {
+  const base = (process.env["APP_URL"]?.trim() || DEFAULT_TIKTOK_WEBHOOK_APP_URL).replace(
+    /\/+$/,
+    "",
+  );
+  return `${base}/api/webhooks/tiktok`;
+}
+
+export async function registerTikTokMessagingWebhook(callbackUrl?: string): Promise<{
+  ok: boolean;
+  callbackUrl: string;
+  message: string;
+}> {
+  const resolvedCallbackUrl = (callbackUrl?.trim() || tiktokWebhookCallbackUrl()).replace(
+    /\/+$/,
+    "",
+  );
+  const cfg = getTikTokRuntimeConfig();
+  if (!cfg.businessAppId || !cfg.businessAppSecret) {
+    return {
+      ok: false,
+      callbackUrl: resolvedCallbackUrl,
+      message: "TikTok Business API credentials are not configured.",
+    };
+  }
+
+  try {
+    const res = await fetch(
+      "https://business-api.tiktok.com/open_api/v1.3/business/webhook/update/",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          app_id: cfg.businessAppId,
+          secret: cfg.businessAppSecret,
+          event_type: "DIRECT_MESSAGE",
+          callback_url: resolvedCallbackUrl,
+        }),
+      },
+    );
+    const json = (await res.json().catch(() => ({}))) as {
+      code?: number;
+      message?: string;
+    };
+    if (res.ok && json.code === 0) {
+      return {
+        ok: true,
+        callbackUrl: resolvedCallbackUrl,
+        message: "TikTok DIRECT_MESSAGE webhook registered.",
+      };
+    }
+    const rawMessage = json.message || `TikTok webhook update failed (HTTP ${res.status}).`;
+    return {
+      ok: false,
+      callbackUrl: resolvedCallbackUrl,
+      message: redactSecret(rawMessage, cfg.businessAppSecret),
+    };
+  } catch (err) {
+    const rawMessage =
+      err instanceof Error && err.message
+        ? `Could not reach TikTok webhook endpoint: ${err.message}`
+        : "Could not reach TikTok webhook endpoint.";
+    return {
+      ok: false,
+      callbackUrl: resolvedCallbackUrl,
+      message: redactSecret(rawMessage, cfg.businessAppSecret),
+    };
+  }
+}
+
+export async function getTikTokMessagingWebhook(): Promise<{
+  ok: boolean;
+  registered: boolean;
+  callbackUrl?: string;
+  message: string;
+}> {
+  const cfg = getTikTokRuntimeConfig();
+  if (!cfg.businessAppId || !cfg.businessAppSecret) {
+    return {
+      ok: false,
+      registered: false,
+      message: "TikTok Business API credentials are not configured.",
+    };
+  }
+
+  try {
+    const url = new URL("https://business-api.tiktok.com/open_api/v1.3/business/webhook/list/");
+    url.searchParams.set("app_id", cfg.businessAppId);
+    url.searchParams.set("secret", cfg.businessAppSecret);
+    url.searchParams.set("event_type", "DIRECT_MESSAGE");
+
+    const res = await fetch(url.toString(), { method: "GET" });
+    const json = (await res.json().catch(() => ({}))) as {
+      code?: number;
+      message?: string;
+      data?: {
+        callback_url?: string;
+        webhook_url?: string;
+        list?: Array<{ event_type?: string; callback_url?: string; webhook_url?: string }>;
+      };
+    };
+
+    if (!res.ok || json.code !== 0) {
+      const rawMessage = json.message || `TikTok webhook list failed (HTTP ${res.status}).`;
+      return {
+        ok: false,
+        registered: false,
+        message: redactSecret(rawMessage, cfg.businessAppSecret),
+      };
+    }
+
+    const directCallback =
+      json.data?.callback_url?.trim() || json.data?.webhook_url?.trim() || "";
+    const listItem = Array.isArray(json.data?.list)
+      ? json.data.list.find(
+          (item) =>
+            !item.event_type || item.event_type.trim().toUpperCase() === "DIRECT_MESSAGE",
+        )
+      : undefined;
+    const resolvedCallback =
+      directCallback || listItem?.callback_url?.trim() || listItem?.webhook_url?.trim() || "";
+
+    if (resolvedCallback) {
+      return {
+        ok: true,
+        registered: true,
+        callbackUrl: resolvedCallback,
+        message: `TikTok DIRECT_MESSAGE webhook registered at ${resolvedCallback}.`,
+      };
+    }
+
+    return {
+      ok: true,
+      registered: false,
+      message: "No TikTok DIRECT_MESSAGE webhook callback is registered.",
+    };
+  } catch (err) {
+    const rawMessage =
+      err instanceof Error && err.message
+        ? `Could not reach TikTok webhook endpoint: ${err.message}`
+        : "Could not reach TikTok webhook endpoint.";
+    return {
+      ok: false,
+      registered: false,
+      message: redactSecret(rawMessage, cfg.businessAppSecret),
+    };
+  }
 }
 
 export function isBusinessTikTokConfigured(): boolean {
@@ -1384,7 +1560,7 @@ export async function sendTikTokBusinessDirectMessage(params: {
         },
         body: JSON.stringify({
           business_id: freshChannel.openId,
-          recipient_type: "USER_OPEN_ID",
+          recipient_type: "CONVERSATION",
           recipient: params.recipientId,
           message_type: "TEXT",
           text: { body: params.text },

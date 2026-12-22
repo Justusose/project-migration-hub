@@ -5,6 +5,7 @@ import {
   serializeMediaToken,
   type PendingStorefrontInquiry,
 } from "../../../lib/storefront-types";
+import { parseTikTokDirectMessageEvent } from "../../../lib/tiktok-dm";
 import {
   APP_ID_PATTERN,
   StrictInstagramDirectWebhookPayloadSchema,
@@ -2564,7 +2565,30 @@ export async function handleTikTokWebhookPost(request: Request): Promise<Respons
   let commenterHandle = pickStr(content["from_username"], content["username"], sender["username"]);
   let commenterAvatar = pickStr(content["profile_image"], sender["profile_image"]);
   const parentCommentId = pickStr(content["parent_comment_id"]);
-  let isReply = Boolean(parentCommentId && parentCommentId !== "0");
+  const isReplyEvent = Boolean(parentCommentId && parentCommentId !== "0");
+  let isReply = isReplyEvent;
+
+  if (!isCommentEvent) {
+    const dm = parseTikTokDirectMessageEvent(event, content);
+    if (dm.skip) {
+      await recordWebhookEvent({
+        provider: "tiktok",
+        eventType: `${event || "tiktok"}_${dm.skip}`,
+        tenantUserId: matched.userId,
+        tenantSlug: matched.slug,
+        status: "skipped",
+        httpStatus: 200,
+        signatureVerified: true,
+        payloadSummary: `Skipped TikTok ${event || "dm"} event (${dm.skip})`,
+        rawPayload: "",
+      }).catch(() => undefined);
+      return jsonResponse({ ok: true, ingested: 0 });
+    }
+    text = dm.text;
+    senderId = dm.conversationId || dm.userId || senderId;
+    if (dm.displayName) customerName = dm.displayName;
+    if (dm.avatar) commenterAvatar = dm.avatar;
+  }
 
   // TikTok comment.update webhooks often omit text — fetch comment body from Business API if needed
   if (isCommentEvent && !text && postId !== "general") {
