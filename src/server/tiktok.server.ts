@@ -290,10 +290,66 @@ export function normalizeTikTokPropertyDomain(raw?: string): string {
     .trim();
 }
 
+function extractTikTokVerificationSignature(value: unknown, secret: string, depth = 0): string {
+  if (depth > 5 || value == null) return "";
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (/tiktok-(?:developers-)?site-verification=/i.test(trimmed)) {
+      return redactSecret(trimmed, secret);
+    }
+    return "";
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = extractTikTokVerificationSignature(item, secret, depth + 1);
+      if (found) return found;
+    }
+    return "";
+  }
+  if (typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    for (const key of [
+      "signature",
+      "verify_code",
+      "verification_code",
+      "property_signature",
+      "dns_txt",
+      "txt_record",
+      "verification_token",
+      "verify_token",
+      "file_content",
+      "url_signature",
+    ]) {
+      const candidate = obj[key];
+      if (typeof candidate === "string" && candidate.trim()) {
+        return redactSecret(candidate.trim(), secret);
+      }
+    }
+    for (const nestedVal of Object.values(obj)) {
+      const found = extractTikTokVerificationSignature(nestedVal, secret, depth + 1);
+      if (found) return found;
+    }
+  }
+  return "";
+}
+
+function safeRawDetails(data: unknown, secret: string): string | undefined {
+  if (data == null) return undefined;
+  try {
+    const serialized = redactSecret(JSON.stringify(data, null, 2), secret);
+    return serialized && serialized !== "{}" && serialized !== "[]"
+      ? serialized.slice(0, 1500)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function listTikTokUrlProperties(): Promise<{
   ok: boolean;
   properties: TikTokUrlPropertyEntry[];
   message: string;
+  rawDetails?: string;
 }> {
   const cfg = getTikTokRuntimeConfig();
   if (!cfg.businessAppId || !cfg.businessAppSecret) {
@@ -313,10 +369,7 @@ export async function listTikTokUrlProperties(): Promise<{
     const json = (await res.json().catch(() => ({}))) as {
       code?: number;
       message?: string;
-      data?: {
-        url_properties?: Array<Record<string, unknown>>;
-        list?: Array<Record<string, unknown>>;
-      };
+      data?: Record<string, unknown> | Array<Record<string, unknown>>;
     };
 
     if (!res.ok || json.code !== 0) {
@@ -328,13 +381,21 @@ export async function listTikTokUrlProperties(): Promise<{
       };
     }
 
-    const rawItems = Array.isArray(json.data?.url_properties)
-      ? json.data.url_properties
-      : Array.isArray(json.data?.list)
-        ? json.data.list
-        : Array.isArray(json.data)
-          ? (json.data as Array<Record<string, unknown>>)
-          : [];
+    const dataObj =
+      json.data && typeof json.data === "object" && !Array.isArray(json.data)
+        ? json.data
+        : {};
+    const rawItems = Array.isArray(json.data)
+      ? json.data
+      : Array.isArray(dataObj["url_properties"])
+        ? (dataObj["url_properties"] as Array<Record<string, unknown>>)
+        : Array.isArray(dataObj["property_list"])
+          ? (dataObj["property_list"] as Array<Record<string, unknown>>)
+          : Array.isArray(dataObj["properties"])
+            ? (dataObj["properties"] as Array<Record<string, unknown>>)
+            : Array.isArray(dataObj["list"])
+              ? (dataObj["list"] as Array<Record<string, unknown>>)
+              : [];
 
     const properties: TikTokUrlPropertyEntry[] = rawItems.map((prop) => {
       const meta =
@@ -347,16 +408,7 @@ export async function listTikTokUrlProperties(): Promise<{
           : typeof meta["property_status"] === "number"
             ? meta["property_status"]
             : -1;
-      const sigRaw =
-        typeof prop["signature"] === "string"
-          ? prop["signature"]
-          : typeof prop["verify_code"] === "string"
-            ? prop["verify_code"]
-            : typeof prop["verification_code"] === "string"
-              ? prop["verification_code"]
-              : typeof meta["signature"] === "string"
-                ? meta["signature"]
-                : "";
+      const signature = extractTikTokVerificationSignature(prop, cfg.businessAppSecret);
       const propertyType =
         typeof meta["property_type"] === "number" ? meta["property_type"] : 1;
       const targetUrl = String(meta["url"] ?? meta["domain"] ?? prop["url"] ?? "").trim();
@@ -366,13 +418,20 @@ export async function listTikTokUrlProperties(): Promise<{
         status: statusRaw,
         statusLabel: tikTokPropertyStatusLabel(statusRaw),
       };
-      if (sigRaw.trim()) entry.signature = redactSecret(sigRaw.trim(), cfg.businessAppSecret);
+      if (signature) entry.signature = signature;
       return entry;
     });
+
+    const missingAnySig = properties.some((p) => p.status !== 1 && !p.signature);
+    const rawDetails =
+      (properties.length === 0 && json.data != null) || missingAnySig
+        ? safeRawDetails(json.data, cfg.businessAppSecret)
+        : undefined;
 
     return {
       ok: true,
       properties,
+      ...(rawDetails ? { rawDetails } : {}),
       message:
         properties.length > 0
           ? `Found ${properties.length} registered URL propert${properties.length === 1 ? "y" : "ies"}.`
@@ -398,6 +457,7 @@ export async function addTikTokUrlProperty(rawDomain?: string): Promise<{
   statusLabel: "Pending" | "Verified" | "Failed" | "Unknown";
   signature?: string;
   message: string;
+  rawDetails?: string;
 }> {
   const domain = normalizeTikTokPropertyDomain(rawDomain);
   const cfg = getTikTokRuntimeConfig();
@@ -442,24 +502,26 @@ export async function addTikTokUrlProperty(rawDomain?: string): Promise<{
     }
 
     const data = json.data ?? {};
-    const meta =
-      data["url_property_meta"] && typeof data["url_property_meta"] === "object"
-        ? (data["url_property_meta"] as Record<string, unknown>)
-        : {};
     const status = typeof data["property_status"] === "number" ? data["property_status"] : 0;
-    const sigRaw =
-      typeof data["signature"] === "string"
-        ? data["signature"]
-        : typeof data["verify_code"] === "string"
-          ? data["verify_code"]
-          : typeof data["verification_code"] === "string"
-            ? data["verification_code"]
-            : typeof meta["signature"] === "string"
-              ? meta["signature"]
-              : "";
-    const signature = sigRaw.trim()
-      ? redactSecret(sigRaw.trim(), cfg.businessAppSecret)
-      : undefined;
+    let signature = extractTikTokVerificationSignature(data, cfg.businessAppSecret);
+    let rawDetails: string | undefined;
+
+    if (!signature) {
+      const listed = await listTikTokUrlProperties();
+      const matched = listed.properties.find((p) => p.url.toLowerCase().includes(domain));
+      if (matched?.signature) {
+        signature = matched.signature;
+      } else {
+        rawDetails = safeRawDetails(
+          {
+            addResponse: data,
+            listProperties: listed.properties,
+            ...(listed.rawDetails ? { listRaw: listed.rawDetails } : {}),
+          },
+          cfg.businessAppSecret,
+        );
+      }
+    }
 
     return {
       ok: true,
@@ -467,9 +529,10 @@ export async function addTikTokUrlProperty(rawDomain?: string): Promise<{
       status,
       statusLabel: tikTokPropertyStatusLabel(status),
       ...(signature ? { signature } : {}),
+      ...(!signature && rawDetails ? { rawDetails } : {}),
       message: signature
         ? `Added ${domain}. Add the DNS TXT record below, then click Verify.`
-        : `Added ${domain} (status: ${tikTokPropertyStatusLabel(status)}).`,
+        : `Added ${domain} (status: ${tikTokPropertyStatusLabel(status)}). Check the TikTok response below for the verification token.`,
     };
   } catch (err) {
     const rawMessage =

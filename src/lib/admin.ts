@@ -1392,6 +1392,7 @@ export interface AdminTikTokStatusResponse {
     ok: boolean;
     properties: AdminTikTokUrlProperty[];
     message: string;
+    rawDetails?: string;
   };
   webhookResult: {
     ok: boolean;
@@ -1420,6 +1421,7 @@ export async function adminTikTokPropertyAction(params: {
     statusLabel: "Pending" | "Verified" | "Failed" | "Unknown";
     signature?: string;
     message: string;
+    rawDetails?: string;
   }>("/api/admin/system/tiktok/property", {
     method: "POST",
     body: JSON.stringify(params),

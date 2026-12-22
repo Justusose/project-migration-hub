@@ -77,6 +77,7 @@ function SystemConsole() {
   const [ttDomain, setTtDomain] = useState("selliboo.com.ng");
   const [ttWebhookUrl, setTtWebhookUrl] = useState("");
   const [ttLastSignature, setTtLastSignature] = useState<string>("");
+  const [ttLastRawDetails, setTtLastRawDetails] = useState<string>("");
   const tiktokQuery = useAdminTikTokStatus(tab === "tiktok");
 
   // Webhooks filter & drawer
@@ -222,7 +223,12 @@ function SystemConsole() {
     mutationFn: (params: { action: "add" | "verify"; domain: string }) =>
       adminTikTokPropertyAction(params),
     onSuccess: (res) => {
-      if (res.signature) setTtLastSignature(res.signature);
+      if (res.signature) {
+        setTtLastSignature(res.signature);
+        setTtLastRawDetails("");
+      } else if (res.rawDetails) {
+        setTtLastRawDetails(res.rawDetails);
+      }
       if (res.ok) toast.success(res.message);
       else toast.error(res.message);
       void qc.invalidateQueries({ queryKey: ["admin", "system", "tiktok"] });
@@ -1392,6 +1398,17 @@ function SystemConsole() {
                       <span>Copy</span>
                     </button>
                   </div>
+                </div>
+              )}
+
+              {!ttLastSignature && (ttLastRawDetails || tiktokQuery.data?.propertiesResult.rawDetails) && (
+                <div className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] p-3 text-xs space-y-2">
+                  <p className="font-semibold text-[#92400E]">
+                    TikTok response details (sanitized — no secrets):
+                  </p>
+                  <pre className="max-h-56 overflow-auto rounded bg-[#16132B] p-3 font-mono text-[11px] text-[#D8FA78]">
+                    {ttLastRawDetails || tiktokQuery.data?.propertiesResult.rawDetails}
+                  </pre>
                 </div>
               )}
 
