@@ -21,11 +21,16 @@ export const Route = createFileRoute("/_authenticated/inbox_/new")({
 });
 
 const CHANNEL_OPTIONS = [
-  { id: "WhatsApp", label: "WhatsApp", note: "Send or open directly in WhatsApp" },
-  { id: "Instagram", label: "Instagram", note: "Reply to IG DM conversations" },
-  { id: "Facebook", label: "Facebook", note: "Messenger customer conversations" },
-  { id: "TikTok", label: "TikTok", note: "TikTok Business DM conversations" },
-  { id: "Website", label: "Website", note: "Storefront inquiries & walk-ins" },
+  { id: "WhatsApp", label: "WhatsApp", note: "Send or open directly in WhatsApp", disabled: false },
+  { id: "Instagram", label: "Instagram", note: "Reply to IG DM conversations", disabled: false },
+  { id: "Facebook", label: "Facebook", note: "Messenger customer conversations", disabled: false },
+  {
+    id: "TikTok",
+    label: "TikTok (Coming soon)",
+    note: "DMs coming soon · Posting & comments active",
+    disabled: true,
+  },
+  { id: "Website", label: "Website", note: "Storefront inquiries & walk-ins", disabled: false },
 ] as const;
 
 type NewChatChannel = (typeof CHANNEL_OPTIONS)[number]["id"];
@@ -296,12 +301,17 @@ function NewInboxChatPage() {
                   <button
                     key={opt.id}
                     type="button"
+                    disabled={opt.disabled}
                     aria-pressed={active}
-                    onClick={() => setChannel(opt.id)}
+                    onClick={() => {
+                      if (!opt.disabled) setChannel(opt.id);
+                    }}
                     className={`flex min-h-[58px] items-start gap-2.5 rounded-xl border p-3 text-left transition-colors ${
-                      active
-                        ? "border-[#6039F5] bg-[#F7F6FC]"
-                        : "border-[#E5E2F5] bg-white hover:border-[#C6C0DE]"
+                      opt.disabled
+                        ? "cursor-not-allowed border-[#E5E2F5] bg-[#FAF9FE] opacity-65"
+                        : active
+                          ? "border-[#6039F5] bg-[#F7F6FC]"
+                          : "border-[#E5E2F5] bg-white hover:border-[#C6C0DE]"
                     }`}
                   >
                     <span

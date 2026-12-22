@@ -83,6 +83,7 @@ import {
 import {
   addTikTokUrlProperty,
   getTikTokMessagingWebhook,
+  getTikTokRuntimeConfig,
   isTikTokMessagingEnabled,
   isTikTokOAuthConfigured,
   listTikTokUrlProperties,
@@ -2996,6 +2997,10 @@ export async function handleAdminRoute(
     return jsonResponse({
       configured,
       messagingEnabled: isTikTokMessagingEnabled(),
+      requestedScopes: getTikTokRuntimeConfig()
+        .businessScopes.split(/[,\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean),
       defaultDomain: normalizeTikTokPropertyDomain(),
       webhookCallbackUrl: tiktokWebhookCallbackUrl(),
       propertiesResult,

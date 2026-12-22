@@ -64,6 +64,17 @@ describe("TikTok Business Messaging integration", () => {
       expect(scopes).toContain("user.info.basic");
       expect(scopes).toContain("comment.list.manage");
     }
+
+    process.env["TIKTOK_MESSAGING_ENABLED"] = "true";
+    process.env["TIKTOK_BUSINESS_SCOPES"] = "user.info.basic, video.list, ";
+    const explicitWithoutDm = getTikTokRuntimeConfig();
+    expect(explicitWithoutDm.businessScopes).toBe("user.info.basic,video.list");
+    expect(explicitWithoutDm.businessScopes).not.toContain("message.list");
+
+    process.env["TIKTOK_BUSINESS_SCOPES"] = "user.info.basic,message.list.read,message.list.send";
+    const explicitCfg = getTikTokRuntimeConfig();
+    expect(explicitCfg.businessScopes).toBe("user.info.basic,message.list.read,message.list.send");
+    expect(explicitCfg.businessScopes).not.toContain("message.list.manage");
   });
 
   it("sends replies using recipient_type CONVERSATION and the conversation id", async () => {

@@ -1395,6 +1395,7 @@ export interface AdminTikTokWebhookStatus {
 export interface AdminTikTokStatusResponse {
   configured: boolean;
   messagingEnabled: boolean;
+  requestedScopes?: string[];
   defaultDomain: string;
   webhookCallbackUrl: string;
   propertiesResult: {

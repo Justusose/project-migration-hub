@@ -75,13 +75,13 @@ export function getTikTokRuntimeConfig(): TikTokRuntimeConfig {
     "TIKTOK_CLIENT_SECRET",
     "TIKTOK_SECRET",
   ]);
-  const baseScopes =
-    process.env["TIKTOK_BUSINESS_SCOPES"]?.trim() ||
-    process.env["TIKTOK_SCOPES"]?.trim() ||
-    DEFAULT_TIKTOK_BUSINESS_SCOPES;
-  const businessScopes = isTikTokMessagingEnabled()
-    ? mergeTikTokScopes(baseScopes, TIKTOK_MESSAGING_SCOPES)
-    : baseScopes;
+  const explicitScopes =
+    process.env["TIKTOK_BUSINESS_SCOPES"]?.trim() || process.env["TIKTOK_SCOPES"]?.trim() || "";
+  const businessScopes = explicitScopes
+    ? mergeTikTokScopes(explicitScopes, "")
+    : isTikTokMessagingEnabled()
+      ? mergeTikTokScopes(DEFAULT_TIKTOK_BUSINESS_SCOPES, TIKTOK_MESSAGING_SCOPES)
+      : DEFAULT_TIKTOK_BUSINESS_SCOPES;
   const businessAuthUrl =
     process.env["TIKTOK_BUSINESS_AUTH_URL"]?.trim() || TIKTOK_ACCOUNT_HOLDER_AUTH_URL;
   const advertiserAuthUrl =

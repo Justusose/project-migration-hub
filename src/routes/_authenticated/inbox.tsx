@@ -1793,7 +1793,7 @@ function InboxPage() {
                     ["WhatsApp", "WhatsApp"],
                     ["Instagram", "Instagram"],
                     ["Facebook", "Facebook"],
-                    ["TikTok", "TikTok"],
+                    ["TikTok", "TikTok · Soon"],
                   ] as const
                 ).map(([key, label]) => (
                   <button
@@ -1846,7 +1846,37 @@ function InboxPage() {
             )}
 
             <div className="flex-1 overflow-y-auto divide-y divide-[#F5F3FB]">
-              {convsLoading ? (
+              {filterTab === "TikTok" ? (
+                <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#F2EEFE] text-[#6039F5]">
+                    <Clock size={22} aria-hidden="true" />
+                  </div>
+                  <p className="mt-3 text-xs font-semibold uppercase tracking-wide text-[#6039F5]">
+                    Coming soon
+                  </p>
+                  <h2 className="mt-1 text-base font-bold text-[#16132B]">
+                    TikTok Direct Messages
+                  </h2>
+                  <p className="mt-2 max-w-xs text-xs leading-relaxed text-[#524E6E]">
+                    TikTok DM syncing and replies in Inbox are coming soon. Your TikTok Business
+                    connection, posting, and comment replies are active right now.
+                  </p>
+                  <div className="mt-5 flex w-full max-w-xs flex-col gap-2">
+                    <Link to="/manage-accounts" className="btn btn-primary w-full justify-center">
+                      Open Social Studio
+                    </Link>
+                    <Link to="/social-leads" className="btn btn-secondary w-full justify-center">
+                      View TikTok comments
+                    </Link>
+                    <Link
+                      to="/settings"
+                      className="mt-1 text-xs font-semibold text-[#524E6E] hover:text-[#16132B] hover:underline"
+                    >
+                      Manage TikTok channel
+                    </Link>
+                  </div>
+                </div>
+              ) : convsLoading ? (
                 <div className="p-4 space-y-3">
                   {[1, 2, 3, 4].map((n) => (
                     <div key={n} className="flex items-center gap-3">

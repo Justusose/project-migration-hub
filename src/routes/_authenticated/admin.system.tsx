@@ -1520,6 +1520,37 @@ function SystemConsole() {
                 </div>
               </div>
 
+              {tiktokQuery.data?.requestedScopes &&
+                tiktokQuery.data.requestedScopes.length > 0 && (
+                  <div className="rounded-lg border border-[#E5E2F5] bg-[#FAF9FE] p-3 text-xs space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="font-semibold text-[#16132B]">
+                        Requested OAuth scopes ({tiktokQuery.data.requestedScopes.length})
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void copyText(
+                            "TikTok scopes",
+                            tiktokQuery.data!.requestedScopes!.join(","),
+                          )
+                        }
+                        className="inline-flex items-center gap-1 font-semibold text-[#6039F5] hover:underline"
+                      >
+                        <Copy size={12} aria-hidden="true" />
+                        Copy
+                      </button>
+                    </div>
+                    <p className="break-words font-mono text-[11px] leading-relaxed text-[#524E6E]">
+                      {tiktokQuery.data.requestedScopes.join(", ")}
+                    </p>
+                    <p className="text-[11px] text-[#524E6E]">
+                      Every scope above must be approved on your TikTok for Business app, or TikTok
+                      will block login with a <code className="font-mono">scope</code> error.
+                    </p>
+                  </div>
+                )}
+
               {(tiktokQuery.data?.webhookResult.callbackUrl ||
                 tiktokQuery.data?.commentWebhookResult?.callbackUrl) && (
                 <div className="rounded-lg border border-[#F1EFF9] bg-[#FAF9FE] p-3 text-xs space-y-1.5">

@@ -401,6 +401,7 @@ import {
   formatTikTokOAuthError,
   getTikTokRuntimeConfig,
   isBusinessTikTokConfigured,
+  isTikTokMessagingEnabled,
   isTikTokOAuthConfigured,
   resolveTikTokAuthorizeUrl,
   resolveTikTokRedirectUri,
@@ -1466,7 +1467,9 @@ function toPublicTikTokSlot(ch?: TenantTikTokChannel): TikTokPublicChannelSlot {
               }
             : {
                 status: "healthy",
-                detail: "TikTok Business API connected · publishing, comments & Business DMs active",
+                detail: isTikTokMessagingEnabled()
+                  ? "TikTok Business API connected · publishing, comments & Business DMs active"
+                  : "TikTok Business API connected · publishing & comments active (DMs coming soon)",
               }))
       : { status: "disconnected", detail: "Not connected" },
   };

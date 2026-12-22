@@ -13,7 +13,11 @@ import {
   getTenantChannels,
   type TenantSocialChannels,
 } from "./storefront-store.server";
-import { isBusinessTikTokConfigured, resolveTikTokRedirectUri } from "./tiktok.server";
+import {
+  isBusinessTikTokConfigured,
+  isTikTokMessagingEnabled,
+  resolveTikTokRedirectUri,
+} from "./tiktok.server";
 
 function classifyWebhookChannel(ev: WebhookEventRecord): DiagnosticChannelKey | null {
   const type = (ev.eventType || "").toLowerCase();
@@ -404,13 +408,15 @@ function buildTikTokRow(params: {
     ? `Ready · callback ${redirectUri.replace(/^https?:\/\//, "")}`
     : "TikTok Business app keys missing";
 
+  const messagingEnabled = isTikTokMessagingEnabled();
   const grantedScopes = Array.isArray(bizTt?.scopes)
     ? bizTt.scopes.map((s) => s.trim().toLowerCase()).filter(Boolean)
     : [];
   const hasRecordedScopes = grantedScopes.length > 0;
-  const missingDmScopes = hasRecordedScopes
-    ? ["message.list.read", "message.list.send"].filter((req) => !grantedScopes.includes(req))
-    : [];
+  const missingDmScopes =
+    messagingEnabled && hasRecordedScopes
+      ? ["message.list.read", "message.list.send"].filter((req) => !grantedScopes.includes(req))
+      : [];
 
   let tokenLevel: DiagnosticLevel = "disconnected";
   let tokenValidity = "disconnected";
@@ -427,7 +433,7 @@ function buildTikTokRow(params: {
     } else if (isAdvertiser) {
       tokenLevel = "warning";
       tokenValidity = "advertiser_mode";
-      tokenDetail = "Advertiser mode (DMs require Account Holder mode)";
+      tokenDetail = "Advertiser mode (posting & comments require Account Holder mode)";
     } else if (missingDmScopes.length > 0) {
       tokenLevel = "warning";
       tokenValidity = "missing_dm_scopes";
@@ -435,7 +441,9 @@ function buildTikTokRow(params: {
     } else {
       tokenLevel = "healthy";
       tokenValidity = "valid";
-      tokenDetail = "Account Holder token active";
+      tokenDetail = messagingEnabled
+        ? "Account Holder token active"
+        : "Account Holder token active (DMs coming soon)";
     }
   }
 
@@ -461,13 +469,15 @@ function buildTikTokRow(params: {
       outboundDetail = "DMs unavailable in Advertiser mode";
     } else if (!hasToken) {
       outboundLevel = "warning";
-      outboundDetail = "Missing token for Business DMs";
+      outboundDetail = "Missing token for TikTok Business API";
     } else if (missingDmScopes.length > 0) {
       outboundLevel = "warning";
       outboundDetail = `Reconnect required for Business DMs (${missingDmScopes.join(", ")})`;
     } else {
       outboundLevel = "healthy";
-      outboundDetail = "Ready for text Business DMs";
+      outboundDetail = messagingEnabled
+        ? "Ready for text Business DMs"
+        : "Publishing & comments active (DMs coming soon)";
     }
   }
 
