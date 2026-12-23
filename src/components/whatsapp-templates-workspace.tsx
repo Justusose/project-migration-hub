@@ -36,6 +36,8 @@ import {
   bumpTemplateVersionName,
   computeStarterPackReadiness,
   explainMetaTemplateRejection,
+  findStarterTemplateByName,
+  formatVersionSuffixLabel,
   lintMetaTemplateDraft,
   type MetaTemplateTriggerKey,
 } from "@/lib/meta-template-assistant";
@@ -337,20 +339,36 @@ export function WhatsAppTemplatesWorkspace({
     }
   }
 
-  function openResubmitEditor(tpl: WhatsAppTemplateItem) {
-    const fixedBody = autoFixTemplateBody(tpl.body);
+  function openResubmitEditor(
+    tpl: WhatsAppTemplateItem,
+    categoryOverride?: WhatsAppTemplateCategory,
+  ) {
+    const nextCategory = categoryOverride ?? tpl.category;
+    const guide = explainMetaTemplateRejection(tpl.rejectionReason);
+    const matchedStarter = findStarterTemplateByName(tpl.name);
+    const useStrictUtilityCopy =
+      nextCategory === "UTILITY" &&
+      matchedStarter &&
+      (guide.code === "INCORRECT_CATEGORY" || guide.code === "TAG_CONTENT_MISMATCH");
+
+    const fixedBody = useStrictUtilityCopy
+      ? matchedStarter.strictBodyText
+      : autoFixTemplateBody(tpl.body);
     const idxs = extractPlaceholderIndices(fixedBody);
-    const existingExamples = tpl.components?.body?.exampleValues ?? [];
+    const existingExamples = useStrictUtilityCopy
+      ? [...matchedStarter.strictExampleValues]
+      : (tpl.components?.body?.exampleValues ?? []);
+
     setCreateForm({
       name: bumpTemplateVersionName(tpl.name),
-      category: tpl.category,
+      category: nextCategory,
       language: tpl.language || "en",
       headerFormat: tpl.components?.header?.format === "TEXT" ? "TEXT" : "NONE",
       headerText: tpl.components?.header?.text ?? "",
       headerExample: tpl.components?.header?.example ?? "",
       bodyText: fixedBody,
       bodyExamples: idxs.map((idx, pos) => existingExamples[pos] || `Sample ${idx}`),
-      footerText: tpl.components?.footer?.text ?? "",
+      footerText: useStrictUtilityCopy ? "" : (tpl.components?.footer?.text ?? ""),
       buttons: (tpl.components?.buttons ?? []).map((b) => ({ ...b })),
     });
     setCreateOpen(true);
@@ -599,7 +617,7 @@ export function WhatsAppTemplatesWorkspace({
                             }
                             className="min-h-[34px] rounded-md border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
                           >
-                            Resubmit _v2
+                            Resubmit {formatVersionSuffixLabel(row.matchedName || row.definition.name)}
                           </button>
                         )}
                       </div>
@@ -728,15 +746,22 @@ export function WhatsAppTemplatesWorkspace({
 
                     {(tpl.rejectionReason || tpl.status === "rejected" || tpl.status === "paused") && (() => {
                       const guide = explainMetaTemplateRejection(tpl.rejectionReason);
+                      const isCategoryIssue =
+                        guide.code === "INCORRECT_CATEGORY" || guide.code === "TAG_CONTENT_MISMATCH";
                       return (
                         <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3 text-xs space-y-2">
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="space-y-0.5">
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div className="min-w-0 flex-1 space-y-0.5">
                               <p className="flex items-center gap-1.5 font-semibold text-[#B42318]">
                                 <AlertTriangle size={13} aria-hidden="true" />
                                 <span>{guide.headline}</span>
                               </p>
                               <p className="text-[#7F1D1D]">{guide.explanation}</p>
+                              {tpl.rejectionReason && (
+                                <p className="text-[11px] font-mono text-[#991B1B]">
+                                  Meta code: {tpl.rejectionReason}
+                                </p>
+                              )}
                             </div>
                             <div className="flex shrink-0 flex-wrap gap-2">
                               {guide.requiresReconnect ? (
@@ -748,14 +773,25 @@ export function WhatsAppTemplatesWorkspace({
                                   Reconnect WhatsApp
                                 </Link>
                               ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => openResubmitEditor(tpl)}
-                                  className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-[#C6C0DE] bg-white px-3 font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
-                                >
-                                  <Wrench size={12} aria-hidden="true" />
-                                  <span>Edit &amp; resubmit</span>
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => openResubmitEditor(tpl)}
+                                    className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-[#C6C0DE] bg-white px-3 font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
+                                  >
+                                    <Wrench size={12} aria-hidden="true" />
+                                    <span>Edit &amp; resubmit</span>
+                                  </button>
+                                  {isCategoryIssue && tpl.category === "UTILITY" && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openResubmitEditor(tpl, "MARKETING")}
+                                      className="inline-flex min-h-[34px] items-center rounded-md border border-[#FECACA] bg-white px-3 font-semibold text-[#B42318] hover:bg-[#FEF2F2]"
+                                    >
+                                      Edit as Marketing
+                                    </button>
+                                  )}
+                                </>
                               )}
                             </div>
                           </div>

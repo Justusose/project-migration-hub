@@ -4,6 +4,8 @@ import {
   bumpTemplateVersionName,
   computeStarterPackReadiness,
   explainMetaTemplateRejection,
+  findStarterTemplateByName,
+  formatVersionSuffixLabel,
   lintMetaTemplateDraft,
   META_STARTER_TEMPLATE_PACK,
   recommendBestWhatsAppTemplate,
@@ -29,6 +31,19 @@ describe("META_STARTER_TEMPLATE_PACK", () => {
         expect(res.canSubmit).toBe(true);
         expect(res.errorCount).toBe(0);
         expect(res.warningCount).toBe(0);
+
+        const strictRes = lintMetaTemplateDraft({
+          platform,
+          name: bumpTemplateVersionName(def.name),
+          category: def.category,
+          bodyText: def.strictBodyText,
+          exampleValues: def.strictExampleValues,
+        });
+        expect(
+          strictRes.issues,
+          `${platform} strict retry template "${def.name}" should have zero lint issues`,
+        ).toEqual([]);
+        expect(strictRes.canSubmit).toBe(true);
       }
     }
   });
@@ -127,6 +142,10 @@ describe("autoFixTemplateBody & bumpTemplateVersionName", () => {
     expect(bumpTemplateVersionName("order_update_v9")).toBe("order_update_v10");
     expect(bumpTemplateVersionName("custom_receipt")).toBe("custom_receipt_v2");
     expect(bumpTemplateVersionName("My Bad Name!")).toBe("my_bad_name_v2");
+    expect(formatVersionSuffixLabel("selliboo_pickup_ready_v2")).toBe("_v3");
+    expect(formatVersionSuffixLabel("selliboo_pickup_ready_v1")).toBe("_v2");
+    expect(findStarterTemplateByName("selliboo_pickup_ready_v2")?.key).toBe("pickup_ready");
+    expect(findStarterTemplateByName("my_custom_promo_v1")).toBeNull();
   });
 });
 
@@ -166,6 +185,18 @@ describe("computeStarterPackReadiness", () => {
     expect(readiness.pendingCount).toBe(1);
     expect(readiness.needsFixCount).toBe(2);
     expect(readiness.missingCount).toBe(1);
+  });
+
+  it("picks the highest version when multiple rejected versions exist", () => {
+    const readiness = computeStarterPackReadiness({
+      channel: "whatsapp",
+      existing: [
+        { id: "p1", name: "selliboo_pickup_ready_v1", status: "rejected" },
+        { id: "p2", name: "selliboo_pickup_ready_v2", status: "rejected" },
+      ],
+    });
+    const pickup = readiness.rows.find((r) => r.definition.key === "pickup_ready");
+    expect(pickup?.matchedName).toBe("selliboo_pickup_ready_v2");
   });
 
   it("treats local unverified Messenger rows without metaTemplateId as missing or rejected", () => {

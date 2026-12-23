@@ -32,6 +32,8 @@ export interface MetaStarterTemplateDefinition {
   headerExample?: string | undefined;
   bodyText: string;
   exampleValues: readonly string[];
+  strictBodyText: string;
+  strictExampleValues: readonly string[];
   footerText?: string | undefined;
   buttonLabel?: string | undefined;
 }
@@ -49,7 +51,10 @@ export const META_STARTER_TEMPLATE_PACK: readonly MetaStarterTemplateDefinition[
     bodyText:
       "Hello {{1}}, your order #{{2}} for {{3}} has been confirmed. Total amount: {{4}}. We will share your next update here.",
     exampleValues: ["Adaeze", "1048", "Linen Midi Dress", "₦28,500"],
-    footerText: "Reply STOP to opt out of order updates",
+    strictBodyText:
+      "Order #{{2}} confirmation for {{1}}: Item {{3}}, total amount {{4}}. Processing has started for this order.",
+    strictExampleValues: ["Adaeze", "1048", "Linen Midi Dress", "₦28,500"],
+    footerText: "Order status notification",
     buttonLabel: "View Order Receipt",
   },
   {
@@ -64,7 +69,10 @@ export const META_STARTER_TEMPLATE_PACK: readonly MetaStarterTemplateDefinition[
     bodyText:
       "Hi {{1}}, we verified your payment of {{2}} for order #{{3}}. Your official receipt is ready whenever you need it.",
     exampleValues: ["Chidi", "₦42,000", "1052"],
-    footerText: "Thank you for your order",
+    strictBodyText:
+      "Payment receipt for {{1}}: Payment of {{2}} for order #{{3}} has been verified and recorded.",
+    strictExampleValues: ["Chidi", "₦42,000", "1052"],
+    footerText: "Payment confirmation notice",
     buttonLabel: "Open Receipt",
   },
   {
@@ -79,7 +87,10 @@ export const META_STARTER_TEMPLATE_PACK: readonly MetaStarterTemplateDefinition[
     bodyText:
       "Update on order #{{1}}: your package is now with the dispatch rider heading to {{2}}. Please keep your phone reachable for delivery.",
     exampleValues: ["1052", "Lekki Phase 1, Lagos"],
-    footerText: "Reply here if delivery details changed",
+    strictBodyText:
+      "Dispatch notification for order #{{1}}: Your package has left the warehouse for delivery to {{2}}. Delivery is now in progress.",
+    strictExampleValues: ["1052", "Lekki Phase 1, Lagos"],
+    footerText: "Delivery status notification",
     buttonLabel: "Track Delivery",
   },
   {
@@ -92,9 +103,12 @@ export const META_STARTER_TEMPLATE_PACK: readonly MetaStarterTemplateDefinition[
     messengerLanguage: "en_US",
     channels: ["whatsapp", "messenger"],
     bodyText:
-      "Hello {{1}}, your order #{{2}} is packed and ready for pickup at {{3}}. Share your order number when you arrive.",
+      "Order update for {{1}}: your order #{{2}} is now ready for pickup at {{3}}. Please present your order number at collection.",
     exampleValues: ["Tola", "1064", "Ikeja Storefront"],
-    footerText: "Reply here if you need pickup directions",
+    strictBodyText:
+      "Order #{{2}} fulfillment update for {{1}}: Your order is ready for collection at {{3}}. Present your order number to collect your items.",
+    strictExampleValues: ["Tola", "1064", "Ikeja Storefront"],
+    footerText: "Order pickup notification",
   },
   {
     key: "payment_reminder",
@@ -108,9 +122,24 @@ export const META_STARTER_TEMPLATE_PACK: readonly MetaStarterTemplateDefinition[
     bodyText:
       "Hello {{1}}, order #{{2}} for {{3}} is still awaiting confirmation of payment. Let us know if you need the payment link again.",
     exampleValues: ["Emeka", "1071", "₦19,500"],
-    footerText: "Reply STOP to opt out of reminders",
+    strictBodyText:
+      "Order #{{2}} status for {{1}}: Payment of {{3}} is still pending confirmation for this order.",
+    strictExampleValues: ["Emeka", "1071", "₦19,500"],
+    footerText: "Payment status notification",
   },
 ] as const;
+
+export function findStarterTemplateByName(name: string): MetaStarterTemplateDefinition | null {
+  const lower = (name || "").trim().toLowerCase();
+  if (!lower) return null;
+  for (const def of META_STARTER_TEMPLATE_PACK) {
+    const basePrefix = def.name.replace(/_v\d+$/, "").toLowerCase();
+    if (lower === def.name.toLowerCase() || lower.startsWith(`${basePrefix}_v`)) {
+      return def;
+    }
+  }
+  return null;
+}
 
 export type TemplateLintSeverity = "error" | "warning";
 
@@ -388,6 +417,15 @@ export function bumpTemplateVersionName(name: string): string {
   return `${clean || "template"}_v2`.slice(0, 512);
 }
 
+/**
+ * Returns just the next version suffix label for buttons (e.g. "_v3").
+ */
+export function formatVersionSuffixLabel(currentName: string): string {
+  const bumped = bumpTemplateVersionName(currentName);
+  const match = /(_v\d+)$/.exec(bumped);
+  return match?.[1] ?? "_v2";
+}
+
 export interface MetaRejectionGuidance {
   code: string;
   headline: string;
@@ -555,11 +593,17 @@ export function computeStarterPackReadiness(params: {
 
   const rows: StarterPackRowStatus[] = relevantDefs.map((definition) => {
     const basePrefix = definition.name.replace(/_v\d+$/, "");
-    // Prefer exact match, then versioned bump match (e.g. _v2), preferring approved > pending > rejected
-    const candidates = params.existing.filter((item) => {
-      const n = item.name.toLowerCase();
-      return n === definition.name || n.startsWith(`${basePrefix}_v`);
-    });
+    // Prefer exact match, then versioned bump match (e.g. _v2), preferring approved > pending > rejected and newest version first
+    const extractVer = (name: string) => {
+      const m = /_v(\d+)$/i.exec(name);
+      return m?.[1] ? Number.parseInt(m[1], 10) : 1;
+    };
+    const candidates = params.existing
+      .filter((item) => {
+        const n = item.name.toLowerCase();
+        return n === definition.name || n.startsWith(`${basePrefix}_v`);
+      })
+      .sort((a, b) => extractVer(b.name) - extractVer(a.name));
 
     const pick =
       candidates.find((c) => c.status.toLowerCase() === "approved") ??

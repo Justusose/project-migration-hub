@@ -168,20 +168,24 @@ async function provisionWhatsAppStarterTemplates(params: {
       continue;
     }
 
+    const isRetry = row.state === "rejected" || row.state === "paused";
     const submitName = resolveVersionedName({
       definition: def,
       matchedName: row.matchedName,
       existingNames,
-      isRetry: row.state === "rejected" || row.state === "paused",
+      isRetry,
     });
+    const submitBodyText = isRetry ? def.strictBodyText : def.bodyText;
+    const submitExampleValues = isRetry ? def.strictExampleValues : def.exampleValues;
+    const submitFooterText = isRetry ? undefined : def.footerText;
 
     const lint = lintMetaTemplateDraft({
       platform: "whatsapp",
       name: submitName,
       category: def.category,
-      bodyText: def.bodyText,
-      exampleValues: def.exampleValues,
-      footerText: def.footerText,
+      bodyText: submitBodyText,
+      exampleValues: submitExampleValues,
+      footerText: submitFooterText,
     });
     if (!lint.canSubmit) {
       const msg = lint.issues[0]?.message || "Starter template failed pre-submit lint check.";
@@ -199,9 +203,9 @@ async function provisionWhatsAppStarterTemplates(params: {
       category: def.category,
       language: def.whatsappLanguage,
       headerFormat: "NONE",
-      bodyText: def.bodyText,
-      bodyExamples: [...def.exampleValues],
-      ...(def.footerText ? { footerText: def.footerText } : {}),
+      bodyText: submitBodyText,
+      bodyExamples: [...submitExampleValues],
+      ...(submitFooterText ? { footerText: submitFooterText } : {}),
       buttons: [],
     });
 
@@ -349,19 +353,22 @@ async function provisionMessengerStarterTemplates(params: {
       continue;
     }
 
+    const isRetry = row.state === "rejected" || row.state === "paused";
     const submitName = resolveVersionedName({
       definition: def,
       matchedName: row.matchedName,
       existingNames,
-      isRetry: row.state === "rejected" || row.state === "paused",
+      isRetry,
     });
+    const submitBodyText = isRetry ? def.strictBodyText : def.bodyText;
+    const submitExampleValues = isRetry ? def.strictExampleValues : def.exampleValues;
 
     const lint = lintMetaTemplateDraft({
       platform: "messenger",
       name: submitName,
       category: def.category,
-      bodyText: def.bodyText,
-      exampleValues: def.exampleValues,
+      bodyText: submitBodyText,
+      exampleValues: submitExampleValues,
     });
     if (!lint.canSubmit) {
       const msg = lint.issues[0]?.message || "Starter template failed Messenger utility lint check.";
@@ -379,8 +386,8 @@ async function provisionMessengerStarterTemplates(params: {
       pageId: syncRes.pageId || undefined,
       name: submitName,
       language: def.messengerLanguage,
-      bodyText: def.bodyText,
-      exampleValues: [...def.exampleValues],
+      bodyText: submitBodyText,
+      exampleValues: [...submitExampleValues],
       source: "library",
     });
 

@@ -51,6 +51,8 @@ import {
   bumpTemplateVersionName,
   computeStarterPackReadiness,
   explainMetaTemplateRejection,
+  findStarterTemplateByName,
+  formatVersionSuffixLabel,
   lintMetaTemplateDraft,
   type MetaTemplateTriggerKey,
 } from "@/lib/meta-template-assistant";
@@ -1155,7 +1157,7 @@ export function TemplatesSubPage({
                         }
                         className="min-h-[30px] rounded-md border border-[#C6C0DE] bg-white px-2.5 font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
                       >
-                        Resubmit _v2
+                        Resubmit {formatVersionSuffixLabel(row.matchedName || row.definition.name)}
                       </button>
                     )}
                   </div>
@@ -1397,14 +1399,17 @@ export function TemplatesSubPage({
                               <button
                                 type="button"
                                 onClick={() => {
+                                  const matched = findStarterTemplateByName(tpl.name);
                                   setUtilName(bumpTemplateVersionName(tpl.name));
-                                  setUtilBody(autoFixTemplateBody(tpl.bodyText));
-                                  onToast("Loaded as a new version above — review and save to resubmit.");
+                                  setUtilBody(
+                                    matched ? matched.strictBodyText : autoFixTemplateBody(tpl.bodyText),
+                                  );
+                                  onToast("Loaded stricter Utility copy as a new version above — review and save to resubmit.");
                                 }}
                                 className="inline-flex min-h-[28px] items-center gap-1 rounded border border-[#C6C0DE] bg-white px-2 font-semibold text-[#16132B]"
                               >
                                 <Wrench size={11} aria-hidden="true" />
-                                <span>Resubmit as _v2</span>
+                                <span>Resubmit as {formatVersionSuffixLabel(tpl.name)}</span>
                               </button>
                             )}
                           </div>
