@@ -424,8 +424,17 @@ export async function createScheduledPostClient(payload: {
   targets: Array<"facebook" | "instagram" | "tiktok">;
   scheduledFor: string;
   timezone: string;
+  tiktokOptions?: {
+    disableComment: boolean;
+    disableDuet: boolean;
+    disableStitch: boolean;
+  };
 }) {
-  return authedJson<{ scheduledPost: ScheduledSocialPost }>("/api/meta/scheduled-posts", {
+  return authedJson<{
+    scheduledPost: ScheduledSocialPost;
+    scheduledPosts?: ScheduledSocialPost[];
+    scheduledCount?: number;
+  }>("/api/meta/scheduled-posts", {
     method: "POST",
     body: JSON.stringify(payload),
   });

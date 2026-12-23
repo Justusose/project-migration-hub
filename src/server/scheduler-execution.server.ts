@@ -27,13 +27,15 @@ async function execute(job: SchedulerJob): Promise<Outcome> {
   const channels = await getTenantChannels(job.user_id);
   if (job.kind === 'post' || job.kind === 'sync') {
     if (global.pauseSocialPublishing && job.kind === 'post') return blocked('Social publishing is paused by platform administration');
-    if (job.platform !== 'facebook' && job.platform !== 'instagram') return blocked('Automatic publishing and synchronization currently support Facebook and Instagram');
+    if (job.platform !== 'facebook' && job.platform !== 'instagram' && job.platform !== 'tiktok') return blocked('Automatic publishing and synchronization currently support Facebook, Instagram, and TikTok');
     const account = buildConnectedSocialAccounts(channels).find(a=>a.platform===job.platform);
     if (!account?.connected || !(job.kind === 'sync' ? account.canSyncPosts : account.canPublishLive)) return blocked('Reconnect the selected account and grant the required permissions');
-    const token = job.platform === 'facebook' ? channels?.facebook?.accessToken : channels?.instagram?.accessToken;
-    const graph = job.platform === 'instagram' && channels?.instagram?.authProvider === 'instagram_login' ? 'https://graph.instagram.com' : 'https://graph.facebook.com';
-    const assetRead = await fetch(`${graph}/v21.0/${encodeURIComponent(account.accountId)}?fields=id`,{headers:{Authorization:`Bearer ${token}`}});
-    if (!assetRead.ok) return blocked('Connected asset or access token is no longer valid');
+    if (job.platform !== 'tiktok') {
+      const token = job.platform === 'facebook' ? channels?.facebook?.accessToken : channels?.instagram?.accessToken;
+      const graph = job.platform === 'instagram' && channels?.instagram?.authProvider === 'instagram_login' ? 'https://graph.instagram.com' : 'https://graph.facebook.com';
+      const assetRead = await fetch(`${graph}/v21.0/${encodeURIComponent(account.accountId)}?fields=id`,{headers:{Authorization:`Bearer ${token}`}});
+      if (!assetRead.ok) return blocked('Connected asset or access token is no longer valid');
+    }
     if (job.kind === 'sync') {
       const response = await handleSocialContentRoute(new Request('https://selliboo.com.ng/api/social-content?sync=1'), {verifySupabaseUser:async()=>({id:job.user_id}),getUserScopedSupabaseClient:()=>null,jsonResponse:(body,status=200)=>Response.json(body,{status})});
       return response?.ok ? {status:'succeeded',result:{synced:true}} : blocked('Account synchronization failed');
@@ -47,7 +49,8 @@ async function execute(job: SchedulerJob): Promise<Outcome> {
     const media = resolveSafeExternalMediaUrls({mediaUrls:post.mediaUrls ?? (post.mediaUrl?[post.mediaUrl]:[]),requestUrl:process.env['APP_URL'] || 'https://selliboo.com.ng'});
     if (!media.ok) return blocked(media.error);
     if (job.platform==='instagram' && (post.mediaType==='text' || !media.urls.length)) return blocked('Instagram requires a photo or video');
-    const results = await publishAcrossTargets({userId:job.user_id,channels,targets:[job.platform],caption:post.caption,mediaType:post.mediaType,...(media.urls[0]?{resolvedMediaUrl:media.urls[0]}:{}),resolvedMediaUrls:media.urls});
+    if (job.platform==='tiktok' && (post.mediaType==='text' || !media.urls.length)) return blocked('TikTok requires a photo or video');
+    const results = await publishAcrossTargets({userId:job.user_id,channels,targets:[job.platform],caption:post.caption,mediaType:post.mediaType,...(media.urls[0]?{resolvedMediaUrl:media.urls[0]}:{}),resolvedMediaUrls:media.urls,...(post.tiktokOptions?{tiktokOptions:post.tiktokOptions}:{})});
     const result = results[job.platform];
     if (result?.status === 'published' && result.remotePostId) return {status:'succeeded',id:result.remotePostId,result};
     // Adapters may swallow a network exception. Never infer rejection and resubmit.

@@ -42,7 +42,7 @@ export async function handleSchedulerRoute(request:Request,deps:Deps):Promise<Re
    const input=ScheduleJobSchema.parse(await request.json());
    if(Date.parse(input.runAt)<=Date.now()) return Response.json({error:'Choose a future execution time'},{status:400});
    if(input.kind==='post' || input.kind==='sync') {
-    if(input.platform!=='facebook' && input.platform!=='instagram') return Response.json({error:'Automatic publishing supports Facebook and Instagram'},{status:400});
+    if(input.platform!=='facebook' && input.platform!=='instagram' && input.platform!=='tiktok') return Response.json({error:'Automatic publishing supports Facebook, Instagram, and TikTok'},{status:400});
     const selectedPlatform=input.platform;
     const posts=await getTenantSocialContentWorkspace(user.id);
     if(input.kind==='post' && !posts.posts.some(p=>p.id===input.sourceId && p.targets.includes(selectedPlatform))) return Response.json({error:'Choose your own draft and one of its selected channels'},{status:404});
@@ -64,6 +64,7 @@ export async function handleSchedulerRoute(request:Request,deps:Deps):Promise<Re
    if(match[2]==='history' && request.method==='GET') return Response.json({history:checked(await db.from('scheduler_job_history').select('status,revision,detail,created_at').eq('job_id',job.id).order('created_at',{ascending:false}).limit(100))});
    if(match[2]==='reconcile' && request.method==='POST') {
     if(job.kind!=='post' || !job.provider_id) return Response.json({error:'No provider identifier was returned. Resubmission is blocked to prevent duplicates; inspect the provider account first.'},{status:409});
+    if(job.platform==='tiktok') return Response.json({error:'Check your TikTok account directly — automated reconciliation is available for Facebook and Instagram.'},{status:409});
     const channels=await getTenantChannels(job.user_id);
     const account=buildConnectedSocialAccounts(channels).find(a=>a.platform===job.platform);
     const token=job.platform==='facebook'?channels?.facebook?.accessToken:channels?.instagram?.accessToken;

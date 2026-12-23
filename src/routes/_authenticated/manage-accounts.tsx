@@ -317,11 +317,21 @@ function SocialStudioPage() {
   >([]);
   const [pageMentionsApprovedFlag, setPageMentionsApprovedFlag] = useState<boolean | null>(null);
   const [scheduleEnabled, setScheduleEnabled] = useState(false);
+  const [scheduleTimezone, setScheduleTimezone] = useState("Africa/Lagos");
   const [scheduledFor, setScheduledFor] = useState(() => {
     const dt = new Date(Date.now() + 60 * 60_000);
-    return dt.toISOString().slice(0, 16);
+    return new Intl.DateTimeFormat("sv-SE", {
+      timeZone: "Africa/Lagos",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    })
+      .format(dt)
+      .replace(" ", "T");
   });
-  const [scheduleTimezone, setScheduleTimezone] = useState("Africa/Lagos");
   const [studioMetaTab, setStudioMetaTab] = useState<"none" | "scheduled" | "mentions">("none");
   const [runningDuePosts, setRunningDuePosts] = useState(false);
   const [cancelingPostId, setCancelingPostId] = useState<string | null>(null);
@@ -752,7 +762,16 @@ function SocialStudioPage() {
     }
     setComposerBusy("schedule");
     try {
-      const isoTarget = localInputToUtc(scheduledFor, scheduleTimezone);
+      let isoTarget: string;
+      try {
+        isoTarget = localInputToUtc(scheduledFor, scheduleTimezone);
+      } catch (err) {
+        setToast({
+          kind: "error",
+          text: err instanceof Error ? err.message : "Choose a valid future date and time.",
+        });
+        return;
+      }
       const res = await createScheduledPostClient({
         caption: caption.trim(),
         mediaType,
@@ -761,6 +780,7 @@ function SocialStudioPage() {
         targets: selectedTargets,
         scheduledFor: isoTarget,
         timezone: scheduleTimezone,
+        ...(selectedTargets.includes("tiktok") ? { tiktokOptions } : {}),
       });
       if (!res.ok) {
         setToast({
@@ -769,6 +789,7 @@ function SocialStudioPage() {
         });
         return;
       }
+      const count = res.data?.scheduledCount ?? selectedTargets.length;
       await refetchScheduledAndMentions();
       resetComposer();
       setScheduleEnabled(false);
@@ -776,7 +797,7 @@ function SocialStudioPage() {
       setStudioMetaTab("scheduled");
       setToast({
         kind: "info",
-        text: `Scheduled post for ${formatDateTime(isoTarget)} (${scheduleTimezone}).`,
+        text: `Scheduled post across ${count} channel${count === 1 ? "" : "s"} for ${formatDateTime(isoTarget)} (${scheduleTimezone}).`,
       });
     } finally {
       setComposerBusy(null);
