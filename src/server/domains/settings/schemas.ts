@@ -49,3 +49,8 @@ export const TemplateProvisionSchema = z.object({
 export const TemplatePreferencesSchema = z.object({
   autoSubmitStarterTemplates: z.boolean(),
 });
+
+export const DeleteWhatsAppTemplateSchema = z.object({
+  id: z.string().trim().min(1, "Template ID is required.").max(200),
+});
+

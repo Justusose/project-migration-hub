@@ -565,6 +565,154 @@ export async function createMerchantWhatsAppTemplate(
   }
 }
 
+export async function deleteMerchantWhatsAppTemplate(
+  userId: string,
+  params: { id: string },
+): Promise<{
+  ok: boolean;
+  httpStatus: number;
+  deletedId?: string | undefined;
+  deletedName?: string | undefined;
+  deletedFromMeta?: boolean | undefined;
+  templates?: WhatsAppTemplateItem[] | undefined;
+  code?: string | undefined;
+  error?: string | undefined;
+  message?: string | undefined;
+}> {
+  const targetId = params.id.trim();
+  if (!targetId) {
+    return {
+      ok: false,
+      httpStatus: 400,
+      code: "validation_failed",
+      error: "Template ID is required.",
+    };
+  }
+
+  // Enforce tenant ownership: only delete a template present in this merchant's synced list
+  const currentSettings = await getTenantSettingsWorkspace(userId);
+  const target = currentSettings.templates.find(
+    (t) => t.id === targetId || (t.metaTemplateId && t.metaTemplateId === targetId),
+  );
+  if (!target) {
+    return {
+      ok: false,
+      httpStatus: 404,
+      code: "WHATSAPP_TEMPLATE_NOT_FOUND",
+      error: "Template not found in your synced list. Tap Sync from WABA and try again.",
+    };
+  }
+
+  let deletedFromMeta = false;
+  if (target.metaTemplateId) {
+    const credRes = await resolveAuthorizedMerchantWhatsAppCredentials(userId, {
+      requireMessagingCapability: false,
+    });
+    if (!credRes.ok) {
+      return {
+        ok: false,
+        httpStatus: credRes.blocked ? 403 : 400,
+        code: credRes.code,
+        error: credRes.error,
+      };
+    }
+
+    const scopeCheck = checkManagementScopeIfKnown(credRes.credentials.capabilitiesSnapshot);
+    if (!scopeCheck.allowed) {
+      return {
+        ok: false,
+        httpStatus: 403,
+        code: "meta_permission_missing",
+        error: scopeCheck.error,
+      };
+    }
+
+    const { accessToken: token, wabaId } = credRes.credentials;
+    const query = new URLSearchParams({
+      name: target.name,
+      hsm_id: target.metaTemplateId,
+    });
+    try {
+      const res = await fetch(
+        `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(wabaId)}/message_templates?${query.toString()}`,
+        {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+      const json = (await res.json().catch(() => ({}))) as {
+        success?: boolean;
+        error?: {
+          message?: string;
+          error_user_msg?: string;
+          code?: number;
+          error_subcode?: number;
+        };
+      };
+
+      if (!res.ok || json.error || json.success === false) {
+        const errMsgRaw = String(json.error?.error_user_msg || json.error?.message || "");
+        const isAlreadyMissing =
+          json.error?.error_subcode === 2388001 ||
+          /not\s*found|does\s*not\s*exist|no\s+template|already\s+deleted|cannot\s+find|message\s+template\s+not\s+found/i.test(
+            errMsgRaw,
+          );
+        if (!isAlreadyMissing) {
+          if (json.error) {
+            await recordMetaGraphErrorIntoSnapshot({
+              userId,
+              channel: "whatsapp",
+              error: json.error,
+            });
+          }
+          const classified = json.error ? classifyMetaGraphError(json.error) : null;
+          return {
+            ok: false,
+            httpStatus: res.status === 401 || res.status === 403 ? 403 : 400,
+            code: classified?.isPermissionError
+              ? "meta_permission_missing"
+              : "meta_template_delete_failed",
+            error: redactSensitiveDiagnosticText(
+              errMsgRaw || `Meta could not delete template "${target.name}" (HTTP ${res.status}).`,
+            ),
+          };
+        }
+      } else {
+        deletedFromMeta = true;
+      }
+    } catch {
+      return {
+        ok: false,
+        httpStatus: 502,
+        code: "meta_graph_unreachable",
+        error: "Could not reach Meta WhatsApp template API to delete this template.",
+      };
+    }
+  }
+
+  const updated = await updateTenantSettingsWorkspace(userId, (cur) => ({
+    ...cur,
+    templates: cur.templates.filter(
+      (t) =>
+        t.id !== target.id &&
+        !(target.metaTemplateId && t.metaTemplateId === target.metaTemplateId),
+    ),
+  }));
+
+  return {
+    ok: true,
+    httpStatus: 200,
+    deletedId: target.id,
+    deletedName: target.name,
+    deletedFromMeta,
+    templates: updated.templates,
+    message: deletedFromMeta
+      ? `Deleted "${target.name}" from Meta and Selliboo.`
+      : `Removed "${target.name}" from Selliboo.`,
+  };
+}
+
+
 export async function checkWhatsAppConsentEligibility(params: {
   userId: string;
   customerPhone?: string | undefined;

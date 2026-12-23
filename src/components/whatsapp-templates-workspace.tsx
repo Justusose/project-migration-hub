@@ -23,6 +23,7 @@ import {
 } from "@/components/whatsapp-template-send-modal";
 import {
   createMetaWhatsAppTemplate,
+  deleteMetaWhatsAppTemplateClient,
   fetchWhatsAppConsents,
   fetchWhatsAppDispatches,
   provisionStarterMetaTemplatesClient,
@@ -123,6 +124,14 @@ export function WhatsAppTemplatesWorkspace({
   const [filterCategory, setFilterCategory] = useState<"all" | WhatsAppTemplateCategory>("all");
   const [syncing, setSyncing] = useState(false);
   const [provisioning, setProvisioning] = useState(false);
+  const [provisioningKey, setProvisioningKey] = useState<MetaTemplateTriggerKey | "all" | null>(
+    null,
+  );
+  const [provisionErrors, setProvisionErrors] = useState<
+    ProvisionStarterChannelClientResult["failed"]
+  >([]);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [autoSubmit, setAutoSubmit] = useState(initialAutoSubmit);
   const [savingAutoSubmit, setSavingAutoSubmit] = useState(false);
   const [permissionNotice, setPermissionNotice] =
@@ -281,6 +290,7 @@ export function WhatsAppTemplatesWorkspace({
         setTemplates(res.templates);
       }
       setPermissionNotice(undefined);
+      setProvisionErrors([]);
       await qc.invalidateQueries({ queryKey: ["whatsappDispatches"] });
       onToast(res.message || "WhatsApp templates synced from WABA.");
     } finally {
@@ -293,6 +303,8 @@ export function WhatsAppTemplatesWorkspace({
     retryRejected?: boolean;
   }) {
     setProvisioning(true);
+    setProvisioningKey(opts?.templateKeys?.length === 1 ? (opts.templateKeys[0] ?? "all") : "all");
+    setProvisionErrors([]);
     try {
       const res = await provisionStarterMetaTemplatesClient({
         channels: ["whatsapp"],
@@ -300,6 +312,14 @@ export function WhatsAppTemplatesWorkspace({
       });
       if (res.error) {
         onToast(res.error);
+        setProvisionErrors([
+          {
+            key: opts?.templateKeys?.[0] ?? "customer_checkin",
+            name: opts?.templateKeys?.[0] ?? "starter_pack",
+            error: res.error,
+            guidance: explainMetaTemplateRejection(res.error),
+          },
+        ]);
         return;
       }
       const waResult = res.channels?.whatsapp;
@@ -307,14 +327,55 @@ export function WhatsAppTemplatesWorkspace({
         setTemplates(waResult.whatsappTemplates);
       }
       setPermissionNotice(waResult?.permissionIssue);
+      setProvisionErrors(waResult?.failed ?? []);
       await qc.invalidateQueries({ queryKey: ["whatsappDispatches"] });
       if (waResult?.permissionIssue) {
         onToast("Reconnect WhatsApp in Settings → Channels to grant template permissions.");
+      } else if (waResult?.failed && waResult.failed.length > 0) {
+        onToast(
+          waResult.failed[0]?.error ||
+            res.summary ||
+            "Some starter templates could not be submitted to Meta.",
+        );
       } else {
         onToast(res.summary || "Starter templates synced and submitted for Meta review.");
       }
     } finally {
       setProvisioning(false);
+      setProvisioningKey(null);
+    }
+  }
+
+  async function handleDeleteTemplate(tpl: WhatsAppTemplateItem) {
+    setDeletingId(tpl.id);
+    try {
+      const res = await deleteMetaWhatsAppTemplateClient({ id: tpl.id });
+      if (!res.ok) {
+        if (res.code === "meta_permission_missing" && res.error) {
+          setPermissionNotice({
+            message: res.error,
+            reconnectUrl: "/settings?tab=channels",
+            guidance: explainMetaTemplateRejection(res.error),
+          });
+        }
+        onToast(res.error || `Could not delete "${tpl.name}".`);
+        return;
+      }
+      if (res.templates) {
+        setTemplates(res.templates);
+      } else {
+        setTemplates((prev) => prev.filter((item) => item.id !== tpl.id));
+      }
+      setConfirmDeleteId(null);
+      await qc.invalidateQueries({ queryKey: ["whatsappDispatches"] });
+      onToast(
+        res.message ||
+          (res.deletedFromMeta
+            ? `Deleted "${tpl.name}" from Meta and Selliboo.`
+            : `Removed "${tpl.name}" from Selliboo.`),
+      );
+    } finally {
+      setDeletingId(null);
     }
   }
 
@@ -564,6 +625,59 @@ export function WhatsAppTemplatesWorkspace({
                 </div>
               )}
 
+              {provisionErrors.length > 0 && !permissionNotice && (
+                <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3 text-xs space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="flex items-center gap-1.5 font-semibold text-[#B42318]">
+                      <AlertTriangle size={13} aria-hidden="true" />
+                      <span>
+                        {provisionErrors.length === 1
+                          ? "Could not submit template to Meta"
+                          : `Could not submit ${provisionErrors.length} templates to Meta`}
+                      </span>
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setProvisionErrors([])}
+                      aria-label="Dismiss submission error"
+                      className="text-[#991B1B] hover:text-[#7F1D1D]"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                  <div className="space-y-2">
+                    {provisionErrors.map((errItem) => (
+                      <div
+                        key={`${errItem.key}-${errItem.name}`}
+                        className="rounded-md border border-[#FECACA] bg-white p-2.5 space-y-1"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-[11px] font-semibold text-[#16132B]">
+                            {errItem.name}
+                          </span>
+                          <span aria-hidden="true" className="text-[#948FB3]">
+                            ·
+                          </span>
+                          <span className="font-semibold text-[#B42318]">
+                            {errItem.guidance.headline}
+                          </span>
+                        </div>
+                        <p className="text-[#7F1D1D]">{errItem.error}</p>
+                        {errItem.guidance.requiresReconnect && (
+                          <Link
+                            to="/settings"
+                            search={{ tab: "channels" }}
+                            className="inline-flex min-h-[34px] items-center rounded-md border border-[#B42318] bg-white px-2.5 text-xs font-semibold text-[#B42318] hover:bg-[#FEF2F2]"
+                          >
+                            Reconnect WhatsApp
+                          </Link>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="divide-y divide-[#E5E2F5] rounded-lg border border-[#E5E2F5] bg-white">
                 {starterReadiness.rows.map((row) => {
                   const statusText =
@@ -582,6 +696,10 @@ export function WhatsAppTemplatesWorkspace({
                         : row.state === "rejected" || row.state === "paused"
                           ? "text-[#B42318]"
                           : "text-[#524E6E]";
+                  const isSubmittingRow =
+                    provisioning &&
+                    (provisioningKey === row.definition.key ||
+                      (provisioningKey === "all" && row.state === "missing"));
                   return (
                     <div
                       key={row.definition.key}
@@ -613,6 +731,20 @@ export function WhatsAppTemplatesWorkspace({
                         <span className={`text-xs font-semibold whitespace-nowrap ${statusClass}`}>
                           {statusText}
                         </span>
+                        {row.state === "missing" && (
+                          <button
+                            type="button"
+                            disabled={provisioning}
+                            onClick={() =>
+                              void handleProvisionStarterPack({
+                                templateKeys: [row.definition.key],
+                              })
+                            }
+                            className="min-h-[34px] rounded-md border border-[#6039F5] bg-white px-2.5 text-xs font-semibold text-[#6039F5] transition-colors duration-150 hover:bg-[#F2EEFE] disabled:opacity-60 whitespace-nowrap"
+                          >
+                            {isSubmittingRow ? "Submitting…" : "Submit"}
+                          </button>
+                        )}
                         {(row.state === "rejected" || row.state === "paused") && (
                           <button
                             type="button"
@@ -623,9 +755,11 @@ export function WhatsAppTemplatesWorkspace({
                                 retryRejected: true,
                               })
                             }
-                            className="min-h-[34px] rounded-md border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
+                            className="min-h-[34px] rounded-md border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60 whitespace-nowrap"
                           >
-                            Resubmit {formatVersionSuffixLabel(row.matchedName || row.definition.name)}
+                            {isSubmittingRow
+                              ? "Resubmitting…"
+                              : `Resubmit ${formatVersionSuffixLabel(row.matchedName || row.definition.name)}`}
                           </button>
                         )}
                       </div>
@@ -726,16 +860,57 @@ export function WhatsAppTemplatesWorkspace({
                         ) : null}
                       </div>
 
-                      {tpl.status === "approved" && (
-                        <button
-                          type="button"
-                          onClick={() => setTestTemplate(tpl)}
-                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap shrink-0"
-                        >
-                          <Send size={12} />
-                          <span>Send test</span>
-                        </button>
-                      )}
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {tpl.status === "approved" && (
+                          <button
+                            type="button"
+                            onClick={() => setTestTemplate(tpl)}
+                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] whitespace-nowrap shrink-0"
+                          >
+                            <Send size={12} />
+                            <span>Send test</span>
+                          </button>
+                        )}
+                        {confirmDeleteId === tpl.id ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={deletingId === tpl.id}
+                              aria-label={`Confirm deleting ${tpl.name}`}
+                              onClick={() => void handleDeleteTemplate(tpl)}
+                              className="inline-flex min-h-[34px] items-center gap-1 rounded-md bg-[#B42318] px-3 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[#912018] disabled:opacity-60 whitespace-nowrap shrink-0"
+                            >
+                              <Trash2 size={12} aria-hidden="true" />
+                              <span>{deletingId === tpl.id ? "Deleting…" : "Confirm delete"}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingId === tpl.id}
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="inline-flex min-h-[34px] items-center rounded-md border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:opacity-60 whitespace-nowrap shrink-0"
+                            >
+                              Cancel
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            aria-label={`Delete template ${tpl.name}`}
+                            title="Delete from Meta and Selliboo"
+                            onClick={() => setConfirmDeleteId(tpl.id)}
+                            className={`inline-flex min-h-[34px] items-center gap-1 rounded-md border px-2.5 text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 ${
+                              tpl.status === "rejected" ||
+                              tpl.status === "paused" ||
+                              tpl.status === "disabled"
+                                ? "border-[#FECACA] bg-white text-[#B42318] hover:bg-[#FEF2F2]"
+                                : "border-[#E5E2F5] bg-white text-[#524E6E] hover:border-[#FECACA] hover:bg-[#FEF2F2] hover:text-[#B42318]"
+                            }`}
+                          >
+                            <Trash2 size={12} aria-hidden="true" />
+                            <span>Delete</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     {tpl.components?.header?.format === "TEXT" && tpl.components.header.text && (

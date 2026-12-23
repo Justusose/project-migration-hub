@@ -1153,6 +1153,44 @@ export async function createMetaWhatsAppTemplate(
   return json;
 }
 
+export async function deleteMetaWhatsAppTemplateClient(payload: {
+  id: string;
+}): Promise<{
+  ok?: boolean | undefined;
+  deletedId?: string | undefined;
+  deletedName?: string | undefined;
+  deletedFromMeta?: boolean | undefined;
+  templates?: WhatsAppTemplateItem[] | undefined;
+  message?: string | undefined;
+  code?: string | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, error: "Sign in to delete WhatsApp templates." };
+  const res = await withImpersonationFetch("/api/settings/templates/delete", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    deletedId?: string;
+    deletedName?: string;
+    deletedFromMeta?: boolean;
+    templates?: WhatsAppTemplateItem[];
+    message?: string;
+    code?: string;
+    error?: string;
+  };
+  if (!res.ok) {
+    return { ok: false, error: json.error || "Could not delete template from Meta.", code: json.code };
+  }
+  return json;
+}
+
 export interface ProvisionStarterChannelClientResult {
   channel: "whatsapp" | "messenger";
   syncedFromMeta: boolean;

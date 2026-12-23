@@ -17,12 +17,14 @@ import { listMessagingConsents } from "../../meta-platform.server";
 import { provisionStarterMetaTemplates } from "../../meta-template-provisioning.server";
 import {
   createMerchantWhatsAppTemplate,
+  deleteMerchantWhatsAppTemplate,
   recordWhatsAppConsent,
   syncMerchantWhatsAppTemplates,
 } from "../../whatsapp-templates.server";
 import {
   SettingsSectionUpdateSchema,
   BillingCheckoutSchema,
+  DeleteWhatsAppTemplateSchema,
   TemplatePreferencesSchema,
   TemplateProvisionSchema,
 } from "./schemas";
@@ -190,6 +192,57 @@ export async function handleCreateWhatsAppTemplate(request: Request): Promise<Re
       templates: result.templates,
     },
     201,
+  );
+}
+
+export async function handleDeleteWhatsAppTemplate(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  if (!(await checkRateLimit(`tpl_delete:${user.id}`, 20, 60_000))) {
+    return jsonResponse(
+      { error: "Too many delete requests. Please wait a minute and try again." },
+      429,
+    );
+  }
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const parsed = DeleteWhatsAppTemplateSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse(
+      { error: parsed.error.issues[0]?.message || "Invalid template delete payload." },
+      400,
+    );
+  }
+
+  const result = await deleteMerchantWhatsAppTemplate(user.id, { id: parsed.data.id });
+  if (!result.ok) {
+    return jsonResponse(
+      {
+        ok: false,
+        code: result.code,
+        error: result.error || "Could not delete WhatsApp template.",
+      },
+      result.httpStatus,
+    );
+  }
+
+  return jsonResponse(
+    {
+      ok: true,
+      deletedId: result.deletedId,
+      deletedName: result.deletedName,
+      deletedFromMeta: result.deletedFromMeta,
+      templates: result.templates,
+      message: result.message,
+    },
+    200,
   );
 }
 

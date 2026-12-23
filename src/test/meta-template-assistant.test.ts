@@ -10,6 +10,11 @@ import {
   META_STARTER_TEMPLATE_PACK,
   recommendBestWhatsAppTemplate,
 } from "../lib/meta-template-assistant";
+import {
+  CreateWhatsAppTemplateInputSchema,
+  validateWhatsAppTemplateCreateInput,
+} from "../lib/whatsapp-templates";
+import { DeleteWhatsAppTemplateSchema, TemplateProvisionSchema } from "../server/domains/settings/schemas";
 
 describe("META_STARTER_TEMPLATE_PACK", () => {
   it("passes pre-submit compliance lint with 0 errors and 0 warnings on its supported channels", () => {
@@ -45,7 +50,37 @@ describe("META_STARTER_TEMPLATE_PACK", () => {
         ).toEqual([]);
         expect(strictRes.canSubmit).toBe(true);
       }
+
+      if (def.channels.includes("whatsapp")) {
+        const waPayload = {
+          name: def.name,
+          category: def.category,
+          language: def.whatsappLanguage,
+          headerFormat: "NONE" as const,
+          bodyText: def.bodyText,
+          bodyExamples: [...def.exampleValues],
+          ...(def.footerText ? { footerText: def.footerText } : {}),
+          buttons: [],
+        };
+        const schemaRes = CreateWhatsAppTemplateInputSchema.safeParse(waPayload);
+        expect(schemaRes.success, `Schema check for ${def.name}`).toBe(true);
+        if (schemaRes.success) {
+          const valRes = validateWhatsAppTemplateCreateInput(schemaRes.data);
+          expect(valRes.ok, `Component build for ${def.name}`).toBe(true);
+        }
+        const provRes = TemplateProvisionSchema.safeParse({
+          channels: ["whatsapp"],
+          templateKeys: [def.key],
+        });
+        expect(provRes.success, `Provision schema for ${def.key}`).toBe(true);
+      }
     }
+  });
+
+  it("validates delete template payloads strictly", () => {
+    expect(DeleteWhatsAppTemplateSchema.safeParse({ id: "123456789" }).success).toBe(true);
+    expect(DeleteWhatsAppTemplateSchema.safeParse({ id: "   " }).success).toBe(false);
+    expect(DeleteWhatsAppTemplateSchema.safeParse({}).success).toBe(false);
   });
 });
 
