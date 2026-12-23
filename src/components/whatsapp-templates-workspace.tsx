@@ -349,7 +349,9 @@ export function WhatsAppTemplatesWorkspace({
     const useStrictUtilityCopy =
       nextCategory === "UTILITY" &&
       matchedStarter &&
-      (guide.code === "INCORRECT_CATEGORY" || guide.code === "TAG_CONTENT_MISMATCH");
+      (guide.code === "INCORRECT_CATEGORY" ||
+        guide.code === "TAG_CONTENT_MISMATCH" ||
+        guide.code === "META_REVIEW_FEEDBACK");
 
     const fixedBody = useStrictUtilityCopy
       ? matchedStarter.strictBodyText
@@ -519,8 +521,8 @@ export function WhatsAppTemplatesWorkspace({
                     <span>{starterReadiness.missingCount} missing</span>
                   </p>
                   <p className="text-xs text-[#524E6E]">
-                    Pre-checked Utility wording designed for Meta approval. Meta itself performs
-                    the final review (typically minutes to 24 hours).
+                    Pre-checked Utility &amp; Marketing wording designed for Meta approval. Meta
+                    itself performs the final review (typically minutes to 24 hours).
                   </p>
                 </div>
 
@@ -595,6 +597,12 @@ export function WhatsAppTemplatesWorkspace({
                           </span>
                           <span className="font-mono text-[11px] text-[#524E6E]">
                             {row.matchedName || row.definition.name}
+                          </span>
+                          <span aria-hidden="true" className="text-[#948FB3]">
+                            ·
+                          </span>
+                          <span className="text-[11px] font-medium text-[#524E6E]">
+                            {row.definition.category === "MARKETING" ? "Marketing" : "Utility"}
                           </span>
                         </div>
                         <p className="mt-0.5 text-xs text-[#524E6E]">
@@ -747,7 +755,9 @@ export function WhatsAppTemplatesWorkspace({
                     {(tpl.rejectionReason || tpl.status === "rejected" || tpl.status === "paused") && (() => {
                       const guide = explainMetaTemplateRejection(tpl.rejectionReason);
                       const isCategoryIssue =
-                        guide.code === "INCORRECT_CATEGORY" || guide.code === "TAG_CONTENT_MISMATCH";
+                        guide.code === "INCORRECT_CATEGORY" ||
+                        guide.code === "TAG_CONTENT_MISMATCH" ||
+                        guide.code === "META_REVIEW_FEEDBACK";
                       return (
                         <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3 text-xs space-y-2">
                           <div className="flex flex-wrap items-start justify-between gap-3">

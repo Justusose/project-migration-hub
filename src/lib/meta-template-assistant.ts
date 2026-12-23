@@ -17,14 +17,15 @@ export type MetaTemplateTriggerKey =
   | "payment_verified"
   | "dispatched"
   | "pickup_ready"
-  | "payment_reminder";
+  | "payment_reminder"
+  | "customer_checkin";
 
 export interface MetaStarterTemplateDefinition {
   key: MetaTemplateTriggerKey;
   label: string;
   description: string;
   name: string;
-  category: "UTILITY";
+  category: "UTILITY" | "MARKETING";
   whatsappLanguage: string;
   messengerLanguage: string;
   channels: ReadonlyArray<"whatsapp" | "messenger">;
@@ -52,7 +53,7 @@ export const META_STARTER_TEMPLATE_PACK: readonly MetaStarterTemplateDefinition[
       "Hello {{1}}, your order #{{2}} for {{3}} has been confirmed. Total amount: {{4}}. We will share your next update here.",
     exampleValues: ["Adaeze", "1048", "Linen Midi Dress", "₦28,500"],
     strictBodyText:
-      "Order #{{2}} confirmation for {{1}}: Item {{3}}, total amount {{4}}. Processing has started for this order.",
+      "Order confirmation for {{1}}: Order #{{2}} for {{3}} totaling {{4}} has been confirmed and processing has started.",
     strictExampleValues: ["Adaeze", "1048", "Linen Midi Dress", "₦28,500"],
     footerText: "Order status notification",
     buttonLabel: "View Order Receipt",
@@ -88,7 +89,7 @@ export const META_STARTER_TEMPLATE_PACK: readonly MetaStarterTemplateDefinition[
       "Update on order #{{1}}: your package is now with the dispatch rider heading to {{2}}. Please keep your phone reachable for delivery.",
     exampleValues: ["1052", "Lekki Phase 1, Lagos"],
     strictBodyText:
-      "Dispatch notification for order #{{1}}: Your package has left the warehouse for delivery to {{2}}. Delivery is now in progress.",
+      "Dispatch notification for order #{{1}}: Your package has left our shop for delivery to {{2}}. Delivery is now in progress.",
     strictExampleValues: ["1052", "Lekki Phase 1, Lagos"],
     footerText: "Delivery status notification",
     buttonLabel: "Track Delivery",
@@ -106,7 +107,7 @@ export const META_STARTER_TEMPLATE_PACK: readonly MetaStarterTemplateDefinition[
       "Order update for {{1}}: your order #{{2}} is now ready for pickup at {{3}}. Please present your order number at collection.",
     exampleValues: ["Tola", "1064", "Ikeja Storefront"],
     strictBodyText:
-      "Order #{{2}} fulfillment update for {{1}}: Your order is ready for collection at {{3}}. Present your order number to collect your items.",
+      "Order pickup update for {{1}}: Your order #{{2}} is ready for collection at {{3}}. Please present your order number when picking up.",
     strictExampleValues: ["Tola", "1064", "Ikeja Storefront"],
     footerText: "Order pickup notification",
   },
@@ -123,9 +124,27 @@ export const META_STARTER_TEMPLATE_PACK: readonly MetaStarterTemplateDefinition[
       "Hello {{1}}, order #{{2}} for {{3}} is still awaiting confirmation of payment. Let us know if you need the payment link again.",
     exampleValues: ["Emeka", "1071", "₦19,500"],
     strictBodyText:
-      "Order #{{2}} status for {{1}}: Payment of {{3}} is still pending confirmation for this order.",
+      "Order payment update for {{1}}: Order #{{2}} for {{3}} is awaiting payment confirmation.",
     strictExampleValues: ["Emeka", "1071", "₦19,500"],
     footerText: "Payment status notification",
+  },
+  {
+    key: "customer_checkin",
+    label: "Greeting & customer check-in",
+    description:
+      "Warm conversation starter to greet customers or check back in outside 24 hours. Uses WhatsApp Marketing category (requires opt-in).",
+    name: "selliboo_customer_checkin_v1",
+    category: "MARKETING",
+    whatsappLanguage: "en",
+    messengerLanguage: "en_US",
+    channels: ["whatsapp"],
+    bodyText:
+      "Hello {{1}}, thank you for connecting with {{2}}. We are checking in to see if you have any questions or need help with a product or order today.",
+    exampleValues: ["Adaeze", "Selliboo Store"],
+    strictBodyText:
+      "Hello {{1}}, this is a friendly check-in from {{2}}. Reply anytime if you need help with an inquiry or past order.",
+    strictExampleValues: ["Adaeze", "Selliboo Store"],
+    footerText: "Reply STOP to opt out",
   },
 ] as const;
 
@@ -150,6 +169,7 @@ export interface TemplateLintIssue {
     | "empty_body"
     | "body_too_short"
     | "non_sequential_vars"
+    | "out_of_order_vars"
     | "leading_variable"
     | "trailing_variable"
     | "adjacent_variables"
@@ -240,6 +260,25 @@ export function lintMetaTemplateDraft(input: {
           severity: "error",
           message: `Variables must run sequentially from {{1}} (missing {{${i + 1}}}).`,
           suggestion: `Renumber your placeholders so they go {{1}}, {{2}}, {{3}} without gaps.`,
+        });
+        break;
+      }
+    }
+
+    const firstAppearances: number[] = [];
+    for (const m of cleanBody.matchAll(/\{\{\s*(\d+)\s*\}\}/g)) {
+      const idx = Number.parseInt(m[1] || "", 10);
+      if (Number.isFinite(idx) && !firstAppearances.includes(idx)) {
+        firstAppearances.push(idx);
+      }
+    }
+    for (let i = 0; i < firstAppearances.length; i++) {
+      if (firstAppearances[i] !== i + 1) {
+        issues.push({
+          code: "out_of_order_vars",
+          severity: "error",
+          message: `Variables must appear in order ({{1}}, then {{2}}, then {{3}}).`,
+          suggestion: `Reorder the placeholder numbers in reading order from left to right.`,
         });
         break;
       }
@@ -544,11 +583,13 @@ export function explainMetaTemplateRejection(rawReason?: string | null): MetaRej
   return {
     code: "META_REVIEW_FEEDBACK",
     headline: "Meta asked for changes before approving",
-    explanation: raw || "Meta rejected this template during automated review.",
+    explanation:
+      raw ||
+      "Meta did not include a reason code in its API reply (common on automated reviews). Check Meta WhatsApp Manager → Message Templates to see the exact label or tap Request Review.",
     fixes: [
-      "Keep Utility wording strictly about a specific order, receipt, or delivery.",
-      "Double-check that every {{variable}} has realistic sample text.",
-      "Use Edit & resubmit with a bumped version name (_v2).",
+      "Open Meta Business Suite → WhatsApp Manager → Message Templates to see the exact reason or request a manual review.",
+      "Ensure variables appear in order ({{1}}, {{2}}, {{3}}) with realistic sample values.",
+      "If Meta still flags Utility, use Edit as Marketing or adjust the wording with Edit & resubmit.",
     ],
     requiresReconnect: false,
     suggestVersionBump: true,
@@ -701,8 +742,8 @@ export function recommendBestWhatsAppTemplate<T extends Pick<WhatsAppTemplateLik
     payment_nudge: ["payment_reminder", "reminder", "awaiting", "pay"],
     payment_receipt: ["payment_verified", "receipt", "verified", "paid"],
     order_update: ["dispatch", "order_confirmed", "pickup", "delivery", "order"],
-    follow_up: ["follow", "check", "order", "update"],
-    general: ["order_confirmed", "update", "hello"],
+    follow_up: ["customer_checkin", "check", "follow", "order", "update"],
+    general: ["customer_checkin", "order_confirmed", "update", "hello"],
   };
 
   const isTransactional =

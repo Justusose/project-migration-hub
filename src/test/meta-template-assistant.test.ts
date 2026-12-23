@@ -12,10 +12,10 @@ import {
 } from "../lib/meta-template-assistant";
 
 describe("META_STARTER_TEMPLATE_PACK", () => {
-  it("passes pre-submit compliance lint with 0 errors and 0 warnings on both WhatsApp and Messenger", () => {
-    expect(META_STARTER_TEMPLATE_PACK.length).toBeGreaterThanOrEqual(5);
+  it("passes pre-submit compliance lint with 0 errors and 0 warnings on its supported channels", () => {
+    expect(META_STARTER_TEMPLATE_PACK.length).toBe(6);
     for (const def of META_STARTER_TEMPLATE_PACK) {
-      for (const platform of ["whatsapp", "messenger"] as const) {
+      for (const platform of def.channels) {
         const res = lintMetaTemplateDraft({
           platform,
           name: def.name,
@@ -66,6 +66,18 @@ describe("lintMetaTemplateDraft", () => {
     expect(codes).toContain("trailing_variable");
     expect(codes).toContain("adjacent_variables");
     expect(codes).toContain("missing_example");
+  });
+
+  it("rejects out-of-order placeholders such as {{2}} before {{1}}", () => {
+    const res = lintMetaTemplateDraft({
+      platform: "whatsapp",
+      name: "order_pickup_v3",
+      category: "UTILITY",
+      bodyText: "Order #{{2}} update for {{1}}: ready at {{3}}. Thank you.",
+      exampleValues: ["Tola", "1064", "Ikeja Storefront"],
+    });
+    expect(res.canSubmit).toBe(false);
+    expect(res.issues.some((i) => i.code === "out_of_order_vars" && i.severity === "error")).toBe(true);
   });
 
   it("flags promotional copy as error on Messenger Utility and warning on WhatsApp Utility", () => {
@@ -180,11 +192,11 @@ describe("computeStarterPackReadiness", () => {
         { id: "5", name: "selliboo_pickup_ready_v1", status: "paused" },
       ],
     });
-    expect(readiness.total).toBe(5);
+    expect(readiness.total).toBe(6);
     expect(readiness.approvedCount).toBe(1);
     expect(readiness.pendingCount).toBe(1);
     expect(readiness.needsFixCount).toBe(2);
-    expect(readiness.missingCount).toBe(1);
+    expect(readiness.missingCount).toBe(2);
   });
 
   it("picks the highest version when multiple rejected versions exist", () => {
@@ -218,6 +230,7 @@ describe("computeStarterPackReadiness", () => {
         },
       ],
     });
+    expect(readiness.total).toBe(5);
     expect(readiness.approvedCount).toBe(1);
     expect(readiness.needsFixCount).toBe(1);
     expect(readiness.missingCount).toBe(3);
@@ -261,13 +274,21 @@ describe("recommendBestWhatsAppTemplate", () => {
       status: "pending" as const,
       body: "Update on order: dispatched with rider.",
     },
+    {
+      id: "t6",
+      name: "selliboo_customer_checkin_v1",
+      category: "MARKETING" as const,
+      status: "approved" as const,
+      body: "Hello {{1}}, checking in from {{2}}.",
+    },
   ];
 
-  it("matches approved Utility templates to payment_nudge, payment_receipt, order_update, and general", () => {
+  it("matches approved templates to payment_nudge, payment_receipt, order_update, follow_up, and general", () => {
     expect(recommendBestWhatsAppTemplate({ templates, contextPurpose: "payment_nudge" })?.id).toBe("t3");
     expect(recommendBestWhatsAppTemplate({ templates, contextPurpose: "payment_receipt" })?.id).toBe("t2");
     expect(recommendBestWhatsAppTemplate({ templates, contextPurpose: "order_update" })?.id).toBe("t1");
-    expect(recommendBestWhatsAppTemplate({ templates, contextPurpose: "general" })?.id).toBe("t1");
+    expect(recommendBestWhatsAppTemplate({ templates, contextPurpose: "follow_up" })?.id).toBe("t6");
+    expect(recommendBestWhatsAppTemplate({ templates, contextPurpose: "general" })?.id).toBe("t6");
     expect(
       recommendBestWhatsAppTemplate({
         templates,

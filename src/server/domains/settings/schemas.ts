@@ -38,9 +38,10 @@ export const TemplateProvisionSchema = z.object({
         "dispatched",
         "pickup_ready",
         "payment_reminder",
+        "customer_checkin",
       ]),
     )
-    .max(5)
+    .max(6)
     .optional(),
   retryRejected: z.boolean().optional(),
 });
