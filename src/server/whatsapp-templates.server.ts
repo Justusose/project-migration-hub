@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "../integrations/supabase/types";
 import { redactSensitiveDiagnosticText } from "../lib/meta-capabilities";
+import { lintMetaTemplateDraft } from "../lib/meta-template-assistant";
 import {
   buildMetaReconnectUrl,
   classifyMetaGraphError,
@@ -426,6 +427,27 @@ export async function createMerchantWhatsAppTemplate(
       httpStatus: 400,
       code: "validation_failed",
       error: validated.error,
+    };
+  }
+  const lintResult = lintMetaTemplateDraft({
+    platform: "whatsapp",
+    name: input.name,
+    category: input.category,
+    bodyText: input.bodyText,
+    exampleValues: input.bodyExamples,
+    headerText: input.headerFormat === "TEXT" ? input.headerText : undefined,
+    footerText: input.footerText,
+    buttons: input.buttons,
+  });
+  if (!lintResult.canSubmit) {
+    const firstError = lintResult.issues.find((i) => i.severity === "error");
+    return {
+      ok: false,
+      httpStatus: 400,
+      code: "validation_failed",
+      error: firstError
+        ? `${firstError.message} ${firstError.suggestion}`
+        : "Template formatting violates Meta review rules.",
     };
   }
 

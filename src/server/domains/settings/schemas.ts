@@ -27,3 +27,24 @@ export const BillingCheckoutSchema = z.discriminatedUnion("kind", [
     promoCode: z.string().max(40).optional(),
   }),
 ]);
+
+export const TemplateProvisionSchema = z.object({
+  channels: z.array(z.enum(["whatsapp", "messenger"])).min(1).max(2).optional(),
+  templateKeys: z
+    .array(
+      z.enum([
+        "order_confirmed",
+        "payment_verified",
+        "dispatched",
+        "pickup_ready",
+        "payment_reminder",
+      ]),
+    )
+    .max(5)
+    .optional(),
+  retryRejected: z.boolean().optional(),
+});
+
+export const TemplatePreferencesSchema = z.object({
+  autoSubmitStarterTemplates: z.boolean(),
+});

@@ -48,6 +48,11 @@ import type {
   WhatsAppTemplateContextSource,
 } from "@/lib/whatsapp-templates";
 import type {
+  MetaRejectionGuidance,
+  MetaTemplateTriggerKey,
+  StarterPackReadiness,
+} from "@/lib/meta-template-assistant";
+import type {
   SocialContentItem,
   SocialContentMediaType,
   SocialContentWorkspaceResponse,
@@ -1144,6 +1149,89 @@ export async function createMetaWhatsAppTemplate(
   };
   if (!res.ok) {
     return { ok: false, error: json.error || "Could not submit template to Meta.", code: json.code };
+  }
+  return json;
+}
+
+export interface ProvisionStarterChannelClientResult {
+  channel: "whatsapp" | "messenger";
+  syncedFromMeta: boolean;
+  syncMessage: string;
+  submitted: Array<{ key: MetaTemplateTriggerKey; name: string; status: string }>;
+  skipped: Array<{ key: MetaTemplateTriggerKey; name: string; reason: string }>;
+  failed: Array<{
+    key: MetaTemplateTriggerKey;
+    name: string;
+    error: string;
+    guidance: MetaRejectionGuidance;
+  }>;
+  permissionIssue?: {
+    message: string;
+    reconnectUrl: string;
+    guidance: MetaRejectionGuidance;
+  } | undefined;
+  readiness: StarterPackReadiness;
+  whatsappTemplates?: WhatsAppTemplateItem[] | undefined;
+}
+
+export async function provisionStarterMetaTemplatesClient(payload?: {
+  channels?: ("whatsapp" | "messenger")[];
+  templateKeys?: MetaTemplateTriggerKey[];
+  retryRejected?: boolean;
+}): Promise<{
+  ok?: boolean | undefined;
+  channels?: Partial<Record<"whatsapp" | "messenger", ProvisionStarterChannelClientResult>> | undefined;
+  summary?: string | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, error: "Sign in to submit starter templates." };
+  const res = await withImpersonationFetch("/api/settings/templates/provision", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload ?? {}),
+  });
+  const json = (await res.json()) as {
+    ok?: boolean;
+    channels?: Partial<Record<"whatsapp" | "messenger", ProvisionStarterChannelClientResult>>;
+    summary?: string;
+    error?: string;
+  };
+  if (!res.ok) {
+    return { ok: false, error: json.error || "Could not submit starter templates to Meta." };
+  }
+  return json;
+}
+
+export async function saveTemplatePreferencesClient(
+  autoSubmitStarterTemplates: boolean,
+): Promise<{
+  ok?: boolean | undefined;
+  autoSubmitStarterTemplates?: boolean | undefined;
+  settings?: TenantSettingsWorkspace | undefined;
+  error?: string | undefined;
+}> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, error: "Sign in to save template preferences." };
+  const res = await withImpersonationFetch("/api/settings/templates/preferences", {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ autoSubmitStarterTemplates }),
+  });
+  const json = (await res.json()) as {
+    ok?: boolean;
+    autoSubmitStarterTemplates?: boolean;
+    settings?: TenantSettingsWorkspace;
+    error?: string;
+  };
+  if (!res.ok) {
+    return { ok: false, error: json.error || "Could not save template preference." };
   }
   return json;
 }

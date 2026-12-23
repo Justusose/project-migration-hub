@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -10,7 +11,9 @@ import {
   Send,
   ShieldCheck,
   ShieldX,
+  Sparkles,
   Trash2,
+  Wrench,
   X,
   XCircle,
 } from "lucide-react";
@@ -22,9 +25,20 @@ import {
   createMetaWhatsAppTemplate,
   fetchWhatsAppConsents,
   fetchWhatsAppDispatches,
+  provisionStarterMetaTemplatesClient,
+  saveTemplatePreferencesClient,
   saveWhatsAppConsent,
   syncWhatsAppTemplates,
+  type ProvisionStarterChannelClientResult,
 } from "@/lib/storefront-sync";
+import {
+  autoFixTemplateBody,
+  bumpTemplateVersionName,
+  computeStarterPackReadiness,
+  explainMetaTemplateRejection,
+  lintMetaTemplateDraft,
+  type MetaTemplateTriggerKey,
+} from "@/lib/meta-template-assistant";
 import type {
   TenantSettingsWorkspace,
   WhatsAppTemplateDispatchRecord,
@@ -88,11 +102,13 @@ function templateStatusLabel(status: WhatsAppTemplateItem["status"]) {
 export function WhatsAppTemplatesWorkspace({
   initialTemplates,
   initialDispatches = [],
+  initialAutoSubmit = true,
   onSaved,
   onToast,
 }: {
   initialTemplates: WhatsAppTemplateItem[];
   initialDispatches?: WhatsAppTemplateDispatchRecord[] | undefined;
+  initialAutoSubmit?: boolean | undefined;
   onSaved: (next: TenantSettingsWorkspace) => void;
   onToast: (msg: string) => void;
 }) {
@@ -104,6 +120,15 @@ export function WhatsAppTemplatesWorkspace({
   const [filterStatus, setFilterStatus] = useState<"all" | WhatsAppTemplateItem["status"]>("all");
   const [filterCategory, setFilterCategory] = useState<"all" | WhatsAppTemplateCategory>("all");
   const [syncing, setSyncing] = useState(false);
+  const [provisioning, setProvisioning] = useState(false);
+  const [autoSubmit, setAutoSubmit] = useState(initialAutoSubmit);
+  const [savingAutoSubmit, setSavingAutoSubmit] = useState(false);
+  const [permissionNotice, setPermissionNotice] =
+    useState<ProvisionStarterChannelClientResult["permissionIssue"]>();
+
+  useEffect(() => {
+    setAutoSubmit(initialAutoSubmit);
+  }, [initialAutoSubmit]);
 
   // Create Meta template modal state
   const [createOpen, setCreateOpen] = useState(false);
@@ -201,6 +226,47 @@ export function WhatsAppTemplatesWorkspace({
     );
   }, [createForm, bodyIndices, headerIndices]);
 
+  const starterReadiness = useMemo(
+    () =>
+      computeStarterPackReadiness({
+        channel: "whatsapp",
+        existing: templates.map((t) => ({
+          id: t.id,
+          name: t.name,
+          status: t.status,
+          rejectionReason: t.rejectionReason,
+          metaTemplateId: t.metaTemplateId,
+        })),
+      }),
+    [templates],
+  );
+
+  const createLint = useMemo(
+    () =>
+      lintMetaTemplateDraft({
+        platform: "whatsapp",
+        name: createForm.name,
+        category: createForm.category,
+        bodyText: createForm.bodyText,
+        exampleValues: bodyIndices.map((_, i) => createForm.bodyExamples[i] ?? ""),
+        headerText: createForm.headerFormat === "TEXT" ? createForm.headerText : undefined,
+        footerText: createForm.footerText,
+        buttons: createForm.buttons,
+      }),
+    [createForm, bodyIndices],
+  );
+
+  const hasMechanicalBodyFix = useMemo(
+    () =>
+      createLint.issues.some(
+        (i) =>
+          i.code === "leading_variable" ||
+          i.code === "trailing_variable" ||
+          i.code === "adjacent_variables",
+      ),
+    [createLint],
+  );
+
   async function handleSyncFromMeta() {
     setSyncing(true);
     try {
@@ -212,6 +278,7 @@ export function WhatsAppTemplatesWorkspace({
       if (res.templates) {
         setTemplates(res.templates);
       }
+      setPermissionNotice(undefined);
       await qc.invalidateQueries({ queryKey: ["whatsappDispatches"] });
       onToast(res.message || "WhatsApp templates synced from WABA.");
     } finally {
@@ -219,7 +286,81 @@ export function WhatsAppTemplatesWorkspace({
     }
   }
 
+  async function handleProvisionStarterPack(opts?: {
+    templateKeys?: MetaTemplateTriggerKey[];
+    retryRejected?: boolean;
+  }) {
+    setProvisioning(true);
+    try {
+      const res = await provisionStarterMetaTemplatesClient({
+        channels: ["whatsapp"],
+        ...opts,
+      });
+      if (res.error) {
+        onToast(res.error);
+        return;
+      }
+      const waResult = res.channels?.whatsapp;
+      if (waResult?.whatsappTemplates) {
+        setTemplates(waResult.whatsappTemplates);
+      }
+      setPermissionNotice(waResult?.permissionIssue);
+      await qc.invalidateQueries({ queryKey: ["whatsappDispatches"] });
+      if (waResult?.permissionIssue) {
+        onToast("Reconnect WhatsApp in Settings → Channels to grant template permissions.");
+      } else {
+        onToast(res.summary || "Starter templates synced and submitted for Meta review.");
+      }
+    } finally {
+      setProvisioning(false);
+    }
+  }
+
+  async function handleToggleAutoSubmit(nextVal: boolean) {
+    setAutoSubmit(nextVal);
+    setSavingAutoSubmit(true);
+    try {
+      const res = await saveTemplatePreferencesClient(nextVal);
+      if (!res.ok) {
+        setAutoSubmit(!nextVal);
+        onToast(res.error || "Could not update auto-submit preference.");
+        return;
+      }
+      if (res.settings) onSaved(res.settings);
+      onToast(
+        nextVal
+          ? "Recommended starter templates will auto-submit when channels connect."
+          : "Auto-submit paused — you can submit templates manually anytime.",
+      );
+    } finally {
+      setSavingAutoSubmit(false);
+    }
+  }
+
+  function openResubmitEditor(tpl: WhatsAppTemplateItem) {
+    const fixedBody = autoFixTemplateBody(tpl.body);
+    const idxs = extractPlaceholderIndices(fixedBody);
+    const existingExamples = tpl.components?.body?.exampleValues ?? [];
+    setCreateForm({
+      name: bumpTemplateVersionName(tpl.name),
+      category: tpl.category,
+      language: tpl.language || "en",
+      headerFormat: tpl.components?.header?.format === "TEXT" ? "TEXT" : "NONE",
+      headerText: tpl.components?.header?.text ?? "",
+      headerExample: tpl.components?.header?.example ?? "",
+      bodyText: fixedBody,
+      bodyExamples: idxs.map((idx, pos) => existingExamples[pos] || `Sample ${idx}`),
+      footerText: tpl.components?.footer?.text ?? "",
+      buttons: (tpl.components?.buttons ?? []).map((b) => ({ ...b })),
+    });
+    setCreateOpen(true);
+  }
+
   async function handleSubmitMetaTemplate() {
+    if (!createLint.canSubmit) {
+      onToast(createLint.issues.find((i) => i.severity === "error")?.message || "Fix template issues first.");
+      return;
+    }
     setSubmittingCreate(true);
     try {
       const res = await createMetaWhatsAppTemplate({
@@ -335,7 +476,150 @@ export function WhatsAppTemplatesWorkspace({
 
         {/* 1. Templates Tab */}
         {activeSubTab === "templates" && (
-          <div className="space-y-4">
+          <div className="space-y-5">
+            {/* Starter Pack Readiness Card */}
+            <div className="rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] p-4 space-y-4">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <Sparkles size={15} className="text-[#6039F5]" aria-hidden="true" />
+                    <h3 className="text-sm font-bold text-[#16132B]">
+                      Recommended starter pack
+                    </h3>
+                  </div>
+                  <p className="text-xs text-[#524E6E] tabular-nums">
+                    <span className="font-semibold text-[#15803D]">
+                      {starterReadiness.approvedCount}/{starterReadiness.total} approved
+                    </span>
+                    <span aria-hidden="true"> · </span>
+                    <span className="text-[#92400E]">{starterReadiness.pendingCount} pending</span>
+                    <span aria-hidden="true"> · </span>
+                    <span className="text-[#B42318]">
+                      {starterReadiness.needsFixCount} needs fix
+                    </span>
+                    <span aria-hidden="true"> · </span>
+                    <span>{starterReadiness.missingCount} missing</span>
+                  </p>
+                  <p className="text-xs text-[#524E6E]">
+                    Pre-checked Utility wording designed for Meta approval. Meta itself performs
+                    the final review (typically minutes to 24 hours).
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={provisioning}
+                    onClick={() => void handleProvisionStarterPack()}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-4 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[#4C26DC] disabled:opacity-60 whitespace-nowrap shrink-0"
+                  >
+                    <Sparkles size={13} aria-hidden="true" />
+                    <span>
+                      {provisioning
+                        ? "Submitting to Meta…"
+                        : starterReadiness.missingCount > 0
+                          ? `Submit ${starterReadiness.missingCount} missing`
+                          : "Sync & check pack"}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {permissionNotice && (
+                <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3 text-xs text-[#B42318] space-y-2">
+                  <p className="font-semibold">{permissionNotice.guidance.headline}</p>
+                  <p className="text-[#7F1D1D]">{permissionNotice.guidance.explanation}</p>
+                  <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                    <Link
+                      to="/settings"
+                      search={{ tab: "channels" }}
+                      className="inline-flex min-h-[36px] items-center rounded-lg border border-[#B42318] bg-white px-3 font-semibold text-[#B42318] hover:bg-[#FEF2F2]"
+                    >
+                      Reconnect WhatsApp
+                    </Link>
+                    <span className="text-[11px] text-[#7F1D1D]">
+                      Requires <span className="font-mono">whatsapp_business_management</span>
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <div className="divide-y divide-[#E5E2F5] rounded-lg border border-[#E5E2F5] bg-white">
+                {starterReadiness.rows.map((row) => {
+                  const statusText =
+                    row.state === "approved"
+                      ? "Approved"
+                      : row.state === "pending"
+                        ? "Pending Meta review"
+                        : row.state === "rejected" || row.state === "paused"
+                          ? "Needs fix"
+                          : "Not submitted";
+                  const statusClass =
+                    row.state === "approved"
+                      ? "text-[#15803D]"
+                      : row.state === "pending"
+                        ? "text-[#92400E]"
+                        : row.state === "rejected" || row.state === "paused"
+                          ? "text-[#B42318]"
+                          : "text-[#524E6E]";
+                  return (
+                    <div
+                      key={row.definition.key}
+                      className="flex flex-col gap-2 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-semibold text-[#16132B]">
+                            {row.definition.label}
+                          </span>
+                          <span aria-hidden="true" className="text-[#948FB3]">
+                            ·
+                          </span>
+                          <span className="font-mono text-[11px] text-[#524E6E]">
+                            {row.matchedName || row.definition.name}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-xs text-[#524E6E]">
+                          {row.definition.description}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <span className={`text-xs font-semibold whitespace-nowrap ${statusClass}`}>
+                          {statusText}
+                        </span>
+                        {(row.state === "rejected" || row.state === "paused") && (
+                          <button
+                            type="button"
+                            disabled={provisioning}
+                            onClick={() =>
+                              void handleProvisionStarterPack({
+                                templateKeys: [row.definition.key],
+                                retryRejected: true,
+                              })
+                            }
+                            className="min-h-[34px] rounded-md border border-[#C6C0DE] bg-white px-2.5 text-xs font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
+                          >
+                            Resubmit _v2
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <label className="flex cursor-pointer items-center justify-between gap-3 pt-1 text-xs text-[#28234A]">
+                <span>Auto-submit recommended templates when WhatsApp or Facebook connects</span>
+                <input
+                  type="checkbox"
+                  checked={autoSubmit}
+                  disabled={savingAutoSubmit}
+                  onChange={(e) => void handleToggleAutoSubmit(e.target.checked)}
+                  className="h-4 w-4 accent-[#6039F5]"
+                />
+              </label>
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap gap-1.5">
                 {(
@@ -442,12 +726,49 @@ export function WhatsAppTemplatesWorkspace({
                       <p className="text-xs text-[#524E6E]">{tpl.components.footer.text}</p>
                     )}
 
-                    {tpl.rejectionReason && (
-                      <p className="flex items-center gap-1.5 text-xs font-medium text-[#B42318]">
-                        <AlertTriangle size={13} />
-                        <span>Meta feedback: {tpl.rejectionReason}</span>
-                      </p>
-                    )}
+                    {(tpl.rejectionReason || tpl.status === "rejected" || tpl.status === "paused") && (() => {
+                      const guide = explainMetaTemplateRejection(tpl.rejectionReason);
+                      return (
+                        <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3 text-xs space-y-2">
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="space-y-0.5">
+                              <p className="flex items-center gap-1.5 font-semibold text-[#B42318]">
+                                <AlertTriangle size={13} aria-hidden="true" />
+                                <span>{guide.headline}</span>
+                              </p>
+                              <p className="text-[#7F1D1D]">{guide.explanation}</p>
+                            </div>
+                            <div className="flex shrink-0 flex-wrap gap-2">
+                              {guide.requiresReconnect ? (
+                                <Link
+                                  to="/settings"
+                                  search={{ tab: "channels" }}
+                                  className="inline-flex min-h-[34px] items-center rounded-md border border-[#B42318] bg-white px-3 font-semibold text-[#B42318] hover:bg-[#FEF2F2]"
+                                >
+                                  Reconnect WhatsApp
+                                </Link>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => openResubmitEditor(tpl)}
+                                  className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-[#C6C0DE] bg-white px-3 font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
+                                >
+                                  <Wrench size={12} aria-hidden="true" />
+                                  <span>Edit &amp; resubmit</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          {guide.fixes.length > 0 && (
+                            <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-[#7F1D1D]">
+                              {guide.fixes.map((fix) => (
+                                <li key={fix}>{fix}</li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 ))
               )}
@@ -963,29 +1284,90 @@ export function WhatsAppTemplatesWorkspace({
                 </div>
               </div>
 
-              {/* Right: Live preview */}
-              <div className="rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-4 space-y-3">
-                <div className="flex items-center justify-between text-xs text-[#524E6E]">
-                  <span className="font-semibold text-[#16132B]">Live Meta review preview</span>
-                  <span className="font-mono">{createForm.language}</span>
+              {/* Right: Live preview + Compliance Linter */}
+              <div className="flex flex-col gap-3">
+                <div className="rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-4 space-y-3">
+                  <div className="flex items-center justify-between text-xs text-[#524E6E]">
+                    <span className="font-semibold text-[#16132B]">Live Meta review preview</span>
+                    <span className="font-mono">{createForm.language}</span>
+                  </div>
+                  <div className="rounded-lg border border-[#E5E2F5] bg-white p-3.5 text-sm text-[#16132B] space-y-2">
+                    {createPreview.header && <p className="font-bold">{createPreview.header}</p>}
+                    <p className="whitespace-pre-wrap leading-relaxed">{createPreview.body}</p>
+                    {createPreview.footer && (
+                      <p className="text-xs text-[#524E6E]">{createPreview.footer}</p>
+                    )}
+                    {createPreview.buttons.length > 0 && (
+                      <div className="border-t border-[#E5E2F5] pt-2 space-y-1.5">
+                        {createPreview.buttons.map((b, idx) => (
+                          <div
+                            key={`${b.text}-${idx}`}
+                            className="rounded-md border border-[#E5E2F5] px-2.5 py-1.5 text-center text-xs font-semibold text-[#4C26DC]"
+                          >
+                            {b.text}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
-                <div className="rounded-lg border border-[#E5E2F5] bg-white p-3.5 text-sm text-[#16132B] space-y-2">
-                  {createPreview.header && <p className="font-bold">{createPreview.header}</p>}
-                  <p className="whitespace-pre-wrap leading-relaxed">{createPreview.body}</p>
-                  {createPreview.footer && (
-                    <p className="text-xs text-[#524E6E]">{createPreview.footer}</p>
-                  )}
-                  {createPreview.buttons.length > 0 && (
-                    <div className="border-t border-[#E5E2F5] pt-2 space-y-1.5">
-                      {createPreview.buttons.map((b, idx) => (
-                        <div
-                          key={`${b.text}-${idx}`}
-                          className="rounded-md border border-[#E5E2F5] px-2.5 py-1.5 text-center text-xs font-semibold text-[#4C26DC]"
+
+                {/* Pre-submit Compliance Check */}
+                <div
+                  className={`rounded-lg border p-3.5 text-xs space-y-2 ${
+                    createLint.errorCount > 0
+                      ? "border-[#FECACA] bg-[#FEF2F2]"
+                      : createLint.warningCount > 0
+                        ? "border-[#FDE68A] bg-[#FFFBEB]"
+                        : "border-[#BBF7D0] bg-[#F0FDF4]"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`font-semibold ${
+                        createLint.errorCount > 0
+                          ? "text-[#B42318]"
+                          : createLint.warningCount > 0
+                            ? "text-[#92400E]"
+                            : "text-[#15803D]"
+                      }`}
+                    >
+                      {createLint.errorCount > 0
+                        ? `${createLint.errorCount} issue${createLint.errorCount === 1 ? "" : "s"} to fix before submitting`
+                        : createLint.warningCount > 0
+                          ? `${createLint.warningCount} review warning${createLint.warningCount === 1 ? "" : "s"}`
+                          : "Ready for Meta review"}
+                    </span>
+                    {hasMechanicalBodyFix && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCreateForm((prev) => ({
+                            ...prev,
+                            bodyText: autoFixTemplateBody(prev.bodyText),
+                          }))
+                        }
+                        className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-[#C6C0DE] bg-white px-2.5 font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
+                      >
+                        <Wrench size={12} aria-hidden="true" />
+                        <span>Auto-fix formatting</span>
+                      </button>
+                    )}
+                  </div>
+                  {createLint.issues.length > 0 && (
+                    <ul className="space-y-1.5">
+                      {createLint.issues.map((issue, idx) => (
+                        <li
+                          key={`${issue.code}-${idx}`}
+                          className={
+                            issue.severity === "error" ? "text-[#7F1D1D]" : "text-[#78350F]"
+                          }
                         >
-                          {b.text}
-                        </div>
+                          <span className="font-semibold">{issue.message}</span>{" "}
+                          <span>{issue.suggestion}</span>
+                        </li>
                       ))}
-                    </div>
+                    </ul>
                   )}
                 </div>
               </div>
@@ -1001,9 +1383,9 @@ export function WhatsAppTemplatesWorkspace({
               </button>
               <button
                 type="button"
-                disabled={submittingCreate}
+                disabled={submittingCreate || !createLint.canSubmit}
                 onClick={() => void handleSubmitMetaTemplate()}
-                className="min-h-[40px] rounded-lg bg-[#6039F5] px-5 text-sm font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+                className="min-h-[40px] rounded-lg bg-[#6039F5] px-5 text-sm font-semibold text-white transition-colors duration-150 hover:bg-[#4C26DC] disabled:opacity-50"
               >
                 {submittingCreate ? "Submitting to Meta…" : "Submit to Meta"}
               </button>

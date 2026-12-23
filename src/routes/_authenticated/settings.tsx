@@ -460,6 +460,7 @@ function SettingsPage() {
                 <TemplatesSubPage
                   initialTemplates={workspace.settings.templates}
                   initialDispatches={workspace.settings.whatsappDispatches ?? []}
+                  initialAutoSubmit={workspace.settings.autoSubmitStarterTemplates !== false}
                   onSaved={handleWorkspaceSettingsSaved}
                   onToast={showToast}
                 />

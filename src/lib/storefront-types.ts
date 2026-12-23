@@ -842,6 +842,7 @@ export interface TenantSettingsWorkspace {
   businessProfile: BusinessProfileSettings;
   payments: PaymentsSetupConfig;
   templates: WhatsAppTemplateItem[];
+  autoSubmitStarterTemplates?: boolean | undefined;
   whatsappDispatches?: WhatsAppTemplateDispatchRecord[] | undefined;
   notifications: NotificationPreferences;
   billing: BillingWorkspaceState;

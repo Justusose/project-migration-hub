@@ -3373,7 +3373,15 @@ function InboxPage() {
           open={waTemplateModalOpen}
           onClose={() => setWaTemplateModalOpen(false)}
           contextSource="inbox"
-          contextPurpose="general"
+          contextPurpose={
+            activeOrders[0]
+              ? /pending|await|unpaid/i.test(activeOrders[0].status)
+                ? "payment_nudge"
+                : /paid|confirm/i.test(activeOrders[0].status)
+                  ? "payment_receipt"
+                  : "order_update"
+              : "general"
+          }
           customerName={activeConvo.customer_name}
           recipientPhone={activePhone}
           customerId={activeThread?.customer?.id}

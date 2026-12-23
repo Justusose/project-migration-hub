@@ -14,12 +14,18 @@ import { getUserScopedSupabaseClient, verifySupabaseUser } from "../../shared/au
 import { jsonResponse } from "../../shared/http.server";
 import { TOPUP_CATALOG, buildPublicChannelsStatus, checkRateLimit, isMetaOAuthConfigured, resolveOAuthBaseOrigin, revokeExternalChannelTokensBestEffort } from "../../api.server";
 import { listMessagingConsents } from "../../meta-platform.server";
+import { provisionStarterMetaTemplates } from "../../meta-template-provisioning.server";
 import {
   createMerchantWhatsAppTemplate,
   recordWhatsAppConsent,
   syncMerchantWhatsAppTemplates,
 } from "../../whatsapp-templates.server";
-import { SettingsSectionUpdateSchema, BillingCheckoutSchema } from "./schemas";
+import {
+  SettingsSectionUpdateSchema,
+  BillingCheckoutSchema,
+  TemplatePreferencesSchema,
+  TemplateProvisionSchema,
+} from "./schemas";
 import { z } from "zod";
 
 export async function handleGetSettingsWorkspace(request: Request): Promise<Response> {
@@ -185,6 +191,69 @@ export async function handleCreateWhatsAppTemplate(request: Request): Promise<Re
     },
     201,
   );
+}
+
+export async function handleProvisionStarterTemplates(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  if (!(await checkRateLimit(`tpl_provision:${user.id}`, 10, 60_000))) {
+    return jsonResponse(
+      { error: "Too many template submission requests. Please wait a minute and try again." },
+      429,
+    );
+  }
+
+  let rawBody: unknown = {};
+  try {
+    const text = await request.text();
+    if (text.trim()) {
+      rawBody = JSON.parse(text);
+    }
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const parsed = TemplateProvisionSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse(
+      { error: parsed.error.issues[0]?.message || "Invalid template provisioning payload." },
+      400,
+    );
+  }
+
+  const result = await provisionStarterMetaTemplates(user.id, parsed.data);
+  return jsonResponse(result, 200);
+}
+
+export async function handleUpdateTemplatePreferences(request: Request): Promise<Response> {
+  const user = await verifySupabaseUser(request);
+  if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const parsed = TemplatePreferencesSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse(
+      { error: parsed.error.issues[0]?.message || "Invalid template preference payload." },
+      400,
+    );
+  }
+
+  const updated = await updateTenantSettingsWorkspace(user.id, (cur) => ({
+    ...cur,
+    autoSubmitStarterTemplates: parsed.data.autoSubmitStarterTemplates,
+  }));
+  return jsonResponse({
+    ok: true,
+    autoSubmitStarterTemplates: updated.autoSubmitStarterTemplates !== false,
+    settings: updated,
+  });
 }
 
 const WhatsAppConsentSaveSchema = z.object({

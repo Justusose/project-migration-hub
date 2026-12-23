@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "@tanstack/react-router";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -7,15 +8,22 @@ import {
   Send,
   ShieldCheck,
   ShieldX,
+  Sparkles,
   X,
   XCircle,
 } from "lucide-react";
 import {
   checkWhatsAppWindowStatus,
   fetchWhatsAppDispatches,
+  provisionStarterMetaTemplatesClient,
   saveWhatsAppConsent,
   sendWhatsAppTemplateDispatch,
+  type ProvisionStarterChannelClientResult,
 } from "@/lib/storefront-sync";
+import {
+  explainMetaTemplateRejection,
+  recommendBestWhatsAppTemplate,
+} from "@/lib/meta-template-assistant";
 import type { WhatsAppTemplateDispatchRecord, WhatsAppTemplateItem } from "@/lib/storefront-types";
 import {
   buildTemplateVariableDefaults,
@@ -143,6 +151,10 @@ export function WhatsAppTemplateSendModal({
     };
   } | null>(null);
   const [recordingConsent, setRecordingConsent] = useState(false);
+  const [installingStarter, setInstallingStarter] = useState(false);
+  const [starterMessage, setStarterMessage] = useState<string | null>(null);
+  const [starterPermissionIssue, setStarterPermissionIssue] =
+    useState<ProvisionStarterChannelClientResult["permissionIssue"]>();
   const [sending, setSending] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [sentResult, setSentResult] = useState<{
@@ -170,18 +182,11 @@ export function WhatsAppTemplateSendModal({
         if (!active) return;
         const list = tplRes?.templates ?? [];
         setTemplates(list);
-        const approvedList = list.filter((t) => t.status === "approved");
-        const initial =
-          approvedList.find((t) => t.id === initialTemplateId) ??
-          approvedList.find((t) =>
-            contextPurpose === "payment_receipt" ||
-            contextPurpose === "payment_nudge" ||
-            contextPurpose === "order_update"
-              ? t.category === "UTILITY"
-              : true,
-          ) ??
-          approvedList[0] ??
-          list[0];
+        const initial = recommendBestWhatsAppTemplate({
+          templates: list,
+          contextPurpose,
+          initialTemplateId,
+        });
         if (initial) setSelectedId(initial.id);
         if (winRes) setWindowInfo(winRes);
       })
@@ -296,6 +301,40 @@ export function WhatsAppTemplateSendModal({
       if (nextWin) setWindowInfo(nextWin);
     } finally {
       setRecordingConsent(false);
+    }
+  }
+
+  async function handleInstallStarterTemplates() {
+    setInstallingStarter(true);
+    setStarterMessage(null);
+    setStarterPermissionIssue(undefined);
+    setErrorMsg(null);
+    try {
+      const res = await provisionStarterMetaTemplatesClient({ channels: ["whatsapp"] });
+      if (res.error) {
+        setErrorMsg(res.error);
+        return;
+      }
+      const waRes = res.channels?.whatsapp;
+      if (waRes?.whatsappTemplates) {
+        setTemplates(waRes.whatsappTemplates);
+        const best = recommendBestWhatsAppTemplate({
+          templates: waRes.whatsappTemplates,
+          contextPurpose,
+          initialTemplateId,
+        });
+        if (best) setSelectedId(best.id);
+      }
+      if (waRes?.permissionIssue) {
+        setStarterPermissionIssue(waRes.permissionIssue);
+      } else {
+        setStarterMessage(
+          res.summary ||
+            "Starter templates submitted to Meta. Approval typically takes minutes to 24 hours.",
+        );
+      }
+    } finally {
+      setInstallingStarter(false);
     }
   }
 
@@ -537,15 +576,67 @@ export function WhatsAppTemplateSendModal({
                     </div>
                   )}
 
-                  {statusBlocked && selectedTemplate && (
-                    <p className="mt-2 text-xs font-medium text-[#B42318]">
-                      This template is {selectedTemplate.status}
-                      {selectedTemplate.rejectionReason
-                        ? ` (${selectedTemplate.rejectionReason})`
-                        : ""}
-                      . Only Meta-approved templates can be dispatched outside 24 hours.
-                    </p>
+                  {templates.filter((t) => t.status === "approved").length === 0 && (
+                    <div className="mt-2.5 rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-3 text-xs space-y-2">
+                      <p className="font-semibold text-[#16132B]">
+                        No approved WhatsApp templates yet
+                      </p>
+                      <p className="text-[#524E6E]">
+                        Submit Selliboo&apos;s pre-checked Utility starter pack so Meta can approve
+                        order updates, payment receipts, and reminders.
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={installingStarter}
+                          onClick={() => void handleInstallStarterTemplates()}
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-3 font-semibold text-white transition-colors duration-150 hover:bg-[#4C26DC] disabled:opacity-60"
+                        >
+                          <Sparkles size={13} aria-hidden="true" />
+                          <span>
+                            {installingStarter
+                              ? "Submitting…"
+                              : "Install starter templates now"}
+                          </span>
+                        </button>
+                        <Link
+                          to="/settings"
+                          search={{ tab: "templates" }}
+                          className="inline-flex min-h-[36px] items-center rounded-lg border border-[#C6C0DE] bg-white px-3 font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
+                        >
+                          Open Templates
+                        </Link>
+                      </div>
+                      {starterPermissionIssue && (
+                        <div className="rounded-md border border-[#FECACA] bg-[#FEF2F2] p-2.5 text-[#7F1D1D] space-y-1.5">
+                          <p className="font-semibold text-[#B42318]">
+                            {starterPermissionIssue.guidance.headline}
+                          </p>
+                          <Link
+                            to="/settings"
+                            search={{ tab: "channels" }}
+                            className="inline-flex min-h-[30px] items-center rounded border border-[#B42318] bg-white px-2.5 font-semibold text-[#B42318]"
+                          >
+                            Reconnect WhatsApp
+                          </Link>
+                        </div>
+                      )}
+                      {starterMessage && (
+                        <p className="font-medium text-[#15803D]">{starterMessage}</p>
+                      )}
+                    </div>
                   )}
+
+                  {statusBlocked && selectedTemplate && (() => {
+                    const guide = explainMetaTemplateRejection(selectedTemplate.rejectionReason);
+                    return (
+                      <p className="mt-2 text-xs font-medium text-[#B42318]">
+                        This template is {selectedTemplate.status}.{" "}
+                        {selectedTemplate.rejectionReason ? `${guide.headline}. ` : ""}
+                        Only Meta-approved templates can be sent outside 24 hours.
+                      </p>
+                    );
+                  })()}
 
                   {categoryBlocked && (
                     <p className="mt-2 text-xs font-medium text-[#B42318]">

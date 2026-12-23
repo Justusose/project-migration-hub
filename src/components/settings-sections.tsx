@@ -16,8 +16,10 @@ import {
   Plus,
   RefreshCw,
   Shield,
+  Sparkles,
   Trash2,
   Upload,
+  Wrench,
   X,
   XCircle,
 } from "lucide-react";
@@ -35,13 +37,23 @@ import { normalizePlanId, UNIFIED_PLAN_SPECS, type UnifiedPlanId } from "@/lib/p
 import {
   deleteMyAccount,
   downloadBusinessExport,
+  provisionStarterMetaTemplatesClient,
   saveSettingsSection,
   startBillingCheckout,
   startMetaOAuth,
   syncWhatsAppTemplates,
   uploadCatalogMedia,
   verifyBillingPayment,
+  type ProvisionStarterChannelClientResult,
 } from "@/lib/storefront-sync";
+import {
+  autoFixTemplateBody,
+  bumpTemplateVersionName,
+  computeStarterPackReadiness,
+  explainMetaTemplateRejection,
+  lintMetaTemplateDraft,
+  type MetaTemplateTriggerKey,
+} from "@/lib/meta-template-assistant";
 import {
   createUtilityTemplateClient,
   fetchMetaOverview,
@@ -54,6 +66,7 @@ import {
   unlinkFacebookIdentityClient,
 } from "@/lib/meta-sync";
 import { evaluateMessengerUtilityTemplateEligibility } from "@/lib/messenger-utility";
+import { extractPlaceholderIndices } from "@/lib/whatsapp-templates";
 import { invalidateChannelRelatedQueries, refreshChannelsFast } from "@/lib/channel-cache-sync";
 import {
   formatNaira,
@@ -836,11 +849,13 @@ export function PaymentsSetupSubPage({
 export function TemplatesSubPage({
   initialTemplates,
   initialDispatches = [],
+  initialAutoSubmit = true,
   onSaved,
   onToast,
 }: {
   initialTemplates: WhatsAppTemplateItem[];
   initialDispatches?: WhatsAppTemplateDispatchRecord[] | undefined;
+  initialAutoSubmit?: boolean | undefined;
   onSaved: (next: TenantSettingsWorkspace) => void;
   onToast: (msg: string) => void;
 }) {
@@ -858,11 +873,64 @@ export function TemplatesSubPage({
   const [utilBody, setUtilBody] = useState("");
   const [utilSaving, setUtilSaving] = useState(false);
   const [utilSyncing, setUtilSyncing] = useState(false);
+  const [utilProvisioning, setUtilProvisioning] = useState(false);
+  const [utilPermissionNotice, setUtilPermissionNotice] =
+    useState<ProvisionStarterChannelClientResult["permissionIssue"]>();
   const [consentContact, setConsentContact] = useState("");
   const [consentChannel, setConsentChannel] = useState<"messenger" | "whatsapp" | "instagram">(
     "messenger",
   );
   const [consentGranted, setConsentGranted] = useState(true);
+
+  const messengerReadiness = computeStarterPackReadiness({
+    channel: "messenger",
+    existing: (utilityData?.templates ?? []).map((t) => ({
+      id: t.id,
+      name: t.name,
+      status: t.status,
+      rejectionReason: t.rejectionReason,
+      metaTemplateId: t.metaTemplateId,
+    })),
+  });
+
+  const utilIndices = extractPlaceholderIndices(utilBody);
+  const utilDraftLint =
+    utilName.trim() || utilBody.trim()
+      ? lintMetaTemplateDraft({
+          platform: "messenger",
+          name: utilName,
+          category: "UTILITY",
+          bodyText: utilBody,
+          exampleValues: utilIndices.map((idx) => `Sample ${idx}`),
+        })
+      : null;
+
+  async function handleProvisionMessengerStarterPack(opts?: {
+    templateKeys?: MetaTemplateTriggerKey[];
+    retryRejected?: boolean;
+  }) {
+    setUtilProvisioning(true);
+    try {
+      const res = await provisionStarterMetaTemplatesClient({
+        channels: ["messenger"],
+        ...opts,
+      });
+      if (res.error) {
+        onToast(res.error);
+        return;
+      }
+      const msgResult = res.channels?.messenger;
+      setUtilPermissionNotice(msgResult?.permissionIssue);
+      await qc.invalidateQueries({ queryKey: ["metaUtilityWorkspace"] });
+      if (msgResult?.permissionIssue) {
+        onToast("Reconnect Facebook Page to grant Messenger utility template permissions.");
+      } else {
+        onToast(res.summary || "Messenger starter utility templates submitted for Meta review.");
+      }
+    } finally {
+      setUtilProvisioning(false);
+    }
+  }
 
   async function handleSyncUtilityTemplates() {
     setUtilSyncing(true);
@@ -964,6 +1032,7 @@ export function TemplatesSubPage({
       <WhatsAppTemplatesWorkspace
         initialTemplates={initialTemplates}
         initialDispatches={initialDispatches}
+        initialAutoSubmit={initialAutoSubmit}
         onSaved={onSaved}
         onToast={onToast}
       />
@@ -972,28 +1041,128 @@ export function TemplatesSubPage({
       <div className="rounded-xl border border-[#E5E2F5] bg-white p-5 sm:p-6 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-lg font-bold text-[#16132B]">
-                Messenger Utility Templates &amp; Order Triggers
-              </h2>
-              <span className="rounded bg-[#F2EEFE] px-1.5 py-0.5 text-[10px] font-semibold text-[#4C26DC]">
-                pages_utility_messaging
-              </span>
-            </div>
+            <h2 className="text-lg font-bold text-[#16132B]">
+              Messenger Utility Templates &amp; Order Triggers
+            </h2>
             <p className="mt-1 text-sm text-[#524E6E]">
-              Only remotely verified, Meta-approved, strictly non-promotional UTILITY templates can
-              dispatch outside the 24-hour Messenger window. Delivery is confirmed via webhooks.
+              Only remotely verified, Meta-approved, non-promotional Utility templates can send
+              outside the 24-hour Messenger window. Requires{" "}
+              <span className="font-mono text-xs text-[#16132B]">page_utility_messaging</span>.
             </p>
           </div>
-          <button
-            type="button"
-            disabled={utilSyncing}
-            onClick={() => void handleSyncUtilityTemplates()}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 text-xs font-semibold text-[#16132B] hover:border-[#6039F5] disabled:opacity-60"
-          >
-            <RefreshCw size={13} className={utilSyncing ? "animate-spin" : ""} aria-hidden="true" />
-            <span>{utilSyncing ? "Syncing…" : "Sync from Meta"}</span>
-          </button>
+          <div className="flex flex-wrap gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={utilSyncing}
+              onClick={() => void handleSyncUtilityTemplates()}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3.5 text-xs font-semibold text-[#16132B] hover:border-[#6039F5] disabled:opacity-60"
+            >
+              <RefreshCw size={13} className={utilSyncing ? "animate-spin" : ""} aria-hidden="true" />
+              <span>{utilSyncing ? "Syncing…" : "Sync from Meta"}</span>
+            </button>
+            <button
+              type="button"
+              disabled={utilProvisioning}
+              onClick={() => void handleProvisionMessengerStarterPack()}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#6039F5] px-4 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[#4C26DC] disabled:opacity-60"
+            >
+              <Sparkles size={13} aria-hidden="true" />
+              <span>
+                {utilProvisioning
+                  ? "Submitting…"
+                  : messengerReadiness.missingCount > 0
+                    ? `Submit ${messengerReadiness.missingCount} missing`
+                    : "Check starter pack"}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* Messenger Starter Pack Readiness */}
+        <div className="rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-[#16132B]">Messenger starter pack readiness</span>
+            <span className="tabular-nums text-[#524E6E]">
+              <span className="font-semibold text-[#15803D]">
+                {messengerReadiness.approvedCount}/{messengerReadiness.total} approved
+              </span>
+              <span aria-hidden="true"> · </span>
+              <span className="text-[#92400E]">{messengerReadiness.pendingCount} pending</span>
+              <span aria-hidden="true"> · </span>
+              <span className="text-[#B42318]">{messengerReadiness.needsFixCount} needs fix</span>
+              <span aria-hidden="true"> · </span>
+              <span>{messengerReadiness.missingCount} missing</span>
+            </span>
+          </div>
+
+          {utilPermissionNotice && (
+            <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3 text-xs text-[#B42318] space-y-2">
+              <p className="font-semibold">{utilPermissionNotice.guidance.headline}</p>
+              <p className="text-[#7F1D1D]">{utilPermissionNotice.guidance.explanation}</p>
+              <Link
+                to="/settings"
+                search={{ tab: "channels" }}
+                className="inline-flex min-h-[36px] items-center rounded-lg border border-[#B42318] bg-white px-3 font-semibold text-[#B42318] hover:bg-[#FEF2F2]"
+              >
+                Reconnect Facebook Page
+              </Link>
+            </div>
+          )}
+
+          <div className="divide-y divide-[#E5E2F5] rounded-lg border border-[#E5E2F5] bg-white">
+            {messengerReadiness.rows.map((row) => {
+              const label =
+                row.state === "approved"
+                  ? "Approved"
+                  : row.state === "pending"
+                    ? "Pending Meta review"
+                    : row.state === "rejected" || row.state === "paused"
+                      ? "Needs fix"
+                      : "Not submitted";
+              const tone =
+                row.state === "approved"
+                  ? "text-[#15803D]"
+                  : row.state === "pending"
+                    ? "text-[#92400E]"
+                    : row.state === "rejected" || row.state === "paused"
+                      ? "text-[#B42318]"
+                      : "text-[#524E6E]";
+              return (
+                <div
+                  key={row.definition.key}
+                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <span className="font-semibold text-[#16132B]">{row.definition.label}</span>
+                    <span aria-hidden="true" className="mx-1.5 text-[#948FB3]">
+                      ·
+                    </span>
+                    <span className="font-mono text-[11px] text-[#524E6E]">
+                      {row.matchedName || row.definition.name}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    <span className={`font-semibold ${tone}`}>{label}</span>
+                    {(row.state === "rejected" || row.state === "paused") && (
+                      <button
+                        type="button"
+                        disabled={utilProvisioning}
+                        onClick={() =>
+                          void handleProvisionMessengerStarterPack({
+                            templateKeys: [row.definition.key],
+                            retryRejected: true,
+                          })
+                        }
+                        className="min-h-[30px] rounded-md border border-[#C6C0DE] bg-white px-2.5 font-semibold text-[#16132B] hover:bg-[#F7F6FC]"
+                      >
+                        Resubmit _v2
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
 
         {/* Meta Library Presets */}
@@ -1038,7 +1207,9 @@ export function TemplatesSubPage({
               type="text"
               placeholder="template_key (e.g. dispatch_eta)"
               value={utilName}
-              onChange={(e) => setUtilName(e.target.value)}
+              onChange={(e) =>
+                setUtilName(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "_"))
+              }
               className="min-h-[40px] rounded-lg border border-[#7A7499] px-3 font-mono text-xs"
             />
             <input
@@ -1049,12 +1220,51 @@ export function TemplatesSubPage({
               className="sm:col-span-2 min-h-[40px] rounded-lg border border-[#7A7499] px-3 text-xs"
             />
           </div>
+          {utilDraftLint && utilDraftLint.issues.length > 0 && (
+            <div
+              className={`rounded-lg border p-3 text-xs space-y-1.5 ${
+                utilDraftLint.errorCount > 0
+                  ? "border-[#FECACA] bg-[#FEF2F2] text-[#7F1D1D]"
+                  : "border-[#FDE68A] bg-[#FFFBEB] text-[#78350F]"
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold">
+                  {utilDraftLint.errorCount > 0
+                    ? "Fix these before submitting to Meta:"
+                    : "Review suggestions:"}
+                </span>
+                {utilDraftLint.issues.some(
+                  (i) =>
+                    i.code === "leading_variable" ||
+                    i.code === "trailing_variable" ||
+                    i.code === "adjacent_variables",
+                ) && (
+                  <button
+                    type="button"
+                    onClick={() => setUtilBody((prev) => autoFixTemplateBody(prev))}
+                    className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-[#C6C0DE] bg-white px-2.5 text-[11px] font-semibold text-[#16132B]"
+                  >
+                    <Wrench size={11} aria-hidden="true" />
+                    <span>Fix formatting</span>
+                  </button>
+                )}
+              </div>
+              <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                {utilDraftLint.issues.map((issue, i) => (
+                  <li key={`${issue.code}-${i}`}>
+                    <span className="font-semibold">{issue.message}</span> {issue.suggestion}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           <div className="flex justify-end">
             <button
               type="button"
-              disabled={utilSaving}
+              disabled={utilSaving || Boolean(utilDraftLint && !utilDraftLint.canSubmit)}
               onClick={() => void handleCreateUtilityTemplate()}
-              className="min-h-[38px] rounded-lg bg-[#6039F5] px-4 text-xs font-semibold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+              className="min-h-[40px] rounded-lg bg-[#6039F5] px-4 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[#4C26DC] disabled:opacity-50"
             >
               {utilSaving ? "Saving…" : "Save Utility Template"}
             </button>
@@ -1169,7 +1379,39 @@ export function TemplatesSubPage({
                       </span>
                     </div>
                     <p className="text-[#28234A]">{tpl.bodyText}</p>
-                    {!elig.eligible && <p className="text-[11px] text-[#B42318]">{elig.reason}</p>}
+                    {(tpl.rejectionReason || (!elig.eligible && tpl.status !== "APPROVED")) && (() => {
+                      const guide = explainMetaTemplateRejection(tpl.rejectionReason || elig.reason);
+                      return (
+                        <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-2.5 text-[11px] text-[#7F1D1D] space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold text-[#B42318]">{guide.headline}</span>
+                            {guide.requiresReconnect ? (
+                              <Link
+                                to="/settings"
+                                search={{ tab: "channels" }}
+                                className="inline-flex min-h-[28px] items-center rounded border border-[#B42318] bg-white px-2 font-semibold text-[#B42318]"
+                              >
+                                Reconnect
+                              </Link>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setUtilName(bumpTemplateVersionName(tpl.name));
+                                  setUtilBody(autoFixTemplateBody(tpl.bodyText));
+                                  onToast("Loaded as a new version above — review and save to resubmit.");
+                                }}
+                                className="inline-flex min-h-[28px] items-center gap-1 rounded border border-[#C6C0DE] bg-white px-2 font-semibold text-[#16132B]"
+                              >
+                                <Wrench size={11} aria-hidden="true" />
+                                <span>Resubmit as _v2</span>
+                              </button>
+                            )}
+                          </div>
+                          <p>{guide.explanation}</p>
+                        </div>
+                      );
+                    })()}
                   </div>
                 );
               })}
