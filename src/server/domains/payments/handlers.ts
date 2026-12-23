@@ -12,7 +12,7 @@ import { activateVerifiedMerchantPayoutAccount, assertSubaccountNotOwnedByAnothe
 import { reconcilePaystackSettlementWebhook, reconcilePaystackSettlementsForMerchant } from "../../paystack-settlements.server";
 import { getRefundLedgerStore, type ReserveRefundResult } from "../../refund-ledger.server";
 import { ackPendingItemsForUser, addPendingOrder, findConversationIdForCustomerIdentity, getConnectedChannelAssetId, getNextOrderNumberForUser, getPaymentDocumentKeyByReference, getPendingItemsForUser, getPendingOrderByReference, getStorefrontByUserId, getSupabaseAdminClient, getTenantChannels, getTenantCustomerIdentityById, getTenantOrdersWorkspace, getTenantPaymentsWorkspace, getTenantSettingsWorkspace, recordPaystackVerificationOutcome, resolveTenantExternalContact, updateTenantOrdersWorkspace, updateTenantPaymentsWorkspace } from "../../storefront-store.server";
-import { WebhookDurabilityError, claimDurableWebhookEventIdempotency, readBoundedRawBodyBytes, recordWebhookSecurityReject, sha256Hex } from "../../webhook-reliability.server";
+import { WebhookDurabilityError, claimDurableWebhookEventIdempotency, enqueueVerifiedWebhookBatch, readBoundedRawBodyBytes, recordWebhookSecurityReject, sha256Hex } from "../../webhook-reliability.server";
 import crypto from "node:crypto";
 import { z } from "zod";
 import { getSupabasePublicConfig, getUserScopedSupabaseClient, verifySupabaseUser } from "../../shared/auth.server";
@@ -20,12 +20,13 @@ import { jsonResponse, safeTimingEqual } from "../../shared/http.server";
 import { fetchAllRowsPaged } from "../../shared/query.server";
 import { loadPaystackIntentForReference, verifyPaystackReferenceAgainstIntent } from "../../shared/paystack-intent.server";
 import { resolveAuthorizedMerchantWhatsAppCredentials } from "../../merchant-whatsapp.server";
+import { requireMfaAssurance } from "../../mfa-assurance.server";
 import {
   checkWhatsAppConsentEligibility,
   enforceWhatsApp24hWindowForText,
   sendMerchantWhatsAppTemplate,
 } from "../../whatsapp-templates.server";
-import { applyPaystackRefundEvent, buildPaystackSubaccountFields, checkRateLimit, createDocumentToken, markRefundAttemptFailed, parseOrderNumberFromReference, payoutAccountErrorResponse, reconcileOpenRefunds, requireVerifiedPayoutDestination, resolvePublicPayerEmail, sendWhatsAppCloudTextForUser, syncPaymentOutcomeToSupabaseAndReceipt, tryMirrorOrderToSupabaseAdmin, updateRefundAttempt } from "../../api.server";
+import { applyPaystackRefundEvent, buildPaystackSubaccountFields, checkRateLimit, createDocumentToken, isAsyncWebhookMode, markRefundAttemptFailed, parseOrderNumberFromReference, payoutAccountErrorResponse, reconcileOpenRefunds, requireVerifiedPayoutDestination, resolvePublicPayerEmail, sendWhatsAppCloudTextForUser, syncPaymentOutcomeToSupabaseAndReceipt, tryMirrorOrderToSupabaseAdmin, updateRefundAttempt } from "../../api.server";
 import { applyRefundOutcome, duplicateRefundReply, refundIdempotencyKey } from "./service";
 import { GeneratePaymentLinkSchema, VerifyOrderPaymentSchema, SendPaymentNudgeSchema, ConnectPaystackSubaccountSchema, IssuePaymentRefundSchema } from "./schemas";
 
@@ -533,6 +534,77 @@ export async function handlePaystackWebhook(request: Request): Promise<Response>
       durable: receipt.durablyCommitted,
       storage: receipt.storageBackend,
     });
+  }
+
+  if (isAsyncWebhookMode(request)) {
+    let batch: Awaited<ReturnType<typeof enqueueVerifiedWebhookBatch>>;
+    try {
+      batch = await enqueueVerifiedWebhookBatch({
+        signatureVerified: true,
+        endpoint: "paystack",
+        rawBytesSha256,
+        items: [
+          {
+            provider: "paystack",
+            endpoint: "paystack",
+            appId: "paystack",
+            assetId: psRef || psEvent,
+            tenantUserId: psTenantId || "",
+            tenantSlug: "",
+            eventKind: `paystack.${psEvent}`,
+            field: psEvent,
+            ...(psEventId || psRef ? { remoteEventId: psEventId || psRef } : {}),
+            fallbackFingerprintSource: { psEvent, psRef, rawBytesSha256 },
+            conversationKey: `paystack:${psRef || psEventId || rawBytesSha256.slice(0, 16)}`,
+            verifiedSecretSource: "paystack_secret",
+            itemPayload: { rawBody },
+            payloadSummary: `Paystack ${psEvent} (${psRef ? `ref:${psRef.slice(0, 12)}…` : "no-ref"})`,
+          },
+        ],
+      });
+    } catch (err) {
+      const status = err instanceof WebhookDurabilityError ? 503 : 500;
+      const code =
+        err instanceof WebhookDurabilityError
+          ? "webhook_storage_unavailable"
+          : "webhook_persist_failed";
+      return jsonResponse(
+        {
+          error: "Could not durably commit Paystack webhook receipt; please retry.",
+          code,
+          durable: false,
+          detail: err instanceof Error ? err.message : "Persistence error",
+        },
+        status,
+        status === 503 ? { "Retry-After": "30" } : undefined,
+      );
+    }
+    const jobIds = batch.enqueuedJobs.map((j) => j.id);
+    await recordWebhookEvent({
+      provider: "paystack",
+      eventType: `${psEvent}.queued`,
+      ...(psTenantId ? { tenantUserId: psTenantId } : {}),
+      status: "ok",
+      httpStatus: 202,
+      signatureVerified: true,
+      receiptId: batch.receiptId,
+      payloadSummary: `Paystack ${psEvent} queued=${jobIds.length} duplicates=${batch.duplicateCount}`,
+      rawPayload: rawBody,
+    });
+    return jsonResponse(
+      {
+        ok: true,
+        received: true,
+        accepted: jobIds.length,
+        queued: jobIds.length,
+        duplicates: batch.duplicateCount,
+        receiptId: batch.receiptId,
+        durable: batch.durablyCommitted,
+        storage: batch.storageBackend,
+        jobIds,
+      },
+      202,
+    );
   }
 
   try {
@@ -2081,6 +2153,14 @@ export async function handleConnectPaystackSubaccount(request: Request): Promise
   const user = await verifySupabaseUser(request);
   if (!user) return jsonResponse({ error: "Authentication required." }, 401);
 
+  const mfa = await requireMfaAssurance(request, {
+    action: "payout_account_change",
+    targetUserId: user.id,
+    isImpersonated: Boolean(user.impersonatedBy),
+    allowImpersonation: false,
+  });
+  if (!mfa.ok) return mfa.response;
+
   let rawBody: unknown;
   try {
     rawBody = await request.json();
@@ -2339,6 +2419,14 @@ export async function handleIssuePaymentRefund(request: Request): Promise<Respon
   const user = await verifySupabaseUser(request);
   const db = getUserScopedSupabaseClient(request);
   if (!user || !db) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const mfa = await requireMfaAssurance(request, {
+    action: "refund_issue",
+    targetUserId: user.id,
+    isImpersonated: Boolean(user.impersonatedBy),
+    allowImpersonation: false,
+  });
+  if (!mfa.ok) return mfa.response;
 
   let rawBody: unknown;
   try {

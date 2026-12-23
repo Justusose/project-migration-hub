@@ -26,8 +26,10 @@ import {
   evaluateMetaChannelCapabilitySnapshot,
   type MetaCapabilityId,
 } from "../lib/meta-permissions";
+import { HIGH_RISK_AD_DAILY_BUDGET_NGN } from "../lib/mfa-security";
 import { buildWebhookCallbackRegistry } from "../lib/meta-webhook-subscriptions";
 import { introspectMetaAccessToken } from "./meta-permissions.server";
+import { requireMfaAssurance } from "./mfa-assurance.server";
 import {
   resolveWhatsAppWabaIdFromGraph,
   verifyRemoteWhatsAppCredentialSet,
@@ -3383,6 +3385,16 @@ export async function handleMetaPlatformRoute(
       );
     }
 
+    if ((parsed.data.dailyBudgetNaira ?? 0) >= HIGH_RISK_AD_DAILY_BUDGET_NGN) {
+      const mfa = await requireMfaAssurance(request, {
+        action: "high_risk_ad_spend",
+        targetUserId: user.id,
+        isImpersonated: Boolean(request.headers.get("x-impersonation-token")?.trim()),
+        allowImpersonation: false,
+      });
+      if (!mfa.ok) return mfa.response;
+    }
+
     const res = await createLiveMetaCampaignHierarchy({
       userId: user.id,
       actorId: user.id,
@@ -3489,6 +3501,15 @@ export async function handleMetaPlatformRoute(
       );
     }
     const d = parsed.data;
+    if (d.action === "activate" || d.action === "update_budget") {
+      const mfa = await requireMfaAssurance(request, {
+        action: "high_risk_ad_spend",
+        targetUserId: user.id,
+        isImpersonated: Boolean(request.headers.get("x-impersonation-token")?.trim()),
+        allowImpersonation: false,
+      });
+      if (!mfa.ok) return mfa.response;
+    }
 
     const res = await mutateLiveMetaAdEntity({
       userId: user.id,

@@ -581,6 +581,7 @@ export function parseValidatedMetaScopes(params: {
 
   const featureHits: string[] = [];
   const crossProviderHits: string[] = [];
+  const excludedHits: string[] = [];
   const unknownHits: string[] = [];
   const result: string[] = [];
   const seen = new Set<string>();
@@ -622,7 +623,11 @@ export function parseValidatedMetaScopes(params: {
         continue;
       }
 
-      if (EXCLUDED_META_SCOPE_SET.has(token) || !allowlist.has(token)) {
+      if (EXCLUDED_META_SCOPE_SET.has(token)) {
+        excludedHits.push(token);
+        continue;
+      }
+      if (!allowlist.has(token)) {
         unknownHits.push(token);
         continue;
       }
@@ -652,6 +657,15 @@ export function parseValidatedMetaScopes(params: {
         configKey === "instagram_login"
           ? `Direct Instagram Login only accepts instagram_business_* scopes; cannot mix ${crossProviderHits.join(", ")}.`
           : `Facebook Login / Meta OAuth cannot mix Direct Instagram Login scopes (${crossProviderHits.join(", ")}).`,
+    });
+  }
+
+  if (excludedHits.length > 0) {
+    throw new MetaScopeValidationError({
+      code: "unknown_scope",
+      configKey,
+      invalidTokens: excludedHits,
+      message: `Excluded Meta scope(s) cannot be requested for ${configKey}: ${excludedHits.join(", ")}.`,
     });
   }
 

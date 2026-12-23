@@ -213,7 +213,14 @@ export function lintMetaTemplateDraft(input: {
   exampleValues: readonly string[];
   headerText?: string | undefined;
   footerText?: string | undefined;
-  buttons?: ReadonlyArray<{ type?: string; text?: string; url?: string; exampleUrl?: string }> | undefined;
+  buttons?:
+    | ReadonlyArray<{
+        type?: string | undefined;
+        text?: string | undefined;
+        url?: string | undefined;
+        exampleUrl?: string | undefined;
+      }>
+    | undefined;
 }): TemplateLintResult {
   const issues: TemplateLintIssue[] = [];
   const cleanName = (input.name || "").trim();

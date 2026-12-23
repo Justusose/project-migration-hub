@@ -7,6 +7,7 @@ import { formatNaira, serializeMediaToken, type InboxMessageDelivery, type Inbox
 import { getEffectiveMerchantFeePolicy, getPlatformGlobalSettings } from "../../enterprise-store.server";
 import { createInstagramAdapter, sendFacebookPageMessengerMessage } from "../../instagram-adapters.server";
 import { recordMetaGraphErrorIntoSnapshot } from "../../meta-permissions.server";
+import { requireMfaAssurance } from "../../mfa-assurance.server";
 import { sendMerchantWhatsAppCloudMedia, sendMerchantWhatsAppCloudText, resolveAuthorizedMerchantWhatsAppCredentials } from "../../merchant-whatsapp.server";
 import {
   addPendingOrder,
@@ -474,6 +475,14 @@ export async function handleSaveQuickReplies(request: Request): Promise<Response
 export async function handleSaveStaffTeam(request: Request): Promise<Response> {
   const user = await verifySupabaseUser(request);
   if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const mfa = await requireMfaAssurance(request, {
+    action: "role_management",
+    targetUserId: user.id,
+    isImpersonated: Boolean(user.impersonatedBy),
+    allowImpersonation: false,
+  });
+  if (!mfa.ok) return mfa.response;
 
   let rawBody: unknown;
   try {

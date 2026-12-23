@@ -12,6 +12,7 @@ import crypto from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import { getUserScopedSupabaseClient, verifySupabaseUser } from "../../shared/auth.server";
 import { jsonResponse } from "../../shared/http.server";
+import { requireMfaAssurance } from "../../mfa-assurance.server";
 import { TOPUP_CATALOG, buildPublicChannelsStatus, checkRateLimit, isMetaOAuthConfigured, resolveOAuthBaseOrigin, revokeExternalChannelTokensBestEffort } from "../../api.server";
 import { listMessagingConsents } from "../../meta-platform.server";
 import { provisionStarterMetaTemplates } from "../../meta-template-provisioning.server";
@@ -726,6 +727,14 @@ export async function handleExportAccountData(request: Request): Promise<Respons
 export async function handleDeleteAccount(request: Request): Promise<Response> {
   const user = await verifySupabaseUser(request);
   if (!user) return jsonResponse({ error: "Authentication required." }, 401);
+
+  const mfa = await requireMfaAssurance(request, {
+    action: "account_deletion",
+    targetUserId: user.id,
+    isImpersonated: Boolean(user.impersonatedBy),
+    allowImpersonation: false,
+  });
+  if (!mfa.ok) return mfa.response;
 
   if (!(await checkRateLimit(`delete:${user.id}`, 3, 3600_000))) {
     return jsonResponse({ error: "Too many deletion attempts." }, 429);

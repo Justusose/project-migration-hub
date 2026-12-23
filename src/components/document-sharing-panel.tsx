@@ -11,16 +11,12 @@ export function DocumentSharingPanel({
   orderNumber?: number | undefined;
 }) {
   const [busy, setBusy] = useState<"revoke" | "regenerate" | null>(null);
+  const [confirmingRevoke, setConfirmingRevoke] = useState(false);
   const [links, setLinks] = useState<{ invoiceUrl?: string; receiptUrl?: string | null } | null>(null);
   const [note, setNote] = useState<string | null>(null);
 
   async function run(action: "revoke" | "regenerate") {
-    if (
-      action === "revoke" &&
-      !window.confirm("Cancel every invoice and receipt link already shared for this order?")
-    ) {
-      return;
-    }
+    setConfirmingRevoke(false);
     setBusy(action);
     setNote(null);
     const res = await manageDocumentLinks({
@@ -67,15 +63,37 @@ export function DocumentSharingPanel({
           <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
           {busy === "regenerate" ? "Creating…" : "Create new link"}
         </button>
-        <button
-          type="button"
-          disabled={busy !== null}
-          onClick={() => void run("revoke")}
-          className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 font-semibold text-[#B42318] hover:bg-[#FEF3F2] disabled:opacity-60"
-        >
-          <Ban className="h-3.5 w-3.5" aria-hidden="true" />
-          {busy === "revoke" ? "Cancelling…" : "Cancel shared links"}
-        </button>
+        {confirmingRevoke ? (
+          <>
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void run("revoke")}
+              className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-[#B42318] px-3 font-semibold text-white hover:bg-[#912018] disabled:opacity-60"
+            >
+              <Ban className="h-3.5 w-3.5" aria-hidden="true" />
+              {busy === "revoke" ? "Cancelling…" : "Confirm cancel"}
+            </button>
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => setConfirmingRevoke(false)}
+              className="min-h-[36px] inline-flex items-center rounded-lg border border-[#C6C0DE] bg-white px-3 font-semibold text-[#524E6E] hover:bg-[#F1EFF9]"
+            >
+              Keep links
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            disabled={busy !== null}
+            onClick={() => setConfirmingRevoke(true)}
+            className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-[#C6C0DE] bg-white px-3 font-semibold text-[#B42318] hover:bg-[#FEF3F2] disabled:opacity-60"
+          >
+            <Ban className="h-3.5 w-3.5" aria-hidden="true" />
+            {busy === "revoke" ? "Cancelling…" : "Cancel shared links"}
+          </button>
+        )}
       </div>
       {links?.invoiceUrl && (
         <div className="flex flex-wrap gap-2">

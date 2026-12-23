@@ -1382,7 +1382,9 @@ export function TemplatesSubPage({
                     </div>
                     <p className="text-[#28234A]">{tpl.bodyText}</p>
                     {(tpl.rejectionReason || (!elig.eligible && tpl.status !== "APPROVED")) && (() => {
-                      const guide = explainMetaTemplateRejection(tpl.rejectionReason || elig.reason);
+                      const guide = explainMetaTemplateRejection(
+                        tpl.rejectionReason || (!elig.eligible ? elig.reason : "Template is not eligible for live send."),
+                      );
                       return (
                         <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-2.5 text-[11px] text-[#7F1D1D] space-y-1.5">
                           <div className="flex flex-wrap items-center justify-between gap-2">

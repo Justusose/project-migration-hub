@@ -986,7 +986,7 @@
   "type": "application/json"
  },
  "GET /api/webhooks/whatsapp/app/sample-x": {
-  "status": 503,
+  "status": 400,
   "code": null,
   "keys": [],
   "type": "text/plain"

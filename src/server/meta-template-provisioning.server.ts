@@ -18,7 +18,7 @@ import {
   type MetaTemplateTriggerKey,
   type StarterPackReadiness,
 } from "../lib/meta-template-assistant";
-import type { MessengerUtilityTemplateRecord } from "../lib/messenger-utility";
+import type { MessengerUtilityTemplateRecord } from "../lib/meta-capabilities";
 import type { WhatsAppTemplateItem } from "../lib/storefront-types";
 import {
   createOrSubmitMessengerUtilityTemplate,

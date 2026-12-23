@@ -1614,12 +1614,13 @@ function SystemConsole() {
                   <button
                     type="button"
                     disabled={tiktokWebhook.isPending || !tiktokQuery.data?.configured}
-                    onClick={() =>
+                    onClick={() => {
+                      const trimmed = ttWebhookUrl.trim();
                       tiktokWebhook.mutate({
-                        callbackUrl: ttWebhookUrl.trim() || undefined,
+                        ...(trimmed ? { callbackUrl: trimmed } : {}),
                         eventType: "DIRECT_MESSAGE",
-                      })
-                    }
+                      });
+                    }}
                     className="btn btn-primary w-full"
                   >
                     {tiktokWebhook.isPending &&
@@ -1630,12 +1631,13 @@ function SystemConsole() {
                   <button
                     type="button"
                     disabled={tiktokWebhook.isPending || !tiktokQuery.data?.configured}
-                    onClick={() =>
+                    onClick={() => {
+                      const trimmed = ttWebhookUrl.trim();
                       tiktokWebhook.mutate({
-                        callbackUrl: ttWebhookUrl.trim() || undefined,
+                        ...(trimmed ? { callbackUrl: trimmed } : {}),
                         eventType: "COMMENT",
-                      })
-                    }
+                      });
+                    }}
                     className="btn btn-secondary w-full"
                   >
                     {tiktokWebhook.isPending && tiktokWebhook.variables?.eventType === "COMMENT"

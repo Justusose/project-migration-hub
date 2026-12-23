@@ -1658,6 +1658,7 @@ describe("P05.3 — Live & load: multi-channel signed batch load, zero cross-ten
       expect(finalInquiries[0]?.body).toBe("Please send me 2 bags urgently");
 
       // 5) Verify Super Admin diagnostics exposes all required metrics accurately
+      grantStaff("u_admin_acc", "super_admin", "admin-accept");
       mockAdminAuthFetch({
         "admin-accept": { id: "u_admin_acc", email: "admin@selliboo.com.ng" },
       });

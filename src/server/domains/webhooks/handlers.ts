@@ -271,8 +271,20 @@ export async function executeVerifiedWebhookJob(params: {
   payload: Record<string, unknown>;
 }): Promise<{ ingested: number }> {
   const { job, payload } = params;
-  if (job.provider === "tiktok" || job.provider === "paystack") {
+  if (job.provider === "tiktok") {
     return { ingested: 0 };
+  }
+  if (job.provider === "paystack") {
+    const rawBody = typeof payload["rawBody"] === "string" ? payload["rawBody"] : "";
+    if (!rawBody) {
+      throw new Error("Queued Paystack webhook job is missing rawBody payload.");
+    }
+    const { processPaystackWebhookPayload } = await import("../payments/handlers");
+    const outcome = await processPaystackWebhookPayload(rawBody);
+    if (outcome.status === "failed") {
+      throw new Error(outcome.errorMessage || "Failed to process queued Paystack webhook.");
+    }
+    return { ingested: 1 };
   }
 
   if (job.eventKind === "wa.message") {
@@ -1341,11 +1353,6 @@ export async function handleWhatsAppWebhookPost(
   const eventTenant = resolveWebhookEventTenant(scopedTenant, itemsToEnqueue);
 
   if (asyncMode) {
-    if (jobIds.length > 0) {
-      setImmediate(() => {
-        void drainWebhookQueue({ jobIds });
-      });
-    }
     await recordWebhookEvent({
       provider: "whatsapp",
       eventType: "message.queued",
@@ -1723,11 +1730,6 @@ export async function handleMetaWebhookPost(
     const waJobIds = waBatch.enqueuedJobs.map((j) => j.id);
     const waEventTenant = resolveWebhookEventTenant(scopedTenant, builtWa.itemsToEnqueue);
     if (isAsyncWebhookMode(request)) {
-      if (waJobIds.length > 0) {
-        setImmediate(() => {
-          void drainWebhookQueue({ jobIds: waJobIds });
-        });
-      }
       await recordWebhookEvent({
         provider: "whatsapp",
         eventType: "meta.whatsapp_business_account.queued",
@@ -2297,11 +2299,6 @@ export async function handleMetaWebhookPost(
   const asyncMode = isAsyncWebhookMode(request);
 
   if (asyncMode) {
-    if (jobIds.length > 0) {
-      setImmediate(() => {
-        void drainWebhookQueue({ jobIds });
-      });
-    }
     await recordWebhookEvent({
       provider: "meta",
       eventType: `${endpoint}.queued`,

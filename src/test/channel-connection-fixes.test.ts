@@ -56,6 +56,8 @@ beforeEach(() => {
   resetMetaStoreCache();
   for (const k of ENV_KEYS) delete process.env[k];
   process.env["SESSION_SECRET"] = "test_channel_fixes_signing_secret_32";
+  process.env["SUPABASE_URL"] = "https://supabase.test.local";
+  process.env["SUPABASE_PUBLISHABLE_KEY"] ||= "test-publishable-key";
 });
 
 afterEach(() => {

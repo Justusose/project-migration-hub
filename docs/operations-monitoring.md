@@ -11,10 +11,10 @@
 
 Thresholds live in `src/lib/health.ts` (`THRESHOLDS`): DB slow > 500 ms; webhook waiting > 10 min; worker heartbeat > 2 h or scheduled job overdue > 15 min; provider error rate ≥ 20 % degraded / ≥ 60 % down (min 5 calls/h); refunds `unknown` > 24 h; channel tokens expiring within 7 days.
 
-Monitor: Inngest cron `ops-health-monitor` every 5 minutes (288 runs/day) → `runMonitor()` opens one alert per failing check (unique index), refreshes it, auto-resolves on recovery, and emails active `super_admin` staff (plus `finance` for payments) at most once per hour per alert. If the database is down, it emails the last known staff list directly.
+Monitor: the self-hosted runner `GET|POST /api/internal/scheduler/run` (`CRON_SECRET` Bearer auth, triggered externally by `cron-job.org` and pinged to Healthchecks.io via `HEALTHCHECK_PING_URL`) invokes `runMonitor()` at most every 5 minutes via `scheduler_heartbeat['monitor']`. It opens one alert per failing check (unique index), refreshes it, auto-resolves on recovery, and emails active `super_admin` staff (plus `finance` for payments) at most once per hour per alert. If the database is down, it emails the last known staff list directly.
 
 Email: delivered through `setOpsEmailSender` in `src/server/ops-email.server.ts`; until the sender domain is verified every send records `email_not_configured` and alerts remain in-app (System health page + red banner).
 
 Logs: every API response carries `x-request-id`; request, provider-failure and ops events are JSON lines with tokens/emails/phones redacted.
 
-First response: database down → check Supabase status; queue stalled → System → webhooks drain; worker stalled → confirm Inngest app is synced to `/api/public/scheduler`; Paystack/Meta/TikTok → check provider status pages, then reconnect expiring accounts.
+First response: database down → check Supabase status; queue stalled → System → webhooks drain; worker stalled → confirm `cron-job.org` is reaching `GET|POST /api/internal/scheduler/run` with a valid `CRON_SECRET` Bearer token and check `HEALTHCHECK_PING_URL` in Healthchecks.io; Paystack/Meta/TikTok → check provider status pages, then reconnect expiring accounts.
