@@ -7,9 +7,12 @@ import { ackPendingItemsForUser, getNextOrderNumberForUser, getPendingItemsForUs
 import { getUserScopedSupabaseClient, verifySupabaseUser } from "../../shared/auth.server";
 import { jsonResponse } from "../../shared/http.server";
 import { fetchAllRowsPaged } from "../../shared/query.server";
+import { hasActiveDocumentSigningKey } from "../../document-links.server";
 import { createDocumentToken, ensureCustomerInUserSupabase } from "../../api.server";
 import { fetchNextOrderNumberAtomic } from "../../../lib/inbox-helpers";
 import { CreateOrderPipelineSchema, UpdateOrderPipelineSchema } from "./schemas";
+
+let warnedMissingDocSigningKey = false;
 
 export async function handleGetOrdersWorkspace(request: Request): Promise<Response> {
   const user = await verifySupabaseUser(request);
@@ -50,6 +53,14 @@ export async function handleGetOrdersWorkspace(request: Request): Promise<Respon
   const followUps = followUpsRes.data;
   const products = productsRes.data;
 
+  const canSignDocuments = hasActiveDocumentSigningKey();
+  if (!canSignDocuments && !warnedMissingDocSigningKey) {
+    warnedMissingDocSigningKey = true;
+    console.warn(
+      "[orders/workspace] No active DOCUMENT_SIGNING_KEY_<ID> configured; omitting shared document links until configured.",
+    );
+  }
+
   const { cards, ordersToPromoteToPaid } = hydrateOrdersPipelineWorkspace({
     orders,
     conversations,
@@ -60,11 +71,13 @@ export async function handleGetOrdersWorkspace(request: Request): Promise<Respon
     paymentTransactions: paymentWs.transactions,
     ordersRecords: ordersWs.records,
     createDocToken: (key, orderNumber) =>
-      createDocumentToken({
-        userId: user.id,
-        key,
-        ...(orderNumber !== undefined ? { orderNumber } : {}),
-      }),
+      canSignDocuments
+        ? createDocumentToken({
+            userId: user.id,
+            key,
+            ...(orderNumber !== undefined ? { orderNumber } : {}),
+          })
+        : undefined,
   });
 
   if (ordersToPromoteToPaid.length > 0) {

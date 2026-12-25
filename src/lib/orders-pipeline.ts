@@ -449,7 +449,7 @@ export function hydrateOrdersPipelineWorkspace(params: {
     }
   >;
   ordersRecords: Record<string, OrderPipelineRecord>;
-  createDocToken: (key: string, orderNumber?: number) => string;
+  createDocToken: (key: string, orderNumber?: number) => string | undefined;
   nowMs?: number | undefined;
 }): {
   cards: HydratedPipelineOrder[];

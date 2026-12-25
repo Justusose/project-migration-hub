@@ -553,8 +553,8 @@ class BaseInstagramAdapter implements InstagramProviderAdapter {
     const limit = Math.min(25, Math.max(1, params?.limit ?? 12));
     const headers = { Authorization: `Bearer ${this.accessToken}` };
 
-    const tryFetch = async (fields: string) => {
-      const url = new URL(`${this.apiBase}/${encodeURIComponent(this.accountId)}/media`);
+    const tryFetch = async (fields: string, targetPath = encodeURIComponent(this.accountId)) => {
+      const url = new URL(`${this.apiBase}/${targetPath}/media`);
       url.searchParams.set("fields", fields);
       url.searchParams.set("limit", String(limit));
       const res = await fetch(url.toString(), { headers });
@@ -600,24 +600,42 @@ class BaseInstagramAdapter implements InstagramProviderAdapter {
     };
 
     try {
-      const rich = await tryFetch(
-        "id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count",
-      );
+      const richFields =
+        "id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count";
+      const rich = await tryFetch(richFields);
       if (rich.ok) return rich;
 
       const minimal = await tryFetch("id,caption,timestamp");
       if (minimal.ok) return minimal;
 
-      const graphError = minimal.graphError || rich.graphError;
+      // Direct Instagram Login tokens always resolve the connected account via /me/media,
+      // even if a legacy connection stored the app-scoped id instead of user_id.
+      let lastRes = minimal;
+      if (this.provider === "instagram_login") {
+        const meRich = await tryFetch(richFields, "me");
+        if (meRich.ok) return meRich;
+        const meMinimal = await tryFetch("id,caption,timestamp", "me");
+        if (meMinimal.ok) return meMinimal;
+        lastRes = meMinimal;
+      }
+
+      const graphError =
+        lastRes.graphError || minimal.graphError || rich.graphError;
+      const fallbackAction =
+        this.provider === "instagram_login"
+          ? "Reconnect Instagram (Direct Login) in Settings > Channels with instagram_business_basic and instagram_business_manage_comments, and confirm this account is added as an Instagram Tester while the app is in Development mode."
+          : "Reconnect Instagram in Settings > Channels with instagram_basic, instagram_manage_comments, pages_show_list, and pages_read_engagement, and confirm the Instagram account is linked to your Facebook Page.";
       const errMeta = buildPermissionErrorFields({
         graphError,
         capability: this.provider === "instagram_login" ? "ig_direct_connect" : "ig_fb_connect",
-        fallbackAction: "Reconnect Instagram in Settings > Channels.",
+        fallbackAction,
       });
       return {
         ok: false,
         posts: [],
-        ...(minimal.error || rich.error ? { error: minimal.error || rich.error } : {}),
+        ...(lastRes.error || minimal.error || rich.error
+          ? { error: lastRes.error || minimal.error || rich.error }
+          : {}),
         ...(graphError ? { graphError } : {}),
         ...errMeta,
       };

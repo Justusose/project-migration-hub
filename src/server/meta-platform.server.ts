@@ -544,16 +544,21 @@ export async function getMetaRateLimitSnapshot(): Promise<MetaRateLimitSnapshot>
 
 // ── M01: Asset Registry, Grants, Discovery, Confirmation, Health & Repair ────
 
+function isTruthyFeatureFlag(envName: string): boolean {
+  const value = (process.env[envName] || "").trim().toLowerCase();
+  return value === "1" || value === "true" || value === "yes";
+}
+
 export function isAppFeatureApproved(
   feature: "humanAgent" | "pageMentions" | "businessAssetUserProfileAccess",
 ): boolean {
   if (feature === "humanAgent") {
-    return process.env["META_FEATURE_HUMAN_AGENT"] === "true";
+    return isTruthyFeatureFlag("META_FEATURE_HUMAN_AGENT_APPROVED");
   }
   if (feature === "pageMentions") {
-    return process.env["META_FEATURE_PAGE_MENTIONS"] === "true";
+    return isTruthyFeatureFlag("META_FEATURE_PAGE_MENTIONS_APPROVED");
   }
-  return process.env["META_FEATURE_PROFILE_ACCESS"] === "true";
+  return isTruthyFeatureFlag("META_FEATURE_BUSINESS_PROFILE_APPROVED");
 }
 
 export function getConfiguredMarketingApiTier(): "development" | "standard" {

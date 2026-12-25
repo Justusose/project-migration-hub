@@ -42,6 +42,7 @@ import {
   getMetaVaultToken,
   getTenantMetaConnectionsOverview,
   ingestPaidLeadRecord,
+  isAppFeatureApproved,
   linkFacebookIdentityToUser,
   META_PLATFORM_POSTGRES_SCHEMA_SQL,
   META_POSTGRES_TABLE_NAMES,
@@ -94,11 +95,12 @@ afterEach(async () => {
 });
 
 describe("Selliboo Meta Capabilities, Security Gates & Workflows", () => {
-  it("tracks all 27 required Meta capabilities across Waves 1-4 (excluding branded content & email) and defines all 25 Postgres tables", () => {
-    expect(META_29_CAPABILITIES).toHaveLength(27);
-    expect(META_29_CAPABILITIES.filter((c) => c.kind === "permission")).toHaveLength(23);
+  it("tracks all 28 required Meta capabilities across Waves 1-4 (excluding branded content & email) and defines all 25 Postgres tables", () => {
+    expect(META_29_CAPABILITIES).toHaveLength(28);
+    expect(META_29_CAPABILITIES.filter((c) => c.kind === "permission")).toHaveLength(24);
     expect(META_29_CAPABILITIES.filter((c) => c.kind === "feature")).toHaveLength(3);
     expect(META_29_CAPABILITIES.filter((c) => c.kind === "access_tier")).toHaveLength(1);
+    expect(META_29_CAPABILITIES.some((c) => c.code === "instagram_manage_engagement")).toBe(true);
     expect(META_29_CAPABILITIES.some((c) => c.code === "facebook_branded_content_ads_brand")).toBe(
       false,
     );
@@ -559,7 +561,7 @@ describe("Selliboo Meta Capabilities, Security Gates & Workflows", () => {
       reviewerNotes: "Token leak check: EAAG1234567890abcdef and Bearer secret_jwt_token_99999",
     });
     const registry = await getMeta29ApprovalRegistry();
-    expect(registry).toHaveLength(27);
+    expect(registry).toHaveLength(28);
 
     const bundle = await buildSanitizedMeta29EvidenceBundle();
     const rawJson = JSON.stringify(bundle);
@@ -580,6 +582,18 @@ describe("Selliboo Meta Capabilities, Security Gates & Workflows", () => {
     expect(resolveMetaOAuthScopes("identity")).toBe("public_profile");
     expect(resolveMetaOAuthScopes("ads")).toContain("ads_management");
     expect(resolveMetaOAuthScopes("leads")).toContain("leads_retrieval");
+    const full29Scopes = resolveMetaOAuthScopes("full_29").split(",");
+    expect(full29Scopes).toContain("pages_manage_metadata");
+    expect(full29Scopes).toContain("instagram_manage_engagement");
+    expect(isAppFeatureApproved("humanAgent")).toBe(false);
+    expect(isAppFeatureApproved("pageMentions")).toBe(false);
+    expect(isAppFeatureApproved("businessAssetUserProfileAccess")).toBe(false);
+    process.env["META_FEATURE_HUMAN_AGENT_APPROVED"] = "true";
+    process.env["META_FEATURE_PAGE_MENTIONS_APPROVED"] = "1";
+    process.env["META_FEATURE_BUSINESS_PROFILE_APPROVED"] = "yes";
+    expect(isAppFeatureApproved("humanAgent")).toBe(true);
+    expect(isAppFeatureApproved("pageMentions")).toBe(true);
+    expect(isAppFeatureApproved("businessAssetUserProfileAccess")).toBe(true);
     const allResolved = [
       resolveMetaOAuthScopes("identity"),
       resolveMetaOAuthScopes("ads"),

@@ -4,6 +4,7 @@ import { encodeDocumentToken, verifyDocumentTokenString, type SigningKeyRing } f
 import {
   checkDocumentAccess,
   createMemoryRevocationStore,
+  hasActiveDocumentSigningKey,
   issueDocumentToken,
   revokeDocumentLinks,
   setRevocationStoreForTests,
@@ -83,5 +84,18 @@ describe("shared document links", () => {
     const tok = encodeDocumentToken(ring, { lid: "abcdefgh", u: "m", k: "x", t: "invoice", iat: 1, exp: 9e9 });
     const swapped = tok.replace("v2.k1.", "v2.k2.");
     expect(verifyDocumentTokenString(swapped, { ring, nowMs: Date.now() }).ok).toBe(false);
+  });
+
+  it("reports whether an active signing key is configured outside test mode", () => {
+    const prevVitest = process.env["VITEST"];
+    try {
+      delete process.env["VITEST"];
+      expect(hasActiveDocumentSigningKey()).toBe(true);
+      useKeys("k1", {});
+      expect(hasActiveDocumentSigningKey()).toBe(false);
+    } finally {
+      if (prevVitest === undefined) delete process.env["VITEST"];
+      else process.env["VITEST"] = prevVitest;
+    }
   });
 });

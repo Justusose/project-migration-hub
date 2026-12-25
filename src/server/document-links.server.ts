@@ -38,6 +38,11 @@ export function getDocumentKeyRing(): SigningKeyRing {
   throw new DocumentLinksUnavailableError("No active document signing key is configured.");
 }
 
+export function hasActiveDocumentSigningKey(): boolean {
+  const ring = keyRingFromEnv(process.env);
+  return Boolean(ring.keys[ring.activeKeyId]) || isVitest();
+}
+
 /** Secret that signed pre-expiry (v1) links, accepted only during the transition window. */
 function legacyConfig(): { legacySecret: string | null; legacyUntilMs: number | null } {
   const secret =

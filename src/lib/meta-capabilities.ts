@@ -569,6 +569,25 @@ export const META_29_CAPABILITIES: readonly Meta29CapabilitySpec[] = [
       "Verify live tier badge, usage percentages, and Development-tier safeguard notice.",
     ],
   },
+  {
+    index: 28,
+    code: "instagram_manage_engagement",
+    label: "Instagram Manage Engagement",
+    kind: "permission",
+    wave: "Wave 2",
+    module: "M04",
+    dependsOn: ["instagram_basic", "pages_read_user_content", "pages_show_list"],
+    requiredTasks: ["MODERATE"],
+    surfaceRoute: "/social-leads",
+    businessPurpose:
+      "Supports managing Instagram Professional media engagement interactions alongside comment moderation in Social Leads.",
+    dataAndPolicySummary:
+      "Scoped strictly to the merchant's linked Instagram Business/Creator account and connected Facebook Page; requires explicit user consent.",
+    reviewerSteps: [
+      "Open Settings → Channels and connect an Instagram Business account linked to a Facebook Page with instagram_basic, pages_show_list, pages_read_user_content, and instagram_manage_engagement granted.",
+      "Open Social Leads (/social-leads) and verify the Instagram engagement controls appear only when the required scopes are granted.",
+    ],
+  },
 ] as const;
 
 export const MetaProviderSchema = z.enum([
