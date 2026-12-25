@@ -878,7 +878,12 @@ async function fetchFacebookPostCommentsForLeads(
 
 async function fetchInstagramMediaForLeads(
   ig: NonNullable<Awaited<ReturnType<typeof getTenantChannels>>>["instagram"],
-): Promise<{ posts: MetaPostCandidate[]; error?: string; graphError?: GraphErrorPayload }> {
+): Promise<{
+  posts: MetaPostCandidate[];
+  error?: string;
+  remedialAction?: string;
+  graphError?: GraphErrorPayload;
+}> {
   if (!ig?.accountId?.trim() || !ig.accessToken?.trim()) return { posts: [] };
   const res = await createInstagramAdapter(ig).listMedia({ limit: 10 });
   if (res.ok) {
@@ -894,6 +899,7 @@ async function fetchInstagramMediaForLeads(
   return {
     posts: [],
     ...(res.error ? { error: res.error } : {}),
+    ...(res.remedialAction ? { remedialAction: res.remedialAction } : {}),
     ...(res.graphError ? { graphError: res.graphError } : {}),
   };
 }
@@ -1213,7 +1219,14 @@ async function syncMetaCommentsForUser(
             }
           }
         } else if (igMediaRes.error) {
-          notes.push(`Instagram: ${igMediaRes.error}`);
+          const modeLabel =
+            ig.authProvider === "instagram_login"
+              ? "Instagram (Direct Login)"
+              : "Instagram (Facebook Login)";
+          const errText = `${modeLabel}: ${igMediaRes.error}${
+            igMediaRes.remedialAction ? ` — ${igMediaRes.remedialAction}` : ""
+          }`;
+          notes.push(errText);
           if (igMediaRes.graphError) {
             await recordMetaGraphErrorIntoSnapshot({
               userId,
@@ -1223,7 +1236,7 @@ async function syncMetaCommentsForUser(
             const issue = toPermissionIssue(
               "instagram",
               igCommentCap,
-              `Instagram: ${igMediaRes.error}`,
+              errText,
               igMediaRes.graphError,
             );
             if (issue) permissionIssues.instagram = issue;
