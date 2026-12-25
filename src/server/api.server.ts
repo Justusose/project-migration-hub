@@ -1450,6 +1450,7 @@ function toPublicTikTokSlot(ch?: TenantTikTokChannel): TikTokPublicChannelSlot {
     ...(ch?.scopes ? { scopes: ch.scopes } : {}),
     hasAccessToken: Boolean(ch?.accessToken),
     hasRefreshToken: Boolean(ch?.refreshToken),
+    messagingEnabled: isTikTokMessagingEnabled(),
     ...(ch?.tokenExpiresAt ? { tokenExpiresAt: ch.tokenExpiresAt } : {}),
     ...(ch?.refreshExpiresAt ? { refreshExpiresAt: ch.refreshExpiresAt } : {}),
     webhookPath: "/api/webhooks/tiktok",
@@ -1469,7 +1470,7 @@ function toPublicTikTokSlot(ch?: TenantTikTokChannel): TikTokPublicChannelSlot {
                 status: "healthy",
                 detail: isTikTokMessagingEnabled()
                   ? "TikTok Business API connected · publishing, comments & Business DMs active"
-                  : "TikTok Business API connected · publishing & comments active (DMs coming soon)",
+                  : "TikTok Business API connected · publishing & comments active (Business DMs inactive)",
               }))
       : { status: "disconnected", detail: "Not connected" },
   };
@@ -2977,6 +2978,11 @@ async function handleApiRequestInner(request: Request): Promise<Response | null>
 
   {
     const res = await dispatch((await import("./domains/settings/routes")).settingsRoutes[0]!, request);
+    if (res) return res;
+  }
+
+  {
+    const res = await dispatch((await import("./domains/security/routes")).securityRoutes, request);
     if (res) return res;
   }
 

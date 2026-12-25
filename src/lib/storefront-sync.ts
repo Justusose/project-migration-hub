@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { withImpersonationFetch } from "@/lib/admin";
 import { supabase } from "@/integrations/supabase/client";
 import { getActiveAccessToken } from "@/lib/auth-session";
+import { postLiveSyncBroadcast } from "@/lib/live-sync";
 import {
   parseMfaChallengeDetail,
   type MfaChallengeDetail,
@@ -1914,6 +1915,8 @@ export function useStorefrontSyncOnMount() {
           qc.invalidateQueries({ queryKey: ["inboxNeedsCount"] });
           qc.invalidateQueries({ queryKey: ["dashboard"] });
           qc.invalidateQueries({ queryKey: ["storefrontMine"] });
+          postLiveSyncBroadcast({ type: "inbox:conversation" });
+          postLiveSyncBroadcast({ type: "badges:refresh" });
         })
         .catch(() => {
           // Ignore transient sync errors; will retry on next poll or focus

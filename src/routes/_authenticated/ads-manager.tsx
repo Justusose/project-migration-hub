@@ -2853,7 +2853,7 @@ function AdsManagerPage() {
                   </label>
                   <input
                     type="url"
-                    placeholder="https://cdn.example.com/product-banner.jpg"
+                    placeholder="https://your-store.com/product-photo.jpg"
                     value={wMediaUrl}
                     onChange={(e) => setWMediaUrl(e.target.value)}
                     className="field text-sm"

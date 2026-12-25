@@ -443,7 +443,7 @@ function buildTikTokRow(params: {
       tokenValidity = "valid";
       tokenDetail = messagingEnabled
         ? "Account Holder token active"
-        : "Account Holder token active (DMs coming soon)";
+        : "Account Holder token active (Business DMs inactive)";
     }
   }
 
@@ -477,7 +477,7 @@ function buildTikTokRow(params: {
       outboundLevel = "healthy";
       outboundDetail = messagingEnabled
         ? "Ready for text Business DMs"
-        : "Publishing & comments active (DMs coming soon)";
+        : "Publishing & comments active (Business DMs inactive)";
     }
   }
 

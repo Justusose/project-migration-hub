@@ -398,6 +398,72 @@ export function createLiveBannerItem(params: {
   };
 }
 
+/**
+ * Compares the latest polled message rows against previously seen IDs.
+ * On the initial baseline load (`initialized === false`), records IDs without
+ * emitting alerts so opening the app never spams old history.
+ */
+export function detectNewInboundMessages<T extends LiveMessageRow>(
+  prevSeenIds: Set<string>,
+  latestRows: T[],
+  initialized: boolean,
+  maxSeenIds = 250,
+): { newMessages: T[]; nextSeenIds: Set<string> } {
+  const nextSeenIds = new Set(prevSeenIds);
+  const newMessages: T[] = [];
+
+  for (const row of latestRows) {
+    if (!row?.id) continue;
+    const isNew = !prevSeenIds.has(row.id);
+    if (isNew) {
+      nextSeenIds.add(row.id);
+      if (initialized && row.sender === "customer") {
+        newMessages.push(row);
+      }
+    }
+  }
+
+  while (nextSeenIds.size > maxSeenIds) {
+    const oldest = nextSeenIds.values().next().value;
+    if (!oldest) break;
+    nextSeenIds.delete(oldest);
+  }
+
+  newMessages.sort(compareMessagesAsc);
+  return { newMessages, nextSeenIds };
+}
+
+export function formatUnreadDocumentTitle(baseTitle: string, unreadCount: number): string {
+  const cleanTitle = (baseTitle || "selliboo").replace(/^\(\d+\)\s+/, "").trim() || "selliboo";
+  if (!Number.isFinite(unreadCount) || unreadCount <= 0) return cleanTitle;
+  return `(${Math.floor(unreadCount)}) ${cleanTitle}`;
+}
+
+export function shouldTriggerBrowserNotification(params: {
+  pushEnabled: boolean;
+  newMessageAlert: boolean;
+  permission: string;
+  visibilityState: string;
+  hasFocus: boolean;
+}): boolean {
+  if (!params.pushEnabled || !params.newMessageAlert) return false;
+  if (params.permission !== "granted") return false;
+  return params.visibilityState !== "visible" || !params.hasFocus;
+}
+
+export function resolveNotificationPrefs(
+  settingsData:
+    | { settings?: { notifications?: { pushEnabled?: boolean; newMessageAlert?: boolean } } }
+    | null
+    | undefined,
+): { pushEnabled: boolean; newMessageAlert: boolean } {
+  const prefs = settingsData?.settings?.notifications;
+  return {
+    pushEnabled: Boolean(prefs?.pushEnabled),
+    newMessageAlert: prefs?.newMessageAlert !== false,
+  };
+}
+
 let sharedBroadcastChannel: BroadcastChannel | null = null;
 
 function getBroadcastChannel(): BroadcastChannel | null {

@@ -172,6 +172,7 @@ async function syncSingleMetaChannel(params: {
 
   const graphConvos = Array.isArray(json.data) ? json.data : [];
   let importedMessages = 0;
+  let firstWriteError: string | undefined;
   const ws = await getTenantInboxWorkspace(userId);
 
   for (const gConvo of graphConvos) {
@@ -286,7 +287,10 @@ async function syncSingleMetaChannel(params: {
           })
           .select("id")
           .single();
-        if (convoErr || !insertedConvo?.id) break;
+        if (convoErr || !insertedConvo?.id) {
+          firstWriteError ??= convoErr?.message || `Could not save ${channelLabel} conversation.`;
+          break;
+        }
         conversationId = insertedConvo.id;
         await bindConversationCustomerIdentity({
           userId,
@@ -305,7 +309,10 @@ async function syncSingleMetaChannel(params: {
         })
         .select("id")
         .single();
-      if (msgErr || !insertedMsg?.id) continue;
+      if (msgErr || !insertedMsg?.id) {
+        firstWriteError ??= msgErr?.message || `Could not save ${channelLabel} reply.`;
+        continue;
+      }
 
       existingRows.push({ id: insertedMsg.id, sender: "customer", body, created_at: msgCreatedIso });
       seenProviderIds.add(mid);
@@ -354,6 +361,7 @@ async function syncSingleMetaChannel(params: {
     connected: true,
     checkedConversations: graphConvos.length,
     importedMessages,
+    ...(firstWriteError ? { error: firstWriteError } : {}),
   };
 }
 
@@ -363,7 +371,7 @@ export async function syncSocialInboxReplies(
 ): Promise<SocialInboxSyncSummary> {
   const channels = await getTenantChannels(userId);
   const fields = encodeURIComponent(
-    "id,updated_time,participants,messages.limit(15){id,message,from,to,created_time,attachments}",
+    "id,updated_time,participants,messages.limit(20){id,message,from,to,created_time,attachments}",
   );
 
   let igResult: ChannelSocialSyncResult = {
@@ -383,9 +391,9 @@ export async function syncSocialInboxReplies(
     const igAccountId = (ig.accountId || "").trim();
     const igLinkedPageId = (ig.linkedPageId || "").trim();
     const endpointUrl = isDirect
-      ? `https://graph.instagram.com/${META_GRAPH_API_VERSION}/me/conversations?platform=instagram&fields=${fields}&limit=10`
+      ? `https://graph.instagram.com/${META_GRAPH_API_VERSION}/me/conversations?platform=instagram&fields=${fields}&limit=15`
       : igLinkedPageId
-        ? `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(igLinkedPageId)}/conversations?platform=instagram&fields=${fields}&limit=10`
+        ? `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(igLinkedPageId)}/conversations?platform=instagram&fields=${fields}&limit=15`
         : "";
     if (endpointUrl && igAccountId) {
       const ownIds = new Set([igAccountId, igLinkedPageId].filter(Boolean));
@@ -412,7 +420,7 @@ export async function syncSocialInboxReplies(
   const fb = channels?.facebook;
   if (fb?.connected && fb.accessToken && fb.pageId) {
     const pageId = fb.pageId.trim();
-    const endpointUrl = `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(pageId)}/conversations?platform=messenger&fields=${fields}&limit=10`;
+    const endpointUrl = `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(pageId)}/conversations?platform=messenger&fields=${fields}&limit=15`;
     fbResult = await syncSingleMetaChannel({
       userId,
       db,

@@ -392,6 +392,7 @@ export function StorefrontShell({
   const [customerEmail, setCustomerEmail] = useState("");
   const [deliveryAddress, setDeliveryAddress] = useState("");
   const [note, setNote] = useState("");
+  const [whatsappOptIn, setWhatsappOptIn] = useState(false);
   const [checkoutErr, setCheckoutErr] = useState("");
   const [submittingMethod, setSubmittingMethod] = useState<"paystack" | "whatsapp" | null>(null);
   const [placedOrder, setPlacedOrder] = useState<{
@@ -638,6 +639,7 @@ export function StorefrontShell({
           ...(deliveryMethod === "delivery" && deliveryAreaId ? { deliveryAreaId } : {}),
           deliveryAddress: effectiveAddress,
           note: note.trim(),
+          whatsappOptIn,
           ...(appliedPromo?.valid && appliedPromo.code ? { couponCode: appliedPromo.code } : {}),
           paymentMethod,
           items: cartItems.map((c) => ({
@@ -1325,6 +1327,19 @@ export function StorefrontShell({
                         placeholder="Color request, gate code, gift message..."
                         className="min-h-[42px] rounded-lg border border-[#B8C2BD] bg-white px-3 text-sm text-[#111815] focus:border-[var(--sf-accent,#0B5D46)] focus:outline-none"
                       />
+                    </label>
+                    <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[#D8DFDB] bg-[#FAFAF9] px-3 py-2.5 text-xs text-[#33403A]">
+                      <input
+                        type="checkbox"
+                        checked={whatsappOptIn}
+                        onChange={(e) => setWhatsappOptIn(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 shrink-0 rounded border-[#B8C2BD] accent-[var(--sf-accent,#0B5D46)]"
+                      />
+                      <span className="leading-snug">
+                        Send me order updates, receipts, and delivery alerts on WhatsApp for this
+                        order. You can reply <strong className="font-semibold">STOP</strong> anytime
+                        to opt out.
+                      </span>
                     </label>
                   </div>
 

@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   ArrowDownRight,
   ArrowRight,
   ArrowUpRight,
@@ -19,6 +20,7 @@ import { AppShell, naira, useProfile } from "@/components/app-shell";
 import { supabase } from "@/integrations/supabase/client";
 import type { InsightsRangeDays } from "@/lib/insights";
 import { PIPELINE_STAGES, STAGE_META_MAP } from "@/lib/orders-pipeline";
+import { getExpiringConnectedChannels } from "@/lib/token-expiry";
 import {
   fetchCatalogWorkspace,
   fetchFollowUpsWorkspace,
@@ -170,6 +172,11 @@ function DashboardPage() {
     [data?.followUps?.drafts],
   );
 
+  const expiringChannels = useMemo(
+    () => getExpiringConnectedChannels(data?.settings?.channels),
+    [data?.settings?.channels],
+  );
+
   const pipelineCounts = useMemo(() => {
     const counts: Record<OrderPipelineStage, { count: number; total: number }> = {
       enquiry: { count: 0, total: 0 },
@@ -275,6 +282,34 @@ function DashboardPage() {
         <DashboardSkeleton />
       ) : (
         <div className="space-y-6">
+          {expiringChannels.length > 0 && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#FCD34D] bg-[#FFFBEB] px-4 py-3 text-sm text-[#92400E]"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle size={17} aria-hidden="true" className="mt-0.5 shrink-0" />
+                <p className="text-xs leading-relaxed sm:text-sm">
+                  {expiringChannels
+                    .map((w) =>
+                      w.expired
+                        ? `${w.channel} connection expired`
+                        : `${w.channel} token expires in ${w.daysRemaining} day${w.daysRemaining === 1 ? "" : "s"}`,
+                    )
+                    .join(" · ")}
+                  . Reconnect now to avoid missed replies and scheduled posts.
+                </p>
+              </div>
+              <Link
+                to="/settings"
+                search={{ tab: "channels" }}
+                className="shrink-0 rounded-lg border border-[#F59E0B] bg-white px-3 py-1.5 text-xs font-semibold text-[#92400E] hover:bg-[#FEF3C7]"
+              >
+                Reconnect channel
+              </Link>
+            </div>
+          )}
+
           {/* 1. Executive KPI Strip (2x2 on mobile, 4-up on desktop) */}
           <section aria-label="Key business metrics">
             <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">

@@ -23,6 +23,12 @@ import {
   updateTenantPaymentsWorkspace,
   upsertStorefront,
 } from "../server/storefront-store.server";
+import { grantStaff, resetStaffMock } from "./staff-mock";
+
+vi.mock("../server/platform-staff.server", async (orig) => {
+  const { mockedStaffModule } = await import("./staff-mock");
+  return mockedStaffModule(await orig<typeof import("../server/platform-staff.server")>());
+});
 
 const originalFetch = globalThis.fetch;
 const originalSuperAdmins = process.env["SUPER_ADMIN_EMAILS"];
@@ -148,7 +154,8 @@ function installMockFetch(tokens: Record<string, MockAuthTokenConfig>) {
 
 beforeEach(async () => {
   delete process.env["SUPABASE_SERVICE_ROLE_KEY"];
-  process.env["SUPER_ADMIN_EMAILS"] = adminEmail;
+  resetStaffMock();
+  grantStaff(adminId, "super_admin");
   process.env["PAYSTACK_SECRET_KEY"] = "sk_test_mfa_assurance";
   await deleteAllTenantData(merchantId);
   clearMfaSecurityForTests();
@@ -157,6 +164,7 @@ beforeEach(async () => {
 afterEach(async () => {
   globalThis.fetch = originalFetch;
   vi.restoreAllMocks();
+  resetStaffMock();
   clearMfaSecurityForTests();
   await deleteAllTenantData(merchantId);
   if (originalSuperAdmins === undefined) delete process.env["SUPER_ADMIN_EMAILS"];
@@ -498,6 +506,7 @@ describe("Server-side MFA assurance (AAL2) enforcement", () => {
 
     const merchantAal2 = makeJwt({ sub: merchantId, aal: "aal2" });
     const adminAal2 = makeJwt({ sub: adminId, aal: "aal2" });
+    grantStaff(adminId, "super_admin", adminAal2);
 
     installMockFetch({
       [merchantAal2]: {
@@ -552,7 +561,11 @@ describe("Server-side MFA assurance (AAL2) enforcement", () => {
           Authorization: `Bearer ${adminAal2}`,
           "content-type": "application/json",
         },
-        body: JSON.stringify({ reason: "Verify checkout alert", durationMinutes: 20 }),
+        body: JSON.stringify({
+          reason: "Verify checkout alert",
+          ticketRef: "TCK-MFA-101",
+          durationMinutes: 20,
+        }),
       }),
     );
     expect(impRes?.status).toBe(200);
@@ -568,7 +581,7 @@ describe("Server-side MFA assurance (AAL2) enforcement", () => {
       }),
     );
     expect(secViaImp?.status).toBe(403);
-    expect(await secViaImp?.json()).toMatchObject({ code: "MFA_IMPERSONATION_FORBIDDEN" });
+    expect(await secViaImp?.json()).toMatchObject({ code: "IMPERSONATION_FORBIDDEN" });
 
     const notifications = await listMerchantSecurityNotifications(merchantId);
     expect(notifications.some((n) => n.kind === "refund_issued")).toBe(true);

@@ -3,11 +3,15 @@ import {
   bumpConversationUpdatedAt,
   createLiveBannerItem,
   createMessagePreview,
+  detectNewInboundMessages,
+  formatUnreadDocumentTitle,
   getVisiblePollInterval,
   isNearScrollBottom,
   patchInboxThreadMeta,
   patchSocialLeadInWorkspace,
   removeMessageById,
+  resolveNotificationPrefs,
+  shouldTriggerBrowserNotification,
   upsertConversationRow,
   upsertMessageRow,
   type LiveConversationRow,
@@ -287,5 +291,103 @@ describe("live-sync helpers", () => {
         seenIds: seen,
       }),
     ).toBeNull();
+  });
+
+  it("detects only new customer messages after initial baseline hydration", () => {
+    const initialRows = [
+      baseMessage({ id: "m-old-2", created_at: "2026-12-21T10:02:00.000Z" }),
+      baseMessage({ id: "m-old-1", created_at: "2026-12-21T10:01:00.000Z" }),
+    ];
+
+    const baseline = detectNewInboundMessages(new Set(), initialRows, false);
+    expect(baseline.newMessages).toEqual([]);
+    expect(baseline.nextSeenIds.has("m-old-1")).toBe(true);
+    expect(baseline.nextSeenIds.has("m-old-2")).toBe(true);
+
+    const nextRows = [
+      baseMessage({ id: "m-new-2", created_at: "2026-12-21T10:05:00.000Z" }),
+      baseMessage({ id: "m-you", sender: "you", created_at: "2026-12-21T10:04:00.000Z" }),
+      baseMessage({ id: "m-new-1", created_at: "2026-12-21T10:03:00.000Z" }),
+      ...initialRows,
+    ];
+
+    const poll = detectNewInboundMessages(baseline.nextSeenIds, nextRows, true);
+    expect(poll.newMessages.map((m) => m.id)).toEqual(["m-new-1", "m-new-2"]);
+
+    const repeat = detectNewInboundMessages(poll.nextSeenIds, nextRows, true);
+    expect(repeat.newMessages).toEqual([]);
+  });
+
+  it("caps seen ID cache size when polling", () => {
+    const seed = new Set(["a", "b", "c"]);
+    const res = detectNewInboundMessages(
+      seed,
+      [
+        baseMessage({ id: "d", created_at: "2026-12-21T10:04:00.000Z" }),
+        baseMessage({ id: "e", created_at: "2026-12-21T10:05:00.000Z" }),
+      ],
+      true,
+      4,
+    );
+    expect(res.nextSeenIds.size).toBe(4);
+    expect(res.nextSeenIds.has("a")).toBe(false);
+    expect(res.nextSeenIds.has("e")).toBe(true);
+  });
+
+  it("formats unread document title and evaluates notification eligibility", () => {
+    expect(formatUnreadDocumentTitle("Inbox · selliboo", 0)).toBe("Inbox · selliboo");
+    expect(formatUnreadDocumentTitle("Inbox · selliboo", 3)).toBe("(3) Inbox · selliboo");
+    expect(formatUnreadDocumentTitle("(2) Inbox · selliboo", 5)).toBe("(5) Inbox · selliboo");
+    expect(formatUnreadDocumentTitle("(5) Inbox · selliboo", 0)).toBe("Inbox · selliboo");
+
+    expect(resolveNotificationPrefs(null)).toEqual({
+      pushEnabled: false,
+      newMessageAlert: true,
+    });
+    expect(
+      resolveNotificationPrefs({
+        settings: { notifications: { pushEnabled: true, newMessageAlert: false } },
+      }),
+    ).toEqual({
+      pushEnabled: true,
+      newMessageAlert: false,
+    });
+
+    expect(
+      shouldTriggerBrowserNotification({
+        pushEnabled: true,
+        newMessageAlert: true,
+        permission: "granted",
+        visibilityState: "hidden",
+        hasFocus: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldTriggerBrowserNotification({
+        pushEnabled: true,
+        newMessageAlert: true,
+        permission: "granted",
+        visibilityState: "visible",
+        hasFocus: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldTriggerBrowserNotification({
+        pushEnabled: true,
+        newMessageAlert: true,
+        permission: "granted",
+        visibilityState: "visible",
+        hasFocus: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldTriggerBrowserNotification({
+        pushEnabled: false,
+        newMessageAlert: true,
+        permission: "granted",
+        visibilityState: "hidden",
+        hasFocus: false,
+      }),
+    ).toBe(false);
   });
 });

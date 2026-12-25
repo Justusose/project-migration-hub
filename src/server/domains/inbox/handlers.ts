@@ -7,7 +7,7 @@ import { formatNaira, serializeMediaToken, type InboxMessageDelivery, type Inbox
 import { getEffectiveMerchantFeePolicy, getPlatformGlobalSettings } from "../../enterprise-store.server";
 import { createInstagramAdapter, sendFacebookPageMessengerMessage } from "../../instagram-adapters.server";
 import { recordMetaGraphErrorIntoSnapshot } from "../../meta-permissions.server";
-import { requireMfaAssurance } from "../../mfa-assurance.server";
+import { recordMerchantSecurityNotification, requireMfaAssurance } from "../../mfa-assurance.server";
 import { sendMerchantWhatsAppCloudMedia, sendMerchantWhatsAppCloudText, resolveAuthorizedMerchantWhatsAppCredentials } from "../../merchant-whatsapp.server";
 import {
   addPendingOrder,
@@ -497,6 +497,13 @@ export async function handleSaveStaffTeam(request: Request): Promise<Response> {
   }
 
   const saved = await saveTenantStaff(user.id, parsed.data.staff);
+  await recordMerchantSecurityNotification({
+    userId: user.id,
+    kind: "role_changed",
+    title: "Team roles updated",
+    body: `Inbox team assignments were updated (${saved.length} ${saved.length === 1 ? "member" : "members"}).`,
+    metadata: { staffCount: saved.length },
+  }).catch(() => undefined);
   return jsonResponse({ staff: saved });
 }
 

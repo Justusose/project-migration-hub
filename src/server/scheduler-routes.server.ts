@@ -64,8 +64,22 @@ export async function handleSchedulerRoute(request:Request,deps:Deps):Promise<Re
    if(match[2]==='history' && request.method==='GET') return Response.json({history:checked(await db.from('scheduler_job_history').select('status,revision,detail,created_at').eq('job_id',job.id).order('created_at',{ascending:false}).limit(100))});
    if(match[2]==='reconcile' && request.method==='POST') {
     if(job.kind!=='post' || !job.provider_id) return Response.json({error:'No provider identifier was returned. Resubmission is blocked to prevent duplicates; inspect the provider account first.'},{status:409});
-    if(job.platform==='tiktok') return Response.json({error:'Check your TikTok account directly — automated reconciliation is available for Facebook and Instagram.'},{status:409});
     const channels=await getTenantChannels(job.user_id);
+    if(job.platform==='tiktok') {
+     const tt=channels?.tiktokBusiness ?? channels?.tiktok;
+     if(!tt?.connected || !tt.accessToken || !tt.openId) return Response.json({error:'Reconnect your TikTok Business account before reconciliation'},{status:409});
+     const videoUrl=new URL('https://business-api.tiktok.com/open_api/v1.3/business/video/list/');
+     videoUrl.searchParams.set('business_id',tt.openId);
+     videoUrl.searchParams.set('fields',JSON.stringify(['item_id','share_url','create_time']));
+     videoUrl.searchParams.set('max_count','20');
+     const response=await fetch(videoUrl.toString(),{headers:{'Access-Token':tt.accessToken}});
+     if(!response.ok) return Response.json({error:'TikTok result could not be verified right now'},{status:502});
+     const data=await response.json() as {code?:number;data?:{videos?:Array<{item_id?:string|number;video_id?:string|number;id?:string|number}>}};
+     if(typeof data.code==='number' && data.code!==0) return Response.json({error:'TikTok returned an error while checking published posts'},{status:502});
+     const targetId=job.provider_id.trim();
+     const found=(data.data?.videos??[]).some(v=>String(v.item_id??v.video_id??v.id??'').trim()===targetId);
+     return Response.json({verified:found,providerId:job.provider_id});
+    }
     const account=buildConnectedSocialAccounts(channels).find(a=>a.platform===job.platform);
     const token=job.platform==='facebook'?channels?.facebook?.accessToken:channels?.instagram?.accessToken;
     if(!account?.connected || !token) return Response.json({error:'Reconnect the account before reconciliation'},{status:409});

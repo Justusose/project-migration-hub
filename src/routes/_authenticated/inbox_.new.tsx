@@ -5,7 +5,7 @@ import { ArrowLeft, ExternalLink, MessageSquarePlus, Phone, Send, UserCheck } fr
 import { AppShell } from "@/components/app-shell";
 import { supabase } from "@/integrations/supabase/client";
 import { fetchAllRowsPaged, getChannelAccent } from "@/lib/inbox-helpers";
-import { createNewInboxChat } from "@/lib/storefront-sync";
+import { createNewInboxChat, fetchInboxWorkspaceStrict } from "@/lib/storefront-sync";
 
 export const Route = createFileRoute("/_authenticated/inbox_/new")({
   head: () => ({
@@ -20,20 +20,29 @@ export const Route = createFileRoute("/_authenticated/inbox_/new")({
   component: NewInboxChatPage,
 });
 
-const CHANNEL_OPTIONS = [
-  { id: "WhatsApp", label: "WhatsApp", note: "Send or open directly in WhatsApp", disabled: false },
-  { id: "Instagram", label: "Instagram", note: "Reply to IG DM conversations", disabled: false },
-  { id: "Facebook", label: "Facebook", note: "Messenger customer conversations", disabled: false },
-  {
-    id: "TikTok",
-    label: "TikTok (Coming soon)",
-    note: "DMs coming soon · Posting & comments active",
-    disabled: true,
-  },
-  { id: "Website", label: "Website", note: "Storefront inquiries & walk-ins", disabled: false },
-] as const;
+type NewChatChannel = "WhatsApp" | "Instagram" | "Facebook" | "TikTok" | "Website";
 
-type NewChatChannel = (typeof CHANNEL_OPTIONS)[number]["id"];
+function buildChannelOptions(tiktokDmEnabled: boolean): ReadonlyArray<{
+  id: NewChatChannel;
+  label: string;
+  note: string;
+  disabled: boolean;
+}> {
+  return [
+    { id: "WhatsApp", label: "WhatsApp", note: "Send or open directly in WhatsApp", disabled: false },
+    { id: "Instagram", label: "Instagram", note: "Reply to IG DM conversations", disabled: false },
+    { id: "Facebook", label: "Facebook", note: "Messenger customer conversations", disabled: false },
+    {
+      id: "TikTok",
+      label: tiktokDmEnabled ? "TikTok" : "TikTok (DMs inactive)",
+      note: tiktokDmEnabled
+        ? "Reply to TikTok Business DM conversations"
+        : "Requires TikTok Messaging API approval · Posting & comments active",
+      disabled: !tiktokDmEnabled,
+    },
+    { id: "Website", label: "Website", note: "Storefront inquiries & walk-ins", disabled: false },
+  ];
+}
 
 function NewInboxChatPage() {
   const navigate = useNavigate();
@@ -53,6 +62,18 @@ function NewInboxChatPage() {
     replyError?: string | undefined;
     whatsappUrl?: string | null | undefined;
   } | null>(null);
+
+  const { data: workspaceData } = useQuery({
+    queryKey: ["inboxWorkspace"],
+    queryFn: fetchInboxWorkspaceStrict,
+    staleTime: 60_000,
+  });
+
+  const tiktokSlot = workspaceData?.channels?.tiktokBusiness ?? workspaceData?.channels?.tiktok;
+  const CHANNEL_OPTIONS = useMemo(
+    () => buildChannelOptions(Boolean(tiktokSlot?.messagingEnabled)),
+    [tiktokSlot?.messagingEnabled],
+  );
 
   const { data: customers = [] } = useQuery({
     queryKey: ["customerPhones"],

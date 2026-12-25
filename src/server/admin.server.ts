@@ -14,6 +14,7 @@ import {
 import { computeSettlementStatus, isConfirmedSettlementStatus } from "../lib/payments-ledger";
 import { redactWebhookAuditPayload, type WebhookJobStatus } from "../lib/webhook-security";
 import { remainingRefundableAmount, validateRefundRequest } from "../lib/refunds";
+import { recordMerchantSecurityNotification } from "./mfa-assurance.server";
 import {
   WebhookDurabilityError,
   drainWebhookQueue,
@@ -1609,6 +1610,22 @@ export async function handleAdminRoute(
         request,
       },
     );
+
+    await recordMerchantSecurityNotification({
+      userId: targetUserId,
+      kind: "impersonation_started",
+      title: "Support session started",
+      body: `A ${parsed.data.scope} support session was opened (ticket ${parsed.data.ticketRef}).`,
+      metadata: {
+        sessionId: session.id,
+        adminId: actor.userId,
+        adminEmail: actor.email,
+        scope: parsed.data.scope,
+        purpose: parsed.data.purpose,
+        ticketRef: parsed.data.ticketRef,
+        expiresAt: session.expiresAt,
+      },
+    }).catch(() => undefined);
 
     return jsonResponse({ token, session });
   }

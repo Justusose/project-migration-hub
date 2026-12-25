@@ -20,7 +20,7 @@ import { jsonResponse, safeTimingEqual } from "../../shared/http.server";
 import { fetchAllRowsPaged } from "../../shared/query.server";
 import { loadPaystackIntentForReference, verifyPaystackReferenceAgainstIntent } from "../../shared/paystack-intent.server";
 import { resolveAuthorizedMerchantWhatsAppCredentials } from "../../merchant-whatsapp.server";
-import { requireMfaAssurance } from "../../mfa-assurance.server";
+import { recordMerchantSecurityNotification, requireMfaAssurance } from "../../mfa-assurance.server";
 import {
   checkWhatsAppConsentEligibility,
   enforceWhatsApp24hWindowForText,
@@ -2663,6 +2663,19 @@ export async function handleIssuePaymentRefund(request: Request): Promise<Respon
     "pending",
     `Paystack accepted refund (${formatNaira(amount)}); confirmation pending: ${reason}`,
   );
+  await recordMerchantSecurityNotification({
+    userId: user.id,
+    kind: "refund_issued",
+    title: "Refund submitted to Paystack",
+    body: `A refund of ${formatNaira(amount)} (${refundReference}) was submitted for ${key}.`,
+    metadata: {
+      paymentKey: key,
+      amount,
+      refundType,
+      refundReference,
+      confirmationStatus: "pending",
+    },
+  }).catch(() => undefined);
   return jsonResponse(
     {
       record: pendingRec ?? (await getTenantPaymentsWorkspace(user.id)).transactions[key],

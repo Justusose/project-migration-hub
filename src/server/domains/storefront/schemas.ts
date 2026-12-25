@@ -20,6 +20,7 @@ export const CheckoutBodySchema = z.object({
   deliveryAreaId: z.string().trim().max(80).optional(),
   deliveryAddress: z.string().trim().min(2, "Enter a delivery address or pickup note").max(300),
   note: z.string().trim().max(400).optional(),
+  whatsappOptIn: z.boolean().optional(),
   couponCode: z.string().trim().max(40).optional(),
   paymentMethod: z.enum(["paystack", "whatsapp"]),
   items: z

@@ -8,6 +8,7 @@ import { SLUG_REGEX, StorefrontSnapshotSchema, buildStorefrontHostname, extractS
 import { retypeDocumentToken } from "../../document-links.server";
 import { getEffectiveMerchantFeePolicy, getPlatformGlobalSettings } from "../../enterprise-store.server";
 import { hasCompleteMerchantWhatsAppCredentialSet } from "../../merchant-whatsapp.server";
+import { recordWhatsAppConsent } from "../../whatsapp-templates.server";
 import { pgAbortCheckout } from "../../storefront-pg-repo.server";
 import { loadPublicStorefrontPayload, resolvePublishedStorefront } from "../../storefront-public.server";
 import { ackPendingItemsForUser, addPendingInquiry, getAbandonedBagsForUser, getNextOrderNumberForUser, getOrdersForGuestTracking, getPendingItemsForUser, getStorefrontByUserId, getSupabaseAdminConfig, getTenantCatalogWorkspace, getTenantChannels, getTenantCustomersWorkspace, getTenantSettingsWorkspace, getTenantStorefrontAnalytics, isPersistentStorageConfigured, readPublicCatalogMedia, readTenantInboxMedia, recordStorefrontAnalyticsEvent, recordStorefrontCheckoutBundle, updateAbandonedBagStatus, updateTenantCustomersWorkspace, updateTenantFollowUpsWorkspace, updateTenantPaymentsWorkspace, upsertAbandonedBagRecord, upsertStorefront } from "../../storefront-store.server";
@@ -584,6 +585,23 @@ export async function handlePublicCreateOrder(request: Request, slug: string): P
   } catch (error) {
     console.error("[checkout/reserve]", error);
     return jsonResponse({ error: "Stock changed or checkout is unavailable. Please review your bag and try again." }, 409);
+  }
+
+  if (input.whatsappOptIn === true && input.customerPhone.trim()) {
+    const cleanPhone = normalizeNigerianWhatsApp(input.customerPhone) || input.customerPhone.trim();
+    await recordWhatsAppConsent({
+      userId: snapshot.userId,
+      contactKey: cleanPhone,
+      customerPhone: cleanPhone,
+      purpose: "transactional_utility",
+      granted: true,
+      source: "storefront_checkout",
+    }).catch((err: unknown) => {
+      console.warn(
+        "[checkout/whatsapp-consent]",
+        err instanceof Error ? err.message : "Could not record WhatsApp opt-in",
+      );
+    });
   }
 
   if (input.paymentMethod === "paystack" && verifiedPayoutAccount) {

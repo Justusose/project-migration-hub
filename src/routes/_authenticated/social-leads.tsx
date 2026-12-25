@@ -4018,7 +4018,7 @@ function SandboxPaidLeadModal({
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="amaka@example.com"
+                placeholder="customer@domain.com"
                 className="field mt-1 min-h-[36px] text-xs"
               />
             </div>

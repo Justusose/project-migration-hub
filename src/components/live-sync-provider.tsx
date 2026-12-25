@@ -8,14 +8,17 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import {
   bumpConversationUpdatedAt,
   createLiveBannerItem,
   createMessagePreview,
+  detectNewInboundMessages,
   patchInboxThreadMeta,
   patchSocialLeadInWorkspace,
+  resolveNotificationPrefs,
+  shouldTriggerBrowserNotification,
   subscribeLiveSyncBroadcast,
   upsertConversationRow,
   upsertMessageRow,
@@ -23,6 +26,7 @@ import {
   type LiveConversationRow,
   type LiveMessageRow,
 } from "@/lib/live-sync";
+import { fetchSettingsWorkspace } from "@/lib/storefront-sync";
 import type { SocialLeadsWorkspaceResponse } from "@/lib/social-leads";
 import type {
   TenantChannelsPublicStatus,
@@ -94,6 +98,65 @@ function formatLeadPlatformLabel(raw: string): string {
   }
 }
 
+function playSubtleNotificationChime(): void {
+  if (typeof window === "undefined") return;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    if (ctx.state === "suspended") {
+      void ctx.close().catch(() => undefined);
+      return;
+    }
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(660, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.09);
+    gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.06, ctx.currentTime + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.24);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.25);
+    osc.onended = () => {
+      void ctx.close().catch(() => undefined);
+    };
+  } catch {
+    // Audio playback is best-effort only
+  }
+}
+
+function showBrowserNotificationForBanner(item: LiveBannerItem): void {
+  if (typeof window === "undefined" || typeof Notification === "undefined") return;
+  try {
+    const note = new Notification(`${item.title} · ${item.channel}`, {
+      body: item.preview,
+      tag: `selliboo-${item.kind}-${item.targetId}`,
+    });
+    note.onclick = () => {
+      try {
+        window.focus();
+        const dest =
+          item.kind === "message"
+            ? `/inbox?chat=${encodeURIComponent(item.targetId)}`
+            : "/social-leads";
+        if (window.location.pathname + window.location.search !== dest) {
+          window.location.assign(dest);
+        }
+        note.close();
+      } catch {
+        // Ignore navigation errors inside restricted frames
+      }
+    };
+  } catch {
+    // Browser Notification API may throw in iframes or restricted contexts
+  }
+}
+
 export function LiveSyncProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
   const [userId, setUserId] = useState<string | null>(null);
@@ -103,8 +166,27 @@ export function LiveSyncProvider({ children }: { children: ReactNode }) {
   const activeChatIdRef = useRef<string | null>(null);
   const activeLeadIdRef = useRef<string | null>(null);
   const seenBannerIdsRef = useRef<Set<string>>(new Set());
+  const polledSeenMsgIdsRef = useRef<Set<string>>(new Set());
+  const polledInitializedRef = useRef(false);
   const bannerTimerRef = useRef<number | null>(null);
   const lastCatchUpRef = useRef(0);
+  const realtimeHealthyRef = useRef(false);
+
+  const { data: settingsData } = useQuery({
+    queryKey: ["settingsWorkspace"],
+    enabled: Boolean(userId),
+    staleTime: 60_000,
+    queryFn: fetchSettingsWorkspace,
+  });
+
+  const notifPrefsRef = useRef(resolveNotificationPrefs(settingsData));
+  useEffect(() => {
+    notifPrefsRef.current = resolveNotificationPrefs(settingsData);
+  }, [settingsData]);
+
+  useEffect(() => {
+    realtimeHealthyRef.current = realtimeHealthy;
+  }, [realtimeHealthy]);
 
   const dismissBanner = useCallback(() => {
     if (bannerTimerRef.current !== null) {
@@ -125,6 +207,89 @@ export function LiveSyncProvider({ children }: { children: ReactNode }) {
       bannerTimerRef.current = null;
     }, 6500);
   }, []);
+
+  const handleInboundCustomerMessage = useCallback(
+    async (msg: LiveMessageRow, options?: { fromPoll?: boolean }) => {
+      const foundConvo = patchMessageAcrossCaches(qc, msg);
+      if (!foundConvo || options?.fromPoll) {
+        void qc.invalidateQueries({ queryKey: ["conversations"] });
+      }
+      void qc.invalidateQueries({ queryKey: ["inboxNeedsCount"] });
+      if (options?.fromPoll) {
+        void qc.invalidateQueries({ queryKey: ["inboxWorkspace"] });
+      }
+
+      const prefs = notifPrefsRef.current;
+      if (!prefs.newMessageAlert) return;
+
+      const onInbox =
+        typeof window !== "undefined" && window.location.pathname.startsWith("/inbox");
+      const activeChat = onInbox ? activeChatIdRef.current : null;
+
+      let senderTitle = "Customer message";
+      let channelLabel = "Inbox";
+      let foundMeta = false;
+      const cachedLists = qc.getQueriesData<LiveConversationRow[]>({
+        queryKey: ["conversations"],
+      });
+      for (const [, rows] of cachedLists) {
+        const hit = rows?.find((r) => r.id === msg.conversation_id);
+        if (hit) {
+          senderTitle = hit.customer_name;
+          channelLabel = hit.channel;
+          foundMeta = true;
+          break;
+        }
+      }
+
+      if (!foundMeta && msg.conversation_id) {
+        try {
+          const { data: convoRow } = await supabase
+            .from("conversations")
+            .select("customer_name,channel")
+            .eq("id", msg.conversation_id)
+            .maybeSingle();
+          if (convoRow) {
+            senderTitle = convoRow.customer_name || senderTitle;
+            channelLabel = convoRow.channel || channelLabel;
+          }
+        } catch {
+          // Keep fallback labels when lookup fails
+        }
+      }
+
+      const item = createLiveBannerItem({
+        id: msg.id,
+        kind: "message",
+        title: senderTitle,
+        channel: channelLabel,
+        preview: createMessagePreview(msg.body),
+        targetId: msg.conversation_id,
+        activeChatId: activeChat,
+        seenIds: seenBannerIdsRef.current,
+        createdAt: msg.created_at,
+      });
+
+      if (!item) return;
+
+      showBanner(item);
+      playSubtleNotificationChime();
+
+      if (typeof document !== "undefined" && typeof Notification !== "undefined") {
+        const allowBrowserPush = shouldTriggerBrowserNotification({
+          pushEnabled: prefs.pushEnabled,
+          newMessageAlert: prefs.newMessageAlert,
+          permission: Notification.permission,
+          visibilityState: document.visibilityState,
+          hasFocus: typeof document.hasFocus === "function" ? document.hasFocus() : true,
+        });
+        if (allowBrowserPush) {
+          showBrowserNotificationForBanner(item);
+        }
+      }
+    },
+    [qc, showBanner],
+  );
 
   const setActiveChatId = useCallback((chatId: string | null) => {
     activeChatIdRef.current = chatId;
@@ -154,6 +319,8 @@ export function LiveSyncProvider({ children }: { children: ReactNode }) {
         setRealtimeHealthy(false);
         dismissBanner();
         seenBannerIdsRef.current.clear();
+        polledSeenMsgIdsRef.current.clear();
+        polledInitializedRef.current = false;
       }
     });
 
@@ -327,45 +494,13 @@ export function LiveSyncProvider({ children }: { children: ReactNode }) {
             created_at: row.created_at,
           };
 
-          const foundConvo = patchMessageAcrossCaches(qc, msg);
-          if (!foundConvo) {
-            void qc.invalidateQueries({ queryKey: ["conversations"] });
-          }
-
           if (msg.sender === "customer") {
-            void qc.invalidateQueries({ queryKey: ["inboxNeedsCount"] });
-            const onInbox =
-              typeof window !== "undefined" && window.location.pathname.startsWith("/inbox");
-            const activeChat = onInbox ? activeChatIdRef.current : null;
-
-            // Find conversation name & channel from any cached conversation list
-            let senderTitle = "Customer message";
-            let channelLabel = "Inbox";
-            const cachedLists = qc.getQueriesData<LiveConversationRow[]>({
-              queryKey: ["conversations"],
-            });
-            for (const [, rows] of cachedLists) {
-              const hit = rows?.find((r) => r.id === msg.conversation_id);
-              if (hit) {
-                senderTitle = hit.customer_name;
-                channelLabel = hit.channel;
-                break;
-              }
+            void handleInboundCustomerMessage(msg);
+          } else {
+            const foundConvo = patchMessageAcrossCaches(qc, msg);
+            if (!foundConvo) {
+              void qc.invalidateQueries({ queryKey: ["conversations"] });
             }
-
-            showBanner(
-              createLiveBannerItem({
-                id: msg.id,
-                kind: "message",
-                title: senderTitle,
-                channel: channelLabel,
-                preview: createMessagePreview(msg.body),
-                targetId: msg.conversation_id,
-                activeChatId: activeChat,
-                seenIds: seenBannerIdsRef.current,
-                createdAt: msg.created_at,
-              }),
-            );
           }
         },
       )
@@ -473,7 +608,93 @@ export function LiveSyncProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("online", runCatchUp);
       void supabase.removeChannel(channel);
     };
-  }, [qc, showBanner, userId]);
+  }, [handleInboundCustomerMessage, qc, showBanner, userId]);
+
+  // Fallback poller so customer replies still trigger live banners, chimes, and
+  // browser notifications even when Supabase Realtime replication is unavailable.
+  useEffect(() => {
+    if (!userId) return;
+    let active = true;
+    let timerId: number | null = null;
+    let inFlight = false;
+
+    const scheduleNext = () => {
+      if (!active) return;
+      if (timerId !== null) window.clearTimeout(timerId);
+      const isVisible =
+        typeof document === "undefined" || document.visibilityState === "visible";
+      const prefs = notifPrefsRef.current;
+      const delayMs = isVisible
+        ? realtimeHealthyRef.current
+          ? 25_000
+          : 8_000
+        : prefs.pushEnabled && prefs.newMessageAlert && !realtimeHealthyRef.current
+          ? 20_000
+          : 30_000;
+      timerId = window.setTimeout(() => {
+        void pollLatestReplies();
+      }, delayMs);
+    };
+
+    const pollLatestReplies = async () => {
+      if (!active || inFlight) {
+        scheduleNext();
+        return;
+      }
+      const isVisible =
+        typeof document === "undefined" || document.visibilityState === "visible";
+      const prefs = notifPrefsRef.current;
+      if (!isVisible && !(prefs.pushEnabled && prefs.newMessageAlert)) {
+        scheduleNext();
+        return;
+      }
+      inFlight = true;
+      try {
+        const { data, error } = await supabase
+          .from("messages")
+          .select("id,conversation_id,sender,body,created_at")
+          .eq("sender", "customer")
+          .order("created_at", { ascending: false })
+          .limit(15);
+
+        if (!active || error || !data) return;
+
+        const { newMessages, nextSeenIds } = detectNewInboundMessages(
+          polledSeenMsgIdsRef.current,
+          data,
+          polledInitializedRef.current,
+        );
+        polledSeenMsgIdsRef.current = nextSeenIds;
+        polledInitializedRef.current = true;
+
+        for (const msg of newMessages) {
+          void handleInboundCustomerMessage(msg, { fromPoll: true });
+        }
+      } catch {
+        // Ignore transient poll errors; next tick retries cleanly
+      } finally {
+        inFlight = false;
+        scheduleNext();
+      }
+    };
+
+    void pollLatestReplies();
+
+    const onVisibilityOrFocus = () => {
+      if (document.visibilityState === "visible") {
+        void pollLatestReplies();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityOrFocus);
+    window.addEventListener("focus", onVisibilityOrFocus);
+
+    return () => {
+      active = false;
+      if (timerId !== null) window.clearTimeout(timerId);
+      document.removeEventListener("visibilitychange", onVisibilityOrFocus);
+      window.removeEventListener("focus", onVisibilityOrFocus);
+    };
+  }, [handleInboundCustomerMessage, userId]);
 
   useEffect(() => {
     return () => {

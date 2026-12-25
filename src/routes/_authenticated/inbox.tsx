@@ -187,6 +187,7 @@ function InboxPage() {
   const [composerMode, setComposerMode] = useState<ComposerMode>("you");
   const [toast, setToast] = useState("");
   const [syncing, setSyncing] = useState(false);
+  const [socialSyncError, setSocialSyncError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [retryingMsgId, setRetryingMsgId] = useState<string | null>(null);
   const [suggestingAi, setSuggestingAi] = useState(false);
@@ -741,15 +742,20 @@ function InboxPage() {
       if (now - lastAutoSocialSyncRef.current < 45_000) return;
       lastAutoSocialSyncRef.current = now;
       void syncSocialInboxReplies().then((res) => {
-        if (active && res.importedCount > 0) refreshAll();
+        if (!active) return;
+        const errText = [res.instagramError, res.facebookError].filter(Boolean).join(" · ");
+        setSocialSyncError(errText || null);
+        if (res.importedCount > 0) refreshAll();
       });
     };
 
     runAutoSocialSync();
+    const intervalId = window.setInterval(runAutoSocialSync, 45_000);
     document.addEventListener("visibilitychange", runAutoSocialSync);
     window.addEventListener("focus", runAutoSocialSync);
     return () => {
       active = false;
+      window.clearInterval(intervalId);
       document.removeEventListener("visibilitychange", runAutoSocialSync);
       window.removeEventListener("focus", runAutoSocialSync);
     };
@@ -763,11 +769,15 @@ function InboxPage() {
         syncSocialInboxReplies(),
       ]);
       const total = pendingCount + socialRes.importedCount;
+      const errText = [socialRes.instagramError, socialRes.facebookError]
+        .filter(Boolean)
+        .join(" · ");
+      setSocialSyncError(errText || null);
       refreshAll();
       if (total > 0) {
         say(`Synced ${total} new update${total > 1 ? "s" : ""}`);
-      } else if (socialRes.instagramError || socialRes.facebookError) {
-        say(socialRes.instagramError || socialRes.facebookError || "Inbox up to date");
+      } else if (errText) {
+        say(errText);
       } else {
         say("Inbox up to date");
       }
@@ -1826,14 +1836,18 @@ function InboxPage() {
               )}
             </div>
 
-            {inboxLoadError && (
+            {(inboxLoadError || socialSyncError) && (
               <div
                 role="alert"
                 className="mx-3 mt-2.5 flex items-start justify-between gap-2 rounded-lg border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-xs text-[#B42318]"
               >
                 <div className="min-w-0 flex-1">
-                  <p className="font-semibold">Inbox sync issue</p>
-                  <p className="mt-0.5 text-[11px] text-[#991B1B] break-words">{inboxLoadError}</p>
+                  <p className="font-semibold">
+                    {inboxLoadError ? "Inbox sync issue" : "Social DM sync issue"}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-[#991B1B] break-words">
+                    {inboxLoadError || socialSyncError}
+                  </p>
                 </div>
                 <button
                   type="button"
@@ -1846,36 +1860,49 @@ function InboxPage() {
             )}
 
             <div className="flex-1 overflow-y-auto divide-y divide-[#F5F3FB]">
-              {filterTab === "TikTok" ? (
-                <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
-                  <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#F2EEFE] text-[#6039F5]">
-                    <Clock size={22} aria-hidden="true" />
-                  </div>
-                  <p className="mt-3 text-xs font-semibold uppercase tracking-wide text-[#6039F5]">
-                    Coming soon
-                  </p>
-                  <h2 className="mt-1 text-base font-bold text-[#16132B]">
-                    TikTok Direct Messages
-                  </h2>
-                  <p className="mt-2 max-w-xs text-xs leading-relaxed text-[#524E6E]">
-                    TikTok DM syncing and replies in Inbox are coming soon. Your TikTok Business
-                    connection, posting, and comment replies are active right now.
-                  </p>
-                  <div className="mt-5 flex w-full max-w-xs flex-col gap-2">
-                    <Link to="/manage-accounts" className="btn btn-primary w-full justify-center">
-                      Open Social Studio
-                    </Link>
-                    <Link to="/social-leads" className="btn btn-secondary w-full justify-center">
-                      View TikTok comments
-                    </Link>
-                    <Link
-                      to="/settings"
-                      className="mt-1 text-xs font-semibold text-[#524E6E] hover:text-[#16132B] hover:underline"
-                    >
-                      Manage TikTok channel
-                    </Link>
-                  </div>
-                </div>
+              {filterTab === "TikTok" &&
+              filteredThreads.length === 0 &&
+              !convsLoading ? (
+                (() => {
+                  const ttSlot =
+                    workspaceData?.channels?.tiktokBusiness ?? workspaceData?.channels?.tiktok;
+                  const dmEnabled = Boolean(ttSlot?.messagingEnabled);
+                  const ttConnected = Boolean(ttSlot?.connected);
+                  return (
+                    <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
+                      <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#F2EEFE] text-[#6039F5]">
+                        <Clock size={22} aria-hidden="true" />
+                      </div>
+                      <p className="mt-3 text-xs font-semibold uppercase tracking-wide text-[#6039F5]">
+                        {dmEnabled ? "Ready for DMs" : "Business DMs inactive"}
+                      </p>
+                      <h2 className="mt-1 text-base font-bold text-[#16132B]">
+                        TikTok Direct Messages
+                      </h2>
+                      <p className="mt-2 max-w-xs text-xs leading-relaxed text-[#524E6E]">
+                        {dmEnabled
+                          ? ttConnected
+                            ? "No TikTok DMs received yet. New customer messages will appear here automatically."
+                            : "Connect your TikTok Business account in Settings to receive and reply to DMs."
+                          : "TikTok Business publishing and comment replies are active now. Direct message sync turns on once TikTok Messaging API access is enabled."}
+                      </p>
+                      <div className="mt-5 flex w-full max-w-xs flex-col gap-2">
+                        <Link to="/manage-accounts" className="btn btn-primary w-full justify-center">
+                          Open Social Studio
+                        </Link>
+                        <Link to="/social-leads" className="btn btn-secondary w-full justify-center">
+                          View TikTok comments
+                        </Link>
+                        <Link
+                          to="/settings"
+                          className="mt-1 text-xs font-semibold text-[#524E6E] hover:text-[#16132B] hover:underline"
+                        >
+                          Manage TikTok channel
+                        </Link>
+                      </div>
+                    </div>
+                  );
+                })()
               ) : convsLoading ? (
                 <div className="p-4 space-y-3">
                   {[1, 2, 3, 4].map((n) => (

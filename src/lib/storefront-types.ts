@@ -669,6 +669,7 @@ export interface TikTokPublicChannelSlot {
   scopes?: string[] | undefined;
   hasAccessToken: boolean;
   hasRefreshToken?: boolean | undefined;
+  messagingEnabled?: boolean | undefined;
   tokenExpiresAt?: string | undefined;
   refreshExpiresAt?: string | undefined;
   webhookPath: string;

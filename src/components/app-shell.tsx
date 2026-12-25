@@ -27,7 +27,7 @@ import {
 import { SellibooLogo } from "@/components/selliboo-brand";
 import { PWAInstallButton } from "@/components/pwa-ui";
 import { useLiveSync } from "@/components/live-sync-provider";
-import { getVisiblePollInterval } from "@/lib/live-sync";
+import { formatUnreadDocumentTitle, getVisiblePollInterval } from "@/lib/live-sync";
 import { notifyServiceWorkerAuthCleared } from "@/hooks/use-pwa";
 import { supabase } from "@/integrations/supabase/client";
 import { fetchSocialLeadsUnreadCount, useStorefrontSyncOnMount } from "@/lib/storefront-sync";
@@ -361,6 +361,14 @@ export function AppShell({
     refetchInterval: getVisiblePollInterval(realtimeHealthy, 30000, 6000),
     queryFn: fetchSocialLeadsUnreadCount,
   });
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.title = formatUnreadDocumentTitle(document.title, needsCount);
+    return () => {
+      document.title = formatUnreadDocumentTitle(document.title, 0);
+    };
+  }, [needsCount]);
 
   useEffect(() => {
     if (!drawerOpen) return;
