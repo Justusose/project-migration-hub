@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   AlertTriangle,
@@ -42,6 +42,7 @@ import {
   setDefaultMetaAdAccountClient,
   syncMetaAdAccountsClient,
   syncMetaAdsHierarchyClient,
+  updatePartialCampaignCreativeClient,
 } from "@/lib/meta-sync";
 import {
   buildMetaAdsManagerUrl,
@@ -218,11 +219,41 @@ function AdsManagerPage() {
   const [budgetDraft, setBudgetDraft] = useState(5000);
   const [ackSpend, setAckSpend] = useState(false);
 
+  // Edit partial campaign creative modal
+  const [editDraft, setEditDraft] = useState<{
+    campaignId: string;
+    campaignName: string;
+    pageId: string;
+    instagramActorId: string;
+    adName: string;
+    headline: string;
+    primaryText: string;
+    destinationUrl: string;
+    mediaUrl: string;
+    callToActionType: MetaAdCallToActionType;
+  } | null>(null);
+  const [rollbackTarget, setRollbackTarget] = useState<MetaCampaignEntity | null>(null);
+  const [partialAction, setPartialAction] = useState<{
+    campaignId: string;
+    action: "resume" | "rollback";
+  } | null>(null);
+  const [partialStatusByCampaign, setPartialStatusByCampaign] = useState<
+    Record<string, { tone: "error" | "success"; text: string }>
+  >({});
+  const errorBannerRef = useRef<HTMLDivElement | null>(null);
+
   function showToast(msg: string) {
     setToastMsg(msg);
     window.setTimeout(() => {
       setToastMsg((cur) => (cur === msg ? null : cur));
     }, 4500);
+  }
+
+  function showError(msg: string) {
+    setErrorMsg(msg);
+    window.requestAnimationFrame(() => {
+      errorBannerRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
   }
 
   function clearError() {
@@ -252,7 +283,14 @@ function AdsManagerPage() {
   }
 
   useEffect(() => {
-    if (!accountsDrawerOpen && !showWizard && !spendConfirm && !disconnectTarget) {
+    if (
+      !accountsDrawerOpen &&
+      !showWizard &&
+      !spendConfirm &&
+      !disconnectTarget &&
+      !editDraft &&
+      !rollbackTarget
+    ) {
       return;
     }
     const onKey = (e: KeyboardEvent) => {
@@ -261,11 +299,13 @@ function AdsManagerPage() {
         setShowWizard(false);
         setSpendConfirm(null);
         setDisconnectTarget(null);
+        setEditDraft(null);
+        setRollbackTarget(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [accountsDrawerOpen, showWizard, spendConfirm, disconnectTarget]);
+  }, [accountsDrawerOpen, showWizard, spendConfirm, disconnectTarget, editDraft, rollbackTarget]);
 
   const refresh = useCallback(async (opts?: { silent?: boolean }) => {
     if (!opts?.silent) setLoading(true);
@@ -487,15 +527,110 @@ function AdsManagerPage() {
 
   async function handleResumePartialCampaign(campaignId: string) {
     setBusy(true);
+    setPartialAction({ campaignId, action: "resume" });
+    setPartialStatusByCampaign((prev) => {
+      const next = { ...prev };
+      delete next[campaignId];
+      return next;
+    });
     clearError();
     try {
       const res = await resumePartialCampaignClient(campaignId);
-      await refresh({ silent: true });
       if (!res.ok) {
-        setErrorMsg(res.structuredError?.message || res.error || "Resume failed.");
+        const message =
+          res.structuredError?.message ||
+          res.error ||
+          "Meta rejected resuming this campaign setup.";
+        setPartialStatusByCampaign((prev) => ({
+          ...prev,
+          [campaignId]: { tone: "error", text: message },
+        }));
+        showError(message);
+        await refresh({ silent: true }).catch(() => {});
         return;
       }
+      setPartialStatusByCampaign((prev) => {
+        const next = { ...prev };
+        delete next[campaignId];
+        return next;
+      });
+      await refresh({ silent: true }).catch(() => {});
       showToast("Resumed and completed full PAUSED campaign hierarchy on Meta.");
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message
+          ? `Resume failed: ${err.message}`
+          : "Network error while resuming campaign setup on Meta. Please try again.";
+      setPartialStatusByCampaign((prev) => ({
+        ...prev,
+        [campaignId]: { tone: "error", text: message },
+      }));
+      showError(message);
+    } finally {
+      setPartialAction(null);
+      setBusy(false);
+    }
+  }
+
+  function openEditDraftModal(campaign: MetaCampaignEntity) {
+    const ad = ads.find((a) => a.campaignId === campaign.id);
+    if (!ad) {
+      setErrorMsg("Ad creative record not found for this campaign.");
+      return;
+    }
+    if (ad.metaCreativeId || ad.metaAdId) {
+      setErrorMsg("This creative is already published on Meta. Use Pause/Budget controls instead.");
+      return;
+    }
+    clearError();
+    setEditDraft({
+      campaignId: campaign.id,
+      campaignName: campaign.name,
+      pageId: ad.pageId || campaign.pageId,
+      instagramActorId: ad.instagramActorId || "",
+      adName: ad.name,
+      headline: ad.headline,
+      primaryText: ad.primaryText,
+      destinationUrl: ad.destinationUrl,
+      mediaUrl: ad.mediaUrl || "",
+      callToActionType: ad.callToActionType || "SHOP_NOW",
+    });
+  }
+
+  async function handleSaveEditDraft(resumeAfter: boolean) {
+    if (!editDraft) return;
+    setBusy(true);
+    clearError();
+    try {
+      const saveRes = await updatePartialCampaignCreativeClient(editDraft.campaignId, {
+        campaignName: editDraft.campaignName.trim(),
+        pageId: editDraft.pageId,
+        instagramActorId: editDraft.instagramActorId,
+        adName: editDraft.adName.trim(),
+        headline: editDraft.headline.trim(),
+        primaryText: editDraft.primaryText.trim(),
+        destinationUrl: editDraft.destinationUrl.trim(),
+        mediaUrl: editDraft.mediaUrl.trim(),
+        callToActionType: editDraft.callToActionType,
+      });
+      if (!saveRes.ok) {
+        setErrorMsg(saveRes.structuredError?.message || saveRes.error || "Could not save draft edits.");
+        return;
+      }
+      const targetCampaignId = editDraft.campaignId;
+      setEditDraft(null);
+      if (resumeAfter) {
+        const resumeRes = await resumePartialCampaignClient(targetCampaignId);
+        await refresh({ silent: true });
+        if (!resumeRes.ok) {
+          setErrorMsg(resumeRes.structuredError?.message || resumeRes.error || "Saved edits, but Meta resume failed.");
+          return;
+        }
+        showToast("Saved edits and completed PAUSED campaign hierarchy on Meta.");
+        return;
+      }
+      await refresh({ silent: true });
+      showToast("Draft setup updated. Click Resume Setup when ready.");
     } finally {
       setBusy(false);
     }
@@ -503,16 +638,49 @@ function AdsManagerPage() {
 
   async function handleRollbackPartialCampaign(campaignId: string) {
     setBusy(true);
+    setPartialAction({ campaignId, action: "rollback" });
+    setPartialStatusByCampaign((prev) => {
+      const next = { ...prev };
+      delete next[campaignId];
+      return next;
+    });
     clearError();
     try {
       const res = await rollbackPartialCampaignClient(campaignId);
       if (!res.ok) {
-        setErrorMsg(res.structuredError?.message || res.error || "Rollback failed.");
+        const message =
+          res.structuredError?.message ||
+          res.error ||
+          "Could not archive this campaign on Meta. Local draft kept.";
+        setRollbackTarget(null);
+        setPartialStatusByCampaign((prev) => ({
+          ...prev,
+          [campaignId]: { tone: "error", text: message },
+        }));
+        showError(message);
         return;
       }
-      await refresh({ silent: true });
+      setRollbackTarget(null);
+      setPartialStatusByCampaign((prev) => {
+        const next = { ...prev };
+        delete next[campaignId];
+        return next;
+      });
+      await refresh({ silent: true }).catch(() => {});
       showToast("Archived orphaned Meta objects and removed incomplete draft.");
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message
+          ? `Rollback failed: ${err.message}`
+          : "Network error while archiving on Meta. Local draft kept.";
+      setRollbackTarget(null);
+      setPartialStatusByCampaign((prev) => ({
+        ...prev,
+        [campaignId]: { tone: "error", text: message },
+      }));
+      showError(message);
     } finally {
+      setPartialAction(null);
       setBusy(false);
     }
   }
@@ -960,7 +1128,11 @@ function AdsManagerPage() {
       )}
 
       {errorMsg && (
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#FECDCA] bg-[#FEF3F2] px-4 py-3 text-xs sm:text-sm text-[#B42318]">
+        <div
+          ref={errorBannerRef}
+          role="alert"
+          className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#FECDCA] bg-[#FEF3F2] px-4 py-3 text-xs sm:text-sm text-[#B42318]"
+        >
           <div className="flex items-start gap-2">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             <span>{errorMsg}</span>
@@ -1396,22 +1568,59 @@ function AdsManagerPage() {
                             <button
                               type="button"
                               disabled={busy}
-                              onClick={() => void handleResumePartialCampaign(c.id)}
-                              className="inline-flex items-center gap-1 rounded-lg bg-[#6039F5] px-2.5 py-1.5 text-[11px] font-semibold text-white"
+                              onClick={() => openEditDraftModal(c)}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[#C6C0DE] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#16132B] hover:bg-[#F7F6FC] disabled:cursor-not-allowed disabled:opacity-60"
                             >
-                              <RotateCcw size={12} aria-hidden="true" />
-                              <span>Resume Setup</span>
+                              <Pencil size={12} aria-hidden="true" />
+                              <span>Edit Setup</span>
                             </button>
                             <button
                               type="button"
                               disabled={busy}
-                              onClick={() => void handleRollbackPartialCampaign(c.id)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-[#FECDCA] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#B42318]"
+                              onClick={() => void handleResumePartialCampaign(c.id)}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[#6039F5] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#4C26DC] disabled:cursor-not-allowed disabled:opacity-60"
                             >
-                              <Trash2 size={12} aria-hidden="true" />
-                              <span>Rollback on Meta</span>
+                              {partialAction?.campaignId === c.id &&
+                              partialAction.action === "resume" ? (
+                                <Loader2 size={12} className="animate-spin" aria-hidden="true" />
+                              ) : (
+                                <RotateCcw size={12} aria-hidden="true" />
+                              )}
+                              <span>
+                                {partialAction?.campaignId === c.id &&
+                                partialAction.action === "resume"
+                                  ? "Resuming…"
+                                  : "Resume Setup"}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => setRollbackTarget(c)}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[#FECDCA] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#B42318] hover:bg-[#FEE4E2] disabled:cursor-not-allowed disabled:opacity-60"
+                            >
+                              {partialAction?.campaignId === c.id &&
+                              partialAction.action === "rollback" ? (
+                                <Loader2 size={12} className="animate-spin" aria-hidden="true" />
+                              ) : (
+                                <Trash2 size={12} aria-hidden="true" />
+                              )}
+                              <span>
+                                {partialAction?.campaignId === c.id &&
+                                partialAction.action === "rollback"
+                                  ? "Archiving…"
+                                  : "Rollback on Meta"}
+                              </span>
                             </button>
                           </div>
+                          {partialStatusByCampaign[c.id] && (
+                            <p
+                              role="alert"
+                              className="rounded-lg border border-[#FECDCA] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#B42318]"
+                            >
+                              Last attempt: {partialStatusByCampaign[c.id]!.text}
+                            </p>
+                          )}
                         </div>
                       )}
 
@@ -1646,19 +1855,57 @@ function AdsManagerPage() {
                                     <button
                                       type="button"
                                       disabled={busy}
-                                      onClick={() => void handleResumePartialCampaign(c.id)}
-                                      className="rounded bg-[#6039F5] px-2 py-0.5 text-[10px] font-bold text-white hover:bg-[#4C26DC]"
+                                      onClick={() => openEditDraftModal(c)}
+                                      className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#C6C0DE] bg-white px-2 py-0.5 text-[10px] font-bold text-[#16132B] hover:bg-[#F7F6FC] disabled:cursor-not-allowed disabled:opacity-60"
                                     >
-                                      Resume Setup
+                                      Edit Setup
                                     </button>
                                     <button
                                       type="button"
                                       disabled={busy}
-                                      onClick={() => void handleRollbackPartialCampaign(c.id)}
-                                      className="rounded border border-[#FECDCA] bg-[#FEF3F2] px-2 py-0.5 text-[10px] font-bold text-[#B42318]"
+                                      onClick={() => void handleResumePartialCampaign(c.id)}
+                                      className="inline-flex cursor-pointer items-center gap-1 rounded bg-[#6039F5] px-2 py-0.5 text-[10px] font-bold text-white hover:bg-[#4C26DC] disabled:cursor-not-allowed disabled:opacity-60"
                                     >
-                                      Rollback on Meta
+                                      {partialAction?.campaignId === c.id &&
+                                        partialAction.action === "resume" && (
+                                          <Loader2
+                                            size={10}
+                                            className="animate-spin"
+                                            aria-hidden="true"
+                                          />
+                                        )}
+                                      {partialAction?.campaignId === c.id &&
+                                      partialAction.action === "resume"
+                                        ? "Resuming…"
+                                        : "Resume Setup"}
                                     </button>
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => setRollbackTarget(c)}
+                                      className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#FECDCA] bg-[#FEF3F2] px-2 py-0.5 text-[10px] font-bold text-[#B42318] hover:bg-[#FEE4E2] disabled:cursor-not-allowed disabled:opacity-60"
+                                    >
+                                      {partialAction?.campaignId === c.id &&
+                                        partialAction.action === "rollback" && (
+                                          <Loader2
+                                            size={10}
+                                            className="animate-spin"
+                                            aria-hidden="true"
+                                          />
+                                        )}
+                                      {partialAction?.campaignId === c.id &&
+                                      partialAction.action === "rollback"
+                                        ? "Archiving…"
+                                        : "Rollback on Meta"}
+                                    </button>
+                                    {partialStatusByCampaign[c.id] && (
+                                      <div
+                                        role="alert"
+                                        className="w-full rounded border border-[#FECDCA] bg-[#FEF3F2] px-2 py-1 text-[10px] font-medium text-[#B42318]"
+                                      >
+                                        Last attempt: {partialStatusByCampaign[c.id]!.text}
+                                      </div>
+                                    )}
                                   </div>
                                 )}
                                 {!isPartial && c.issuesInfo && c.issuesInfo.length > 0 && (
@@ -3111,6 +3358,300 @@ function AdsManagerPage() {
                 {busy ? "Removing…" : "Disconnect Ad Account"}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Rollback Partial Campaign Confirmation Modal */}
+      {rollbackTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#16132B]/50 p-4 backdrop-blur-[2px]"
+          onClick={() => {
+            if (!busy) setRollbackTarget(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="rollback-modal-title"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl"
+          >
+            <h3 id="rollback-modal-title" className="text-lg font-bold text-[#16132B]">
+              Rollback &amp; Archive on Meta
+            </h3>
+            <p className="mt-2 text-sm text-[#524E6E]">
+              Archive the incomplete campaign{" "}
+              <strong className="text-[#16132B]">{rollbackTarget.name}</strong> and its created ad
+              set/ad objects on Meta, then remove the draft from Selliboo?
+            </p>
+            {rollbackTarget.metaCampaignId && (
+              <p className="mt-2 rounded-xl border border-[#E5E2F5] bg-[#F7F6FC] px-3 py-2 text-xs text-[#524E6E]">
+                Meta Campaign ID:{" "}
+                <span className="font-mono font-semibold text-[#16132B]">
+                  {rollbackTarget.metaCampaignId}
+                </span>
+              </p>
+            )}
+            <p className="mt-2 rounded-xl border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2.5 text-xs text-[#B42318]">
+              If Meta refuses to archive any object, Selliboo keeps this draft so nothing is left
+              orphaned on your ad account.
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setRollbackTarget(null)}
+                className="btn btn-ghost btn-sm"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleRollbackPartialCampaign(rollbackTarget.id)}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#B42318] px-4 py-2 text-xs font-bold text-white hover:bg-[#912018] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {partialAction?.campaignId === rollbackTarget.id &&
+                  partialAction.action === "rollback" && (
+                    <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                  )}
+                <span>
+                  {partialAction?.campaignId === rollbackTarget.id &&
+                  partialAction.action === "rollback"
+                    ? "Archiving on Meta…"
+                    : "Archive & Remove Draft"}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: Edit Incomplete Campaign Creative Draft */}
+      {editDraft && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#16132B]/50 p-4 backdrop-blur-[2px]"
+          onClick={() => {
+            if (!busy) setEditDraft(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Edit Campaign Setup"
+            className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl border border-[#E5E2F5] bg-white p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-[#16132B]">Edit Campaign &amp; Ad Creative</h2>
+                <p className="mt-1 text-xs text-[#524E6E]">
+                  Update your creative details below, then save or resume setup directly on Meta
+                  (your existing Campaign and Ad Set will be reused).
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close"
+                disabled={busy}
+                onClick={() => setEditDraft(null)}
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E2F5] text-[#524E6E] hover:bg-[#F7F6FC]"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form
+              className="mt-5 space-y-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSaveEditDraft(false);
+              }}
+            >
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#16132B]">
+                    Campaign Name
+                  </label>
+                  <input
+                    required
+                    value={editDraft.campaignName}
+                    onChange={(e) =>
+                      setEditDraft((prev) =>
+                        prev ? { ...prev, campaignName: e.target.value } : prev,
+                      )
+                    }
+                    className="field text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#16132B]">
+                    Ad Name
+                  </label>
+                  <input
+                    required
+                    value={editDraft.adName}
+                    onChange={(e) =>
+                      setEditDraft((prev) => (prev ? { ...prev, adName: e.target.value } : prev))
+                    }
+                    className="field text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#16132B]">
+                    Facebook Page Identity
+                  </label>
+                  <select
+                    required
+                    value={editDraft.pageId}
+                    onChange={(e) =>
+                      setEditDraft((prev) => (prev ? { ...prev, pageId: e.target.value } : prev))
+                    }
+                    className="field text-sm"
+                  >
+                    {connectedFbPages.map((p) => (
+                      <option key={p.assetId} value={p.assetId}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#16132B]">
+                    Instagram Identity (Optional)
+                  </label>
+                  <select
+                    value={editDraft.instagramActorId}
+                    onChange={(e) =>
+                      setEditDraft((prev) =>
+                        prev ? { ...prev, instagramActorId: e.target.value } : prev,
+                      )
+                    }
+                    className="field text-sm"
+                  >
+                    <option value="">Use Facebook Page only</option>
+                    {connectedIgAccounts.map((ig) => (
+                      <option key={ig.assetId} value={ig.assetId}>
+                        {ig.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#16132B]">Headline</label>
+                <input
+                  required
+                  value={editDraft.headline}
+                  onChange={(e) =>
+                    setEditDraft((prev) => (prev ? { ...prev, headline: e.target.value } : prev))
+                  }
+                  className="field text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#16132B]">
+                  Primary Text
+                </label>
+                <textarea
+                  required
+                  rows={3}
+                  value={editDraft.primaryText}
+                  onChange={(e) =>
+                    setEditDraft((prev) =>
+                      prev ? { ...prev, primaryText: e.target.value } : prev,
+                    )
+                  }
+                  className="field text-sm"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#16132B]">
+                    Destination URL (https://)
+                  </label>
+                  <input
+                    required
+                    type="url"
+                    value={editDraft.destinationUrl}
+                    onChange={(e) =>
+                      setEditDraft((prev) =>
+                        prev ? { ...prev, destinationUrl: e.target.value } : prev,
+                      )
+                    }
+                    className="field text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#16132B]">
+                    Call to Action
+                  </label>
+                  <select
+                    value={editDraft.callToActionType}
+                    onChange={(e) =>
+                      setEditDraft((prev) =>
+                        prev
+                          ? { ...prev, callToActionType: e.target.value as MetaAdCallToActionType }
+                          : prev,
+                      )
+                    }
+                    className="field text-sm"
+                  >
+                    <option value="SHOP_NOW">Shop Now</option>
+                    <option value="LEARN_MORE">Learn More</option>
+                    <option value="SIGN_UP">Sign Up</option>
+                    <option value="ORDER_NOW">Order Now</option>
+                    <option value="CONTACT_US">Contact Us</option>
+                    <option value="MESSAGE_PAGE">Message Page</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#16132B]">
+                  Creative Image URL (Optional, https://)
+                </label>
+                <input
+                  type="url"
+                  value={editDraft.mediaUrl}
+                  onChange={(e) =>
+                    setEditDraft((prev) => (prev ? { ...prev, mediaUrl: e.target.value } : prev))
+                  }
+                  placeholder="https://..."
+                  className="field text-sm"
+                />
+              </div>
+
+              <div className="flex flex-wrap justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setEditDraft(null)}
+                  className="btn btn-ghost btn-sm"
+                >
+                  Cancel
+                </button>
+                <button type="submit" disabled={busy} className="btn btn-ghost btn-sm">
+                  {busy ? "Saving…" : "Save Changes"}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleSaveEditDraft(true)}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#6039F5] px-4 text-xs font-bold text-white hover:bg-[#4C26DC] disabled:opacity-60"
+                >
+                  <RotateCcw size={13} aria-hidden="true" />
+                  <span>{busy ? "Working…" : "Save & Resume Setup"}</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

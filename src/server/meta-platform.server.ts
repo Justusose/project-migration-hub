@@ -96,6 +96,7 @@ import {
   pgSaveUtilitySyncMeta,
   pgSyncMetaStateDiff,
   pgUpdateAdEntityAndAudit,
+  pgUpdateCampaignCreativeDraft,
   pgUpdateCampaignHierarchyResume,
   pgUpsertAdReportingSnapshot,
   pgUpsertMetaVaultToken,
@@ -2799,6 +2800,68 @@ export async function persistResumedCampaignHierarchy(params: {
     );
     state.adSets[params.userId] = (state.adSets[params.userId] ?? []).map((s) =>
       s.id === params.adSet.id ? params.adSet : s,
+    );
+    state.ads[params.userId] = (state.ads[params.userId] ?? []).map((a) =>
+      a.id === params.ad.id ? params.ad : a,
+    );
+    state.adActions[params.userId] = [audit, ...(state.adActions[params.userId] ?? [])].slice(
+      0,
+      500,
+    );
+  });
+  return audit;
+}
+
+export async function persistUpdatedAdCreativeDraft(params: {
+  userId: string;
+  actorId: string;
+  actorEmail: string;
+  campaign: MetaCampaignEntity;
+  ad: MetaAdEntity;
+  beforeState: Record<string, unknown>;
+}): Promise<MetaAdAuditAction> {
+  const now = new Date().toISOString();
+  const audit: MetaAdAuditAction = {
+    id: `adaud_${crypto.randomUUID().slice(0, 12)}`,
+    userId: params.userId,
+    actorId: params.actorId,
+    actorEmail: params.actorEmail,
+    adAccountId: params.campaign.adAccountId,
+    entityType: "ad",
+    entityId: params.ad.id,
+    action: "create_partial_failure",
+    beforeState: params.beforeState,
+    afterState: {
+      campaignName: params.campaign.name,
+      pageId: params.ad.pageId,
+      instagramActorId: params.ad.instagramActorId ?? null,
+      adName: params.ad.name,
+      headline: params.ad.headline,
+      destinationUrl: params.ad.destinationUrl,
+      mediaUrl: params.ad.mediaUrl ?? null,
+      callToActionType: params.ad.callToActionType ?? "SHOP_NOW",
+      editedDraft: true,
+      updatedAt: now,
+    },
+    confirmedSpendModal: false,
+    createdAt: now,
+  };
+
+  if (
+    await pgUpdateCampaignCreativeDraft({
+      userId: params.userId,
+      campaign: params.campaign,
+      ad: params.ad,
+      audit,
+    })
+  ) {
+    storeCache = null;
+    return audit;
+  }
+
+  await mutateMetaStore((state) => {
+    state.adCampaigns[params.userId] = (state.adCampaigns[params.userId] ?? []).map((c) =>
+      c.id === params.campaign.id ? params.campaign : c,
     );
     state.ads[params.userId] = (state.ads[params.userId] ?? []).map((a) =>
       a.id === params.ad.id ? params.ad : a,

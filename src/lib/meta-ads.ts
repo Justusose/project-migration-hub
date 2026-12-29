@@ -115,6 +115,24 @@ export const CreateLiveCampaignSchema = z.object({
 
 export type CreateLiveCampaignInput = z.infer<typeof CreateLiveCampaignSchema>;
 
+export const UpdatePartialCampaignCreativeSchema = z.object({
+  campaignName: z.string().trim().min(2).max(120).optional(),
+  pageId: z.string().trim().min(1).max(80).optional(),
+  instagramActorId: z.string().trim().max(80).optional(),
+  adName: z.string().trim().min(2).max(120),
+  headline: z.string().trim().min(2).max(120),
+  primaryText: z.string().trim().min(2).max(500),
+  destinationUrl: z.string().trim().min(8).max(500),
+  mediaUrl: z.string().trim().max(500).optional(),
+  callToActionType: z
+    .enum(["SHOP_NOW", "LEARN_MORE", "SIGN_UP", "ORDER_NOW", "CONTACT_US", "MESSAGE_PAGE"])
+    .optional(),
+});
+
+export type UpdatePartialCampaignCreativeInput = z.infer<
+  typeof UpdatePartialCampaignCreativeSchema
+>;
+
 export const MutateLiveAdSchema = z.object({
   idempotencyKey: z.string().trim().min(8).max(120).optional(),
   entityType: z.enum(["campaign", "adset", "ad"]),

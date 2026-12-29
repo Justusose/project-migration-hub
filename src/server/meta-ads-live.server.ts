@@ -27,7 +27,9 @@ import {
   normalizeTargetingSpec,
   resolveValidatedDailyBudgetMinor,
   validateMetaAdCreationPolicy,
+  validatePublicHttpsUrl,
   type CreateLiveCampaignInput,
+  type UpdatePartialCampaignCreativeInput,
 } from "../lib/meta-ads";
 import {
   checkPartnershipBoostEligibility,
@@ -39,6 +41,7 @@ import {
   persistResumedCampaignHierarchy,
   persistRollbackPartialCampaignHierarchy,
   persistSyncedAdsWorkspace,
+  persistUpdatedAdCreativeDraft,
   persistVerifiedAdEntityMutation,
   recordMetaResponseRateHeaders,
 } from "./meta-platform.server";
@@ -987,6 +990,159 @@ export async function createLiveMetaCampaignHierarchy(params: {
     ok: true,
     statusCode: 201,
     ...created,
+  };
+}
+
+export async function updatePartialMetaCampaignCreative(params: {
+  userId: string;
+  actorId: string;
+  actorEmail: string;
+  campaignId: string;
+  input: UpdatePartialCampaignCreativeInput;
+}): Promise<{
+  ok: boolean;
+  statusCode: number;
+  campaign?: MetaCampaignEntity;
+  adSet?: MetaAdSetEntity;
+  ad?: MetaAdEntity;
+  error?: string;
+  structuredError?: ReturnType<typeof buildStructuredMetaError>;
+}> {
+  const workspace = await getAdsWorkspaceForUser(params.userId);
+  const campaign = workspace.campaigns.find((c) => c.id === params.campaignId);
+  const adSet = workspace.adSets.find((s) => s.campaignId === params.campaignId);
+  const ad = workspace.ads.find((a) => a.campaignId === params.campaignId);
+  if (!campaign || !adSet || !ad) {
+    return {
+      ok: false,
+      statusCode: 404,
+      error: "Campaign hierarchy not found.",
+      structuredError: buildStructuredMetaError(
+        "ASSET_NOT_AUTHORIZED",
+        "Campaign hierarchy not found.",
+        "Refresh Ads Manager.",
+      ),
+    };
+  }
+  if (ad.metaCreativeId || ad.metaAdId) {
+    return {
+      ok: false,
+      statusCode: 409,
+      error: "This ad creative has already been created on Meta and cannot be overwritten here.",
+      structuredError: buildStructuredMetaError(
+        "VALIDATION_FAILED",
+        "Creative already exists on Meta.",
+        "Use Pause/Budget controls or create a new campaign to change live creative copy.",
+      ),
+    };
+  }
+
+  const nextPageId = params.input.pageId?.trim() || ad.pageId;
+  const nextInstagramActorId =
+    params.input.instagramActorId !== undefined
+      ? params.input.instagramActorId.trim() || undefined
+      : ad.instagramActorId;
+
+  const auth = await verifyServerSpendAuthorization({
+    userId: params.userId,
+    adAccountId: campaign.adAccountId,
+    pageId: nextPageId,
+    instagramActorId: nextInstagramActorId,
+    action: "resume",
+  });
+  if (!auth.ok) {
+    return {
+      ok: false,
+      statusCode: auth.statusCode,
+      error: auth.error.message,
+      structuredError: auth.error,
+    };
+  }
+
+  const destCheck = validatePublicHttpsUrl(params.input.destinationUrl);
+  if (!destCheck.valid || !destCheck.normalizedUrl) {
+    const msg = destCheck.reason || "Destination URL must be a valid public https:// URL.";
+    return {
+      ok: false,
+      statusCode: 400,
+      error: msg,
+      structuredError: buildStructuredMetaError("POLICY_BLOCKED", msg, "Use a public https:// URL."),
+    };
+  }
+
+  let normalizedMediaUrl: string | undefined;
+  if (params.input.mediaUrl !== undefined) {
+    const trimmedMedia = params.input.mediaUrl.trim();
+    if (trimmedMedia) {
+      const mediaCheck = validatePublicHttpsUrl(trimmedMedia);
+      if (!mediaCheck.valid || !mediaCheck.normalizedUrl) {
+        const msg = mediaCheck.reason || "Media URL must be a valid public https:// URL.";
+        return {
+          ok: false,
+          statusCode: 400,
+          error: msg,
+          structuredError: buildStructuredMetaError("POLICY_BLOCKED", msg, "Use a public https:// image URL."),
+        };
+      }
+      normalizedMediaUrl = mediaCheck.normalizedUrl;
+    } else {
+      normalizedMediaUrl = undefined;
+    }
+  } else {
+    normalizedMediaUrl = ad.mediaUrl;
+  }
+
+  const beforeState = {
+    campaignName: campaign.name,
+    pageId: ad.pageId,
+    instagramActorId: ad.instagramActorId ?? null,
+    adName: ad.name,
+    headline: ad.headline,
+    primaryText: ad.primaryText,
+    destinationUrl: ad.destinationUrl,
+    mediaUrl: ad.mediaUrl ?? null,
+    callToActionType: ad.callToActionType ?? "SHOP_NOW",
+  };
+
+  const now = new Date().toISOString();
+  const mediaChanged = (normalizedMediaUrl ?? "") !== (ad.mediaUrl ?? "");
+  const updatedCampaign: MetaCampaignEntity = {
+    ...campaign,
+    name: params.input.campaignName?.trim() || campaign.name,
+    pageId: nextPageId,
+    updatedAt: now,
+  };
+  const updatedAd: MetaAdEntity = {
+    ...ad,
+    name: params.input.adName.trim(),
+    pageId: nextPageId,
+    ...(nextInstagramActorId ? { instagramActorId: nextInstagramActorId } : {}),
+    headline: params.input.headline.trim(),
+    primaryText: params.input.primaryText.trim(),
+    destinationUrl: destCheck.normalizedUrl,
+    ...(normalizedMediaUrl ? { mediaUrl: normalizedMediaUrl } : {}),
+    callToActionType: (params.input.callToActionType ?? ad.callToActionType ?? "SHOP_NOW") as MetaAdCallToActionType,
+    updatedAt: now,
+  };
+  if (!nextInstagramActorId) delete updatedAd.instagramActorId;
+  if (!normalizedMediaUrl) delete updatedAd.mediaUrl;
+  if (mediaChanged) delete updatedAd.metaImageHash;
+
+  await persistUpdatedAdCreativeDraft({
+    userId: params.userId,
+    actorId: params.actorId,
+    actorEmail: params.actorEmail,
+    campaign: updatedCampaign,
+    ad: updatedAd,
+    beforeState,
+  });
+
+  return {
+    ok: true,
+    statusCode: 200,
+    campaign: updatedCampaign,
+    adSet,
+    ad: updatedAd,
   };
 }
 

@@ -1206,4 +1206,132 @@ describe("Live Meta Marketing API Ads Manager", () => {
     );
     expect(reconcileAudits.length).toBeGreaterThanOrEqual(2);
   });
+
+  it("allows editing an incomplete campaign creative draft before Resume Setup and blocks edits once published on Meta", async () => {
+    await seedMerchantMetaAdsWorkspace({ currency: "NGN" });
+    let failCreative = true;
+    const calls = setupSupabaseAndGraphMock(({ method, url }) => {
+      if (method === "POST" && url.endsWith("/act_555001/campaigns")) {
+        return new Response(JSON.stringify({ id: "meta_cmp_edit_1" }), { status: 200 });
+      }
+      if (method === "POST" && url.endsWith("/act_555001/adsets")) {
+        return new Response(JSON.stringify({ id: "meta_set_edit_2" }), { status: 200 });
+      }
+      if (method === "POST" && url.endsWith("/act_555001/adimages")) {
+        return new Response(
+          JSON.stringify({ images: { "boubou-hero.jpg": { hash: "img_hash_edit_1" } } }),
+          { status: 200 },
+        );
+      }
+      if (method === "POST" && url.endsWith("/act_555001/adcreatives")) {
+        if (failCreative) {
+          return new Response(JSON.stringify({ error: { message: "App in dev mode" } }), {
+            status: 400,
+          });
+        }
+        return new Response(JSON.stringify({ id: "meta_cre_edit_3" }), { status: 200 });
+      }
+      if (method === "POST" && url.endsWith("/act_555001/ads")) {
+        return new Response(JSON.stringify({ id: "meta_ad_edit_4" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: { message: `Unhandled mock: ${method} ${url}` } }), {
+        status: 404,
+      });
+    });
+
+    const createRes = await handleApiRequest(
+      new Request("https://selliboo.com.ng/api/meta/ads/campaigns", {
+        method: "POST",
+        headers: TEST_AUTH_HEADERS,
+        body: JSON.stringify(buildValidCampaignPayload({ idempotencyKey: "edit_draft_idem_01" })),
+      }),
+    );
+    expect(createRes?.status).toBe(502);
+    const partial = (await createRes!.json()) as { campaign: MetaCampaignEntity };
+
+    // Reject non-HTTPS / SSRF URL on edit
+    const badEditRes = await handleApiRequest(
+      new Request(
+        `https://selliboo.com.ng/api/meta/ads/campaigns/${encodeURIComponent(partial.campaign.id)}`,
+        {
+          method: "PATCH",
+          headers: TEST_AUTH_HEADERS,
+          body: JSON.stringify({
+            adName: "Updated Ad",
+            headline: "Updated Headline",
+            primaryText: "Updated primary text copy",
+            destinationUrl: "http://127.0.0.1/private",
+          }),
+        },
+      ),
+    );
+    expect(badEditRes?.status).toBe(400);
+
+    // Save valid edits
+    const editRes = await handleApiRequest(
+      new Request(
+        `https://selliboo.com.ng/api/meta/ads/campaigns/${encodeURIComponent(partial.campaign.id)}`,
+        {
+          method: "PATCH",
+          headers: TEST_AUTH_HEADERS,
+          body: JSON.stringify({
+            campaignName: "Updated New Year Sales",
+            adName: "Updated Creative Ad",
+            headline: "Fresh Launch — 20% Off",
+            primaryText: "Updated copy ready for Meta resume.",
+            destinationUrl: "https://selliboo.com.ng/shop/fresh-launch",
+            mediaUrl: "",
+            callToActionType: "ORDER_NOW",
+          }),
+        },
+      ),
+    );
+    expect(editRes?.status).toBe(200);
+    const edited = (await editRes!.json()) as {
+      ok: boolean;
+      campaign: MetaCampaignEntity;
+      ad: MetaAdEntity;
+    };
+    expect(edited.ok).toBe(true);
+    expect(edited.campaign.name).toBe("Updated New Year Sales");
+    expect(edited.ad.headline).toBe("Fresh Launch — 20% Off");
+    expect(edited.ad.callToActionType).toBe("ORDER_NOW");
+
+    // Resume uses the updated creative copy
+    failCreative = false;
+    const resumeRes = await handleApiRequest(
+      new Request(
+        `https://selliboo.com.ng/api/meta/ads/campaigns/${encodeURIComponent(partial.campaign.id)}/resume`,
+        {
+          method: "POST",
+          headers: TEST_AUTH_HEADERS,
+        },
+      ),
+    );
+    expect(resumeRes?.status).toBe(200);
+    const creativeCalls = calls.filter((c) => c.url.endsWith("/act_555001/adcreatives"));
+    const lastStorySpec = creativeCalls.at(-1)?.body?.["object_story_spec"] as Record<string, unknown>;
+    const linkData = lastStorySpec?.["link_data"] as Record<string, unknown>;
+    expect(linkData?.["name"]).toBe("Fresh Launch — 20% Off");
+    expect(linkData?.["message"]).toBe("Updated copy ready for Meta resume.");
+    expect(linkData?.["link"]).toBe("https://selliboo.com.ng/shop/fresh-launch");
+
+    // Once creative exists on Meta, PATCH returns 409
+    const lockedRes = await handleApiRequest(
+      new Request(
+        `https://selliboo.com.ng/api/meta/ads/campaigns/${encodeURIComponent(partial.campaign.id)}`,
+        {
+          method: "PATCH",
+          headers: TEST_AUTH_HEADERS,
+          body: JSON.stringify({
+            adName: "Blocked Edit",
+            headline: "Blocked Headline",
+            primaryText: "Should not overwrite live Meta creative.",
+            destinationUrl: "https://selliboo.com.ng/shop/fresh-launch",
+          }),
+        },
+      ),
+    );
+    expect(lockedRes?.status).toBe(409);
+  });
 });

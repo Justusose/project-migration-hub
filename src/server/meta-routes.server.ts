@@ -44,7 +44,12 @@ import {
   safeUnsubscribeMetaAssetOnDisconnect,
   type MetaWebhookSubscribeResult,
 } from "./meta-webhook-lifecycle.server";
-import { CreateLiveCampaignSchema, MutateLiveAdSchema, SyncLiveAdsSchema } from "../lib/meta-ads";
+import {
+  CreateLiveCampaignSchema,
+  MutateLiveAdSchema,
+  SyncLiveAdsSchema,
+  UpdatePartialCampaignCreativeSchema,
+} from "../lib/meta-ads";
 import { MetaAdReportingQuerySchema, buildMetaAdReportingCsv } from "../lib/meta-ads-reporting";
 import {
   createLiveMetaCampaignHierarchy,
@@ -52,6 +57,7 @@ import {
   resumeLiveMetaCampaignHierarchy,
   rollbackLiveMetaCampaignHierarchy,
   syncLiveMetaAdsHierarchy,
+  updatePartialMetaCampaignCreative,
 } from "./meta-ads-live.server";
 import {
   getMetaAdReportingWorkspace,
@@ -3427,6 +3433,47 @@ export async function handleMetaPlatformRoute(
       },
       res.statusCode,
     );
+  }
+
+  const editCampaignDraftMatch = pathname.match(/^\/api\/meta\/ads\/campaigns\/([^/]+)$/);
+  if (editCampaignDraftMatch && method === "PATCH") {
+    const campaignId = decodeURIComponent(editCampaignDraftMatch[1] || "");
+    let rawBody: unknown;
+    try {
+      rawBody = await request.json();
+    } catch {
+      return deps.jsonResponse({ error: "Invalid JSON payload." }, 400);
+    }
+    const parsed = UpdatePartialCampaignCreativeSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return deps.jsonResponse(
+        { error: parsed.error.issues[0]?.message || "Invalid campaign edit payload." },
+        400,
+      );
+    }
+    const res = await updatePartialMetaCampaignCreative({
+      userId: user.id,
+      actorId: user.id,
+      actorEmail: user.email || "merchant",
+      campaignId,
+      input: parsed.data,
+    });
+    if (!res.ok) {
+      return deps.jsonResponse(
+        {
+          ok: false,
+          error: res.error || "Failed to update ad draft.",
+          ...(res.structuredError ? { structuredError: res.structuredError } : {}),
+        },
+        res.statusCode,
+      );
+    }
+    return deps.jsonResponse({
+      ok: true,
+      campaign: res.campaign,
+      adSet: res.adSet,
+      ad: res.ad,
+    });
   }
 
   const resumeCampaignMatch = pathname.match(/^\/api\/meta\/ads\/campaigns\/([^/]+)\/resume$/);

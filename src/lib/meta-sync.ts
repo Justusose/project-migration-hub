@@ -757,6 +757,37 @@ export async function createPausedAdCampaignClient(payload: {
   });
 }
 
+export async function updatePartialCampaignCreativeClient(
+  campaignId: string,
+  payload: {
+    campaignName?: string;
+    pageId?: string;
+    instagramActorId?: string;
+    adName: string;
+    headline: string;
+    primaryText: string;
+    destinationUrl: string;
+    mediaUrl?: string;
+    callToActionType?:
+      | "SHOP_NOW"
+      | "LEARN_MORE"
+      | "SIGN_UP"
+      | "ORDER_NOW"
+      | "CONTACT_US"
+      | "MESSAGE_PAGE";
+  },
+) {
+  return authedJson<{
+    ok: boolean;
+    campaign?: MetaCampaignEntity;
+    adSet?: MetaAdSetEntity;
+    ad?: MetaAdEntity;
+  }>(`/api/meta/ads/campaigns/${encodeURIComponent(campaignId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function resumePartialCampaignClient(campaignId: string) {
   return authedJson<{
     ok: boolean;

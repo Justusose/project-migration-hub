@@ -1022,6 +1022,78 @@ export async function pgUpdateCampaignHierarchyResume(params: {
   return true;
 }
 
+export async function pgUpdateCampaignCreativeDraft(params: {
+  userId: string;
+  campaign: MetaCampaignEntity;
+  ad: MetaAdEntity;
+  audit: MetaAdAuditAction;
+}): Promise<boolean> {
+  const client = await pgMeta("meta_ad_campaigns", params.userId);
+  if (!client) return false;
+  await withOptimisticRetry(async () => {
+    const { data } = await client
+      .from("meta_ad_campaigns")
+      .select("version")
+      .eq("user_id", params.userId)
+      .eq("id", params.campaign.id)
+      .maybeSingle();
+    if (!data) return;
+    await casUpdateRow({
+      client,
+      table: "meta_ad_campaigns",
+      match: { user_id: params.userId, id: params.campaign.id },
+      expectedVersion: Number(data.version ?? 1),
+      patch: {
+        name: params.campaign.name,
+        page_id: params.campaign.pageId,
+        updated_at: params.campaign.updatedAt,
+      },
+      recordKey: `meta_ad_campaigns:${params.campaign.id}`,
+    });
+  });
+  await withOptimisticRetry(async () => {
+    const { data } = await client
+      .from("meta_ads")
+      .select("version")
+      .eq("user_id", params.userId)
+      .eq("id", params.ad.id)
+      .maybeSingle();
+    if (!data) return;
+    await casUpdateRow({
+      client,
+      table: "meta_ads",
+      match: { user_id: params.userId, id: params.ad.id },
+      expectedVersion: Number(data.version ?? 1),
+      patch: {
+        name: params.ad.name,
+        page_id: params.ad.pageId,
+        instagram_actor_id: params.ad.instagramActorId ?? null,
+        headline: params.ad.headline,
+        primary_text: params.ad.primaryText,
+        destination_url: params.ad.destinationUrl,
+        media_url: params.ad.mediaUrl ?? null,
+        updated_at: params.ad.updatedAt,
+      },
+      recordKey: `meta_ads:${params.ad.id}`,
+    });
+  });
+  await client.from("meta_ad_actions").insert({
+    id: params.audit.id,
+    user_id: params.userId,
+    actor_id: params.audit.actorId,
+    actor_email: params.audit.actorEmail,
+    ad_account_id: params.audit.adAccountId,
+    entity_type: params.audit.entityType,
+    entity_id: params.audit.entityId,
+    action: params.audit.action,
+    before_state: params.audit.beforeState,
+    after_state: params.audit.afterState,
+    confirmed_spend_modal: params.audit.confirmedSpendModal,
+    created_at: params.audit.createdAt,
+  });
+  return true;
+}
+
 export async function pgDeleteCampaignHierarchyAndAudit(params: {
   userId: string;
   campaignId: string;
