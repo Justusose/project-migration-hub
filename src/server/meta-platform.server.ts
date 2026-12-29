@@ -30,7 +30,9 @@ import {
   type MetaAdCreationStage,
   type MetaAdEffectiveStatus,
   type MetaAdEntity,
+  type MetaAdFormat,
   type MetaAdIssueInfo,
+  type MetaAdMediaItem,
   type MetaAdScheduleSpec,
   type MetaAdSetEntity,
   type MetaAdTargetingSpec,
@@ -2590,13 +2592,16 @@ export async function createPausedCampaignHierarchy(params: {
   displayLink?: string | undefined;
   urlTags?: string | undefined;
   destinationUrl: string;
+  adFormat?: MetaAdFormat | undefined;
   mediaUrl?: string | undefined;
+  mediaItems?: MetaAdMediaItem[] | undefined;
   callToActionType?: MetaAdCallToActionType | undefined;
   partnershipContentId?: string | undefined;
   metaCampaignId?: string | undefined;
   metaAdSetId?: string | undefined;
   metaCreativeId?: string | undefined;
   metaImageHash?: string | undefined;
+  metaVideoId?: string | undefined;
   metaAdId?: string | undefined;
   effectiveStatus?: MetaAdEffectiveStatus | undefined;
   creationStage?: MetaAdCreationStage | undefined;
@@ -2683,6 +2688,9 @@ export async function createPausedCampaignHierarchy(params: {
     ...(params.metaAdId ? { metaAdId: params.metaAdId } : {}),
     ...(params.metaCreativeId ? { metaCreativeId: params.metaCreativeId } : {}),
     ...(params.metaImageHash ? { metaImageHash: params.metaImageHash } : {}),
+    ...(params.metaVideoId ? { metaVideoId: params.metaVideoId } : {}),
+    ...(params.adFormat ? { adFormat: params.adFormat } : {}),
+    ...(params.mediaItems?.length ? { mediaItems: params.mediaItems } : {}),
     ...(params.callToActionType ? { callToActionType: params.callToActionType } : {}),
     name: params.adName.trim(),
     headline: params.headline.trim(),
@@ -2727,6 +2735,9 @@ export async function createPausedCampaignHierarchy(params: {
       adId: ad.id,
       ...(params.metaCreativeId ? { metaCreativeId: params.metaCreativeId } : {}),
       ...(params.metaImageHash ? { metaImageHash: params.metaImageHash } : {}),
+      ...(params.metaVideoId ? { metaVideoId: params.metaVideoId } : {}),
+      ...(params.adFormat ? { adFormat: params.adFormat } : {}),
+      ...(params.mediaItems?.length ? { mediaItems: params.mediaItems } : {}),
       ...(params.metaAdId ? { metaAdId: params.metaAdId } : {}),
       ...(params.callToActionType ? { callToActionType: params.callToActionType } : {}),
       ...(params.description ? { description: params.description } : {}),
@@ -2806,6 +2817,9 @@ export async function persistResumedCampaignHierarchy(params: {
       adId: params.ad.id,
       metaCreativeId: params.ad.metaCreativeId ?? null,
       metaImageHash: params.ad.metaImageHash ?? null,
+      metaVideoId: params.ad.metaVideoId ?? null,
+      ...(params.ad.adFormat ? { adFormat: params.ad.adFormat } : {}),
+      ...(params.ad.mediaItems?.length ? { mediaItems: params.ad.mediaItems } : {}),
       metaAdId: params.ad.metaAdId ?? null,
       creationStage: params.creationStage,
       ...(params.failedStage ? { failedStage: params.failedStage } : {}),
@@ -2874,6 +2888,8 @@ export async function persistUpdatedAdCreativeDraft(params: {
       headline: params.ad.headline,
       destinationUrl: params.ad.destinationUrl,
       mediaUrl: params.ad.mediaUrl ?? null,
+      ...(params.ad.adFormat ? { adFormat: params.ad.adFormat } : {}),
+      ...(params.ad.mediaItems?.length ? { mediaItems: params.ad.mediaItems } : {}),
       callToActionType: params.ad.callToActionType ?? "SHOP_NOW",
       ...(params.ad.description ? { description: params.ad.description } : {}),
       ...(params.ad.displayLink ? { displayLink: params.ad.displayLink } : {}),

@@ -1462,4 +1462,98 @@ describe("Live Meta Marketing API Ads Manager", () => {
     expect(missingEndTimeResult.valid).toBe(false);
     expect(missingEndTimeResult.issues.some((i) => /Schedule End/i.test(i))).toBe(true);
   });
+
+  it("supports uploaded internal media refs, multi-photo carousel child_attachments, and video_data creative payloads", () => {
+    const ngnAccount = {
+      currency: "NGN",
+      minDailyBudgetMinor: 160_000,
+      accountStatus: 1,
+      name: "Selliboo NGN",
+    };
+
+    const carouselItems = [
+      {
+        id: "img_1",
+        kind: "image" as const,
+        url: "/api/catalog/media/scm_1234567890abcdef",
+        headline: "Classic Tote",
+        metaImageHash: "hash_1",
+      },
+      {
+        id: "img_2",
+        kind: "image" as const,
+        url: "/api/catalog/media/scm_abcdef1234567890",
+        headline: "Leather Wallet",
+        destinationUrl: "https://selliboo.com.ng/shop/wallet",
+        metaImageHash: "hash_2",
+      },
+    ];
+
+    const carouselPolicy = validateMetaAdCreationPolicy({
+      adAccount: ngnAccount,
+      input: buildValidCampaignPayload({
+        adFormat: "carousel",
+        mediaItems: carouselItems,
+      }),
+    });
+    expect(carouselPolicy.valid).toBe(true);
+    expect(carouselPolicy.normalizedAdFormat).toBe("carousel");
+    expect(carouselPolicy.normalizedMediaItems).toHaveLength(2);
+
+    const carouselPayload = buildMetaAdCreativeCreatePayload({
+      name: "Holiday Carousel",
+      pageId: "page_live_101",
+      headline: "Shop Collection",
+      primaryText: "Swipe through our bestsellers.",
+      destinationUrl: "https://selliboo.com.ng/shop",
+      adFormat: "carousel",
+      mediaItems: carouselItems,
+      callToActionType: "SHOP_NOW",
+    });
+    const carouselLinkData = (
+      carouselPayload["object_story_spec"] as Record<string, unknown>
+    )?.["link_data"] as Record<string, unknown>;
+    expect(carouselLinkData?.["multi_share_optimized"]).toBe(true);
+    const attachments = carouselLinkData?.["child_attachments"] as Array<Record<string, unknown>>;
+    expect(attachments).toHaveLength(2);
+    expect(attachments[0]?.["image_hash"]).toBe("hash_1");
+    expect(attachments[0]?.["name"]).toBe("Classic Tote");
+    expect(attachments[1]?.["link"]).toBe("https://selliboo.com.ng/shop/wallet");
+
+    const invalidCarousel = validateMetaAdCreationPolicy({
+      adAccount: ngnAccount,
+      input: buildValidCampaignPayload({
+        adFormat: "carousel",
+        mediaItems: [carouselItems[0]!],
+      }),
+    });
+    expect(invalidCarousel.valid).toBe(false);
+    expect(invalidCarousel.issues.some((i) => /at least 2 photos/i.test(i))).toBe(true);
+
+    const traversalMedia = validateMetaAdCreationPolicy({
+      adAccount: ngnAccount,
+      input: buildValidCampaignPayload({
+        mediaUrl: "/api/catalog/media/../secret",
+      }),
+    });
+    expect(traversalMedia.valid).toBe(false);
+
+    const videoPayload = buildMetaAdCreativeCreatePayload({
+      name: "Promo Video",
+      pageId: "page_live_101",
+      headline: "Watch Demo",
+      primaryText: "Fast delivery nationwide.",
+      destinationUrl: "https://selliboo.com.ng/shop",
+      adFormat: "video",
+      videoId: "vid_998877",
+      videoThumbnailHash: "thumb_hash_1",
+      callToActionType: "ORDER_NOW",
+    });
+    const videoData = (
+      videoPayload["object_story_spec"] as Record<string, unknown>
+    )?.["video_data"] as Record<string, unknown>;
+    expect(videoData?.["video_id"]).toBe("vid_998877");
+    expect(videoData?.["image_hash"]).toBe("thumb_hash_1");
+    expect(videoData?.["title"]).toBe("Watch Demo");
+  });
 });

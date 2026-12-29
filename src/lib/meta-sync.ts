@@ -19,6 +19,8 @@ import type {
   MetaAdAuditAction,
   MetaAdCallToActionType,
   MetaAdEntity,
+  MetaAdFormat,
+  MetaAdMediaItem,
   MetaAdScheduleSpec,
   MetaAdSetEntity,
   MetaAdTargetingSpec,
@@ -762,7 +764,9 @@ export async function createPausedAdCampaignClient(payload: {
   displayLink?: string;
   urlTags?: string;
   destinationUrl: string;
+  adFormat?: MetaAdFormat;
   mediaUrl?: string;
+  mediaItems?: MetaAdMediaItem[];
   imageHash?: string;
   callToActionType?: MetaAdCallToActionType;
 }) {
@@ -793,7 +797,9 @@ export async function updatePartialCampaignCreativeClient(
     displayLink?: string;
     urlTags?: string;
     destinationUrl: string;
+    adFormat?: MetaAdFormat;
     mediaUrl?: string;
+    mediaItems?: MetaAdMediaItem[];
     callToActionType?: MetaAdCallToActionType;
   },
 ) {

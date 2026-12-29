@@ -10,7 +10,6 @@ import {
   Loader2,
   Megaphone,
   MousePointerClick,
-  ShieldCheck,
   ShoppingBag,
   Sparkles,
   Target,
@@ -25,12 +24,13 @@ import {
   minorBudgetToMajor,
   type MetaAdAccountRecord,
   type MetaAdCallToActionType,
+  type MetaAdFormat,
+  type MetaAdMediaItem,
   type MetaAssetRecord,
   type MetaCampaignEntity,
 } from "@/lib/meta-capabilities";
 import {
   META_CONVERSION_EVENTS,
-  META_CTA_TYPES,
   META_OPTIMIZATION_GOALS,
   META_PUBLISHER_PLATFORMS,
   META_SPECIAL_AD_CATEGORIES,
@@ -42,6 +42,7 @@ import {
   type MetaConversionEventType,
   type MetaDestinationType,
 } from "@/lib/meta-ads";
+import { AdCreativeStudio } from "@/components/ad-creative-studio";
 import type { createPausedAdCampaignClient } from "@/lib/meta-sync";
 
 type CreateCampaignPayload = Parameters<typeof createPausedAdCampaignClient>[0];
@@ -217,6 +218,8 @@ export function MetaCampaignWizard({
   const [description, setDescription] = useState("");
   const [destinationUrl, setDestinationUrl] = useState("https://selliboo.com.ng");
   const [displayLink, setDisplayLink] = useState("");
+  const [adFormat, setAdFormat] = useState<MetaAdFormat>("single_image");
+  const [mediaItems, setMediaItems] = useState<MetaAdMediaItem[]>([]);
   const [mediaUrl, setMediaUrl] = useState("");
   const [ctaType, setCtaType] = useState<MetaAdCallToActionType>("SHOP_NOW");
   const [urlTags, setUrlTags] = useState("");
@@ -277,15 +280,6 @@ export function MetaCampaignWizard({
       destinationType === "WHATSAPP" ||
       objective === "OUTCOME_ENGAGEMENT" ||
       objective === "OUTCOME_LEADS");
-
-  const previewDisplayLink = useMemo(() => {
-    if (displayLink.trim()) return displayLink.trim();
-    try {
-      return new URL(destinationUrl).hostname;
-    } catch {
-      return "selliboo.com.ng";
-    }
-  }, [displayLink, destinationUrl]);
 
   if (!open) return null;
 
@@ -397,6 +391,8 @@ export function MetaCampaignWizard({
       ...(displayLink.trim() ? { displayLink: displayLink.trim() } : {}),
       ...(urlTags.trim() ? { urlTags: urlTags.trim() } : {}),
       destinationUrl: destinationUrl.trim(),
+      adFormat,
+      ...(mediaItems.length > 0 ? { mediaItems } : {}),
       ...(mediaUrl.trim() ? { mediaUrl: mediaUrl.trim() } : {}),
       callToActionType: ctaType,
     };
@@ -1211,272 +1207,54 @@ export function MetaCampaignWizard({
             </div>
           )}
 
-          {/* STEP 3: AD & LIVE PREVIEW */}
+          {/* STEP 3: AD CREATIVE STUDIO & LIVE PREVIEW */}
           {step === 3 && (
-            <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-              <div className="space-y-4 lg:col-span-7">
-                <div className="space-y-3 rounded-2xl border border-[#E5E2F5] bg-white p-4">
-                  <p className="text-xs font-bold uppercase tracking-wide text-[#4C26DC]">
-                    Ad Identity
-                  </p>
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                      Ad Name
-                    </label>
-                    <input
-                      required
-                      value={adName}
-                      onChange={(e) => setAdName(e.target.value)}
-                      className="field text-sm"
-                    />
-                  </div>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                        Facebook Page
-                      </label>
-                      <select
-                        value={pageId}
-                        onChange={(e) => setPageId(e.target.value)}
-                        className="field text-sm"
-                        required
-                      >
-                        {connectedFbPages.length === 0 ? (
-                          <option value="">No authorized Page connected</option>
-                        ) : (
-                          connectedFbPages.map((p) => (
-                            <option key={p.assetId} value={p.assetId}>
-                              {p.name}
-                            </option>
-                          ))
-                        )}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                        Instagram Account (Optional)
-                      </label>
-                      <select
-                        value={instagramActorId}
-                        onChange={(e) => setInstagramActorId(e.target.value)}
-                        className="field text-sm"
-                      >
-                        <option value="">Use Facebook Page only</option>
-                        {connectedIgAccounts.map((ig) => (
-                          <option key={ig.assetId} value={ig.assetId}>
-                            {ig.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="space-y-3 rounded-2xl border border-[#E5E2F5] bg-white p-4">
-                  <p className="text-xs font-bold uppercase tracking-wide text-[#4C26DC]">
-                    Ad Creative &amp; Destination
-                  </p>
-                  <div>
-                    <label className="mb-1 flex items-center justify-between text-xs font-semibold text-[#16132B]">
-                      <span>Primary Text</span>
-                      <span className="font-normal text-[#524E6E] tabular-nums">
-                        {primaryText.length}/500
-                      </span>
-                    </label>
-                    <textarea
-                      required
-                      rows={3}
-                      maxLength={500}
-                      value={primaryText}
-                      onChange={(e) => setPrimaryText(e.target.value)}
-                      className="field text-sm"
-                    />
-                  </div>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className="mb-1 flex items-center justify-between text-xs font-semibold text-[#16132B]">
-                        <span>Headline</span>
-                        <span className="font-normal text-[#524E6E] tabular-nums">
-                          {headline.length}/120
-                        </span>
-                      </label>
-                      <input
-                        required
-                        maxLength={120}
-                        value={headline}
-                        onChange={(e) => setHeadline(e.target.value)}
-                        className="field text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                        Call to Action
-                      </label>
-                      <select
-                        value={ctaType}
-                        onChange={(e) => setCtaType(e.target.value as MetaAdCallToActionType)}
-                        className="field text-sm"
-                      >
-                        {META_CTA_TYPES.map((cta) => (
-                          <option key={cta} value={cta}>
-                            {cta.replace(/_/g, " ")}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                      Description (Optional)
-                    </label>
-                    <input
-                      maxLength={250}
-                      value={description}
-                      onChange={(e) => setDescription(e.target.value)}
-                      placeholder="Short supporting line under the headline"
-                      className="field text-sm"
-                    />
-                  </div>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                        Destination URL (https://)
-                      </label>
-                      <input
-                        type="url"
-                        required
-                        value={destinationUrl}
-                        onChange={(e) => setDestinationUrl(e.target.value)}
-                        className="field text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                        Display Link (Optional)
-                      </label>
-                      <input
-                        value={displayLink}
-                        onChange={(e) => setDisplayLink(e.target.value)}
-                        placeholder="selliboo.com.ng"
-                        className="field text-sm"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                      Creative Image URL (Optional, https://)
-                    </label>
-                    <input
-                      type="url"
-                      value={mediaUrl}
-                      onChange={(e) => setMediaUrl(e.target.value)}
-                      placeholder="https://your-store.com/product-photo.jpg"
-                      className="field text-sm"
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-2 rounded-2xl border border-[#E5E2F5] bg-[#FAF9FE] p-4">
-                  <p className="text-xs font-bold uppercase tracking-wide text-[#4C26DC]">
-                    Tracking (Optional)
-                  </p>
-                  <label className="block text-xs font-semibold text-[#16132B]">
-                    URL Parameters (<span className="font-mono">url_tags</span>)
-                  </label>
-                  <input
-                    value={urlTags}
-                    onChange={(e) => setUrlTags(e.target.value)}
-                    placeholder="utm_source=meta&utm_medium=paid_social&utm_campaign=sales"
-                    className="field bg-white text-xs font-mono"
-                  />
-                </div>
-              </div>
-
-              {/* Right Column: Live Ad Preview & Summary */}
-              <div className="space-y-4 lg:col-span-5">
-                <div className="rounded-2xl border border-[#E5E2F5] bg-[#FAF9FE] p-4">
-                  <p className="mb-3 text-xs font-bold uppercase tracking-wide text-[#4C26DC]">
-                    Live Feed Ad Preview
-                  </p>
-                  <div className="overflow-hidden rounded-xl border border-[#E5E2F5] bg-white shadow-sm">
-                    <div className="flex items-center gap-2.5 px-3.5 py-2.5">
-                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#6039F5] text-xs font-bold text-white">
-                        {(activePage?.name || "S").slice(0, 1).toUpperCase()}
-                      </div>
-                      <div className="min-w-0">
-                        <p className="truncate text-xs font-bold text-[#16132B]">
-                          {activePage?.name || "Facebook Page"}
-                        </p>
-                        <p className="text-[10px] text-[#524E6E]">Sponsored</p>
-                      </div>
-                    </div>
-                    <p className="px-3.5 pb-2.5 text-xs text-[#16132B] whitespace-pre-wrap">
-                      {primaryText || "Your primary ad text appears here…"}
-                    </p>
-                    {mediaUrl.trim() ? (
-                      <div className="aspect-[16/10] w-full overflow-hidden bg-[#F1EFF9]">
-                        <img
-                          src={mediaUrl}
-                          alt="Ad creative preview"
-                          className="h-full w-full object-cover"
-                        />
-                      </div>
-                    ) : (
-                      <div className="flex aspect-[16/9] w-full items-center justify-center bg-gradient-to-br from-[#F2EEFE] to-[#E9E3FC] text-xs font-semibold text-[#4C26DC]">
-                        Optional image preview
-                      </div>
-                    )}
-                    <div className="flex items-center justify-between gap-3 border-t border-[#E5E2F5] bg-[#FAF9FE] px-3.5 py-2.5">
-                      <div className="min-w-0">
-                        <p className="truncate text-[10px] uppercase tracking-wide text-[#524E6E]">
-                          {previewDisplayLink}
-                        </p>
-                        <p className="truncate text-xs font-bold text-[#16132B]">
-                          {headline || "Your headline"}
-                        </p>
-                        {description.trim() && (
-                          <p className="truncate text-[11px] text-[#524E6E]">{description}</p>
-                        )}
-                      </div>
-                      <span className="shrink-0 rounded-lg border border-[#C6C0DE] bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#16132B]">
-                        {ctaType.replace(/_/g, " ")}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="rounded-2xl border border-[#BBF7D0] bg-[#ECFDF3] p-4 text-xs text-[#166534] space-y-1.5">
-                  <div className="flex items-center gap-1.5 font-bold">
-                    <ShieldCheck size={15} aria-hidden="true" />
-                    <span>Launch Summary (Safe PAUSED Mode)</span>
-                  </div>
-                  <p>
-                    <strong>Objective:</strong> {OBJECTIVE_META.find((o) => o.id === objective)?.label} ·{" "}
-                    <strong>Destination:</strong> {DESTINATION_LABELS[destinationType].label}
-                  </p>
-                  <p>
-                    <strong>Promoted Object:</strong>{" "}
-                    {usesPixelPromotedObject
-                      ? `Pixel ${pixelId || "(required)"} · ${customEventType}`
-                      : usesPagePromotedObject
-                        ? `Page ${activePage?.name || "—"}`
-                        : "Website URL"}
-                  </p>
-                  <p>
-                    <strong>Budget:</strong>{" "}
-                    {formatAdCurrencyMinor(
-                      majorBudgetToMinor(
-                        budgetType === "daily" ? dailyBudgetMajor : lifetimeBudgetMajor,
-                        activeCurrency,
-                      ),
-                      activeCurrency,
-                    )}{" "}
-                    ({budgetType === "daily" ? "daily" : "lifetime"} ·{" "}
-                    {budgetStrategy === "campaign" ? "CBO" : "Ad Set"})
-                  </p>
-                </div>
-              </div>
-            </div>
+            <AdCreativeStudio
+              adName={adName}
+              onAdNameChange={setAdName}
+              pageId={pageId}
+              onPageIdChange={setPageId}
+              instagramActorId={instagramActorId}
+              onInstagramActorIdChange={setInstagramActorId}
+              connectedFbPages={connectedFbPages}
+              connectedIgAccounts={connectedIgAccounts}
+              adFormat={adFormat}
+              onAdFormatChange={setAdFormat}
+              mediaItems={mediaItems}
+              onMediaItemsChange={setMediaItems}
+              mediaUrl={mediaUrl}
+              onMediaUrlChange={setMediaUrl}
+              primaryText={primaryText}
+              onPrimaryTextChange={setPrimaryText}
+              headline={headline}
+              onHeadlineChange={setHeadline}
+              description={description}
+              onDescriptionChange={setDescription}
+              destinationUrl={destinationUrl}
+              onDestinationUrlChange={setDestinationUrl}
+              displayLink={displayLink}
+              onDisplayLinkChange={setDisplayLink}
+              ctaType={ctaType}
+              onCtaTypeChange={setCtaType}
+              urlTags={urlTags}
+              onUrlTagsChange={setUrlTags}
+              summaryObjectiveLabel={
+                OBJECTIVE_META.find((o) => o.id === objective)?.label || objective
+              }
+              summaryDestinationLabel={DESTINATION_LABELS[destinationType].label}
+              summaryPromotedObject={
+                usesPixelPromotedObject
+                  ? `Pixel ${pixelId || "(required)"} · ${customEventType}`
+                  : usesPagePromotedObject
+                    ? `Page ${activePage?.name || "—"}`
+                    : "Website URL"
+              }
+              budgetAmountMajor={budgetType === "daily" ? dailyBudgetMajor : lifetimeBudgetMajor}
+              budgetType={budgetType}
+              budgetStrategy={budgetStrategy}
+              activeCurrency={activeCurrency}
+              busy={busy}
+            />
           )}
         </div>
 

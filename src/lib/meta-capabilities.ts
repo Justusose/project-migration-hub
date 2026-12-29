@@ -1135,6 +1135,23 @@ export type MetaAdCallToActionType =
   | "GET_QUOTE"
   | "BOOK_TRAVEL";
 
+export type MetaAdFormat = "single_image" | "carousel" | "video";
+
+export interface MetaAdMediaItem {
+  id: string;
+  kind: "image" | "video";
+  url: string;
+  label?: string | undefined;
+  mimeType?: string | undefined;
+  sizeBytes?: number | undefined;
+  thumbnailUrl?: string | undefined;
+  headline?: string | undefined;
+  description?: string | undefined;
+  destinationUrl?: string | undefined;
+  metaImageHash?: string | undefined;
+  metaVideoId?: string | undefined;
+}
+
 export interface MetaAdEntity {
   id: string;
   userId: string;
@@ -1146,6 +1163,9 @@ export interface MetaAdEntity {
   metaAdId?: string | undefined;
   metaCreativeId?: string | undefined;
   metaImageHash?: string | undefined;
+  metaVideoId?: string | undefined;
+  adFormat?: MetaAdFormat | undefined;
+  mediaItems?: MetaAdMediaItem[] | undefined;
   callToActionType?: MetaAdCallToActionType | undefined;
   name: string;
   headline: string;

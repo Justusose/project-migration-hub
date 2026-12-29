@@ -11,7 +11,9 @@ import {
   type MetaAdCallToActionType,
   type MetaAdEffectiveStatus,
   type MetaAdEntity,
+  type MetaAdFormat,
   type MetaAdIssueInfo,
+  type MetaAdMediaItem,
   type MetaAdSetEntity,
   type MetaAssetRecord,
   type MetaCampaignEntity,
@@ -23,14 +25,17 @@ import {
   buildMetaAdSetCreatePayload,
   buildMetaCampaignCreatePayload,
   defaultOptimizationGoalForObjective,
+  extractInternalCatalogMediaId,
   formatMetaTargetingSummary,
   normalizeTargetingSpec,
   resolveValidatedDailyBudgetMinor,
+  validateAdMediaRef,
   validateMetaAdCreationPolicy,
   validatePublicHttpsUrl,
   type CreateLiveCampaignInput,
   type UpdatePartialCampaignCreativeInput,
 } from "../lib/meta-ads";
+import { readPublicCatalogMedia } from "./storefront-store.server";
 import {
   checkPartnershipBoostEligibility,
   checkUserMetaCapabilityGate,
@@ -47,6 +52,7 @@ import {
 } from "./meta-platform.server";
 
 const META_GRAPH_BASE = "https://graph.facebook.com/v21.0";
+const META_GRAPH_VIDEO_BASE = "https://graph-video.facebook.com/v21.0";
 
 export interface MetaGraphErrorInfo {
   status: number;
@@ -493,7 +499,67 @@ export async function verifyServerSpendAuthorization(params: {
   };
 }
 
+async function metaGraphMultipartRequest<T = Record<string, unknown>>(params: {
+  url: string;
+  token: string;
+  formData: FormData;
+}): Promise<{ ok: true; data: T } | { ok: false; error: MetaGraphErrorInfo }> {
+  let res: Response;
+  try {
+    res = await fetch(params.url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${params.token}`,
+      },
+      body: params.formData,
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      error: {
+        status: 502,
+        message: redactSensitiveDiagnosticText(
+          err instanceof Error ? err.message : "Network error uploading media to Meta Graph API.",
+        ),
+      },
+    };
+  }
+  try {
+    await recordMetaResponseRateHeaders(res.headers);
+  } catch {
+    // Non-fatal
+  }
+  let parsedBody: unknown = {};
+  try {
+    parsedBody = await res.json();
+  } catch {
+    parsedBody = {};
+  }
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: parseMetaGraphErrorPayload(
+        res.status,
+        parsedBody,
+        `Meta media upload returned HTTP ${res.status}.`,
+      ),
+    };
+  }
+  return { ok: true, data: parsedBody as T };
+}
+
+function guessMediaExtension(mimeType: string, kind: "image" | "video"): string {
+  const lower = mimeType.toLowerCase();
+  if (lower.includes("png")) return "png";
+  if (lower.includes("webp")) return "webp";
+  if (lower.includes("gif")) return "gif";
+  if (lower.includes("quicktime") || lower.includes("mov")) return "mov";
+  if (lower.includes("webm")) return "webm";
+  return kind === "video" ? "mp4" : "jpg";
+}
+
 async function uploadAdImageIfNeeded(params: {
+  userId?: string | undefined;
   actId: string;
   token: string;
   mediaUrl?: string | undefined;
@@ -504,19 +570,54 @@ async function uploadAdImageIfNeeded(params: {
   if (params.imageHash?.trim()) {
     return { ok: true, imageHash: params.imageHash.trim() };
   }
-  if (!params.mediaUrl?.trim()) {
+  const url = params.mediaUrl?.trim();
+  if (!url) {
     return { ok: true };
   }
-  const uploadRes = await metaGraphRequest<{
-    images?: Record<string, { hash?: string; url?: string }>;
-  }>({
-    path: `${encodeURIComponent(params.actId)}/adimages`,
-    method: "POST",
-    token: params.token,
-    body: {
-      url: params.mediaUrl.trim(),
-    },
-  });
+
+  const internalId = extractInternalCatalogMediaId(url);
+  let uploadRes:
+    | { ok: true; data: { images?: Record<string, { hash?: string; url?: string }> } }
+    | { ok: false; error: MetaGraphErrorInfo };
+
+  if (internalId) {
+    const loaded = await readPublicCatalogMedia(internalId);
+    if (!loaded || (params.userId && loaded.meta.userId !== params.userId)) {
+      return {
+        ok: false,
+        error: {
+          status: loaded ? 403 : 404,
+          message: loaded
+            ? "You do not have access to this uploaded media file."
+            : "Uploaded ad photo could not be found. Please re-upload it and try again.",
+        },
+      };
+    }
+    const ext = guessMediaExtension(loaded.meta.mimeType, "image");
+    const formData = new FormData();
+    formData.append(
+      "filename",
+      new Blob([new Uint8Array(loaded.bytes)], { type: loaded.meta.mimeType }),
+      `${internalId}.${ext}`,
+    );
+    uploadRes = await metaGraphMultipartRequest<{
+      images?: Record<string, { hash?: string; url?: string }>;
+    }>({
+      url: `${META_GRAPH_BASE}/${encodeURIComponent(params.actId)}/adimages`,
+      token: params.token,
+      formData,
+    });
+  } else {
+    uploadRes = await metaGraphRequest<{
+      images?: Record<string, { hash?: string; url?: string }>;
+    }>({
+      path: `${encodeURIComponent(params.actId)}/adimages`,
+      method: "POST",
+      token: params.token,
+      body: { url },
+    });
+  }
+
   if (!uploadRes.ok) {
     return uploadRes;
   }
@@ -531,6 +632,213 @@ async function uploadAdImageIfNeeded(params: {
     };
   }
   return { ok: true, imageHash: firstEntry.hash };
+}
+
+async function uploadAdVideoIfNeeded(params: {
+  userId?: string | undefined;
+  actId: string;
+  token: string;
+  mediaUrl?: string | undefined;
+  videoId?: string | undefined;
+  title?: string | undefined;
+}): Promise<
+  | { ok: true; videoId?: string | undefined; thumbnailUrl?: string | undefined }
+  | { ok: false; error: MetaGraphErrorInfo }
+> {
+  if (params.videoId?.trim()) {
+    return { ok: true, videoId: params.videoId.trim() };
+  }
+  const url = params.mediaUrl?.trim();
+  if (!url) {
+    return { ok: true };
+  }
+
+  const internalId = extractInternalCatalogMediaId(url);
+  let uploadRes: { ok: true; data: { id?: string } } | { ok: false; error: MetaGraphErrorInfo };
+
+  if (internalId) {
+    const loaded = await readPublicCatalogMedia(internalId);
+    if (!loaded || (params.userId && loaded.meta.userId !== params.userId)) {
+      return {
+        ok: false,
+        error: {
+          status: loaded ? 403 : 404,
+          message: loaded
+            ? "You do not have access to this uploaded video file."
+            : "Uploaded ad video could not be found. Please re-upload it and try again.",
+        },
+      };
+    }
+    const ext = guessMediaExtension(loaded.meta.mimeType, "video");
+    const formData = new FormData();
+    formData.append(
+      "source",
+      new Blob([new Uint8Array(loaded.bytes)], { type: loaded.meta.mimeType }),
+      `${internalId}.${ext}`,
+    );
+    if (params.title?.trim()) {
+      formData.append("title", params.title.trim().slice(0, 120));
+    }
+    uploadRes = await metaGraphMultipartRequest<{ id?: string }>({
+      url: `${META_GRAPH_VIDEO_BASE}/${encodeURIComponent(params.actId)}/advideos`,
+      token: params.token,
+      formData,
+    });
+  } else {
+    uploadRes = await metaGraphRequest<{ id?: string }>({
+      path: `${META_GRAPH_VIDEO_BASE}/${encodeURIComponent(params.actId)}/advideos`,
+      method: "POST",
+      token: params.token,
+      body: {
+        file_url: url,
+        ...(params.title?.trim() ? { title: params.title.trim().slice(0, 120) } : {}),
+      },
+    });
+  }
+
+  if (!uploadRes.ok || !uploadRes.data.id) {
+    return uploadRes.ok
+      ? {
+          ok: false,
+          error: {
+            status: 502,
+            message: "Meta Marketing API did not return a video ID for the uploaded video.",
+          },
+        }
+      : uploadRes;
+  }
+
+  const videoId = uploadRes.data.id;
+  let thumbnailUrl: string | undefined;
+  try {
+    const thumbRes = await metaGraphRequest<{
+      thumbnails?: { data?: Array<{ uri?: string; is_preferred?: boolean }> };
+    }>({
+      path: `${encodeURIComponent(videoId)}?fields=thumbnails{uri,is_preferred}`,
+      method: "GET",
+      token: params.token,
+    });
+    if (thumbRes.ok) {
+      const list = thumbRes.data.thumbnails?.data ?? [];
+      thumbnailUrl = list.find((t) => t.is_preferred && t.uri)?.uri ?? list.find((t) => t.uri)?.uri;
+    }
+  } catch {
+    // Thumbnail lookup is best-effort while Meta processes video frames
+  }
+
+  return { ok: true, videoId, thumbnailUrl };
+}
+
+async function resolveAdCreativeMediaForMeta(params: {
+  userId: string;
+  actId: string;
+  token: string;
+  adFormat: MetaAdFormat;
+  mediaUrl?: string | undefined;
+  mediaItems?: MetaAdMediaItem[] | undefined;
+  metaImageHash?: string | undefined;
+  metaVideoId?: string | undefined;
+  adName: string;
+}): Promise<
+  | {
+      ok: true;
+      metaImageHash?: string | undefined;
+      metaVideoId?: string | undefined;
+      videoThumbnailHash?: string | undefined;
+      videoThumbnailUrl?: string | undefined;
+      mediaItems?: MetaAdMediaItem[] | undefined;
+    }
+  | { ok: false; error: MetaGraphErrorInfo }
+> {
+  const items = params.mediaItems ? params.mediaItems.map((m) => ({ ...m })) : [];
+
+  if (params.adFormat === "video") {
+    const videoItem = items.find((m) => m.kind === "video");
+    const vidRes = await uploadAdVideoIfNeeded({
+      userId: params.userId,
+      actId: params.actId,
+      token: params.token,
+      mediaUrl: videoItem?.url ?? params.mediaUrl,
+      videoId: videoItem?.metaVideoId ?? params.metaVideoId,
+      title: params.adName,
+    });
+    if (!vidRes.ok) return vidRes;
+    if (videoItem && vidRes.videoId) {
+      videoItem.metaVideoId = vidRes.videoId;
+    }
+    let videoThumbnailHash: string | undefined;
+    const videoThumbnailUrl = vidRes.thumbnailUrl;
+    if (videoItem?.thumbnailUrl) {
+      const thumbImg = await uploadAdImageIfNeeded({
+        userId: params.userId,
+        actId: params.actId,
+        token: params.token,
+        mediaUrl: videoItem.thumbnailUrl,
+      });
+      if (!thumbImg.ok) return thumbImg;
+      videoThumbnailHash = thumbImg.imageHash;
+    }
+    return {
+      ok: true,
+      metaVideoId: vidRes.videoId,
+      videoThumbnailHash,
+      videoThumbnailUrl,
+      ...(items.length ? { mediaItems: items } : {}),
+    };
+  }
+
+  if (params.adFormat === "carousel" && items.length > 0) {
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i]!;
+      if (item.kind !== "image") continue;
+      const imgRes = await uploadAdImageIfNeeded({
+        userId: params.userId,
+        actId: params.actId,
+        token: params.token,
+        mediaUrl: item.url,
+        imageHash: item.metaImageHash,
+      });
+      if (!imgRes.ok) {
+        return {
+          ok: false,
+          error: {
+            ...imgRes.error,
+            message: `Carousel photo #${i + 1}: ${imgRes.error.message}`,
+          },
+        };
+      }
+      if (imgRes.imageHash) item.metaImageHash = imgRes.imageHash;
+    }
+    return {
+      ok: true,
+      metaImageHash: items.find((m) => m.metaImageHash)?.metaImageHash,
+      mediaItems: items,
+    };
+  }
+
+  // Single image (either from mediaItems[0] or legacy mediaUrl)
+  const primaryImageUrl = items.find((m) => m.kind === "image")?.url ?? params.mediaUrl;
+  const primaryHash = items.find((m) => m.kind === "image")?.metaImageHash ?? params.metaImageHash;
+  if (primaryImageUrl || primaryHash) {
+    const imgRes = await uploadAdImageIfNeeded({
+      userId: params.userId,
+      actId: params.actId,
+      token: params.token,
+      mediaUrl: primaryImageUrl,
+      imageHash: primaryHash,
+    });
+    if (!imgRes.ok) return imgRes;
+    if (items[0] && items[0].kind === "image" && imgRes.imageHash) {
+      items[0].metaImageHash = imgRes.imageHash;
+    }
+    return {
+      ok: true,
+      metaImageHash: imgRes.imageHash,
+      ...(items.length ? { mediaItems: items } : {}),
+    };
+  }
+
+  return { ok: true, ...(items.length ? { mediaItems: items } : {}) };
 }
 
 export async function createLiveMetaCampaignHierarchy(params: {
@@ -637,6 +945,8 @@ export async function createLiveMetaCampaignHierarchy(params: {
   const actId = toGraphActId(auth.adAccount.adAccountId);
   const destinationUrl = policy.normalizedDestinationUrl!;
   const mediaUrl = policy.normalizedMediaUrl;
+  const adFormat: MetaAdFormat = policy.normalizedAdFormat ?? "single_image";
+  let uploadedMediaItems: MetaAdMediaItem[] | undefined = policy.normalizedMediaItems;
   const targetingSummary =
     params.input.targetingSummary?.trim() || formatMetaTargetingSummary(policy.targeting);
   const schedule =
@@ -767,15 +1077,24 @@ export async function createLiveMetaCampaignHierarchy(params: {
   }
   const metaAdSetId = setRes.data.id;
 
-  // Step 3: Upload approved media (if needed) + Create Ad Creative
+  // Step 3: Upload approved media (single image, carousel photos, or video) + Create Ad Creative
   let metaImageHash = params.input.imageHash?.trim() || undefined;
-  if (mediaUrl && !metaImageHash) {
-    const imgRes = await uploadAdImageIfNeeded({
+  let metaVideoId: string | undefined;
+  let videoThumbnailHash: string | undefined;
+  let videoThumbnailUrl: string | undefined;
+
+  if (mediaUrl || (uploadedMediaItems && uploadedMediaItems.length > 0)) {
+    const mediaRes = await resolveAdCreativeMediaForMeta({
+      userId: params.userId,
       actId,
       token: auth.token,
+      adFormat,
       mediaUrl,
+      mediaItems: uploadedMediaItems,
+      metaImageHash,
+      adName: params.input.adName,
     });
-    if (!imgRes.ok) {
+    if (!mediaRes.ok) {
       const saved = await createPausedCampaignHierarchy({
         userId: params.userId,
         actorId: params.actorId,
@@ -809,14 +1128,16 @@ export async function createLiveMetaCampaignHierarchy(params: {
         displayLink: params.input.displayLink,
         urlTags: params.input.urlTags,
         destinationUrl,
+        adFormat,
         mediaUrl,
+        mediaItems: uploadedMediaItems,
         callToActionType: params.input.callToActionType as MetaAdCallToActionType,
         partnershipContentId: params.input.partnershipGrantId,
         metaCampaignId,
         metaAdSetId,
         creationStage: "partial_failure",
         failedStage: "creative",
-        failureMessage: imgRes.error.message,
+        failureMessage: mediaRes.error.message,
         idempotencyKey,
       });
       return {
@@ -825,15 +1146,19 @@ export async function createLiveMetaCampaignHierarchy(params: {
         partialFailure: true,
         failedStage: "creative",
         ...saved,
-        error: `Campaign & Ad Set created on Meta, but media upload failed: ${imgRes.error.message}`,
+        error: `Campaign & Ad Set created on Meta, but media upload failed: ${mediaRes.error.message}`,
         structuredError: buildStructuredMetaError(
           "VALIDATION_FAILED",
-          `Campaign & Ad Set created on Meta, but media upload failed: ${imgRes.error.message}`,
-          "Verify your HTTPS media image URL is publicly reachable by Meta, then click Resume Setup or Rollback.",
+          `Campaign & Ad Set created on Meta, but media upload failed: ${mediaRes.error.message}`,
+          "Verify your uploaded photos/video or public HTTPS media URL, then click Resume Setup or Rollback.",
         ),
       };
     }
-    metaImageHash = imgRes.imageHash;
+    metaImageHash = mediaRes.metaImageHash ?? metaImageHash;
+    metaVideoId = mediaRes.metaVideoId;
+    videoThumbnailHash = mediaRes.videoThumbnailHash;
+    videoThumbnailUrl = mediaRes.videoThumbnailUrl;
+    if (mediaRes.mediaItems) uploadedMediaItems = mediaRes.mediaItems;
   }
 
   const creativePayload = buildMetaAdCreativeCreatePayload({
@@ -846,8 +1171,13 @@ export async function createLiveMetaCampaignHierarchy(params: {
     displayLink: params.input.displayLink,
     urlTags: params.input.urlTags,
     destinationUrl,
+    adFormat,
+    mediaItems: uploadedMediaItems,
     imageHash: metaImageHash,
-    mediaUrl: metaImageHash ? undefined : mediaUrl,
+    videoId: metaVideoId,
+    videoThumbnailHash,
+    videoThumbnailUrl,
+    mediaUrl: metaImageHash || metaVideoId ? undefined : mediaUrl,
     callToActionType: params.input.callToActionType as MetaAdCallToActionType,
     partnershipContentId: params.input.partnershipGrantId,
   });
@@ -894,8 +1224,11 @@ export async function createLiveMetaCampaignHierarchy(params: {
       displayLink: params.input.displayLink,
       urlTags: params.input.urlTags,
       destinationUrl,
+      adFormat,
       mediaUrl,
+      mediaItems: uploadedMediaItems,
       metaImageHash,
+      metaVideoId,
       callToActionType: params.input.callToActionType as MetaAdCallToActionType,
       partnershipContentId: params.input.partnershipGrantId,
       metaCampaignId,
@@ -1044,13 +1377,16 @@ export async function createLiveMetaCampaignHierarchy(params: {
     displayLink: params.input.displayLink,
     urlTags: params.input.urlTags,
     destinationUrl,
+    adFormat,
     mediaUrl,
+    mediaItems: uploadedMediaItems,
     callToActionType: params.input.callToActionType as MetaAdCallToActionType,
     partnershipContentId: params.input.partnershipGrantId,
     metaCampaignId,
     metaAdSetId,
     metaCreativeId,
     metaImageHash,
+    metaVideoId,
     metaAdId,
     effectiveStatus,
     creationStage: "complete",
@@ -1145,14 +1481,19 @@ export async function updatePartialMetaCampaignCreative(params: {
   if (params.input.mediaUrl !== undefined) {
     const trimmedMedia = params.input.mediaUrl.trim();
     if (trimmedMedia) {
-      const mediaCheck = validatePublicHttpsUrl(trimmedMedia);
+      const mediaCheck = validateAdMediaRef(trimmedMedia);
       if (!mediaCheck.valid || !mediaCheck.normalizedUrl) {
-        const msg = mediaCheck.reason || "Media URL must be a valid public https:// URL.";
+        const msg =
+          mediaCheck.reason || "Media URL must be a valid public https:// URL or uploaded asset.";
         return {
           ok: false,
           statusCode: 400,
           error: msg,
-          structuredError: buildStructuredMetaError("POLICY_BLOCKED", msg, "Use a public https:// image URL."),
+          structuredError: buildStructuredMetaError(
+            "POLICY_BLOCKED",
+            msg,
+            "Upload media or use a public https:// URL.",
+          ),
         };
       }
       normalizedMediaUrl = mediaCheck.normalizedUrl;
@@ -1367,19 +1708,38 @@ export async function resumeLiveMetaCampaignHierarchy(params: {
     metaAdSetId = setRes.data.id;
   }
 
+  let metaVideoId = ad.metaVideoId;
+  let updatedMediaItems = ad.mediaItems ? ad.mediaItems.map((m) => ({ ...m })) : undefined;
+
   if (!metaCreativeId) {
-    if (ad.mediaUrl && !metaImageHash) {
-      const imgRes = await uploadAdImageIfNeeded({
+    const resumeFormat: MetaAdFormat =
+      ad.adFormat ??
+      (updatedMediaItems?.some((m) => m.kind === "video")
+        ? "video"
+        : (updatedMediaItems?.filter((m) => m.kind === "image").length ?? 0) >= 2
+          ? "carousel"
+          : "single_image");
+    let videoThumbnailHash: string | undefined;
+    let videoThumbnailUrl: string | undefined;
+
+    if (ad.mediaUrl || (updatedMediaItems && updatedMediaItems.length > 0)) {
+      const mediaRes = await resolveAdCreativeMediaForMeta({
+        userId: params.userId,
         actId,
         token: auth.token,
+        adFormat: resumeFormat,
         mediaUrl: ad.mediaUrl,
+        mediaItems: updatedMediaItems,
+        metaImageHash,
+        metaVideoId,
+        adName: ad.name,
       });
-      if (!imgRes.ok) {
+      if (!mediaRes.ok) {
         const updatedSet: MetaAdSetEntity = { ...adSet, metaAdSetId, updatedAt: now };
         const updatedCamp: MetaCampaignEntity = {
           ...campaign,
           failedStage: "creative",
-          failureMessage: imgRes.error.message,
+          failureMessage: mediaRes.error.message,
           updatedAt: now,
         };
         await persistResumedCampaignHierarchy({
@@ -1392,7 +1752,7 @@ export async function resumeLiveMetaCampaignHierarchy(params: {
           beforeState,
           creationStage: "partial_failure",
           failedStage: "creative",
-          failureMessage: imgRes.error.message,
+          failureMessage: mediaRes.error.message,
         });
         return {
           ok: false,
@@ -1402,10 +1762,14 @@ export async function resumeLiveMetaCampaignHierarchy(params: {
           campaign: updatedCamp,
           adSet: updatedSet,
           ad,
-          error: imgRes.error.message,
+          error: mediaRes.error.message,
         };
       }
-      metaImageHash = imgRes.imageHash;
+      metaImageHash = mediaRes.metaImageHash ?? metaImageHash;
+      metaVideoId = mediaRes.metaVideoId ?? metaVideoId;
+      videoThumbnailHash = mediaRes.videoThumbnailHash;
+      videoThumbnailUrl = mediaRes.videoThumbnailUrl;
+      if (mediaRes.mediaItems) updatedMediaItems = mediaRes.mediaItems;
     }
 
     const creativePayload = buildMetaAdCreativeCreatePayload({
@@ -1418,8 +1782,13 @@ export async function resumeLiveMetaCampaignHierarchy(params: {
       displayLink: ad.displayLink,
       urlTags: ad.urlTags,
       destinationUrl: ad.destinationUrl,
+      adFormat: resumeFormat,
+      mediaItems: updatedMediaItems,
       imageHash: metaImageHash,
-      mediaUrl: metaImageHash ? undefined : ad.mediaUrl,
+      videoId: metaVideoId,
+      videoThumbnailHash,
+      videoThumbnailUrl,
+      mediaUrl: metaImageHash || metaVideoId ? undefined : ad.mediaUrl,
       callToActionType: ad.callToActionType ?? "SHOP_NOW",
       partnershipContentId: ad.partnershipContentId,
     });
@@ -1544,6 +1913,8 @@ export async function resumeLiveMetaCampaignHierarchy(params: {
     ...ad,
     metaCreativeId,
     ...(metaImageHash ? { metaImageHash } : {}),
+    ...(metaVideoId ? { metaVideoId } : {}),
+    ...(updatedMediaItems?.length ? { mediaItems: updatedMediaItems } : {}),
     metaAdId,
     effectiveStatus: ad.effectiveStatus ?? "PAUSED",
     lastSyncedAt: now,

@@ -9,7 +9,9 @@ import {
   type MetaAdCreationStage,
   type MetaAdEffectiveStatus,
   type MetaAdEntity,
+  type MetaAdFormat,
   type MetaAdIssueInfo,
+  type MetaAdMediaItem,
   type MetaAdScheduleSpec,
   type MetaAdSetEntity,
   type MetaAdTargetingSpec,
@@ -157,7 +159,27 @@ export const CreateLiveCampaignSchema = z.object({
   displayLink: z.string().trim().max(120).optional(),
   urlTags: z.string().trim().max(300).optional(),
   destinationUrl: z.string().trim().min(8).max(500),
+  adFormat: z.enum(["single_image", "carousel", "video"]).optional(),
   mediaUrl: z.string().trim().max(500).optional(),
+  mediaItems: z
+    .array(
+      z.object({
+        id: z.string().trim().min(1).max(80),
+        kind: z.enum(["image", "video"]),
+        url: z.string().trim().min(1).max(500),
+        label: z.string().trim().max(120).optional(),
+        mimeType: z.string().trim().max(100).optional(),
+        sizeBytes: z.number().int().nonnegative().max(100_000_000).optional(),
+        thumbnailUrl: z.string().trim().max(500).optional(),
+        headline: z.string().trim().max(120).optional(),
+        description: z.string().trim().max(250).optional(),
+        destinationUrl: z.string().trim().max(500).optional(),
+        metaImageHash: z.string().trim().max(120).optional(),
+        metaVideoId: z.string().trim().max(120).optional(),
+      }),
+    )
+    .max(10)
+    .optional(),
   imageHash: z.string().trim().max(120).optional(),
   callToActionType: z
     .enum([
@@ -188,7 +210,27 @@ export const UpdatePartialCampaignCreativeSchema = z.object({
   displayLink: z.string().trim().max(120).optional(),
   urlTags: z.string().trim().max(300).optional(),
   destinationUrl: z.string().trim().min(8).max(500),
+  adFormat: z.enum(["single_image", "carousel", "video"]).optional(),
   mediaUrl: z.string().trim().max(500).optional(),
+  mediaItems: z
+    .array(
+      z.object({
+        id: z.string().trim().min(1).max(80),
+        kind: z.enum(["image", "video"]),
+        url: z.string().trim().min(1).max(500),
+        label: z.string().trim().max(120).optional(),
+        mimeType: z.string().trim().max(100).optional(),
+        sizeBytes: z.number().int().nonnegative().max(100_000_000).optional(),
+        thumbnailUrl: z.string().trim().max(500).optional(),
+        headline: z.string().trim().max(120).optional(),
+        description: z.string().trim().max(250).optional(),
+        destinationUrl: z.string().trim().max(500).optional(),
+        metaImageHash: z.string().trim().max(120).optional(),
+        metaVideoId: z.string().trim().max(120).optional(),
+      }),
+    )
+    .max(10)
+    .optional(),
   callToActionType: z
     .enum([
       "SHOP_NOW",
@@ -282,6 +324,33 @@ export function validatePublicHttpsUrl(rawUrl: string): {
     };
   }
   return { valid: true, normalizedUrl: parsed.toString() };
+}
+
+const SAFE_INTERNAL_CATALOG_MEDIA_RX = /^\/api\/catalog\/media\/([A-Za-z0-9_-]{6,80})$/;
+
+export function extractInternalCatalogMediaId(rawUrl: string | undefined): string | null {
+  if (!rawUrl) return null;
+  const match = rawUrl.trim().match(SAFE_INTERNAL_CATALOG_MEDIA_RX);
+  return match?.[1] ?? null;
+}
+
+export function validateAdMediaRef(rawUrl: string): {
+  valid: boolean;
+  normalizedUrl?: string | undefined;
+  isInternalUpload?: boolean | undefined;
+  reason?: string | undefined;
+} {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return { valid: false, reason: "Media URL is required." };
+  }
+  if (SAFE_INTERNAL_CATALOG_MEDIA_RX.test(trimmed)) {
+    return { valid: true, normalizedUrl: trimmed, isInternalUpload: true };
+  }
+  const httpsCheck = validatePublicHttpsUrl(trimmed);
+  return httpsCheck.valid
+    ? { valid: true, normalizedUrl: httpsCheck.normalizedUrl, isInternalUpload: false }
+    : { valid: false, reason: httpsCheck.reason };
 }
 
 export function allowedDestinationTypesForObjective(
@@ -537,6 +606,8 @@ export interface PolicyValidationResult {
   issues: string[];
   normalizedDestinationUrl?: string | undefined;
   normalizedMediaUrl?: string | undefined;
+  normalizedAdFormat?: MetaAdFormat | undefined;
+  normalizedMediaItems?: MetaAdMediaItem[] | undefined;
   resolvedDailyBudgetMinor?: number | undefined;
   resolvedLifetimeBudgetMinor?: number | undefined;
   resolvedBidAmountMinor?: number | undefined;
@@ -579,12 +650,96 @@ export function validateMetaAdCreationPolicy(params: {
 
   let normalizedMediaUrl: string | undefined;
   if (params.input.mediaUrl?.trim()) {
-    const mediaCheck = validatePublicHttpsUrl(params.input.mediaUrl);
+    const mediaCheck = validateAdMediaRef(params.input.mediaUrl);
     if (!mediaCheck.valid && mediaCheck.reason) {
       issues.push(`Creative Media URL: ${mediaCheck.reason}`);
     } else {
       normalizedMediaUrl = mediaCheck.normalizedUrl;
     }
+  }
+
+  let normalizedMediaItems: MetaAdMediaItem[] | undefined;
+  const rawItems = params.input.mediaItems ?? [];
+  const requestedFormat: MetaAdFormat | undefined = params.input.adFormat;
+  if (rawItems.length > 0) {
+    const checkedItems: MetaAdMediaItem[] = [];
+    for (let i = 0; i < rawItems.length; i++) {
+      const item = rawItems[i]!;
+      const mediaCheck = validateAdMediaRef(item.url);
+      if (!mediaCheck.valid || !mediaCheck.normalizedUrl) {
+        issues.push(`Media item #${i + 1}: ${mediaCheck.reason || "Invalid media URL."}`);
+        continue;
+      }
+      let normalizedThumb: string | undefined;
+      if (item.thumbnailUrl?.trim()) {
+        const thumbCheck = validateAdMediaRef(item.thumbnailUrl);
+        if (!thumbCheck.valid || !thumbCheck.normalizedUrl) {
+          issues.push(
+            `Media item #${i + 1} thumbnail: ${thumbCheck.reason || "Invalid thumbnail URL."}`,
+          );
+          continue;
+        }
+        normalizedThumb = thumbCheck.normalizedUrl;
+      }
+      let normalizedCardDest: string | undefined;
+      if (item.destinationUrl?.trim()) {
+        const cardUrlCheck = validatePublicHttpsUrl(item.destinationUrl);
+        if (!cardUrlCheck.valid || !cardUrlCheck.normalizedUrl) {
+          issues.push(
+            `Carousel card #${i + 1} URL: ${cardUrlCheck.reason || "Enter a valid https:// URL."}`,
+          );
+          continue;
+        }
+        normalizedCardDest = cardUrlCheck.normalizedUrl;
+      }
+      checkedItems.push({
+        id: item.id,
+        kind: item.kind,
+        url: mediaCheck.normalizedUrl,
+        ...(item.label ? { label: item.label } : {}),
+        ...(item.mimeType ? { mimeType: item.mimeType } : {}),
+        ...(item.sizeBytes !== undefined ? { sizeBytes: item.sizeBytes } : {}),
+        ...(normalizedThumb ? { thumbnailUrl: normalizedThumb } : {}),
+        ...(item.headline?.trim() ? { headline: item.headline.trim() } : {}),
+        ...(item.description?.trim() ? { description: item.description.trim() } : {}),
+        ...(normalizedCardDest ? { destinationUrl: normalizedCardDest } : {}),
+        ...(item.metaImageHash ? { metaImageHash: item.metaImageHash } : {}),
+        ...(item.metaVideoId ? { metaVideoId: item.metaVideoId } : {}),
+      });
+    }
+    normalizedMediaItems = checkedItems;
+  }
+
+  const imageCount = (normalizedMediaItems ?? []).filter((m) => m.kind === "image").length;
+  const videoCount = (normalizedMediaItems ?? []).filter((m) => m.kind === "video").length;
+  const normalizedAdFormat: MetaAdFormat =
+    requestedFormat ??
+    (videoCount > 0 ? "video" : imageCount >= 2 ? "carousel" : "single_image");
+
+  if (normalizedAdFormat === "carousel") {
+    if (videoCount > 0) {
+      issues.push("Carousel ads currently support photos only (2 to 10 images).");
+    }
+    if (imageCount < 2) {
+      issues.push("Upload at least 2 photos to create a Carousel ad, or switch to Single Image.");
+    }
+    if (imageCount > 10) {
+      issues.push("Meta Carousel ads support a maximum of 10 photos.");
+    }
+  } else if (normalizedAdFormat === "video") {
+    if (videoCount === 0 && !normalizedMediaUrl) {
+      issues.push("Upload a video (MP4, MOV, or WebM) or paste a video URL for a Video ad.");
+    }
+    if (videoCount > 1) {
+      issues.push("Upload 1 video per Video ad.");
+    }
+  }
+
+  if (!normalizedMediaUrl && normalizedMediaItems && normalizedMediaItems[0]) {
+    normalizedMediaUrl =
+      normalizedMediaItems[0].kind === "video"
+        ? normalizedMediaItems[0].thumbnailUrl || normalizedMediaItems[0].url
+        : normalizedMediaItems[0].url;
   }
 
   for (const pat of DISALLOWED_AD_COPY_PATTERNS) {
@@ -698,6 +853,8 @@ export function validateMetaAdCreationPolicy(params: {
     issues,
     normalizedDestinationUrl: destCheck.normalizedUrl,
     normalizedMediaUrl,
+    normalizedAdFormat,
+    ...(normalizedMediaItems?.length ? { normalizedMediaItems } : {}),
     resolvedDailyBudgetMinor: budgetCheck.dailyBudgetMinor,
     resolvedLifetimeBudgetMinor,
     resolvedBidAmountMinor,
@@ -846,38 +1003,103 @@ export function buildMetaAdCreativeCreatePayload(params: {
   displayLink?: string | undefined;
   urlTags?: string | undefined;
   destinationUrl: string;
+  adFormat?: MetaAdFormat | undefined;
+  mediaItems?: MetaAdMediaItem[] | undefined;
   imageHash?: string | undefined;
+  videoId?: string | undefined;
+  videoThumbnailHash?: string | undefined;
+  videoThumbnailUrl?: string | undefined;
   mediaUrl?: string | undefined;
   callToActionType?: MetaAdCallToActionType | undefined;
   partnershipContentId?: string | undefined;
 }): Record<string, unknown> {
-  const linkData: Record<string, unknown> = {
-    link: params.destinationUrl,
-    message: params.primaryText.trim(),
-    name: params.headline.trim(),
-    call_to_action: {
-      type: params.callToActionType || "SHOP_NOW",
-      value: { link: params.destinationUrl },
-    },
-  };
-  if (params.description?.trim()) {
-    linkData["description"] = params.description.trim();
-  }
-  if (params.displayLink?.trim()) {
-    linkData["caption"] = params.displayLink.trim();
-  }
-  if (params.imageHash) {
-    linkData["image_hash"] = params.imageHash;
-  } else if (params.mediaUrl) {
-    linkData["picture"] = params.mediaUrl;
-  }
+  const ctaType = params.callToActionType || "SHOP_NOW";
+  const imageItems = (params.mediaItems ?? []).filter((m) => m.kind === "image");
+  const isCarousel = params.adFormat === "carousel" || imageItems.length >= 2;
+  const isVideo =
+    params.adFormat === "video" ||
+    Boolean(params.videoId) ||
+    (params.mediaItems ?? []).some((m) => m.kind === "video");
 
   const objectStorySpec: Record<string, unknown> = {
     page_id: params.pageId,
-    link_data: linkData,
   };
   if (params.instagramActorId) {
     objectStorySpec["instagram_user_id"] = params.instagramActorId;
+  }
+
+  if (isVideo && params.videoId) {
+    const videoData: Record<string, unknown> = {
+      video_id: params.videoId,
+      message: params.primaryText.trim(),
+      title: params.headline.trim(),
+      call_to_action: {
+        type: ctaType,
+        value: { link: params.destinationUrl },
+      },
+    };
+    if (params.description?.trim()) {
+      videoData["link_description"] = params.description.trim();
+    }
+    if (params.videoThumbnailHash) {
+      videoData["image_hash"] = params.videoThumbnailHash;
+    } else if (params.videoThumbnailUrl) {
+      videoData["image_url"] = params.videoThumbnailUrl;
+    }
+    objectStorySpec["video_data"] = videoData;
+  } else if (isCarousel && imageItems.length >= 2) {
+    const childAttachments = imageItems.slice(0, 10).map((item, idx) => {
+      const cardLink = item.destinationUrl?.trim() || params.destinationUrl;
+      const card: Record<string, unknown> = {
+        link: cardLink,
+        name: item.headline?.trim() || `${params.headline.trim()} (${idx + 1})`,
+        call_to_action: {
+          type: ctaType,
+          value: { link: cardLink },
+        },
+      };
+      const cardDesc = item.description?.trim() || params.description?.trim();
+      if (cardDesc) card["description"] = cardDesc;
+      if (item.metaImageHash) {
+        card["image_hash"] = item.metaImageHash;
+      } else if (item.url && /^https:\/\//i.test(item.url)) {
+        card["picture"] = item.url;
+      }
+      return card;
+    });
+    const linkData: Record<string, unknown> = {
+      link: params.destinationUrl,
+      message: params.primaryText.trim(),
+      child_attachments: childAttachments,
+      multi_share_optimized: true,
+    };
+    if (params.displayLink?.trim()) {
+      linkData["caption"] = params.displayLink.trim();
+    }
+    objectStorySpec["link_data"] = linkData;
+  } else {
+    const linkData: Record<string, unknown> = {
+      link: params.destinationUrl,
+      message: params.primaryText.trim(),
+      name: params.headline.trim(),
+      call_to_action: {
+        type: ctaType,
+        value: { link: params.destinationUrl },
+      },
+    };
+    if (params.description?.trim()) {
+      linkData["description"] = params.description.trim();
+    }
+    if (params.displayLink?.trim()) {
+      linkData["caption"] = params.displayLink.trim();
+    }
+    const singleHash = params.imageHash || imageItems[0]?.metaImageHash;
+    if (singleHash) {
+      linkData["image_hash"] = singleHash;
+    } else if (params.mediaUrl && /^https:\/\//i.test(params.mediaUrl)) {
+      linkData["picture"] = params.mediaUrl;
+    }
+    objectStorySpec["link_data"] = linkData;
   }
 
   return {
@@ -1012,6 +1234,15 @@ export function enrichAdsWorkspaceFromAudits(params: {
         if (typeof after["metaImageHash"] === "string") {
           aNext.metaImageHash = after["metaImageHash"];
         }
+        if (typeof after["metaVideoId"] === "string") {
+          aNext.metaVideoId = after["metaVideoId"];
+        }
+        if (typeof after["adFormat"] === "string") {
+          aNext.adFormat = after["adFormat"] as MetaAdFormat;
+        }
+        if (Array.isArray(after["mediaItems"])) {
+          aNext.mediaItems = after["mediaItems"] as MetaAdMediaItem[];
+        }
         if (typeof after["callToActionType"] === "string") {
           aNext.callToActionType = after["callToActionType"] as MetaAdCallToActionType;
         }
@@ -1059,6 +1290,15 @@ export function enrichAdsWorkspaceFromAudits(params: {
       }
       if (typeof after["metaImageHash"] === "string") {
         next.metaImageHash = after["metaImageHash"];
+      }
+      if (typeof after["metaVideoId"] === "string") {
+        next.metaVideoId = after["metaVideoId"];
+      }
+      if (typeof after["adFormat"] === "string") {
+        next.adFormat = after["adFormat"] as MetaAdFormat;
+      }
+      if (Array.isArray(after["mediaItems"])) {
+        next.mediaItems = after["mediaItems"] as MetaAdMediaItem[];
       }
       if (typeof after["callToActionType"] === "string") {
         next.callToActionType = after["callToActionType"] as MetaAdCallToActionType;
