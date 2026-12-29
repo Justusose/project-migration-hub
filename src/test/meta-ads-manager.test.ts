@@ -10,6 +10,7 @@ import {
   type MetaCampaignEntity,
 } from "../lib/meta-capabilities";
 import {
+  buildMetaAdSetCreatePayload,
   validateMetaAdCreationPolicy,
   validatePublicHttpsUrl,
   type CreateLiveCampaignInput,
@@ -309,6 +310,32 @@ describe("Live Meta Marketing API Ads Manager", () => {
     expect(setCall?.body?.["campaign_id"]).toBe("meta_cmp_9001");
     expect(setCall?.body?.["status"]).toBe("PAUSED");
     expect(setCall?.body?.["daily_budget"]).toBe("500000");
+    const setTargeting = setCall?.body?.["targeting"] as Record<string, unknown>;
+    expect(setTargeting?.["age_min"]).toBe(21);
+    expect(setTargeting?.["age_max"]).toBe(45);
+    expect(setTargeting?.["age_range"]).toBeUndefined();
+    expect(setTargeting?.["targeting_automation"]).toEqual({ advantage_audience: 0 });
+    expect(setTargeting?.["publisher_platforms"]).toEqual(["facebook", "instagram"]);
+
+    const advantagePayload = buildMetaAdSetCreatePayload({
+      name: "Advantage+ Test",
+      metaCampaignId: "meta_cmp_9001",
+      dailyBudgetMinor: 500000,
+      optimizationGoal: "LINK_CLICKS",
+      billingEvent: "IMPRESSIONS",
+      targeting: {
+        countries: ["NG"],
+        ageMin: 21,
+        ageMax: 45,
+        genders: [],
+        advantagePlusPlacements: true,
+      },
+    });
+    const advantageTargeting = advantagePayload["targeting"] as Record<string, unknown>;
+    expect(advantageTargeting?.["age_min"]).toBe(21);
+    expect(advantageTargeting?.["age_max"]).toBe(65);
+    expect(advantageTargeting?.["age_range"]).toEqual([21, 45]);
+    expect(advantageTargeting?.["targeting_automation"]).toEqual({ advantage_audience: 1 });
 
     const creCall = calls.find((c) => c.url.endsWith("/act_555001/adcreatives"));
     const storySpec = creCall?.body?.["object_story_spec"] as Record<string, unknown>;

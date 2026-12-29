@@ -461,18 +461,25 @@ export function buildMetaAdSetCreatePayload(params: {
   targeting: MetaAdTargetingSpec;
   schedule?: MetaAdScheduleSpec | undefined;
 }): Record<string, unknown> {
+  const useAdvantageAudience = !(
+    !params.targeting.advantagePlusPlacements && params.targeting.publisherPlatforms?.length
+  );
   const targetingPayload: Record<string, unknown> = {
     geo_locations: {
       countries: params.targeting.countries,
     },
-    age_min: params.targeting.ageMin,
-    age_max: params.targeting.ageMax,
+    age_min: useAdvantageAudience ? Math.min(params.targeting.ageMin, 25) : params.targeting.ageMin,
+    age_max: useAdvantageAudience ? 65 : params.targeting.ageMax,
   };
+  if (useAdvantageAudience && (params.targeting.ageMax < 65 || params.targeting.ageMin > 25)) {
+    targetingPayload["age_range"] = [params.targeting.ageMin, params.targeting.ageMax];
+  }
   if (params.targeting.genders.length > 0) {
     targetingPayload["genders"] = params.targeting.genders;
   }
-  if (!params.targeting.advantagePlusPlacements && params.targeting.publisherPlatforms?.length) {
+  if (!useAdvantageAudience) {
     targetingPayload["publisher_platforms"] = params.targeting.publisherPlatforms;
+    targetingPayload["targeting_automation"] = { advantage_audience: 0 };
   } else {
     targetingPayload["targeting_automation"] = { advantage_audience: 1 };
   }
