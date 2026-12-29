@@ -448,6 +448,7 @@ export function buildMetaCampaignCreatePayload(params: {
     status: "PAUSED",
     buying_type: "AUCTION",
     special_ad_categories: categories,
+    is_adset_budget_sharing_enabled: false,
   };
 }
 

@@ -303,6 +303,7 @@ describe("Live Meta Marketing API Ads Manager", () => {
     const cmpCall = calls.find((c) => c.url.endsWith("/act_555001/campaigns"));
     expect(cmpCall?.body?.["status"]).toBe("PAUSED");
     expect(cmpCall?.body?.["objective"]).toBe("OUTCOME_SALES");
+    expect(cmpCall?.body?.["is_adset_budget_sharing_enabled"]).toBe(false);
 
     const setCall = calls.find((c) => c.url.endsWith("/act_555001/adsets"));
     expect(setCall?.body?.["campaign_id"]).toBe("meta_cmp_9001");
