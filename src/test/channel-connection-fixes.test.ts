@@ -625,4 +625,216 @@ describe("Channel connection regressions (FB 23502, IG discovery, WA 500 JSON, T
     expect(htmlE).not.toContain("23505");
     expect(htmlE).not.toContain("tenant_channel_configs_active_account_uidx");
   });
+
+  it("discovers Facebook Pages via /me/assigned_pages fallback, granular_scopes, and /me/businesses without requesting IG fields, and handles 23505 conflicts cleanly", async () => {
+    process.env["META_APP_ID"] = "2673130536451402";
+    process.env["META_APP_SECRET"] = "meta_secret_fb_discovery";
+    process.env["META_FACEBOOK_CONFIG_ID"] = "888777666555444";
+
+    const uid = "88888888-8888-4888-8888-888888888888";
+    let scenario: "assigned_fallback" | "granular" | "businesses" | "pg_23505" =
+      "assigned_fallback";
+    const requestedMetaUrls: string[] = [];
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/auth/v1/user")) {
+        return new Response(JSON.stringify({ id: uid, email: "fb@test.local" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (scenario === "pg_23505" && url.includes("/rest/v1/tenant_channel_configs") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            code: "23505",
+            message:
+              'duplicate key value violates unique constraint "tenant_channel_configs_active_account_uidx"',
+          }),
+          { status: 409, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/rest/v1/")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("graph.facebook.com")) {
+        requestedMetaUrls.push(url);
+      }
+      if (url.includes("/oauth/access_token")) {
+        return new Response(JSON.stringify({ access_token: "fb_suat_tok_1" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/me?fields=id")) {
+        return new Response(JSON.stringify({ id: "meta_fb_u_1", name: "Ngozi Merchant" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/me/permissions")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { permission: "pages_show_list", status: "granted" },
+              { permission: "pages_read_engagement", status: "granted" },
+              { permission: "pages_messaging", status: "granted" },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/debug_token")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              is_valid: true,
+              user_id: "meta_fb_u_1",
+              scopes: ["pages_show_list", "pages_read_engagement", "pages_messaging"],
+              ...(scenario === "granular"
+                ? {
+                    granular_scopes: [
+                      { scope: "pages_show_list", target_ids: ["pg_granular_101"] },
+                    ],
+                  }
+                : {}),
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/me/accounts")) {
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/me/assigned_pages")) {
+        if (scenario === "assigned_fallback") {
+          if (url.includes("tasks")) {
+            return new Response(
+              JSON.stringify({ error: { code: 100, message: "Tried accessing nonexisting field (tasks)" } }),
+              { status: 400, headers: { "content-type": "application/json" } },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              data: [{ id: "pg_assigned_99", name: "Assigned Hair Studio", access_token: "tok_99" }],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/pg_granular_101?")) {
+        return new Response(
+          JSON.stringify({
+            id: "pg_granular_101",
+            name: "Granular Leather Co",
+            access_token: "tok_gran_101",
+            tasks: ["MANAGE", "MESSAGING"],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/me/businesses")) {
+        if (scenario === "businesses" || scenario === "pg_23505") {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: "biz_fb_55",
+                  name: "Lagos Commerce Portfolio",
+                  owned_pages: {
+                    data: [
+                      {
+                        id: "pg_biz_55",
+                        name: "Business Portfolio Bakery",
+                        access_token: "tok_biz_55",
+                        tasks: ["MANAGE", "MESSAGING"],
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("?fields=id,tasks")) {
+        return new Response(JSON.stringify({ id: "pg_assigned_99", tasks: ["MANAGE", "MESSAGING"] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/subscribed_apps")) {
+        return new Response(JSON.stringify({ success: true, data: [{ id: "2673130536451402" }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    }) as typeof globalThis.fetch;
+
+    const runFbOAuth = async (code: string) => {
+      const startRes = await handleApiRequest(
+        makeAuthReq("https://selliboo.com.ng/api/oauth/meta/start?channel=facebook"),
+      );
+      expect(startRes?.status).toBe(200);
+      const startJson = (await startRes!.json()) as { url: string };
+      const state = new URL(startJson.url).searchParams.get("state")!;
+      return handleApiRequest(
+        new Request(
+          `https://selliboo.com.ng/api/oauth/meta/callback?code=${code}&state=${encodeURIComponent(state)}`,
+        ),
+      );
+    };
+
+    // 1. /me/assigned_pages basic-fields fallback succeeds and never requests IG fields on FB login
+    const cb1 = await runFbOAuth("fb_assigned_1");
+    expect(cb1?.status).toBe(200);
+    expect(await cb1!.text()).toContain("Assigned Hair Studio");
+    expect((await getStoreChannels(uid, { bypassCache: true }))?.facebook?.pageId).toBe(
+      "pg_assigned_99",
+    );
+    expect(requestedMetaUrls.some((u) => u.includes("instagram_business_account"))).toBe(false);
+
+    // 2. debug_token.granular_scopes Page discovery succeeds when /me/accounts & /me/assigned_pages are []
+    scenario = "granular";
+    const cb2 = await runFbOAuth("fb_gran_2");
+    expect(cb2?.status).toBe(200);
+    expect(await cb2!.text()).toContain("Granular Leather Co");
+    expect((await getStoreChannels(uid, { bypassCache: true }))?.facebook?.pageId).toBe(
+      "pg_granular_101",
+    );
+
+    // 3. /me/businesses owned_pages discovery succeeds when /me/accounts & /me/assigned_pages are []
+    scenario = "businesses";
+    const cb3 = await runFbOAuth("fb_biz_3");
+    expect(cb3?.status).toBe(200);
+    expect(await cb3!.text()).toContain("Business Portfolio Bakery");
+    expect((await getStoreChannels(uid, { bypassCache: true }))?.facebook?.pageId).toBe("pg_biz_55");
+
+    // 4. PG 23505 conflict during Facebook OAuth returns clean friendly message without raw SQL
+    process.env["SUPABASE_URL"] = "https://example.supabase.co";
+    process.env["SUPABASE_SERVICE_ROLE_KEY"] = "service_role_key_test";
+    scenario = "pg_23505";
+    const cb4 = await runFbOAuth("fb_conflict_4");
+    expect(cb4?.status).toBe(400);
+    const html4 = await cb4!.text();
+    expect(html4).toContain("already connected to another Selliboo workspace");
+    expect(html4).not.toContain("23505");
+    expect(html4).not.toContain("tenant_channel_configs_active_account_uidx");
+  });
 });

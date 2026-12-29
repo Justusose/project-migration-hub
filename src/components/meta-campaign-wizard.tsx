@@ -443,7 +443,9 @@ export function MetaCampaignWizard({
     return null;
   }
 
-  function handleNext() {
+  function handleNext(e?: React.MouseEvent<HTMLButtonElement>) {
+    e?.preventDefault();
+    e?.stopPropagation();
     const err = validateStep(step);
     if (err) {
       setFormError(err);
@@ -1509,9 +1511,10 @@ export function MetaCampaignWizard({
           <div className="flex items-center gap-2">
             {step < 3 ? (
               <button
+                key="wizard-next"
                 type="button"
                 disabled={busy}
-                onClick={handleNext}
+                onClick={(e) => handleNext(e)}
                 className="btn btn-primary btn-sm inline-flex items-center gap-1.5"
               >
                 <span>Next: {step === 1 ? "Ad Set" : "Ad Creative"}</span>
@@ -1519,6 +1522,7 @@ export function MetaCampaignWizard({
               </button>
             ) : (
               <button
+                key="wizard-submit"
                 type="submit"
                 disabled={busy || adAccounts.length === 0 || connectedFbPages.length === 0}
                 className="btn btn-primary btn-sm inline-flex items-center gap-1.5"

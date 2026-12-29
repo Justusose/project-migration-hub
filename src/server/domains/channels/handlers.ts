@@ -1714,23 +1714,39 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
     const shouldCheckInstagram = isBundleChannel || isInstagramOnlyChannel;
     const shouldCheckWhatsApp = isBundleChannel || isWhatsAppChannel;
 
+    const pageFieldsWithIg =
+      "id,name,access_token,tasks,instagram_business_account{id,username},connected_instagram_account{id,username}";
+    const pageFieldsWithoutIg = "id,name,access_token,tasks";
+    const primaryPageFields = shouldCheckInstagram ? pageFieldsWithIg : pageFieldsWithoutIg;
+
     let pages: MetaPageNode[] = [];
     if (shouldCheckPages) {
       const primaryPages = await fetchAllMetaGraphPages<MetaPageNode>(
-        "https://graph.facebook.com/v21.0/me/accounts?fields=id,name,access_token,tasks,instagram_business_account{id,username},connected_instagram_account{id,username}&limit=50",
+        `https://graph.facebook.com/v21.0/me/accounts?fields=${primaryPageFields}&limit=50`,
         accessToken,
         10,
       );
       if (primaryPages.ok) {
         pages = primaryPages.items;
       } else {
-        const basicPages = await fetchAllMetaGraphPages<MetaPageNode>(
-          "https://graph.facebook.com/v21.0/me/accounts?fields=id,name,access_token&limit=50",
-          accessToken,
-          10,
-        );
-        if (basicPages.ok) {
-          pages = basicPages.items;
+        const secondaryPages = shouldCheckInstagram
+          ? await fetchAllMetaGraphPages<MetaPageNode>(
+              `https://graph.facebook.com/v21.0/me/accounts?fields=${pageFieldsWithoutIg}&limit=50`,
+              accessToken,
+              10,
+            )
+          : null;
+        if (secondaryPages?.ok) {
+          pages = secondaryPages.items;
+        } else {
+          const basicPages = await fetchAllMetaGraphPages<MetaPageNode>(
+            "https://graph.facebook.com/v21.0/me/accounts?fields=id,name,access_token&limit=50",
+            accessToken,
+            10,
+          );
+          if (basicPages.ok) {
+            pages = basicPages.items;
+          }
         }
       }
 
@@ -1738,12 +1754,21 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
       if (pages.length === 0) {
         try {
           const assignedPages = await fetchAllMetaGraphPages<MetaPageNode>(
-            "https://graph.facebook.com/v21.0/me/assigned_pages?fields=id,name,access_token,tasks,instagram_business_account{id,username},connected_instagram_account{id,username}&limit=50",
+            `https://graph.facebook.com/v21.0/me/assigned_pages?fields=${primaryPageFields}&limit=50`,
             accessToken,
             5,
           );
           if (assignedPages.ok && assignedPages.items.length > 0) {
             pages = assignedPages.items;
+          } else if (!assignedPages.ok) {
+            const basicAssignedPages = await fetchAllMetaGraphPages<MetaPageNode>(
+              "https://graph.facebook.com/v21.0/me/assigned_pages?fields=id,name,access_token&limit=50",
+              accessToken,
+              5,
+            );
+            if (basicAssignedPages.ok && basicAssignedPages.items.length > 0) {
+              pages = basicAssignedPages.items;
+            }
           }
         } catch {
           // Non-fatal fallback
@@ -1846,9 +1871,13 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
       }
     }
 
-    // Deep Instagram discovery fallbacks (granular_scopes target IDs, /page/instagram_accounts, user-token retry, /me/businesses)
-    // Only executes when Instagram is requested and primary discovery yielded zero Instagram accounts.
-    if (shouldCheckInstagram && linkedIgIds.size === 0 && assignedIgList.length === 0) {
+    const needsDeepPageDiscovery = shouldCheckPages && pages.length === 0;
+    const needsDeepIgDiscovery =
+      shouldCheckInstagram && linkedIgIds.size === 0 && assignedIgList.length === 0;
+
+    // Deep Page & Instagram discovery fallbacks (granular_scopes target IDs, /page/instagram_accounts, user-token retry, /me/businesses)
+    // Executes when primary Page discovery yielded zero Pages or when Instagram is requested and primary discovery yielded zero Instagram accounts.
+    if (needsDeepPageDiscovery || needsDeepIgDiscovery) {
       const addDiscoveredPage = (candidate: MetaPageNode) => {
         if (!candidate.id) return;
         const existing = pages.find((p) => p.id === candidate.id);
@@ -1887,7 +1916,7 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
       };
 
       const enrichPageInstagram = async (page: MetaPageNode) => {
-        if (!page.id) return;
+        if (!page.id || !shouldCheckInstagram) return;
         const existingIg = page.instagram_business_account ?? page.connected_instagram_account;
         if (existingIg?.id) {
           linkedIgIds.add(existingIg.id);
@@ -1942,12 +1971,17 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
       };
 
       // Step A: Re-check any already-discovered pages via user token & /instagram_accounts edge
-      for (const page of pages) {
-        await enrichPageInstagram(page);
+      if (needsDeepIgDiscovery) {
+        for (const page of pages) {
+          await enrichPageInstagram(page);
+        }
       }
 
       // Step B: Inspect debug_token granular_scopes target IDs for Pages and Instagram accounts
-      if (linkedIgIds.size === 0 && assignedIgList.length === 0) {
+      const needStepB =
+        (shouldCheckPages && pages.length === 0) ||
+        (shouldCheckInstagram && linkedIgIds.size === 0 && assignedIgList.length === 0);
+      if (needStepB) {
         const granularPageIds = new Set<string>();
         const granularIgIds = new Set<string>();
         for (const gs of introspected.granularScopes ?? []) {
@@ -1955,7 +1989,12 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
             gs.scope === "pages_show_list" ||
             gs.scope === "pages_read_engagement" ||
             gs.scope === "pages_messaging" ||
-            gs.scope === "pages_manage_metadata";
+            gs.scope === "pages_manage_metadata" ||
+            gs.scope === "pages_manage_posts" ||
+            gs.scope === "pages_read_user_content" ||
+            gs.scope === "pages_manage_engagement" ||
+            gs.scope === "pages_manage_ads" ||
+            gs.scope === "leads_retrieval";
           const isIgScope =
             gs.scope === "instagram_basic" ||
             gs.scope === "instagram_manage_messages" ||
@@ -1964,15 +2003,19 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
           for (const targetId of gs.targetIds ?? []) {
             const cleanId = String(targetId || "").trim();
             if (!cleanId) continue;
-            if (isPageScope && !pages.some((p) => p.id === cleanId)) granularPageIds.add(cleanId);
-            if (isIgScope && !linkedIgIds.has(cleanId)) granularIgIds.add(cleanId);
+            if (shouldCheckPages && isPageScope && !pages.some((p) => p.id === cleanId)) {
+              granularPageIds.add(cleanId);
+            }
+            if (shouldCheckInstagram && isIgScope && !linkedIgIds.has(cleanId)) {
+              granularIgIds.add(cleanId);
+            }
           }
         }
 
         for (const pageId of granularPageIds) {
           try {
             let pRes = await fetch(
-              `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(pageId)}?fields=id,name,access_token,tasks,instagram_business_account{id,username},connected_instagram_account{id,username}`,
+              `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(pageId)}?fields=${primaryPageFields}`,
               { headers: { Authorization: `Bearer ${accessToken}` } },
             );
             if (!pRes.ok) {
@@ -1981,11 +2024,19 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
                 { headers: { Authorization: `Bearer ${accessToken}` } },
               );
             }
+            if (!pRes.ok) {
+              pRes = await fetch(
+                `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(pageId)}?fields=id,name`,
+                { headers: { Authorization: `Bearer ${accessToken}` } },
+              );
+            }
             if (pRes.ok) {
               const pJson = (await pRes.json()) as MetaPageNode;
               if (pJson.id) {
                 addDiscoveredPage(pJson);
-                await enrichPageInstagram(pJson);
+                if (shouldCheckInstagram) {
+                  await enrichPageInstagram(pJson);
+                }
               }
             }
           } catch {
@@ -2011,7 +2062,10 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
       }
 
       // Step C: Business Portfolio discovery (/me/businesses owned_pages, client_pages & Instagram accounts)
-      if (linkedIgIds.size === 0 && assignedIgList.length === 0) {
+      const needStepC =
+        (shouldCheckPages && pages.length === 0) ||
+        (shouldCheckInstagram && linkedIgIds.size === 0 && assignedIgList.length === 0);
+      if (needStepC) {
         type BizIgNode = {
           id?: string;
           name?: string;
@@ -2022,8 +2076,11 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
           instagram_accounts?: { data?: MetaIgNode[]; paging?: { next?: string } };
         };
         try {
+          const bizFields = shouldCheckInstagram
+            ? `id,name,owned_pages{${pageFieldsWithIg}},client_pages{${pageFieldsWithIg}},owned_instagram_accounts{id,username},client_instagram_accounts{id,username},instagram_accounts{id,username}`
+            : `id,name,owned_pages{${pageFieldsWithoutIg}},client_pages{${pageFieldsWithoutIg}}`;
           let bizRes = await fetchAllMetaGraphPages<BizIgNode>(
-            `https://graph.facebook.com/${META_GRAPH_API_VERSION}/me/businesses?fields=id,name,owned_pages{id,name,access_token,tasks,instagram_business_account{id,username},connected_instagram_account{id,username}},client_pages{id,name,access_token,tasks,instagram_business_account{id,username},connected_instagram_account{id,username}},owned_instagram_accounts{id,username},client_instagram_accounts{id,username},instagram_accounts{id,username}`,
+            `https://graph.facebook.com/${META_GRAPH_API_VERSION}/me/businesses?fields=${bizFields}`,
             accessToken,
             5,
           );
@@ -2049,33 +2106,43 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
                 ...(b.instagram_accounts?.data ?? []),
               ];
 
-              if (
-                b.id &&
-                !b.owned_pages &&
-                !b.client_pages &&
-                !b.owned_instagram_accounts &&
-                !b.client_instagram_accounts &&
-                !b.instagram_accounts
-              ) {
+              const hasInlineEdges = Boolean(
+                b.owned_pages ||
+                  b.client_pages ||
+                  (shouldCheckInstagram &&
+                    (b.owned_instagram_accounts ||
+                      b.client_instagram_accounts ||
+                      b.instagram_accounts)),
+              );
+              if (b.id && !hasInlineEdges) {
                 for (const pageEdge of ["owned_pages", "client_pages"]) {
-                  const ep = await fetchAllMetaGraphPages<MetaPageNode>(
-                    `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(b.id)}/${pageEdge}?fields=id,name,access_token,tasks,instagram_business_account{id,username},connected_instagram_account{id,username}`,
+                  let ep = await fetchAllMetaGraphPages<MetaPageNode>(
+                    `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(b.id)}/${pageEdge}?fields=${primaryPageFields}`,
                     accessToken,
                     5,
                   ).catch(() => ({ ok: false as const, items: [] as MetaPageNode[] }));
+                  if (!ep.ok) {
+                    ep = await fetchAllMetaGraphPages<MetaPageNode>(
+                      `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(b.id)}/${pageEdge}?fields=id,name,access_token`,
+                      accessToken,
+                      5,
+                    ).catch(() => ({ ok: false as const, items: [] as MetaPageNode[] }));
+                  }
                   if (ep.ok) pageBatches.push(...ep.items);
                 }
-                for (const igEdge of [
-                  "owned_instagram_accounts",
-                  "client_instagram_accounts",
-                  "instagram_accounts",
-                ]) {
-                  const eig = await fetchAllMetaGraphPages<MetaIgNode>(
-                    `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(b.id)}/${igEdge}?fields=id,username`,
-                    accessToken,
-                    5,
-                  ).catch(() => ({ ok: false as const, items: [] as MetaIgNode[] }));
-                  if (eig.ok) igBatches.push(...eig.items);
+                if (shouldCheckInstagram) {
+                  for (const igEdge of [
+                    "owned_instagram_accounts",
+                    "client_instagram_accounts",
+                    "instagram_accounts",
+                  ]) {
+                    const eig = await fetchAllMetaGraphPages<MetaIgNode>(
+                      `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(b.id)}/${igEdge}?fields=id,username`,
+                      accessToken,
+                      5,
+                    ).catch(() => ({ ok: false as const, items: [] as MetaIgNode[] }));
+                    if (eig.ok) igBatches.push(...eig.items);
+                  }
                 }
               }
 
@@ -2083,10 +2150,14 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
                 if (!p.id) continue;
                 const enrichedPage: MetaPageNode = { ...p, ...bizMeta };
                 addDiscoveredPage(enrichedPage);
-                await enrichPageInstagram(enrichedPage);
+                if (shouldCheckInstagram) {
+                  await enrichPageInstagram(enrichedPage);
+                }
               }
-              for (const ig of igBatches) {
-                addAssignedIg(ig);
+              if (shouldCheckInstagram) {
+                for (const ig of igBatches) {
+                  addAssignedIg(ig);
+                }
               }
             }
           }
@@ -2100,9 +2171,11 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
       for (const p of pages) {
         if (p.id) pagesWithId.push(p as MetaPageNode & { id: string });
       }
-      for (const p of pagesWithId) {
-        const ig = p.instagram_business_account ?? p.connected_instagram_account;
-        if (ig?.id) linkedIgIds.add(ig.id);
+      if (shouldCheckInstagram) {
+        for (const p of pagesWithId) {
+          const ig = p.instagram_business_account ?? p.connected_instagram_account;
+          if (ig?.id) linkedIgIds.add(ig.id);
+        }
       }
     }
 
@@ -3099,6 +3172,18 @@ export async function handleMetaOAuthCallback(request: Request): Promise<Respons
       discoveredAssetsCount: discoveryRes?.assets.length ?? discoveredCount,
     });
   } catch (err) {
+    if (isChannelActiveAccountConflictError(err)) {
+      const conflictMessage = formatChannelAssetConflictMessage(
+        err,
+        "One of these Meta accounts is already connected to another Selliboo workspace. Disconnect it from that workspace first, then try connecting here again.",
+      );
+      return oauthPopupHtml({
+        ok: false,
+        channel: verifiedState.channel,
+        message: conflictMessage,
+        targetOrigin: verifiedState.returnOrigin,
+      });
+    }
     const rawDetail = err instanceof Error ? err.message.trim() : "";
     const safeDetail = rawDetail ? redactSensitiveDiagnosticText(rawDetail).slice(0, 220) : "";
     console.error("[meta-oauth-callback] failed:", safeDetail || "unknown error");
