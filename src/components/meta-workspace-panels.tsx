@@ -2229,6 +2229,11 @@ export function IgConversionsApiCard({ onToast }: { onToast: (msg: string) => vo
                         >
                           {ev.status}
                         </span>
+                        {ev.lastError && (
+                          <p className="mt-0.5 max-w-[260px] text-[10px] leading-snug text-[#524E6E]">
+                            {ev.lastError}
+                          </p>
+                        )}
                       </td>
                     </tr>
                   ))}

@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { AppShell, useProfile } from "@/components/app-shell";
+import { IgConversionsApiCard } from "@/components/meta-workspace-panels";
 import { ChannelsSubPage } from "@/components/settings-channels";
 import {
   BillingSubPage,
@@ -423,26 +424,29 @@ function SettingsPage() {
               )}
 
               {activeTab === "channels" && (
-                <ChannelsSubPage
-                  channelsStatus={workspace.channels}
-                  storagePersistent={workspace.envStatus?.storagePersistent}
-                  defaultPhone={profile?.phone ?? ""}
-                  onRefresh={handleRefreshWorkspace}
-                  onToast={showToast}
-                  initialPermissionsChannel={permissions}
-                  initialReconnectCapabilities={capabilities}
-                  initialDiscoverySessionId={pendingMetaSession}
-                  onConsumedDiscoverySession={() => setPendingMetaSession(null)}
-                  externalFeedback={channelFeedback}
-                  onClearExternalFeedback={() => setChannelFeedback(null)}
-                  onClearPermissionSearch={() => {
-                    void navigate({
-                      to: "/settings",
-                      search: { tab: "channels" },
-                      replace: true,
-                    });
-                  }}
-                />
+                <div className="space-y-5">
+                  <ChannelsSubPage
+                    channelsStatus={workspace.channels}
+                    storagePersistent={workspace.envStatus?.storagePersistent}
+                    defaultPhone={profile?.phone ?? ""}
+                    onRefresh={handleRefreshWorkspace}
+                    onToast={showToast}
+                    initialPermissionsChannel={permissions}
+                    initialReconnectCapabilities={capabilities}
+                    initialDiscoverySessionId={pendingMetaSession}
+                    onConsumedDiscoverySession={() => setPendingMetaSession(null)}
+                    externalFeedback={channelFeedback}
+                    onClearExternalFeedback={() => setChannelFeedback(null)}
+                    onClearPermissionSearch={() => {
+                      void navigate({
+                        to: "/settings",
+                        search: { tab: "channels" },
+                        replace: true,
+                      });
+                    }}
+                  />
+                  <IgConversionsApiCard onToast={showToast} />
+                </div>
               )}
 
               {activeTab === "payments" && (
