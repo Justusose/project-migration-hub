@@ -10,7 +10,9 @@ import {
   type MetaCampaignEntity,
 } from "../lib/meta-capabilities";
 import {
+  buildMetaAdCreativeCreatePayload,
   buildMetaAdSetCreatePayload,
+  buildMetaCampaignCreatePayload,
   validateMetaAdCreationPolicy,
   validatePublicHttpsUrl,
   type CreateLiveCampaignInput,
@@ -193,6 +195,10 @@ function buildValidCampaignPayload(
     pageId: "page_live_101",
     instagramActorId: "ig_live_202",
     campaignName: "Harmattan Capsule Launch",
+    buyingType: "AUCTION",
+    budgetStrategy: "adset",
+    budgetType: "daily",
+    bidStrategy: "LOWEST_COST_WITHOUT_CAP",
     objective: "OUTCOME_SALES",
     specialAdCategories: [],
     dailyBudgetMajor: 5000,
@@ -1333,5 +1339,127 @@ describe("Live Meta Marketing API Ads Manager", () => {
       ),
     );
     expect(lockedRes?.status).toBe(409);
+  });
+
+  it("includes destination_type and promoted_object on ad sets, supports CBO/ABO budgets, maps extended creative fields, and enforces conversion/lifetime policy rules", () => {
+    const engagementAdSet = buildMetaAdSetCreatePayload({
+      name: "Engagement Post Boost",
+      metaCampaignId: "meta_cmp_eng_1",
+      objective: "OUTCOME_ENGAGEMENT",
+      destinationType: "ON_POST",
+      optimizationGoal: "POST_ENGAGEMENT",
+      billingEvent: "IMPRESSIONS",
+      dailyBudgetMinor: 500_000,
+      pageId: "page_live_101",
+      targeting: {
+        countries: ["NG"],
+        ageMin: 21,
+        ageMax: 45,
+        genders: [],
+        advantageAudience: true,
+        advantagePlusPlacements: true,
+      },
+    });
+    expect(engagementAdSet["destination_type"]).toBe("ON_POST");
+    expect(engagementAdSet["promoted_object"]).toEqual({ page_id: "page_live_101" });
+
+    const salesPixelAdSet = buildMetaAdSetCreatePayload({
+      name: "Website Purchase Conversions",
+      metaCampaignId: "meta_cmp_sales_1",
+      objective: "OUTCOME_SALES",
+      destinationType: "WEBSITE",
+      optimizationGoal: "OFFSITE_CONVERSIONS",
+      billingEvent: "IMPRESSIONS",
+      dailyBudgetMinor: 750_000,
+      pageId: "page_live_101",
+      promotedObject: {
+        pixelId: "998877665544",
+        customEventType: "PURCHASE",
+      },
+      targeting: {
+        countries: ["NG"],
+        ageMin: 21,
+        ageMax: 45,
+        genders: [],
+        advantageAudience: false,
+        advantagePlusPlacements: true,
+      },
+    });
+    expect(salesPixelAdSet["destination_type"]).toBe("WEBSITE");
+    expect(salesPixelAdSet["promoted_object"]).toEqual({
+      pixel_id: "998877665544",
+      custom_event_type: "PURCHASE",
+    });
+
+    const cboCampaign = buildMetaCampaignCreatePayload({
+      name: "CBO Holiday Sale",
+      objective: "OUTCOME_SALES",
+      specialAdCategories: [],
+      budgetStrategy: "campaign",
+      dailyBudgetMinor: 1_000_000,
+    });
+    expect(cboCampaign["daily_budget"]).toBe("1000000");
+    expect(cboCampaign["is_adset_budget_sharing_enabled"]).toBeUndefined();
+
+    const aboCampaign = buildMetaCampaignCreatePayload({
+      name: "ABO Holiday Sale",
+      objective: "OUTCOME_SALES",
+      specialAdCategories: [],
+      budgetStrategy: "adset",
+    });
+    expect(aboCampaign["daily_budget"]).toBeUndefined();
+    expect(aboCampaign["is_adset_budget_sharing_enabled"]).toBe(false);
+
+    const creativePayload = buildMetaAdCreativeCreatePayload({
+      name: "Extended Creative",
+      pageId: "page_live_101",
+      instagramActorId: "ig_live_202",
+      headline: "Shop New Arrivals",
+      primaryText: "Same-day dispatch across Lagos.",
+      description: "Free delivery on orders over ₦50,000",
+      displayLink: "selliboo.com.ng",
+      urlTags: "utm_source=meta&utm_medium=paid_social",
+      destinationUrl: "https://selliboo.com.ng/shop/new",
+      callToActionType: "SHOP_NOW",
+    });
+    expect(creativePayload["url_tags"]).toBe("utm_source=meta&utm_medium=paid_social");
+    const linkData = (
+      (creativePayload["object_story_spec"] as Record<string, unknown>)?.["link_data"] as Record<
+        string,
+        unknown
+      >
+    );
+    expect(linkData?.["description"]).toBe("Free delivery on orders over ₦50,000");
+    expect(linkData?.["caption"]).toBe("selliboo.com.ng");
+
+    const ngnAccount = {
+      currency: "NGN",
+      minDailyBudgetMinor: 160_000,
+      accountStatus: 1,
+      name: "Selliboo NGN",
+    };
+
+    const missingPixelResult = validateMetaAdCreationPolicy({
+      adAccount: ngnAccount,
+      input: buildValidCampaignPayload({
+        objective: "OUTCOME_SALES",
+        destinationType: "WEBSITE",
+        optimizationGoal: "OFFSITE_CONVERSIONS",
+        promotedObject: { pageId: "page_live_101" },
+      }),
+    });
+    expect(missingPixelResult.valid).toBe(false);
+    expect(missingPixelResult.issues.some((i) => /Pixel ID/i.test(i))).toBe(true);
+
+    const missingEndTimeResult = validateMetaAdCreationPolicy({
+      adAccount: ngnAccount,
+      input: buildValidCampaignPayload({
+        budgetType: "lifetime",
+        lifetimeBudgetMajor: 50_000,
+        schedule: undefined,
+      }),
+    });
+    expect(missingEndTimeResult.valid).toBe(false);
+    expect(missingEndTimeResult.issues.some((i) => /Schedule End/i.test(i))).toBe(true);
   });
 });

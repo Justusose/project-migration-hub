@@ -2565,11 +2565,19 @@ export async function createPausedCampaignHierarchy(params: {
   pageId: string;
   instagramActorId?: string | undefined;
   campaignName: string;
+  buyingType?: "AUCTION" | undefined;
+  budgetStrategy?: "adset" | "campaign" | undefined;
   objective: MetaCampaignEntity["objective"];
   specialAdCategories: string[];
+  budgetType?: "daily" | "lifetime" | undefined;
   dailyBudgetMinor: number;
+  lifetimeBudgetMinor?: number | undefined;
+  bidStrategy?: "LOWEST_COST_WITHOUT_CAP" | "COST_CAP" | undefined;
+  bidAmountMinor?: number | undefined;
   currency: string;
   adSetName: string;
+  destinationType?: string | undefined;
+  promotedObject?: MetaAdSetEntity["promotedObject"] | undefined;
   optimizationGoal?: string | undefined;
   billingEvent?: "IMPRESSIONS" | "LINK_CLICKS" | undefined;
   targetingSummary: string;
@@ -2578,6 +2586,9 @@ export async function createPausedCampaignHierarchy(params: {
   adName: string;
   headline: string;
   primaryText: string;
+  description?: string | undefined;
+  displayLink?: string | undefined;
+  urlTags?: string | undefined;
   destinationUrl: string;
   mediaUrl?: string | undefined;
   callToActionType?: MetaAdCallToActionType | undefined;
@@ -2610,6 +2621,8 @@ export async function createPausedCampaignHierarchy(params: {
     ...(params.metaCampaignId ? { metaCampaignId: params.metaCampaignId } : {}),
     name: params.campaignName.trim(),
     objective: params.objective,
+    buyingType: params.buyingType ?? "AUCTION",
+    budgetStrategy: params.budgetStrategy ?? "adset",
     specialAdCategories: params.specialAdCategories,
     dailyBudgetMinor: params.dailyBudgetMinor,
     currency: params.currency || "NGN",
@@ -2634,13 +2647,21 @@ export async function createPausedCampaignHierarchy(params: {
     ...(params.metaAdSetId ? { metaAdSetId: params.metaAdSetId } : {}),
     name: params.adSetName.trim(),
     dailyBudgetMinor: params.dailyBudgetMinor,
+    budgetType: params.budgetType ?? "daily",
+    ...(params.lifetimeBudgetMinor ? { lifetimeBudgetMinor: params.lifetimeBudgetMinor } : {}),
+    bidStrategy: params.bidStrategy ?? "LOWEST_COST_WITHOUT_CAP",
+    ...(params.bidAmountMinor ? { bidAmountMinor: params.bidAmountMinor } : {}),
+    ...(params.destinationType ? { destinationType: params.destinationType } : {}),
+    ...(params.promotedObject ? { promotedObject: params.promotedObject } : {}),
     optimizationGoal:
       params.optimizationGoal ??
       (params.objective === "OUTCOME_LEADS"
         ? "LEAD_GENERATION"
-        : params.objective === "OUTCOME_SALES"
-          ? "LINK_CLICKS"
-          : "LINK_CLICKS"),
+        : params.objective === "OUTCOME_ENGAGEMENT"
+          ? "POST_ENGAGEMENT"
+          : params.objective === "OUTCOME_AWARENESS"
+            ? "REACH"
+            : "LINK_CLICKS"),
     billingEvent: params.billingEvent ?? "IMPRESSIONS",
     targetingSummary: params.targetingSummary.trim() || "Nigeria · Ages 18–55",
     ...(params.targeting ? { targeting: params.targeting } : {}),
@@ -2666,6 +2687,9 @@ export async function createPausedCampaignHierarchy(params: {
     name: params.adName.trim(),
     headline: params.headline.trim(),
     primaryText: params.primaryText.trim(),
+    ...(params.description ? { description: params.description } : {}),
+    ...(params.displayLink ? { displayLink: params.displayLink } : {}),
+    ...(params.urlTags ? { urlTags: params.urlTags } : {}),
     destinationUrl: params.destinationUrl.trim(),
     ...(params.mediaUrl ? { mediaUrl: params.mediaUrl } : {}),
     ...(params.partnershipContentId ? { partnershipContentId: params.partnershipContentId } : {}),
@@ -2705,8 +2729,19 @@ export async function createPausedCampaignHierarchy(params: {
       ...(params.metaImageHash ? { metaImageHash: params.metaImageHash } : {}),
       ...(params.metaAdId ? { metaAdId: params.metaAdId } : {}),
       ...(params.callToActionType ? { callToActionType: params.callToActionType } : {}),
+      ...(params.description ? { description: params.description } : {}),
+      ...(params.displayLink ? { displayLink: params.displayLink } : {}),
+      ...(params.urlTags ? { urlTags: params.urlTags } : {}),
       ...(params.targeting ? { targeting: params.targeting } : {}),
       ...(params.schedule ? { schedule: params.schedule } : {}),
+      ...(params.buyingType ? { buyingType: params.buyingType } : {}),
+      ...(params.budgetStrategy ? { budgetStrategy: params.budgetStrategy } : {}),
+      ...(params.budgetType ? { budgetType: params.budgetType } : {}),
+      ...(params.lifetimeBudgetMinor ? { lifetimeBudgetMinor: params.lifetimeBudgetMinor } : {}),
+      ...(params.bidStrategy ? { bidStrategy: params.bidStrategy } : {}),
+      ...(params.bidAmountMinor ? { bidAmountMinor: params.bidAmountMinor } : {}),
+      ...(params.destinationType ? { destinationType: params.destinationType } : {}),
+      ...(params.promotedObject ? { promotedObject: params.promotedObject } : {}),
       creationStage,
       ...(params.failedStage ? { failedStage: params.failedStage } : {}),
       ...(params.failureMessage ? { failureMessage: params.failureMessage } : {}),
@@ -2840,6 +2875,9 @@ export async function persistUpdatedAdCreativeDraft(params: {
       destinationUrl: params.ad.destinationUrl,
       mediaUrl: params.ad.mediaUrl ?? null,
       callToActionType: params.ad.callToActionType ?? "SHOP_NOW",
+      ...(params.ad.description ? { description: params.ad.description } : {}),
+      ...(params.ad.displayLink ? { displayLink: params.ad.displayLink } : {}),
+      ...(params.ad.urlTags ? { urlTags: params.ad.urlTags } : {}),
       editedDraft: true,
       updatedAt: now,
     },

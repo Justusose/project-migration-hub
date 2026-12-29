@@ -1,6 +1,11 @@
 import { withImpersonationFetch } from "@/lib/admin";
 import { getActiveAccessToken } from "@/lib/auth-session";
 import type {
+  META_OPTIMIZATION_GOALS,
+  MetaConversionEventType,
+  MetaDestinationType,
+} from "@/lib/meta-ads";
+import type {
   FacebookLinkedIdentity,
   HumanAgentReplyRecord,
   IgConversionConfig,
@@ -724,13 +729,28 @@ export async function createPausedAdCampaignClient(payload: {
   pageId: string;
   instagramActorId?: string;
   campaignName: string;
+  buyingType?: "AUCTION";
+  budgetStrategy?: "adset" | "campaign";
   objective: MetaCampaignEntity["objective"];
   specialAdCategories: string[];
+  budgetType?: "daily" | "lifetime";
   dailyBudgetMajor?: number;
   dailyBudgetNaira?: number;
   dailyBudgetMinor?: number;
+  lifetimeBudgetMajor?: number;
+  lifetimeBudgetMinor?: number;
+  bidStrategy?: "LOWEST_COST_WITHOUT_CAP" | "COST_CAP";
+  bidAmountMajor?: number;
+  bidAmountMinor?: number;
   adSetName: string;
-  optimizationGoal?: string;
+  destinationType?: MetaDestinationType;
+  promotedObject?: {
+    pageId?: string;
+    pixelId?: string;
+    customEventType?: MetaConversionEventType;
+    customConversionId?: string;
+  };
+  optimizationGoal?: (typeof META_OPTIMIZATION_GOALS)[number];
   billingEvent?: "IMPRESSIONS" | "LINK_CLICKS";
   targeting?: MetaAdTargetingSpec;
   targetingSummary?: string;
@@ -738,6 +758,9 @@ export async function createPausedAdCampaignClient(payload: {
   adName: string;
   headline: string;
   primaryText: string;
+  description?: string;
+  displayLink?: string;
+  urlTags?: string;
   destinationUrl: string;
   mediaUrl?: string;
   imageHash?: string;
@@ -766,15 +789,12 @@ export async function updatePartialCampaignCreativeClient(
     adName: string;
     headline: string;
     primaryText: string;
+    description?: string;
+    displayLink?: string;
+    urlTags?: string;
     destinationUrl: string;
     mediaUrl?: string;
-    callToActionType?:
-      | "SHOP_NOW"
-      | "LEARN_MORE"
-      | "SIGN_UP"
-      | "ORDER_NOW"
-      | "CONTACT_US"
-      | "MESSAGE_PAGE";
+    callToActionType?: MetaAdCallToActionType;
   },
 ) {
   return authedJson<{

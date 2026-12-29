@@ -17,10 +17,11 @@ import {
 } from "./meta-capabilities";
 
 export const META_AD_OBJECTIVES = [
-  "OUTCOME_SALES",
-  "OUTCOME_LEADS",
-  "OUTCOME_ENGAGEMENT",
+  "OUTCOME_AWARENESS",
   "OUTCOME_TRAFFIC",
+  "OUTCOME_ENGAGEMENT",
+  "OUTCOME_LEADS",
+  "OUTCOME_SALES",
 ] as const;
 
 export const META_SPECIAL_AD_CATEGORIES = [
@@ -29,6 +30,31 @@ export const META_SPECIAL_AD_CATEGORIES = [
   "CREDIT",
   "ISSUES_ELECTIONS_POLITICS",
 ] as const;
+
+export const META_DESTINATION_TYPES = [
+  "WEBSITE",
+  "ON_POST",
+  "ON_PAGE",
+  "ON_AD",
+  "MESSENGER",
+  "INSTAGRAM_DIRECT",
+  "WHATSAPP",
+] as const;
+
+export type MetaDestinationType = (typeof META_DESTINATION_TYPES)[number];
+
+export const META_CONVERSION_EVENTS = [
+  "PURCHASE",
+  "ADD_TO_CART",
+  "INITIATE_CHECKOUT",
+  "LEAD",
+  "COMPLETE_REGISTRATION",
+  "CONTACT",
+  "VIEW_CONTENT",
+  "SEARCH",
+] as const;
+
+export type MetaConversionEventType = (typeof META_CONVERSION_EVENTS)[number];
 
 export const META_OPTIMIZATION_GOALS = [
   "CONVERSATIONS",
@@ -39,6 +65,8 @@ export const META_OPTIMIZATION_GOALS = [
   "REACH",
   "IMPRESSIONS",
   "POST_ENGAGEMENT",
+  "PAGE_LIKES",
+  "THRUPLAY",
 ] as const;
 
 export const META_CTA_TYPES: MetaAdCallToActionType[] = [
@@ -48,6 +76,9 @@ export const META_CTA_TYPES: MetaAdCallToActionType[] = [
   "ORDER_NOW",
   "CONTACT_US",
   "MESSAGE_PAGE",
+  "SEND_WHATSAPP_MESSAGE",
+  "GET_QUOTE",
+  "BOOK_TRAVEL",
 ];
 
 export const META_PUBLISHER_PLATFORMS = [
@@ -56,6 +87,13 @@ export const META_PUBLISHER_PLATFORMS = [
   "audience_network",
   "messenger",
 ] as const;
+
+export const MetaAdPromotedObjectInputSchema = z.object({
+  pageId: z.string().trim().max(80).optional(),
+  pixelId: z.string().trim().max(80).optional(),
+  customEventType: z.enum(META_CONVERSION_EVENTS).optional(),
+  customConversionId: z.string().trim().max(80).optional(),
+});
 
 export const MetaAdTargetingInputSchema = z.object({
   countries: z
@@ -72,6 +110,7 @@ export const MetaAdTargetingInputSchema = z.object({
   ageMin: z.number().int().min(18).max(65).default(18),
   ageMax: z.number().int().min(18).max(65).default(55),
   genders: z.array(z.number().int().min(0).max(2)).max(2).default([]),
+  advantageAudience: z.boolean().optional(),
   advantagePlusPlacements: z.boolean().default(true),
   publisherPlatforms: z.array(z.enum(META_PUBLISHER_PLATFORMS)).max(4).optional(),
 });
@@ -87,15 +126,25 @@ export const CreateLiveCampaignSchema = z.object({
   pageId: z.string().trim().min(1).max(80),
   instagramActorId: z.string().trim().max(80).optional(),
   campaignName: z.string().trim().min(2).max(120),
+  buyingType: z.enum(["AUCTION"]).default("AUCTION"),
+  budgetStrategy: z.enum(["adset", "campaign"]).default("adset"),
   objective: z.enum(META_AD_OBJECTIVES),
   specialAdCategories: z.array(z.string().trim().max(40)).max(5).default([]),
+  budgetType: z.enum(["daily", "lifetime"]).default("daily"),
   /** Major currency amount in the Ad Account's own currency (e.g. 5000 NGN, 25 USD, 2500 JPY). */
   dailyBudgetMajor: z.number().finite().positive().max(100_000_000).optional(),
   /** Legacy field alias kept compatible with existing UI/clients. */
   dailyBudgetNaira: z.number().finite().positive().max(100_000_000).optional(),
   /** Optional explicit minor-unit budget in the Ad Account currency. */
   dailyBudgetMinor: z.number().int().positive().max(10_000_000_000).optional(),
+  lifetimeBudgetMajor: z.number().finite().positive().max(1_000_000_000).optional(),
+  lifetimeBudgetMinor: z.number().int().positive().max(100_000_000_000).optional(),
+  bidStrategy: z.enum(["LOWEST_COST_WITHOUT_CAP", "COST_CAP"]).default("LOWEST_COST_WITHOUT_CAP"),
+  bidAmountMajor: z.number().finite().positive().max(10_000_000).optional(),
+  bidAmountMinor: z.number().int().positive().max(1_000_000_000).optional(),
   adSetName: z.string().trim().min(2).max(120),
+  destinationType: z.enum(META_DESTINATION_TYPES).optional(),
+  promotedObject: MetaAdPromotedObjectInputSchema.optional(),
   optimizationGoal: z.enum(META_OPTIMIZATION_GOALS).optional(),
   billingEvent: z.enum(["IMPRESSIONS", "LINK_CLICKS"]).default("IMPRESSIONS"),
   targeting: MetaAdTargetingInputSchema.optional(),
@@ -104,11 +153,24 @@ export const CreateLiveCampaignSchema = z.object({
   adName: z.string().trim().min(2).max(120),
   headline: z.string().trim().min(2).max(120),
   primaryText: z.string().trim().min(2).max(500),
+  description: z.string().trim().max(250).optional(),
+  displayLink: z.string().trim().max(120).optional(),
+  urlTags: z.string().trim().max(300).optional(),
   destinationUrl: z.string().trim().min(8).max(500),
   mediaUrl: z.string().trim().max(500).optional(),
   imageHash: z.string().trim().max(120).optional(),
   callToActionType: z
-    .enum(["SHOP_NOW", "LEARN_MORE", "SIGN_UP", "ORDER_NOW", "CONTACT_US", "MESSAGE_PAGE"])
+    .enum([
+      "SHOP_NOW",
+      "LEARN_MORE",
+      "SIGN_UP",
+      "ORDER_NOW",
+      "CONTACT_US",
+      "MESSAGE_PAGE",
+      "SEND_WHATSAPP_MESSAGE",
+      "GET_QUOTE",
+      "BOOK_TRAVEL",
+    ])
     .default("SHOP_NOW"),
   partnershipGrantId: z.string().trim().min(1).max(160).optional(),
 });
@@ -122,10 +184,23 @@ export const UpdatePartialCampaignCreativeSchema = z.object({
   adName: z.string().trim().min(2).max(120),
   headline: z.string().trim().min(2).max(120),
   primaryText: z.string().trim().min(2).max(500),
+  description: z.string().trim().max(250).optional(),
+  displayLink: z.string().trim().max(120).optional(),
+  urlTags: z.string().trim().max(300).optional(),
   destinationUrl: z.string().trim().min(8).max(500),
   mediaUrl: z.string().trim().max(500).optional(),
   callToActionType: z
-    .enum(["SHOP_NOW", "LEARN_MORE", "SIGN_UP", "ORDER_NOW", "CONTACT_US", "MESSAGE_PAGE"])
+    .enum([
+      "SHOP_NOW",
+      "LEARN_MORE",
+      "SIGN_UP",
+      "ORDER_NOW",
+      "CONTACT_US",
+      "MESSAGE_PAGE",
+      "SEND_WHATSAPP_MESSAGE",
+      "GET_QUOTE",
+      "BOOK_TRAVEL",
+    ])
     .optional(),
 });
 
@@ -209,20 +284,132 @@ export function validatePublicHttpsUrl(rawUrl: string): {
   return { valid: true, normalizedUrl: parsed.toString() };
 }
 
+export function allowedDestinationTypesForObjective(
+  objective: CreateLiveCampaignInput["objective"],
+): MetaDestinationType[] {
+  switch (objective) {
+    case "OUTCOME_AWARENESS":
+      return ["WEBSITE", "ON_PAGE", "ON_POST"];
+    case "OUTCOME_TRAFFIC":
+      return ["WEBSITE", "MESSENGER", "INSTAGRAM_DIRECT", "WHATSAPP"];
+    case "OUTCOME_ENGAGEMENT":
+      return ["ON_POST", "ON_PAGE", "MESSENGER", "INSTAGRAM_DIRECT", "WHATSAPP", "WEBSITE"];
+    case "OUTCOME_LEADS":
+      return ["ON_AD", "WEBSITE", "MESSENGER", "INSTAGRAM_DIRECT", "WHATSAPP"];
+    case "OUTCOME_SALES":
+    default:
+      return ["WEBSITE", "MESSENGER", "INSTAGRAM_DIRECT", "WHATSAPP"];
+  }
+}
+
+export function defaultDestinationTypeForObjective(
+  objective: CreateLiveCampaignInput["objective"],
+): MetaDestinationType {
+  switch (objective) {
+    case "OUTCOME_ENGAGEMENT":
+      return "ON_POST";
+    case "OUTCOME_LEADS":
+      return "ON_AD";
+    case "OUTCOME_AWARENESS":
+    case "OUTCOME_TRAFFIC":
+    case "OUTCOME_SALES":
+    default:
+      return "WEBSITE";
+  }
+}
+
+export function allowedOptimizationGoalsForObjective(
+  objective: CreateLiveCampaignInput["objective"],
+  destinationType?: MetaDestinationType | string,
+): (typeof META_OPTIMIZATION_GOALS)[number][] {
+  const dest = (destinationType || defaultDestinationTypeForObjective(objective)).toUpperCase();
+  if (objective === "OUTCOME_AWARENESS") {
+    return ["REACH", "IMPRESSIONS"];
+  }
+  if (objective === "OUTCOME_TRAFFIC") {
+    if (dest === "MESSENGER" || dest === "INSTAGRAM_DIRECT" || dest === "WHATSAPP") {
+      return ["CONVERSATIONS", "LINK_CLICKS", "REACH", "IMPRESSIONS"];
+    }
+    return ["LINK_CLICKS", "LANDING_PAGE_VIEWS", "REACH", "IMPRESSIONS"];
+  }
+  if (objective === "OUTCOME_ENGAGEMENT") {
+    if (dest === "ON_PAGE") return ["PAGE_LIKES", "REACH", "IMPRESSIONS"];
+    if (dest === "MESSENGER" || dest === "INSTAGRAM_DIRECT" || dest === "WHATSAPP") {
+      return ["CONVERSATIONS", "LINK_CLICKS", "REACH"];
+    }
+    if (dest === "WEBSITE") return ["LINK_CLICKS", "LANDING_PAGE_VIEWS", "POST_ENGAGEMENT"];
+    return ["POST_ENGAGEMENT", "THRUPLAY", "REACH", "IMPRESSIONS"];
+  }
+  if (objective === "OUTCOME_LEADS") {
+    if (dest === "ON_AD") return ["LEAD_GENERATION"];
+    if (dest === "MESSENGER" || dest === "INSTAGRAM_DIRECT" || dest === "WHATSAPP") {
+      return ["CONVERSATIONS", "LINK_CLICKS"];
+    }
+    return ["OFFSITE_CONVERSIONS", "LINK_CLICKS", "LANDING_PAGE_VIEWS"];
+  }
+  // OUTCOME_SALES
+  if (dest === "MESSENGER" || dest === "INSTAGRAM_DIRECT" || dest === "WHATSAPP") {
+    return ["CONVERSATIONS", "LINK_CLICKS"];
+  }
+  return ["OFFSITE_CONVERSIONS", "LINK_CLICKS", "LANDING_PAGE_VIEWS"];
+}
+
 export function defaultOptimizationGoalForObjective(
   objective: CreateLiveCampaignInput["objective"],
+  destinationType?: MetaDestinationType | string,
 ): (typeof META_OPTIMIZATION_GOALS)[number] {
-  switch (objective) {
-    case "OUTCOME_LEADS":
-      return "LEAD_GENERATION";
-    case "OUTCOME_SALES":
-      return "LINK_CLICKS";
-    case "OUTCOME_ENGAGEMENT":
-      return "POST_ENGAGEMENT";
-    case "OUTCOME_TRAFFIC":
-    default:
-      return "LINK_CLICKS";
+  const dest = destinationType ?? defaultDestinationTypeForObjective(objective);
+  const allowed = allowedOptimizationGoalsForObjective(objective, dest);
+  if (objective === "OUTCOME_SALES" && dest === "WEBSITE") {
+    return "LINK_CLICKS";
   }
+  return allowed[0] ?? "LINK_CLICKS";
+}
+
+export function buildMetaPromotedObject(params: {
+  objective?: string | undefined;
+  destinationType?: string | undefined;
+  optimizationGoal: string;
+  pageId?: string | undefined;
+  pixelId?: string | undefined;
+  customEventType?: string | undefined;
+  customConversionId?: string | undefined;
+}): Record<string, unknown> | undefined {
+  const pixelId = params.pixelId?.trim();
+  const customConversionId = params.customConversionId?.trim();
+  const pageId = params.pageId?.trim();
+  const dest = (params.destinationType || "").toUpperCase();
+  const goal = params.optimizationGoal.toUpperCase();
+  const obj = (params.objective || "").toUpperCase();
+
+  if (customConversionId) {
+    return { custom_conversion_id: customConversionId };
+  }
+  if (pixelId && (goal === "OFFSITE_CONVERSIONS" || dest === "WEBSITE" || obj === "OUTCOME_SALES")) {
+    return {
+      pixel_id: pixelId,
+      custom_event_type: (params.customEventType || "PURCHASE").toUpperCase(),
+    };
+  }
+  if (pageId) {
+    if (
+      dest === "ON_PAGE" ||
+      dest === "ON_POST" ||
+      dest === "ON_AD" ||
+      dest === "MESSENGER" ||
+      dest === "INSTAGRAM_DIRECT" ||
+      dest === "WHATSAPP" ||
+      goal === "PAGE_LIKES" ||
+      goal === "POST_ENGAGEMENT" ||
+      goal === "LEAD_GENERATION" ||
+      goal === "CONVERSATIONS" ||
+      obj === "OUTCOME_ENGAGEMENT" ||
+      obj === "OUTCOME_LEADS"
+    ) {
+      return { page_id: pageId };
+    }
+  }
+  return undefined;
 }
 
 export function normalizeTargetingSpec(
@@ -239,6 +426,7 @@ export function normalizeTargetingSpec(
   const rawAgeMin = Math.max(18, Math.min(65, Math.round(input?.ageMin ?? 18)));
   const rawAgeMax = Math.max(rawAgeMin, Math.min(65, Math.round(input?.ageMax ?? 55)));
   const advantagePlusPlacements = input?.advantagePlusPlacements ?? true;
+  const advantageAudience = input?.advantageAudience ?? advantagePlusPlacements;
   const publisherPlatforms =
     !advantagePlusPlacements && input?.publisherPlatforms && input.publisherPlatforms.length > 0
       ? Array.from(new Set(input.publisherPlatforms))
@@ -251,6 +439,7 @@ export function normalizeTargetingSpec(
     genders: hasRestrictedCategory
       ? []
       : (input?.genders ?? []).filter((g) => g === 1 || g === 2).slice(0, 2),
+    advantageAudience,
     advantagePlusPlacements,
     ...(publisherPlatforms ? { publisherPlatforms } : {}),
   };
@@ -349,8 +538,17 @@ export interface PolicyValidationResult {
   normalizedDestinationUrl?: string | undefined;
   normalizedMediaUrl?: string | undefined;
   resolvedDailyBudgetMinor?: number | undefined;
+  resolvedLifetimeBudgetMinor?: number | undefined;
+  resolvedBidAmountMinor?: number | undefined;
   targeting?: MetaAdTargetingSpec | undefined;
   optimizationGoal?: (typeof META_OPTIMIZATION_GOALS)[number] | undefined;
+  destinationType?: MetaDestinationType | undefined;
+  promotedObject?: {
+    pageId?: string | undefined;
+    pixelId?: string | undefined;
+    customEventType?: string | undefined;
+    customConversionId?: string | undefined;
+  } | undefined;
 }
 
 export function validateMetaAdCreationPolicy(params: {
@@ -435,11 +633,65 @@ export function validateMetaAdCreationPolicy(params: {
     }
   }
 
+  const destinationType =
+    params.input.destinationType ?? defaultDestinationTypeForObjective(params.input.objective);
   const optimizationGoal =
-    params.input.optimizationGoal ?? defaultOptimizationGoalForObjective(params.input.objective);
+    params.input.optimizationGoal ??
+    defaultOptimizationGoalForObjective(params.input.objective, destinationType);
   if (params.input.billingEvent === "LINK_CLICKS" && optimizationGoal !== "LINK_CLICKS") {
     issues.push("Billing event LINK_CLICKS requires optimization goal LINK_CLICKS.");
   }
+
+  const budgetType = params.input.budgetType ?? "daily";
+  let resolvedLifetimeBudgetMinor: number | undefined;
+  if (budgetType === "lifetime") {
+    const minor =
+      params.input.lifetimeBudgetMinor !== undefined
+        ? Math.round(params.input.lifetimeBudgetMinor)
+        : params.input.lifetimeBudgetMajor !== undefined
+          ? majorBudgetToMinor(params.input.lifetimeBudgetMajor, currency)
+          : 0;
+    if (!Number.isFinite(minor) || minor <= 0) {
+      issues.push(`Lifetime budget must be greater than zero in ${currency}.`);
+    } else {
+      resolvedLifetimeBudgetMinor = minor;
+    }
+    if (!params.input.schedule?.endTime) {
+      issues.push("Lifetime budget requires a Schedule End date and time.");
+    }
+  }
+
+  let resolvedBidAmountMinor: number | undefined;
+  if (params.input.bidStrategy === "COST_CAP") {
+    const bidMinor =
+      params.input.bidAmountMinor !== undefined
+        ? Math.round(params.input.bidAmountMinor)
+        : params.input.bidAmountMajor !== undefined
+          ? majorBudgetToMinor(params.input.bidAmountMajor, currency)
+          : 0;
+    if (!Number.isFinite(bidMinor) || bidMinor <= 0) {
+      issues.push(`Cost cap bid amount must be greater than zero in ${currency}.`);
+    } else {
+      resolvedBidAmountMinor = bidMinor;
+    }
+  }
+
+  const pixelId = params.input.promotedObject?.pixelId?.trim() || undefined;
+  const customConversionId = params.input.promotedObject?.customConversionId?.trim() || undefined;
+  if (optimizationGoal === "OFFSITE_CONVERSIONS" && !pixelId && !customConversionId) {
+    issues.push(
+      "Offsite Conversions requires a Meta Dataset / Pixel ID (or switch Performance Goal to Link Clicks / Landing Page Views).",
+    );
+  }
+
+  const promotedObject = {
+    pageId: params.input.promotedObject?.pageId?.trim() || params.input.pageId,
+    ...(pixelId ? { pixelId } : {}),
+    ...(params.input.promotedObject?.customEventType
+      ? { customEventType: params.input.promotedObject.customEventType }
+      : {}),
+    ...(customConversionId ? { customConversionId } : {}),
+  };
 
   return {
     valid: issues.length === 0,
@@ -447,8 +699,12 @@ export function validateMetaAdCreationPolicy(params: {
     normalizedDestinationUrl: destCheck.normalizedUrl,
     normalizedMediaUrl,
     resolvedDailyBudgetMinor: budgetCheck.dailyBudgetMinor,
+    resolvedLifetimeBudgetMinor,
+    resolvedBidAmountMinor,
     targeting,
     optimizationGoal,
+    destinationType,
+    promotedObject,
   };
 }
 
@@ -456,32 +712,62 @@ export function buildMetaCampaignCreatePayload(params: {
   name: string;
   objective: CreateLiveCampaignInput["objective"];
   specialAdCategories: string[];
+  budgetStrategy?: "adset" | "campaign" | undefined;
+  dailyBudgetMinor?: number | undefined;
+  lifetimeBudgetMinor?: number | undefined;
+  bidStrategy?: "LOWEST_COST_WITHOUT_CAP" | "COST_CAP" | undefined;
 }): Record<string, unknown> {
   const categories = params.specialAdCategories
     .map((c) => c.trim().toUpperCase())
     .filter((c) => c.length > 0 && c !== "NONE");
-  return {
+  const isCbo = params.budgetStrategy === "campaign";
+  const body: Record<string, unknown> = {
     name: params.name.trim(),
     objective: params.objective,
     status: "PAUSED",
     buying_type: "AUCTION",
     special_ad_categories: categories,
-    is_adset_budget_sharing_enabled: false,
   };
+  if (isCbo) {
+    if (params.lifetimeBudgetMinor && params.lifetimeBudgetMinor > 0) {
+      body["lifetime_budget"] = String(Math.round(params.lifetimeBudgetMinor));
+    } else if (params.dailyBudgetMinor && params.dailyBudgetMinor > 0) {
+      body["daily_budget"] = String(Math.round(params.dailyBudgetMinor));
+    }
+    body["bid_strategy"] = params.bidStrategy ?? "LOWEST_COST_WITHOUT_CAP";
+  } else {
+    body["is_adset_budget_sharing_enabled"] = false;
+  }
+  return body;
 }
 
 export function buildMetaAdSetCreatePayload(params: {
   name: string;
   metaCampaignId: string;
+  objective?: string | undefined;
+  budgetStrategy?: "adset" | "campaign" | undefined;
+  budgetType?: "daily" | "lifetime" | undefined;
   dailyBudgetMinor: number;
+  lifetimeBudgetMinor?: number | undefined;
   optimizationGoal: string;
   billingEvent: "IMPRESSIONS" | "LINK_CLICKS";
+  bidStrategy?: "LOWEST_COST_WITHOUT_CAP" | "COST_CAP" | undefined;
+  bidAmountMinor?: number | undefined;
+  destinationType?: string | undefined;
+  pageId?: string | undefined;
+  promotedObject?: {
+    pageId?: string | undefined;
+    pixelId?: string | undefined;
+    customEventType?: string | undefined;
+    customConversionId?: string | undefined;
+  } | undefined;
   targeting: MetaAdTargetingSpec;
   schedule?: MetaAdScheduleSpec | undefined;
 }): Record<string, unknown> {
-  const useAdvantageAudience = !(
-    !params.targeting.advantagePlusPlacements && params.targeting.publisherPlatforms?.length
-  );
+  const useAdvantageAudience =
+    params.targeting.advantageAudience !== undefined
+      ? params.targeting.advantageAudience
+      : !(!params.targeting.advantagePlusPlacements && params.targeting.publisherPlatforms?.length);
   const targetingPayload: Record<string, unknown> = {
     geo_locations: {
       countries: params.targeting.countries,
@@ -495,23 +781,52 @@ export function buildMetaAdSetCreatePayload(params: {
   if (params.targeting.genders.length > 0) {
     targetingPayload["genders"] = params.targeting.genders;
   }
-  if (!useAdvantageAudience) {
+  if (!params.targeting.advantagePlusPlacements && params.targeting.publisherPlatforms?.length) {
     targetingPayload["publisher_platforms"] = params.targeting.publisherPlatforms;
-    targetingPayload["targeting_automation"] = { advantage_audience: 0 };
-  } else {
-    targetingPayload["targeting_automation"] = { advantage_audience: 1 };
   }
+  targetingPayload["targeting_automation"] = {
+    advantage_audience: useAdvantageAudience ? 1 : 0,
+  };
 
   const body: Record<string, unknown> = {
     name: params.name.trim(),
     campaign_id: params.metaCampaignId,
-    daily_budget: String(Math.round(params.dailyBudgetMinor)),
     billing_event: params.billingEvent,
     optimization_goal: params.optimizationGoal,
-    bid_strategy: "LOWEST_COST_WITHOUT_CAP",
     targeting: targetingPayload,
     status: "PAUSED",
   };
+
+  if (params.budgetStrategy !== "campaign") {
+    if (params.budgetType === "lifetime" && params.lifetimeBudgetMinor && params.lifetimeBudgetMinor > 0) {
+      body["lifetime_budget"] = String(Math.round(params.lifetimeBudgetMinor));
+    } else {
+      body["daily_budget"] = String(Math.round(params.dailyBudgetMinor));
+    }
+    const strategy = params.bidStrategy ?? "LOWEST_COST_WITHOUT_CAP";
+    body["bid_strategy"] = strategy;
+    if (strategy === "COST_CAP" && params.bidAmountMinor && params.bidAmountMinor > 0) {
+      body["bid_amount"] = Math.round(params.bidAmountMinor);
+    }
+  }
+
+  if (params.destinationType) {
+    body["destination_type"] = params.destinationType;
+  }
+
+  const promotedObjectPayload = buildMetaPromotedObject({
+    objective: params.objective,
+    destinationType: params.destinationType,
+    optimizationGoal: params.optimizationGoal,
+    pageId: params.promotedObject?.pageId ?? params.pageId,
+    pixelId: params.promotedObject?.pixelId,
+    customEventType: params.promotedObject?.customEventType,
+    customConversionId: params.promotedObject?.customConversionId,
+  });
+  if (promotedObjectPayload) {
+    body["promoted_object"] = promotedObjectPayload;
+  }
+
   if (params.schedule?.startTime) {
     body["start_time"] = new Date(params.schedule.startTime).toISOString();
   }
@@ -527,6 +842,9 @@ export function buildMetaAdCreativeCreatePayload(params: {
   instagramActorId?: string | undefined;
   headline: string;
   primaryText: string;
+  description?: string | undefined;
+  displayLink?: string | undefined;
+  urlTags?: string | undefined;
   destinationUrl: string;
   imageHash?: string | undefined;
   mediaUrl?: string | undefined;
@@ -542,6 +860,12 @@ export function buildMetaAdCreativeCreatePayload(params: {
       value: { link: params.destinationUrl },
     },
   };
+  if (params.description?.trim()) {
+    linkData["description"] = params.description.trim();
+  }
+  if (params.displayLink?.trim()) {
+    linkData["caption"] = params.displayLink.trim();
+  }
   if (params.imageHash) {
     linkData["image_hash"] = params.imageHash;
   } else if (params.mediaUrl) {
@@ -559,6 +883,7 @@ export function buildMetaAdCreativeCreatePayload(params: {
   return {
     name: `${params.name.trim()} Creative`,
     object_story_spec: objectStorySpec,
+    ...(params.urlTags?.trim() ? { url_tags: params.urlTags.trim() } : {}),
     ...(params.partnershipContentId
       ? { partnership_content_id: params.partnershipContentId }
       : {}),
@@ -634,6 +959,12 @@ export function enrichAdsWorkspaceFromAudits(params: {
       if (typeof after["lastSyncedAt"] === "string") {
         next.lastSyncedAt = after["lastSyncedAt"];
       }
+      if (typeof after["budgetStrategy"] === "string") {
+        next.budgetStrategy = after["budgetStrategy"] as "adset" | "campaign";
+      }
+      if (typeof after["buyingType"] === "string") {
+        next.buyingType = after["buyingType"] as "AUCTION";
+      }
       campMeta.set(act.entityId, next);
 
       // Also propagate nested targeting/schedule/creative metadata captured at campaign creation/resume
@@ -646,6 +977,24 @@ export function enrichAdsWorkspaceFromAudits(params: {
         }
         if (after["schedule"] && typeof after["schedule"] === "object") {
           sNext.schedule = after["schedule"] as MetaAdScheduleSpec;
+        }
+        if (typeof after["destinationType"] === "string") {
+          sNext.destinationType = after["destinationType"];
+        }
+        if (after["promotedObject"] && typeof after["promotedObject"] === "object") {
+          sNext.promotedObject = after["promotedObject"] as MetaAdSetEntity["promotedObject"];
+        }
+        if (typeof after["bidStrategy"] === "string") {
+          sNext.bidStrategy = after["bidStrategy"] as "LOWEST_COST_WITHOUT_CAP" | "COST_CAP";
+        }
+        if (typeof after["bidAmountMinor"] === "number") {
+          sNext.bidAmountMinor = after["bidAmountMinor"];
+        }
+        if (typeof after["budgetType"] === "string") {
+          sNext.budgetType = after["budgetType"] as "daily" | "lifetime";
+        }
+        if (typeof after["lifetimeBudgetMinor"] === "number") {
+          sNext.lifetimeBudgetMinor = after["lifetimeBudgetMinor"];
         }
         if (typeof after["adSetEffectiveStatus"] === "string") {
           sNext.effectiveStatus = after["adSetEffectiveStatus"] as MetaAdEffectiveStatus;
@@ -665,6 +1014,15 @@ export function enrichAdsWorkspaceFromAudits(params: {
         }
         if (typeof after["callToActionType"] === "string") {
           aNext.callToActionType = after["callToActionType"] as MetaAdCallToActionType;
+        }
+        if (typeof after["description"] === "string") {
+          aNext.description = after["description"];
+        }
+        if (typeof after["displayLink"] === "string") {
+          aNext.displayLink = after["displayLink"];
+        }
+        if (typeof after["urlTags"] === "string") {
+          aNext.urlTags = after["urlTags"];
         }
         if (typeof after["adEffectiveStatus"] === "string") {
           aNext.effectiveStatus = after["adEffectiveStatus"] as MetaAdEffectiveStatus;

@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { AdsReportingPanel } from "@/components/ads-reporting-panel";
+import { MetaCampaignWizard } from "@/components/meta-campaign-wizard";
 import { startMetaOAuth } from "@/lib/storefront-sync";
 import {
   createPausedAdCampaignClient,
@@ -65,14 +66,7 @@ import {
   type MetaCampaignEntity,
   type MetaRateLimitSnapshot,
 } from "@/lib/meta-capabilities";
-import {
-  META_CTA_TYPES,
-  META_OPTIMIZATION_GOALS,
-  META_PUBLISHER_PLATFORMS,
-  META_SPECIAL_AD_CATEGORIES,
-  defaultOptimizationGoalForObjective,
-  validateMetaAdCreationPolicy,
-} from "@/lib/meta-ads";
+import { META_CTA_TYPES } from "@/lib/meta-ads";
 
 export const Route = createFileRoute("/_authenticated/ads-manager")({
   head: () => ({
@@ -141,6 +135,8 @@ function formatEffectiveStatusLabel(
 
 function formatObjectiveLabel(objective: MetaCampaignEntity["objective"]): string {
   switch (objective) {
+    case "OUTCOME_AWARENESS":
+      return "Awareness";
     case "OUTCOME_SALES":
       return "Sales";
     case "OUTCOME_LEADS":
@@ -181,38 +177,11 @@ function AdsManagerPage() {
   const [campaignSearch, setCampaignSearch] = useState<string>("");
   const [disconnectTarget, setDisconnectTarget] = useState<MetaAdAccountRecord | null>(null);
 
-  // Paused-first campaign wizard drawer/modal
+  // Paused-first 3-step Meta Campaign Wizard modal
   const [showWizard, setShowWizard] = useState(false);
   const [wIdempotencyKey, setWIdempotencyKey] = useState("");
   const [wAdAccountId, setWAdAccountId] = useState("");
   const [wPageId, setWPageId] = useState("");
-  const [wInstagramActorId, setWInstagramActorId] = useState("");
-  const [wCampaignName, setWCampaignName] = useState("");
-  const [wObjective, setWObjective] = useState<MetaCampaignEntity["objective"]>("OUTCOME_SALES");
-  const [wSpecialCategory, setWSpecialCategory] = useState<string>("");
-  const [wDailyBudgetMajor, setWDailyBudgetMajor] = useState(5000);
-  const [wAdSetName, setWAdSetName] = useState("Lagos & Abuja Buyers 21-45");
-  const [wOptimizationGoal, setWOptimizationGoal] =
-    useState<(typeof META_OPTIMIZATION_GOALS)[number]>("LINK_CLICKS");
-  const [wBillingEvent, setWBillingEvent] = useState<"IMPRESSIONS" | "LINK_CLICKS">("IMPRESSIONS");
-  const [wCountriesInput, setWCountriesInput] = useState("NG");
-  const [wAgeMin, setWAgeMin] = useState(21);
-  const [wAgeMax, setWAgeMax] = useState(45);
-  const [wGenders, setWGenders] = useState<number[]>([]);
-  const [wAdvantagePlusPlacements, setWAdvantagePlusPlacements] = useState(true);
-  const [wPlatforms, setWPlatforms] = useState<
-    ("facebook" | "instagram" | "audience_network" | "messenger")[]
-  >(["facebook", "instagram"]);
-  const [wStartTime, setWStartTime] = useState("");
-  const [wEndTime, setWEndTime] = useState("");
-  const [wAdName, setWAdName] = useState("Primary Catalog Showcase");
-  const [wHeadline, setWHeadline] = useState("Shop New Arrivals — Instant Paystack Checkout");
-  const [wPrimaryText, setWPrimaryText] = useState(
-    "Order directly from our verified Selliboo storefront with nationwide delivery.",
-  );
-  const [wDestinationUrl, setWDestinationUrl] = useState("https://selliboo.com.ng");
-  const [wMediaUrl, setWMediaUrl] = useState("");
-  const [wCtaType, setWCtaType] = useState<MetaAdCallToActionType>("SHOP_NOW");
 
   // Spend confirmation modal
   const [spendConfirm, setSpendConfirm] = useState<SpendConfirmState | null>(null);
@@ -228,6 +197,9 @@ function AdsManagerPage() {
     adName: string;
     headline: string;
     primaryText: string;
+    description: string;
+    displayLink: string;
+    urlTags: string;
     destinationUrl: string;
     mediaUrl: string;
     callToActionType: MetaAdCallToActionType;
@@ -267,18 +239,6 @@ function AdsManagerPage() {
         ? `cmp_idem_${crypto.randomUUID().slice(0, 16)}`
         : `cmp_idem_${Date.now().toString(36)}`;
     setWIdempotencyKey(key);
-    const activeAcc = adAccounts.find((a) => a.adAccountId === wAdAccountId) ?? adAccounts[0];
-    if (activeAcc) {
-      const currency = activeAcc.currency || "NGN";
-      const minMajor = activeAcc.minDailyBudgetMinor
-        ? minorBudgetToMajor(activeAcc.minDailyBudgetMinor, currency)
-        : getMetaCurrencyMinorFactor(currency) === 1
-          ? 500
-          : currency === "NGN"
-            ? 5000
-            : 10;
-      setWDailyBudgetMajor((prev) => (prev > 0 ? prev : Math.max(1, Math.ceil(minMajor))));
-    }
     setShowWizard(true);
   }
 
@@ -591,6 +551,9 @@ function AdsManagerPage() {
       adName: ad.name,
       headline: ad.headline,
       primaryText: ad.primaryText,
+      description: ad.description || "",
+      displayLink: ad.displayLink || "",
+      urlTags: ad.urlTags || "",
       destinationUrl: ad.destinationUrl,
       mediaUrl: ad.mediaUrl || "",
       callToActionType: ad.callToActionType || "SHOP_NOW",
@@ -609,6 +572,9 @@ function AdsManagerPage() {
         adName: editDraft.adName.trim(),
         headline: editDraft.headline.trim(),
         primaryText: editDraft.primaryText.trim(),
+        description: editDraft.description.trim(),
+        displayLink: editDraft.displayLink.trim(),
+        urlTags: editDraft.urlTags.trim(),
         destinationUrl: editDraft.destinationUrl.trim(),
         mediaUrl: editDraft.mediaUrl.trim(),
         callToActionType: editDraft.callToActionType,
@@ -753,71 +719,9 @@ function AdsManagerPage() {
     }
   }
 
-  async function handleCreatePausedCampaign(e: React.FormEvent) {
-    e.preventDefault();
-    const selectedAccount = adAccounts.find((a) => a.adAccountId === wAdAccountId) ?? adAccounts[0];
-    if (!selectedAccount) {
-      setErrorMsg("Connect a Meta Ad Account before creating a campaign.");
-      return;
-    }
-    if (!wPageId) {
-      setErrorMsg("Connect and select an authorized Facebook Page identity for ad creatives.");
-      return;
-    }
-
-    const countries = wCountriesInput
-      .split(/[,\s]+/)
-      .map((c) => c.trim().toUpperCase())
-      .filter((c) => /^[A-Z]{2}$/.test(c));
-    const specialCategories = wSpecialCategory ? [wSpecialCategory] : [];
-    const dailyBudgetMinor = majorBudgetToMinor(wDailyBudgetMajor, selectedAccount.currency);
-    const schedulePayload =
-      wStartTime || wEndTime
-        ? {
-            ...(wStartTime ? { startTime: new Date(wStartTime).toISOString() } : {}),
-            ...(wEndTime ? { endTime: new Date(wEndTime).toISOString() } : {}),
-          }
-        : undefined;
-
-    const payload = {
-      ...(wIdempotencyKey ? { idempotencyKey: wIdempotencyKey } : {}),
-      adAccountId: selectedAccount.adAccountId,
-      pageId: wPageId,
-      ...(wInstagramActorId ? { instagramActorId: wInstagramActorId } : {}),
-      campaignName: wCampaignName.trim(),
-      objective: wObjective,
-      specialAdCategories: specialCategories,
-      dailyBudgetMajor: wDailyBudgetMajor,
-      dailyBudgetMinor,
-      adSetName: wAdSetName.trim(),
-      optimizationGoal: wOptimizationGoal,
-      billingEvent: wBillingEvent,
-      targeting: {
-        countries: countries.length > 0 ? countries : ["NG"],
-        ageMin: wSpecialCategory ? 18 : wAgeMin,
-        ageMax: wSpecialCategory ? 65 : wAgeMax,
-        genders: wSpecialCategory ? [] : wGenders,
-        advantagePlusPlacements: wAdvantagePlusPlacements,
-        ...(!wAdvantagePlusPlacements ? { publisherPlatforms: wPlatforms } : {}),
-      },
-      ...(schedulePayload ? { schedule: schedulePayload } : {}),
-      adName: wAdName.trim(),
-      headline: wHeadline.trim(),
-      primaryText: wPrimaryText.trim(),
-      destinationUrl: wDestinationUrl.trim(),
-      ...(wMediaUrl.trim() ? { mediaUrl: wMediaUrl.trim() } : {}),
-      callToActionType: wCtaType,
-    };
-
-    const preflight = validateMetaAdCreationPolicy({
-      input: payload,
-      adAccount: selectedAccount,
-    });
-    if (!preflight.valid) {
-      setErrorMsg(preflight.issues[0] || "Advertising policy check failed.");
-      return;
-    }
-
+  async function handleCreatePausedCampaign(
+    payload: Parameters<typeof createPausedAdCampaignClient>[0],
+  ) {
     setBusy(true);
     clearError();
     try {
@@ -831,13 +735,12 @@ function AdsManagerPage() {
             [res.errorData!.campaign!.id]: true,
           }));
         }
-        setErrorMsg(
+        showError(
           res.structuredError?.message || res.error || "Meta rejected campaign creation.",
         );
         return;
       }
       setShowWizard(false);
-      setWCampaignName("");
       await refresh();
       if (res.data?.campaign) {
         setExpandedCampaignIds((prev) => ({ ...prev, [res.data!.campaign!.id]: true }));
@@ -846,6 +749,12 @@ function AdsManagerPage() {
         res.data?.deduplicated
           ? "Returned existing idempotent Meta campaign hierarchy."
           : "Created complete PAUSED hierarchy on Meta (Campaign → Ad Set → Creative → Ad).",
+      );
+    } catch (err) {
+      showError(
+        err instanceof Error && err.message
+          ? `Campaign creation failed: ${err.message}`
+          : "Network error while creating campaign on Meta.",
       );
     } finally {
       setBusy(false);
@@ -985,23 +894,6 @@ function AdsManagerPage() {
     () => assets.filter((a) => a.assetType === "instagram_account" && a.state !== "disconnected"),
     [assets],
   );
-  const wizardAccount = useMemo(
-    () => adAccounts.find((a) => a.adAccountId === wAdAccountId) ?? adAccounts[0],
-    [adAccounts, wAdAccountId],
-  );
-  const wizardCurrency = wizardAccount?.currency || "NGN";
-  const wizardMinMajor = useMemo(() => {
-    if (wizardAccount?.minDailyBudgetMinor) {
-      return minorBudgetToMajor(wizardAccount.minDailyBudgetMinor, wizardCurrency);
-    }
-    return getMetaCurrencyMinorFactor(wizardCurrency) === 1
-      ? wizardCurrency === "JPY"
-        ? 100
-        : 500
-      : wizardCurrency === "NGN"
-        ? 500
-        : 1;
-  }, [wizardAccount, wizardCurrency]);
 
   const confirmAccount = spendConfirm
     ? adAccounts.find((a) => a.adAccountId === spendConfirm.adAccountId)
@@ -2645,501 +2537,21 @@ function AdsManagerPage() {
         </div>
       )}
 
-      {/* SLIDE-OVER / MODAL: Create PAUSED Campaign */}
+      {/* Full 3-Step Meta Ads Manager Campaign Wizard */}
       {showWizard && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end bg-[#16132B]/45 backdrop-blur-[2px]"
-          onClick={() => setShowWizard(false)}
-        >
-          <form
-            onSubmit={handleCreatePausedCampaign}
-            onClick={(e) => e.stopPropagation()}
-            className="flex h-full max-h-dvh w-full flex-col bg-white shadow-2xl sm:max-w-xl"
-          >
-            <div className="flex items-center justify-between gap-3 border-b border-[#E5E2F5] px-5 py-4">
-              <div>
-                <h2 className="text-base font-bold text-[#16132B]">
-                  Create Live Meta Campaign (PAUSED)
-                </h2>
-                <p className="text-xs text-[#524E6E]">
-                  Creates Campaign → Ad Set → Creative → Ad on Meta strictly PAUSED with zero spend.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowWizard(false)}
-                aria-label="Close campaign builder"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[#E5E2F5] bg-[#FAF9FE] text-[#524E6E] hover:text-[#16132B]"
-              >
-                <X size={16} aria-hidden="true" />
-              </button>
-            </div>
-
-            <div className="flex-1 space-y-5 overflow-y-auto p-5">
-              {(adAccounts.length === 0 || connectedFbPages.length === 0) && (
-                <div className="rounded-xl border border-[#FECDCA] bg-[#FEF3F2] p-3.5 text-xs text-[#B42318]">
-                  <p className="font-bold">Connected Meta Advertising Identity Required</p>
-                  <p className="mt-1">
-                    {adAccounts.length === 0 ? "No Meta Ad Account is connected yet. " : ""}
-                    {connectedFbPages.length === 0
-                      ? "An authorized Facebook Page with ADVERTISE permission is required for ad creatives."
-                      : ""}
-                  </p>
-                </div>
-              )}
-
-              {/* 1. Ad Account & Advertising Identity */}
-              <div className="space-y-3 rounded-xl border border-[#E5E2F5] bg-[#FAF9FE] p-3.5">
-                <p className="text-xs font-bold uppercase tracking-wide text-[#4C26DC]">
-                  1. Ad Account &amp; Campaign Setup
-                </p>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                      Ad Account
-                    </label>
-                    <select
-                      value={wAdAccountId}
-                      onChange={(e) => setWAdAccountId(e.target.value)}
-                      className="field text-sm"
-                      required
-                    >
-                      {adAccounts.length === 0 ? (
-                        <option value="">No Ad Account connected</option>
-                      ) : (
-                        adAccounts.map((acc) => (
-                          <option key={acc.adAccountId} value={acc.adAccountId}>
-                            {acc.name} ({acc.currency})
-                          </option>
-                        ))
-                      )}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                      Facebook Page Identity
-                    </label>
-                    <select
-                      value={wPageId}
-                      onChange={(e) => setWPageId(e.target.value)}
-                      className="field text-sm"
-                      required
-                    >
-                      {connectedFbPages.length === 0 ? (
-                        <option value="">No authorized Page connected</option>
-                      ) : (
-                        connectedFbPages.map((p) => (
-                          <option key={p.assetId} value={p.assetId}>
-                            {p.name}
-                          </option>
-                        ))
-                      )}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                      Campaign Name
-                    </label>
-                    <input
-                      required
-                      value={wCampaignName}
-                      onChange={(e) => setWCampaignName(e.target.value)}
-                      placeholder="e.g. Ramadan Silk Collection Sales"
-                      className="field text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                      Objective
-                    </label>
-                    <select
-                      value={wObjective}
-                      onChange={(e) => {
-                        const nextObj = e.target.value as MetaCampaignEntity["objective"];
-                        setWObjective(nextObj);
-                        setWOptimizationGoal(defaultOptimizationGoalForObjective(nextObj));
-                      }}
-                      className="field text-sm"
-                    >
-                      <option value="OUTCOME_SALES">Outcome Sales</option>
-                      <option value="OUTCOME_LEADS">Outcome Leads</option>
-                      <option value="OUTCOME_ENGAGEMENT">Outcome Engagement</option>
-                      <option value="OUTCOME_TRAFFIC">Outcome Traffic</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                      Instagram Identity (Optional)
-                    </label>
-                    <select
-                      value={wInstagramActorId}
-                      onChange={(e) => setWInstagramActorId(e.target.value)}
-                      className="field text-sm"
-                    >
-                      <option value="">Use Facebook Page only</option>
-                      {connectedIgAccounts.map((ig) => (
-                        <option key={ig.assetId} value={ig.assetId}>
-                          {ig.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                      Special Ad Category
-                    </label>
-                    <select
-                      value={wSpecialCategory}
-                      onChange={(e) => setWSpecialCategory(e.target.value)}
-                      className="field text-sm"
-                    >
-                      <option value="">None (Standard Commercial)</option>
-                      {META_SPECIAL_AD_CATEGORIES.map((cat) => (
-                        <option key={cat} value={cat}>
-                          {cat.replace(/_/g, " ")}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              </div>
-
-              {/* 2. Ad Set: Targeting, Placement, Schedule & Budget */}
-              <div className="space-y-3 rounded-xl border border-[#E5E2F5] bg-[#FAF9FE] p-3.5">
-                <p className="text-xs font-bold uppercase tracking-wide text-[#4C26DC]">
-                  2. Ad Set: Audience, Placement &amp; Budget
-                </p>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                      Ad Set Name
-                    </label>
-                    <input
-                      required
-                      value={wAdSetName}
-                      onChange={(e) => setWAdSetName(e.target.value)}
-                      className="field text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                      Daily Budget ({wizardCurrency} · Min{" "}
-                      {formatAdCurrencyMinor(
-                        majorBudgetToMinor(wizardMinMajor, wizardCurrency),
-                        wizardCurrency,
-                      )}
-                      )
-                    </label>
-                    <input
-                      type="number"
-                      min={wizardMinMajor}
-                      step={getMetaCurrencyMinorFactor(wizardCurrency) === 1 ? 1 : 0.01}
-                      required
-                      value={wDailyBudgetMajor}
-                      onChange={(e) =>
-                        setWDailyBudgetMajor(Math.max(0, Number(e.target.value) || 0))
-                      }
-                      className="field text-sm tabular-nums"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                      Optimization Goal
-                    </label>
-                    <select
-                      value={wOptimizationGoal}
-                      onChange={(e) =>
-                        setWOptimizationGoal(
-                          e.target.value as (typeof META_OPTIMIZATION_GOALS)[number],
-                        )
-                      }
-                      className="field text-sm"
-                    >
-                      {META_OPTIMIZATION_GOALS.map((goal) => (
-                        <option key={goal} value={goal}>
-                          {goal.replace(/_/g, " ")}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                      Billing Event
-                    </label>
-                    <select
-                      value={wBillingEvent}
-                      onChange={(e) =>
-                        setWBillingEvent(e.target.value as "IMPRESSIONS" | "LINK_CLICKS")
-                      }
-                      className="field text-sm"
-                    >
-                      <option value="IMPRESSIONS">IMPRESSIONS</option>
-                      <option value="LINK_CLICKS">LINK_CLICKS</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-                  <div className="sm:col-span-2">
-                    <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                      Countries (ISO-2, comma-separated)
-                    </label>
-                    <input
-                      required
-                      value={wCountriesInput}
-                      onChange={(e) => setWCountriesInput(e.target.value.toUpperCase())}
-                      placeholder="NG, GH, KE"
-                      className="field text-sm font-mono uppercase"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                      Age Min
-                    </label>
-                    <input
-                      type="number"
-                      min={18}
-                      max={65}
-                      disabled={Boolean(wSpecialCategory)}
-                      value={wSpecialCategory ? 18 : wAgeMin}
-                      onChange={(e) =>
-                        setWAgeMin(Math.max(18, Math.min(65, Number(e.target.value) || 18)))
-                      }
-                      className="field text-sm tabular-nums disabled:opacity-60"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                      Age Max
-                    </label>
-                    <input
-                      type="number"
-                      min={18}
-                      max={65}
-                      disabled={Boolean(wSpecialCategory)}
-                      value={wSpecialCategory ? 65 : wAgeMax}
-                      onChange={(e) =>
-                        setWAgeMax(Math.max(18, Math.min(65, Number(e.target.value) || 65)))
-                      }
-                      className="field text-sm tabular-nums disabled:opacity-60"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                      Gender Targeting
-                    </label>
-                    <select
-                      disabled={Boolean(wSpecialCategory)}
-                      value={
-                        wSpecialCategory
-                          ? "all"
-                          : wGenders[0] === 1
-                            ? "men"
-                            : wGenders[0] === 2
-                              ? "women"
-                              : "all"
-                      }
-                      onChange={(e) =>
-                        setWGenders(
-                          e.target.value === "men" ? [1] : e.target.value === "women" ? [2] : [],
-                        )
-                      }
-                      className="field text-sm disabled:opacity-60"
-                    >
-                      <option value="all">All Genders</option>
-                      <option value="women">Women</option>
-                      <option value="men">Men</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                      Placements
-                    </label>
-                    <select
-                      value={wAdvantagePlusPlacements ? "advantage" : "manual"}
-                      onChange={(e) => setWAdvantagePlusPlacements(e.target.value === "advantage")}
-                      className="field text-sm"
-                    >
-                      <option value="advantage">Advantage+ Placements (Recommended)</option>
-                      <option value="manual">Manual Placements</option>
-                    </select>
-                  </div>
-                </div>
-
-                {!wAdvantagePlusPlacements && (
-                  <div className="flex flex-wrap gap-2">
-                    {META_PUBLISHER_PLATFORMS.map((plat) => {
-                      const active = wPlatforms.includes(plat);
-                      return (
-                        <button
-                          key={plat}
-                          type="button"
-                          onClick={() =>
-                            setWPlatforms((cur) =>
-                              cur.includes(plat) ? cur.filter((x) => x !== plat) : [...cur, plat],
-                            )
-                          }
-                          className={`rounded-lg border px-2.5 py-1 text-xs font-semibold capitalize ${
-                            active
-                              ? "border-[#6039F5] bg-[#F2EEFE] text-[#4C26DC]"
-                              : "border-[#E5E2F5] bg-white text-[#524E6E]"
-                          }`}
-                        >
-                          {plat.replace("_", " ")}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                      Schedule Start (Optional)
-                    </label>
-                    <input
-                      type="datetime-local"
-                      value={wStartTime}
-                      onChange={(e) => setWStartTime(e.target.value)}
-                      className="field text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                      Schedule End (Optional)
-                    </label>
-                    <input
-                      type="datetime-local"
-                      value={wEndTime}
-                      onChange={(e) => setWEndTime(e.target.value)}
-                      className="field text-xs"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* 3. Ad Creative & Advertisement */}
-              <div className="space-y-3 rounded-xl border border-[#E5E2F5] bg-[#FAF9FE] p-3.5">
-                <p className="text-xs font-bold uppercase tracking-wide text-[#4C26DC]">
-                  3. Ad Creative &amp; Destination
-                </p>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                      Advertisement Name
-                    </label>
-                    <input
-                      required
-                      value={wAdName}
-                      onChange={(e) => setWAdName(e.target.value)}
-                      className="field text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                      Call To Action
-                    </label>
-                    <select
-                      value={wCtaType}
-                      onChange={(e) => setWCtaType(e.target.value as MetaAdCallToActionType)}
-                      className="field text-sm"
-                    >
-                      {META_CTA_TYPES.map((cta) => (
-                        <option key={cta} value={cta}>
-                          {cta.replace(/_/g, " ")}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                    Ad Headline
-                  </label>
-                  <input
-                    required
-                    value={wHeadline}
-                    onChange={(e) => setWHeadline(e.target.value)}
-                    className="field text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                    Destination Storefront HTTPS URL
-                  </label>
-                  <input
-                    type="url"
-                    required
-                    value={wDestinationUrl}
-                    onChange={(e) => setWDestinationUrl(e.target.value)}
-                    className="field text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                    Creative Image HTTPS URL (Optional, uploaded to Meta AdImages)
-                  </label>
-                  <input
-                    type="url"
-                    placeholder="https://your-store.com/product-photo.jpg"
-                    value={wMediaUrl}
-                    onChange={(e) => setWMediaUrl(e.target.value)}
-                    className="field text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#16132B]">
-                    Primary Copy
-                  </label>
-                  <textarea
-                    required
-                    rows={3}
-                    value={wPrimaryText}
-                    onChange={(e) => setWPrimaryText(e.target.value)}
-                    className="field text-sm"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 border-t border-[#E5E2F5] px-5 py-4">
-              <button
-                type="button"
-                onClick={() => setShowWizard(false)}
-                className="btn btn-ghost btn-sm"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={busy || adAccounts.length === 0 || !wPageId}
-                className="btn btn-primary btn-sm"
-              >
-                {busy ? "Creating on Meta…" : "Create Hierarchy as PAUSED"}
-              </button>
-            </div>
-          </form>
-        </div>
+        <MetaCampaignWizard
+          key={wIdempotencyKey || "meta-wizard"}
+          open={showWizard}
+          busy={busy}
+          adAccounts={adAccounts}
+          connectedFbPages={connectedFbPages}
+          connectedIgAccounts={connectedIgAccounts}
+          initialAdAccountId={wAdAccountId}
+          initialPageId={wPageId}
+          initialIdempotencyKey={wIdempotencyKey}
+          onClose={() => setShowWizard(false)}
+          onSubmit={handleCreatePausedCampaign}
+        />
       )}
 
       {/* Owner Spend & Activation Confirmation Modal */}
@@ -3604,14 +3016,63 @@ function AdsManagerPage() {
                     }
                     className="field text-sm"
                   >
-                    <option value="SHOP_NOW">Shop Now</option>
-                    <option value="LEARN_MORE">Learn More</option>
-                    <option value="SIGN_UP">Sign Up</option>
-                    <option value="ORDER_NOW">Order Now</option>
-                    <option value="CONTACT_US">Contact Us</option>
-                    <option value="MESSAGE_PAGE">Message Page</option>
+                    {META_CTA_TYPES.map((cta) => (
+                      <option key={cta} value={cta}>
+                        {cta.replace(/_/g, " ")}
+                      </option>
+                    ))}
                   </select>
                 </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#16132B]">
+                    Description (Optional)
+                  </label>
+                  <input
+                    maxLength={250}
+                    value={editDraft.description}
+                    onChange={(e) =>
+                      setEditDraft((prev) =>
+                        prev ? { ...prev, description: e.target.value } : prev,
+                      )
+                    }
+                    placeholder="Supporting line under headline"
+                    className="field text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#16132B]">
+                    Display Link (Optional)
+                  </label>
+                  <input
+                    maxLength={120}
+                    value={editDraft.displayLink}
+                    onChange={(e) =>
+                      setEditDraft((prev) =>
+                        prev ? { ...prev, displayLink: e.target.value } : prev,
+                      )
+                    }
+                    placeholder="selliboo.com.ng"
+                    className="field text-sm"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#16132B]">
+                  URL Parameters (Optional, <span className="font-mono">url_tags</span>)
+                </label>
+                <input
+                  maxLength={300}
+                  value={editDraft.urlTags}
+                  onChange={(e) =>
+                    setEditDraft((prev) => (prev ? { ...prev, urlTags: e.target.value } : prev))
+                  }
+                  placeholder="utm_source=meta&utm_medium=paid_social"
+                  className="field text-xs font-mono"
+                />
               </div>
 
               <div>

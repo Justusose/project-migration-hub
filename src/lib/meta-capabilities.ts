@@ -1043,6 +1043,7 @@ export interface MetaAdTargetingSpec {
   ageMin: number;
   ageMax: number;
   genders: number[];
+  advantageAudience?: boolean | undefined;
   advantagePlusPlacements: boolean;
   publisherPlatforms?: ("facebook" | "instagram" | "audience_network" | "messenger")[] | undefined;
 }
@@ -1062,7 +1063,14 @@ export interface MetaCampaignEntity {
   pageId: string;
   metaCampaignId?: string | undefined;
   name: string;
-  objective: "OUTCOME_SALES" | "OUTCOME_LEADS" | "OUTCOME_ENGAGEMENT" | "OUTCOME_TRAFFIC";
+  objective:
+    | "OUTCOME_AWARENESS"
+    | "OUTCOME_SALES"
+    | "OUTCOME_LEADS"
+    | "OUTCOME_ENGAGEMENT"
+    | "OUTCOME_TRAFFIC";
+  buyingType?: "AUCTION" | undefined;
+  budgetStrategy?: "adset" | "campaign" | undefined;
   specialAdCategories: string[];
   dailyBudgetMinor: number;
   currency: string;
@@ -1092,6 +1100,19 @@ export interface MetaAdSetEntity {
   dailyBudgetMinor: number;
   optimizationGoal: string;
   billingEvent: "IMPRESSIONS" | "LINK_CLICKS";
+  destinationType?: string | undefined;
+  promotedObject?:
+    | {
+        pageId?: string | undefined;
+        pixelId?: string | undefined;
+        customEventType?: string | undefined;
+        customConversionId?: string | undefined;
+      }
+    | undefined;
+  bidStrategy?: "LOWEST_COST_WITHOUT_CAP" | "COST_CAP" | undefined;
+  bidAmountMinor?: number | undefined;
+  budgetType?: "daily" | "lifetime" | undefined;
+  lifetimeBudgetMinor?: number | undefined;
   targetingSummary: string;
   targeting?: MetaAdTargetingSpec | undefined;
   schedule?: MetaAdScheduleSpec | undefined;
@@ -1104,7 +1125,15 @@ export interface MetaAdSetEntity {
 }
 
 export type MetaAdCallToActionType =
-  "SHOP_NOW" | "LEARN_MORE" | "SIGN_UP" | "ORDER_NOW" | "CONTACT_US" | "MESSAGE_PAGE";
+  | "SHOP_NOW"
+  | "LEARN_MORE"
+  | "SIGN_UP"
+  | "ORDER_NOW"
+  | "CONTACT_US"
+  | "MESSAGE_PAGE"
+  | "SEND_WHATSAPP_MESSAGE"
+  | "GET_QUOTE"
+  | "BOOK_TRAVEL";
 
 export interface MetaAdEntity {
   id: string;
@@ -1121,6 +1150,9 @@ export interface MetaAdEntity {
   name: string;
   headline: string;
   primaryText: string;
+  description?: string | undefined;
+  displayLink?: string | undefined;
+  urlTags?: string | undefined;
   destinationUrl: string;
   mediaUrl?: string | undefined;
   partnershipContentId?: string | undefined;
