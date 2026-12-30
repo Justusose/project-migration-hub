@@ -273,9 +273,14 @@ export function mergeMentionSuggestions(
   const q = query.trim().toLowerCase().replace(/^@/, "");
   const byId = new Map<string, PageMentionSuggestion>();
 
-  // API url/connected results first for freshness
+  // Direct URL matches always show; connected Pages only show when matching the typed query
   for (const p of apiResults) {
-    if (p.source === "url" || p.source === "connected") {
+    const matches =
+      !q ||
+      p.name.toLowerCase().includes(q) ||
+      p.id.includes(q) ||
+      (p.username?.toLowerCase().includes(q) ?? false);
+    if (p.source === "url" || (p.source === "connected" && matches)) {
       byId.set(p.id, p);
     }
   }
@@ -292,8 +297,9 @@ export function mergeMentionSuggestions(
     }
   }
 
-  // Remaining search results
+  // Remaining search results (still skip non-matching connected Pages)
   for (const p of apiResults) {
+    if (p.source === "connected") continue;
     if (!byId.has(p.id)) {
       byId.set(p.id, p);
     }

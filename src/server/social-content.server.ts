@@ -501,7 +501,9 @@ async function publishToFacebookPage(params: {
           error: "Upload an image to publish a Facebook photo post.",
         };
       }
-      if (mediaList.length === 1) {
+      // Single-photo posts with @[PAGE_ID] mentions must publish via /{pageId}/feed
+      // with attached_media so Meta parses mention tokens into message_tags.
+      if (mediaList.length === 1 && mentionIds.length === 0) {
         endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/photos`;
         payload = {
           url: mediaList[0],
@@ -611,12 +613,40 @@ async function publishToFacebookPage(params: {
       };
     }
 
+    // Verify whether Meta actually kept the requested Page mentions in message_tags
+    let mentionNotice: string | undefined;
+    if (mentionIds.length > 0) {
+      try {
+        const verifyRes = await fetch(
+          `https://graph.facebook.com/v21.0/${encodeURIComponent(remotePostId)}?fields=message_tags`,
+          { headers: { Authorization: `Bearer ${token}` } },
+        );
+        if (verifyRes.ok) {
+          const verifyJson = (await verifyRes.json()) as {
+            message_tags?: Array<{ id?: string; name?: string }>;
+          };
+          const keptIds = new Set((verifyJson.message_tags ?? []).map((t) => String(t.id || "")));
+          const missingIds = mentionIds.filter((id) => !keptIds.has(id));
+          if (missingIds.length > 0) {
+            console.warn(
+              `[social-content] Meta dropped Page mention tag(s) on post ${remotePostId}: missing=${missingIds.join(",")}`,
+            );
+            mentionNotice =
+              "Post published, but Facebook did not attach the clickable Page mention. Confirm the Meta Page Mentioning feature is approved, you are not mentioning your own Page, and the target Page allows tagging.";
+          }
+        }
+      } catch {
+        // Non-fatal diagnostic check
+      }
+    }
+
     return {
       platform: "facebook",
       status: "published",
       remotePostId,
       permalink: `https://www.facebook.com/${encodeURIComponent(remotePostId)}`,
       publishedAt: nowIso,
+      ...(mentionNotice ? { error: mentionNotice } : {}),
     };
   } catch {
     return {

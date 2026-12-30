@@ -463,7 +463,7 @@ export function MentionCaptionEditor({
 
           {searchError && approvedFlag !== false && (
             <p className="border-b border-[#F5D0A9] bg-[#FFFBEB] px-3 py-1.5 text-[11px] text-[#7A4A00]">
-              Facebook Page search returned: {searchError}
+              {searchError}
             </p>
           )}
 

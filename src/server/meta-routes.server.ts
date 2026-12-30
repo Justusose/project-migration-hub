@@ -2405,6 +2405,13 @@ export async function handleMetaPlatformRoute(
       }
 
       // 2) Live Graph API Page search as user types letters
+      // Note: Meta requires a User Access Token + Page Public Metadata Access for /pages/search.
+      const searchToken =
+        channels?.instagram?.authProvider === "meta" &&
+        channels.instagram.tokenType === "meta_user_token" &&
+        channels.instagram.accessToken
+          ? channels.instagram.accessToken
+          : fbToken;
       const searchQuery = query.replace(/^@/, "").trim();
       const looksLikeFullUrl =
         /^https?:\/\//i.test(query) || /^(?:www\.)?(?:facebook|fb)\.com\//i.test(query);
@@ -2412,7 +2419,7 @@ export async function handleMetaPlatformRoute(
         try {
           const res = await fetch(
             `https://graph.facebook.com/v21.0/pages/search?q=${encodeURIComponent(searchQuery)}&fields=id,name,category,username,picture.type(small){url}&limit=8`,
-            { headers: { Authorization: `Bearer ${fbToken}` } },
+            { headers: { Authorization: `Bearer ${searchToken}` } },
           );
           await recordMetaResponseRateHeaders(res.headers);
           const json = (await res.json()) as {
@@ -2423,14 +2430,22 @@ export async function handleMetaPlatformRoute(
               username?: string;
               picture?: { data?: { url?: string } };
             }>;
-            error?: { message?: string };
+            error?: { code?: number; message?: string };
           };
           if (res.ok && Array.isArray(json.data)) {
             for (const p of json.data) {
               pushSuggestion(p, "search");
             }
           } else if (json.error?.message) {
-            searchError = redactSensitiveDiagnosticText(json.error.message);
+            const rawMsg = json.error.message;
+            const isAuthBlocked =
+              /authorization error|requires.*page public metadata|permission/i.test(rawMsg) ||
+              json.error.code === 10 ||
+              json.error.code === 200 ||
+              json.error.code === 100;
+            searchError = isAuthBlocked
+              ? "Searching other public Facebook Pages requires Meta approval for Page Public Metadata Access (and a Meta user token). You can still tag your connected Pages or use “Add by link instead”."
+              : redactSensitiveDiagnosticText(rawMsg);
           }
         } catch {
           searchError = "Could not reach Facebook Page search right now.";

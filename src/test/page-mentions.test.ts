@@ -74,8 +74,9 @@ describe("Facebook-style inline Page Mentions helpers", () => {
       { id: "300", name: "Partner Search", source: "search" },
       { id: "100", name: "Partner One", source: "search" },
       { id: "400", name: "My Page", source: "connected" },
+      { id: "500", name: "Partner Connected", source: "connected" },
     ];
     const merged = mergeMentionSuggestions(recent, api, "partner");
-    expect(merged.map((p) => p.id)).toEqual(["400", "100", "300"]);
+    expect(merged.map((p) => p.id)).toEqual(["500", "100", "300"]);
   });
 });
