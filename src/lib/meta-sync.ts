@@ -462,7 +462,14 @@ export async function runDueScheduledPostsClient() {
 export async function fetchPageMentionsSearch(query: string) {
   return authedJson<{
     mentions: IncomingPageMentionRecord[];
-    pageSuggestions: Array<{ id: string; name: string; category?: string }>;
+    pageSuggestions: Array<{
+      id: string;
+      name: string;
+      category?: string;
+      username?: string;
+      pictureUrl?: string;
+      source?: "search" | "url" | "connected";
+    }>;
     pageMentionsApproved: boolean;
   }>(`/api/meta/mentions?q=${encodeURIComponent(query)}`);
 }

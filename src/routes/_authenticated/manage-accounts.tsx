@@ -29,6 +29,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { AppShell, useProfile } from "@/components/app-shell";
+import { MentionCaptionEditor } from "@/components/mention-caption-editor";
 import { SchedulerPanel } from "@/components/scheduler-panel";
 import { localInputToUtc } from "@/lib/scheduler";
 import { ResilientImage } from "@/components/resilient-image";
@@ -58,7 +59,6 @@ import {
 import {
   cancelScheduledPostClient,
   createScheduledPostClient,
-  fetchPageMentionsSearch,
   fetchScheduledPostsAndMentions,
   replyIncomingMentionClient,
 } from "@/lib/meta-sync";
@@ -309,13 +309,8 @@ function SocialStudioPage() {
   const [composerBusy, setComposerBusy] = useState<"draft" | "publish" | "schedule" | null>(null);
 
   // M03: Page @Mentions & Scheduled Publishing state
-  const [showMentionTray, setShowMentionTray] = useState(false);
-  const [mentionQuery, setMentionQuery] = useState("");
-  const [mentionSearching, setMentionSearching] = useState(false);
-  const [mentionSuggestions, setMentionSuggestions] = useState<
-    Array<{ id: string; name: string; category?: string }>
-  >([]);
-  const [pageMentionsApprovedFlag, setPageMentionsApprovedFlag] = useState<boolean | null>(null);
+  const [mentionOpenTrigger, setMentionOpenTrigger] = useState(0);
+  const [editMentionOpenTrigger, setEditMentionOpenTrigger] = useState(0);
   const [scheduleEnabled, setScheduleEnabled] = useState(false);
   const [scheduleTimezone, setScheduleTimezone] = useState("Africa/Lagos");
   const [scheduledFor, setScheduledFor] = useState(() => {
@@ -388,6 +383,10 @@ function SocialStudioPage() {
     () => workspace?.accounts ?? [],
     [workspace?.accounts],
   );
+  const connectedFbPage = useMemo(() => {
+    const fb = accounts.find((a) => a.platform === "facebook" && a.connected && a.accountId);
+    return fb ? { id: fb.accountId, name: fb.accountName || "Your Facebook Page" } : null;
+  }, [accounts]);
   const items = useMemo<SocialContentItem[]>(() => workspace?.items ?? [], [workspace?.items]);
   const catalogProducts = useMemo<SocialContentCatalogOption[]>(
     () => workspace?.catalogProducts ?? [],
@@ -714,31 +713,6 @@ function SocialStudioPage() {
     } finally {
       setSyncingLive(false);
     }
-  }
-
-  async function handleSearchPageMentions(q: string) {
-    setMentionQuery(q);
-    setMentionSearching(true);
-    try {
-      const res = await fetchPageMentionsSearch(q.trim());
-      if (res.ok && res.data) {
-        setMentionSuggestions(res.data.pageSuggestions);
-        setPageMentionsApprovedFlag(res.data.pageMentionsApproved);
-      } else if (res.error) {
-        setToast({ kind: "error", text: res.error });
-      }
-    } finally {
-      setMentionSearching(false);
-    }
-  }
-
-  function insertPageMentionToken(pageId: string, pageName: string) {
-    const token = `@[${pageId}]`;
-    setCaption((prev) => {
-      const trimmed = prev.trimEnd();
-      return trimmed ? `${trimmed} ${token} ` : `${token} `;
-    });
-    setToast({ kind: "info", text: `Inserted verified Page mention ${token} (${pageName}).` });
   }
 
   async function handleSchedulePostSubmit() {
@@ -1394,23 +1368,19 @@ function SocialStudioPage() {
 
             {/* Post Body: Large Natural Caption Canvas + Inline Multi-Media Dropzone */}
             <div className="space-y-3 p-4 sm:p-5">
-              <div>
-                <textarea
-                  id="composer-caption"
-                  aria-label="Post caption"
-                  rows={5}
-                  maxLength={2200}
-                  placeholder={`What's new at ${businessDisplayName}? Share an update, price, or product drop…`}
-                  value={caption}
-                  onChange={(e) => setCaption(e.target.value)}
-                  className="w-full resize-y border-0 bg-transparent p-0 text-[15px] leading-relaxed text-[#16132B] placeholder:text-[#7B7699] focus:outline-none"
-                />
-                <div className="mt-1 flex justify-end">
-                  <span className="text-[11px] font-medium text-[#7B7699] tabular-nums">
-                    {caption.length.toLocaleString()} / 2,200
-                  </span>
-                </div>
-              </div>
+              <MentionCaptionEditor
+                id="composer-caption"
+                ariaLabel="Post caption"
+                rows={5}
+                maxLength={2200}
+                placeholder={`What's new at ${businessDisplayName}? Type @ to tag a Facebook Page…`}
+                value={caption}
+                onChange={setCaption}
+                textareaClassName="text-[15px] leading-relaxed"
+                connectedPage={connectedFbPage}
+                openTrigger={mentionOpenTrigger}
+                showCounter
+              />
 
               {/* Inline Uploaded Media Frame / Drag-Drop Multi-Image Uploader */}
               {(mediaUrls.length > 0 || showMediaTray || uploadingMedia) && (
@@ -1714,62 +1684,6 @@ function SocialStudioPage() {
                 </div>
               )}
 
-              {showMentionTray && (
-                <div className="rounded-lg border border-[#E5E2F5] bg-[#F7F6FC] p-3 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#16132B]">
-                      Mention Verified Facebook Page (<code>@[PAGE_ID]</code>)
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowMentionTray(false)}
-                      className="text-[11px] font-semibold text-[#524E6E] hover:text-[#16132B]"
-                    >
-                      Close
-                    </button>
-                  </div>
-                  {pageMentionsApprovedFlag === false && (
-                    <p className="rounded-md border border-[#F5D0A9] bg-[#FFFBEB] px-2.5 py-1.5 text-[11px] text-[#7A4A00]">
-                      Page Mentions app feature is currently dev-only/unapproved on Meta. Live{" "}
-                      <code>@[PAGE_ID]</code> posts require Page Mentions approval in Super Admin.
-                    </p>
-                  )}
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={mentionQuery}
-                      onChange={(e) => setMentionQuery(e.target.value)}
-                      placeholder="Search Facebook Page name or ID…"
-                      className="field min-h-[34px] flex-1 bg-white text-xs"
-                    />
-                    <button
-                      type="button"
-                      disabled={mentionSearching}
-                      onClick={() => void handleSearchPageMentions(mentionQuery)}
-                      className="btn btn-ghost btn-sm text-xs"
-                    >
-                      {mentionSearching ? "Searching…" : "Find Page"}
-                    </button>
-                  </div>
-                  {mentionSuggestions.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {mentionSuggestions.map((page) => (
-                        <button
-                          key={page.id}
-                          type="button"
-                          onClick={() => insertPageMentionToken(page.id, page.name)}
-                          className="inline-flex items-center gap-1 rounded-md border border-[#D9D3F5] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#4C26DC] hover:bg-[#F2EEFE]"
-                        >
-                          <AtSign size={11} aria-hidden="true" />
-                          <span>{page.name}</span>
-                          <span className="text-[#7B7699]">({page.id})</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-
               {scheduleEnabled && (
                 <div className="rounded-lg border border-[#E5E2F5] bg-[#FAF9FE] p-3 space-y-2">
                   <div className="flex items-center justify-between gap-2">
@@ -1858,21 +1772,10 @@ function SocialStudioPage() {
 
                   <button
                     type="button"
-                    onClick={() => {
-                      const next = !showMentionTray;
-                      setShowMentionTray(next);
-                      if (next && mentionSuggestions.length === 0) {
-                        void handleSearchPageMentions("");
-                      }
-                    }}
-                    aria-expanded={showMentionTray}
-                    title="Mention a verified Facebook Page (@[PAGE_ID])"
-                    aria-label="Mention verified Facebook Page"
-                    className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-colors ${
-                      showMentionTray
-                        ? "bg-[#E0F2FE] text-[#0369A1]"
-                        : "text-[#0284C7] hover:bg-[#F0F9FF]"
-                    }`}
+                    onClick={() => setMentionOpenTrigger((n) => n + 1)}
+                    title="Type @ or click to tag a Facebook Page"
+                    aria-label="Mention a Facebook Page"
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-[#0284C7] transition-colors hover:bg-[#F0F9FF]"
                   >
                     <AtSign size={15} aria-hidden="true" />
                     <span className="hidden sm:inline">@Page</span>
@@ -2997,20 +2900,36 @@ function SocialStudioPage() {
               </div>
 
               <div>
-                <label
-                  htmlFor="edit-caption"
-                  className="block text-xs font-semibold text-[#16132B]"
-                >
-                  Caption
-                </label>
-                <textarea
-                  id="edit-caption"
-                  rows={4}
-                  maxLength={2200}
-                  value={editCaption}
-                  onChange={(e) => setEditCaption(e.target.value)}
-                  className="field mt-1 text-sm"
-                />
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="edit-caption"
+                    className="block text-xs font-semibold text-[#16132B]"
+                  >
+                    Caption
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setEditMentionOpenTrigger((n) => n + 1)}
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold text-[#0284C7] hover:bg-[#F0F9FF]"
+                  >
+                    <AtSign size={12} aria-hidden="true" />
+                    <span>Tag Page</span>
+                  </button>
+                </div>
+                <div className="rounded-lg border border-[#D9D3F5] bg-white px-3 py-2 focus-within:border-[#6039F5]">
+                  <MentionCaptionEditor
+                    id="edit-caption"
+                    ariaLabel="Edit post caption"
+                    rows={4}
+                    maxLength={2200}
+                    placeholder="Write your caption… Type @ to tag a Facebook Page."
+                    value={editCaption}
+                    onChange={setEditCaption}
+                    textareaClassName="text-sm leading-relaxed"
+                    connectedPage={connectedFbPage}
+                    openTrigger={editMentionOpenTrigger}
+                  />
+                </div>
               </div>
 
               {editTargets.includes("tiktok") && (

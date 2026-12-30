@@ -28,6 +28,7 @@ import {
 } from "../lib/meta-permissions";
 import { HIGH_RISK_AD_DAILY_BUDGET_NGN } from "../lib/mfa-security";
 import { buildWebhookCallbackRegistry } from "../lib/meta-webhook-subscriptions";
+import { extractFacebookPageIdentifier } from "../lib/page-mentions";
 import { introspectMetaAccessToken } from "./meta-permissions.server";
 import { requireMfaAssurance } from "./mfa-assurance.server";
 import {
@@ -2326,42 +2327,117 @@ export async function handleMetaPlatformRoute(
       listIncomingPageMentions(user.id),
       getTenantChannels(user.id),
     ]);
-    const pages: Array<{ id: string; name: string; category?: string }> = [];
-    if (query && channels?.facebook?.accessToken && isAppFeatureApproved("pageMentions")) {
-      try {
-        const res = await fetch(
-          `https://graph.facebook.com/v21.0/pages/search?q=${encodeURIComponent(query)}&fields=id,name,category&limit=8`,
-          { headers: { Authorization: `Bearer ${channels.facebook.accessToken}` } },
-        );
-        await recordMetaResponseRateHeaders(res.headers);
-        if (res.ok) {
-          const json = (await res.json()) as {
-            data?: Array<{ id?: string; name?: string; category?: string }>;
-          };
-          for (const p of json.data ?? []) {
-            if (p.id && p.name) {
-              pages.push({
-                id: p.id,
-                name: p.name,
-                ...(p.category ? { category: p.category } : {}),
-              });
+    type MentionSuggestionOut = {
+      id: string;
+      name: string;
+      category?: string;
+      username?: string;
+      pictureUrl?: string;
+      source?: "search" | "url" | "connected";
+    };
+    const pages: MentionSuggestionOut[] = [];
+    const seenIds = new Set<string>();
+    const mentionsApproved = isAppFeatureApproved("pageMentions");
+
+    const pushSuggestion = (
+      node: {
+        id?: string;
+        name?: string;
+        category?: string;
+        username?: string;
+        picture?: { data?: { url?: string } };
+      },
+      source: "search" | "url" | "connected",
+    ) => {
+      if (!node.id || !node.name || seenIds.has(node.id)) return;
+      seenIds.add(node.id);
+      const rawPic = node.picture?.data?.url;
+      const pictureUrl =
+        typeof rawPic === "string" && rawPic.startsWith("https://") ? rawPic : undefined;
+      pages.push({
+        id: node.id,
+        name: node.name,
+        source,
+        ...(node.category ? { category: node.category } : {}),
+        ...(node.username ? { username: node.username } : {}),
+        ...(pictureUrl ? { pictureUrl } : {}),
+      });
+    };
+
+    const fbToken = channels?.facebook?.accessToken;
+    if (query && fbToken && mentionsApproved) {
+      // 1) Direct URL, @handle, or numeric ID lookup
+      const directId = extractFacebookPageIdentifier(query);
+      if (directId) {
+        try {
+          const directRes = await fetch(
+            `https://graph.facebook.com/v21.0/${encodeURIComponent(directId)}?fields=id,name,category,username,picture.type(small){url}`,
+            { headers: { Authorization: `Bearer ${fbToken}` } },
+          );
+          await recordMetaResponseRateHeaders(directRes.headers);
+          if (directRes.ok) {
+            const directJson = (await directRes.json()) as {
+              id?: string;
+              name?: string;
+              category?: string;
+              username?: string;
+              picture?: { data?: { url?: string } };
+            };
+            if (directJson.id && directJson.name) {
+              pushSuggestion(directJson, "url");
             }
           }
+        } catch {
+          // Non-fatal fallback to search
         }
-      } catch {
-        // Non-fatal
+      }
+
+      // 2) Graph API Page search
+      const searchQuery = query.replace(/^@/, "").trim();
+      const looksLikeFullUrl = /^https?:\/\//i.test(query) || /^(?:www\.)?(?:facebook|fb)\.com\//i.test(query);
+      if (searchQuery && !looksLikeFullUrl) {
+        try {
+          const res = await fetch(
+            `https://graph.facebook.com/v21.0/pages/search?q=${encodeURIComponent(searchQuery)}&fields=id,name,category,username,picture.type(small){url}&limit=8`,
+            { headers: { Authorization: `Bearer ${fbToken}` } },
+          );
+          await recordMetaResponseRateHeaders(res.headers);
+          if (res.ok) {
+            const json = (await res.json()) as {
+              data?: Array<{
+                id?: string;
+                name?: string;
+                category?: string;
+                username?: string;
+                picture?: { data?: { url?: string } };
+              }>;
+            };
+            for (const p of json.data ?? []) {
+              pushSuggestion(p, "search");
+            }
+          }
+        } catch {
+          // Non-fatal
+        }
       }
     }
-    if (channels?.facebook?.pageId && !pages.some((p) => p.id === channels.facebook?.pageId)) {
-      pages.unshift({
-        id: channels.facebook.pageId,
-        name: channels.facebook.pageName || "Your connected Page",
-      });
+
+    if (channels?.facebook?.pageId && !seenIds.has(channels.facebook.pageId)) {
+      const ownName = channels.facebook.pageName || "Your connected Page";
+      const qLower = query.toLowerCase().replace(/^@/, "");
+      if (!qLower || ownName.toLowerCase().includes(qLower) || channels.facebook.pageId.includes(qLower)) {
+        pages.unshift({
+          id: channels.facebook.pageId,
+          name: ownName,
+          source: "connected",
+        });
+      }
     }
+
     return deps.jsonResponse({
       mentions,
       pageSuggestions: pages,
-      pageMentionsApproved: isAppFeatureApproved("pageMentions"),
+      pageMentionsApproved: mentionsApproved,
     });
   }
 
