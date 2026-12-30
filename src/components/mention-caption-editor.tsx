@@ -124,9 +124,11 @@ export function MentionCaptionEditor({
     return buildMentionNameMap(pages);
   });
   const [approvedFlag, setApprovedFlag] = useState<boolean | null>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
   const [activeTrigger, setActiveTrigger] = useState<ActiveMentionTrigger | null>(null);
   const [highlightedIdx, setHighlightedIdx] = useState(0);
+  const [showUrlFallback, setShowUrlFallback] = useState(false);
   const [pasteInput, setPasteInput] = useState("");
   const [pasteBusy, setPasteBusy] = useState(false);
   const [pasteError, setPasteError] = useState<string | null>(null);
@@ -207,8 +209,8 @@ export function MentionCaptionEditor({
     const seq = ++searchSeqRef.current;
     setHighlightedIdx(0);
 
-    // Fetch immediately on empty query to get approval flag + connected Page info once
-    const delay = q.length === 0 ? 0 : 220;
+    // Fetch immediately on empty query to get approval flag + connected Page info; debounce typed letters quickly
+    const delay = q.length === 0 ? 0 : 150;
     const timer = window.setTimeout(async () => {
       setSearching(true);
       try {
@@ -226,6 +228,7 @@ export function MentionCaptionEditor({
           setApiResults(suggestions);
           setKnownNames((prev) => buildMentionNameMap(suggestions, prev));
           setApprovedFlag(res.data.pageMentionsApproved);
+          setSearchError(res.data.searchError ?? null);
           onApprovalFlagChange?.(res.data.pageMentionsApproved);
         }
       } finally {
@@ -280,6 +283,7 @@ export function MentionCaptionEditor({
     const nextRaw = serializeCaptionForPublish(nextDisplay, updatedNames);
     onChange(nextRaw);
     setActiveTrigger(null);
+    setShowUrlFallback(false);
     setPasteInput("");
     setPasteError(null);
     onMentionInserted?.(page);
@@ -457,6 +461,12 @@ export function MentionCaptionEditor({
             </p>
           )}
 
+          {searchError && approvedFlag !== false && (
+            <p className="border-b border-[#F5D0A9] bg-[#FFFBEB] px-3 py-1.5 text-[11px] text-[#7A4A00]">
+              Facebook Page search returned: {searchError}
+            </p>
+          )}
+
           {mergedSuggestions.length > 0 ? (
             <ul className="max-h-56 overflow-y-auto py-1">
               {mergedSuggestions.map((page, idx) => {
@@ -511,40 +521,57 @@ export function MentionCaptionEditor({
             <div className="px-3 py-3 text-xs text-[#524E6E]">
               {searching
                 ? "Searching Facebook Pages…"
-                : "No matching Pages yet. Paste a Facebook Page URL or numeric ID below."}
+                : activeTrigger.query
+                  ? "No matching Facebook Pages found. Keep typing—or note Meta only allows searching public Pages, not personal profiles."
+                  : "Start typing a Facebook Page name to search and click to tag."}
             </div>
           )}
 
-          {/* Direct paste Facebook URL / @handle / ID fallback */}
-          <div className="border-t border-[#EFECF9] bg-[#FAF9FE] px-3 py-2">
-            <div className="flex items-center gap-1.5">
-              <Link2 size={13} className="shrink-0 text-[#7B7699]" aria-hidden="true" />
-              <input
-                type="text"
-                value={pasteInput}
-                onChange={(e) => {
-                  setPasteInput(e.target.value);
-                  setPasteError(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    void handleResolveUrlOrId();
-                  }
-                }}
-                placeholder="Paste facebook.com/page-name or Page ID…"
-                className="min-h-[30px] flex-1 rounded-md border border-[#D9D3F5] bg-white px-2 text-xs text-[#16132B] placeholder:text-[#7B7699] focus:border-[#6039F5] focus:outline-none"
-              />
-              <button
-                type="button"
-                disabled={pasteBusy || !pasteInput.trim()}
-                onClick={() => void handleResolveUrlOrId()}
-                className="btn btn-ghost btn-sm h-[30px] px-2.5 text-[11px] disabled:opacity-50"
-              >
-                {pasteBusy ? "Finding…" : "Add"}
-              </button>
-            </div>
-            {pasteError && <p className="mt-1 text-[11px] text-[#B42318]">{pasteError}</p>}
+          {/* Optional tucked link/ID fallback */}
+          <div className="border-t border-[#EFECF9] bg-[#FAF9FE] px-3 py-1.5">
+            {!showUrlFallback ? (
+              <div className="flex items-center justify-between gap-2 text-[11px] text-[#7B7699]">
+                <span>Public Pages only (Meta blocks personal profile search)</span>
+                <button
+                  type="button"
+                  onClick={() => setShowUrlFallback(true)}
+                  className="shrink-0 font-semibold text-[#4C26DC] hover:underline"
+                >
+                  Add by link instead
+                </button>
+              </div>
+            ) : (
+              <div>
+                <div className="flex items-center gap-1.5">
+                  <Link2 size={13} className="shrink-0 text-[#7B7699]" aria-hidden="true" />
+                  <input
+                    type="text"
+                    value={pasteInput}
+                    onChange={(e) => {
+                      setPasteInput(e.target.value);
+                      setPasteError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void handleResolveUrlOrId();
+                      }
+                    }}
+                    placeholder="Paste facebook.com/page-name or Page ID…"
+                    className="min-h-[30px] flex-1 rounded-md border border-[#D9D3F5] bg-white px-2 text-xs text-[#16132B] placeholder:text-[#7B7699] focus:border-[#6039F5] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={pasteBusy || !pasteInput.trim()}
+                    onClick={() => void handleResolveUrlOrId()}
+                    className="btn btn-ghost btn-sm h-[30px] px-2.5 text-[11px] disabled:opacity-50"
+                  >
+                    {pasteBusy ? "Finding…" : "Add"}
+                  </button>
+                </div>
+                {pasteError && <p className="mt-1 text-[11px] text-[#B42318]">{pasteError}</p>}
+              </div>
+            )}
           </div>
         </div>
       )}

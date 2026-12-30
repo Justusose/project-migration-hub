@@ -471,6 +471,7 @@ export async function fetchPageMentionsSearch(query: string) {
       source?: "search" | "url" | "connected";
     }>;
     pageMentionsApproved: boolean;
+    searchError?: string;
   }>(`/api/meta/mentions?q=${encodeURIComponent(query)}`);
 }
 

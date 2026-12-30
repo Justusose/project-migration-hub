@@ -2323,9 +2323,11 @@ export async function handleMetaPlatformRoute(
 
   if (pathname === "/api/meta/mentions" && method === "GET") {
     const query = (url.searchParams.get("q") || "").trim();
-    const [mentions, channels] = await Promise.all([
+    const qLower = query.toLowerCase().replace(/^@/, "");
+    const [mentions, channels, overview] = await Promise.all([
       listIncomingPageMentions(user.id),
       getTenantChannels(user.id),
+      getTenantMetaConnectionsOverview(user.id),
     ]);
     type MentionSuggestionOut = {
       id: string;
@@ -2338,6 +2340,7 @@ export async function handleMetaPlatformRoute(
     const pages: MentionSuggestionOut[] = [];
     const seenIds = new Set<string>();
     const mentionsApproved = isAppFeatureApproved("pageMentions");
+    let searchError: string | undefined;
 
     const pushSuggestion = (
       node: {
@@ -2362,6 +2365,15 @@ export async function handleMetaPlatformRoute(
         ...(node.username ? { username: node.username } : {}),
         ...(pictureUrl ? { pictureUrl } : {}),
       });
+    };
+
+    const matchesQuery = (name: string, id: string, handle?: string) => {
+      if (!qLower) return true;
+      return (
+        name.toLowerCase().includes(qLower) ||
+        id.includes(qLower) ||
+        (handle?.toLowerCase().includes(qLower) ?? false)
+      );
     };
 
     const fbToken = channels?.facebook?.accessToken;
@@ -2392,9 +2404,10 @@ export async function handleMetaPlatformRoute(
         }
       }
 
-      // 2) Graph API Page search
+      // 2) Live Graph API Page search as user types letters
       const searchQuery = query.replace(/^@/, "").trim();
-      const looksLikeFullUrl = /^https?:\/\//i.test(query) || /^(?:www\.)?(?:facebook|fb)\.com\//i.test(query);
+      const looksLikeFullUrl =
+        /^https?:\/\//i.test(query) || /^(?:www\.)?(?:facebook|fb)\.com\//i.test(query);
       if (searchQuery && !looksLikeFullUrl) {
         try {
           const res = await fetch(
@@ -2402,34 +2415,67 @@ export async function handleMetaPlatformRoute(
             { headers: { Authorization: `Bearer ${fbToken}` } },
           );
           await recordMetaResponseRateHeaders(res.headers);
-          if (res.ok) {
-            const json = (await res.json()) as {
-              data?: Array<{
-                id?: string;
-                name?: string;
-                category?: string;
-                username?: string;
-                picture?: { data?: { url?: string } };
-              }>;
-            };
-            for (const p of json.data ?? []) {
+          const json = (await res.json()) as {
+            data?: Array<{
+              id?: string;
+              name?: string;
+              category?: string;
+              username?: string;
+              picture?: { data?: { url?: string } };
+            }>;
+            error?: { message?: string };
+          };
+          if (res.ok && Array.isArray(json.data)) {
+            for (const p of json.data) {
               pushSuggestion(p, "search");
             }
+          } else if (json.error?.message) {
+            searchError = redactSensitiveDiagnosticText(json.error.message);
           }
         } catch {
-          // Non-fatal
+          searchError = "Could not reach Facebook Page search right now.";
         }
       }
     }
 
+    // 3) Include connected Facebook Page and any other discovered Pages owned by the merchant
     if (channels?.facebook?.pageId && !seenIds.has(channels.facebook.pageId)) {
       const ownName = channels.facebook.pageName || "Your connected Page";
-      const qLower = query.toLowerCase().replace(/^@/, "");
-      if (!qLower || ownName.toLowerCase().includes(qLower) || channels.facebook.pageId.includes(qLower)) {
+      if (matchesQuery(ownName, channels.facebook.pageId)) {
         pages.unshift({
           id: channels.facebook.pageId,
           name: ownName,
           source: "connected",
+        });
+        seenIds.add(channels.facebook.pageId);
+      }
+    }
+
+    for (const asset of overview.assets ?? []) {
+      if (asset.assetType !== "facebook_page") continue;
+      const name = asset.verifiedName || asset.name;
+      if (!asset.assetId || !name || seenIds.has(asset.assetId)) continue;
+      if (matchesQuery(name, asset.assetId, asset.handle)) {
+        seenIds.add(asset.assetId);
+        pages.push({
+          id: asset.assetId,
+          name,
+          source: "connected",
+          ...(asset.handle ? { username: asset.handle } : {}),
+        });
+      }
+    }
+
+    // 4) Include Pages that previously mentioned the merchant
+    for (const m of mentions) {
+      if (!m.authorId || !/^\d{5,25}$/.test(m.authorId) || !m.authorName) continue;
+      if (seenIds.has(m.authorId)) continue;
+      if (matchesQuery(m.authorName, m.authorId)) {
+        seenIds.add(m.authorId);
+        pages.push({
+          id: m.authorId,
+          name: m.authorName,
+          source: "search",
         });
       }
     }
@@ -2438,6 +2484,7 @@ export async function handleMetaPlatformRoute(
       mentions,
       pageSuggestions: pages,
       pageMentionsApproved: mentionsApproved,
+      ...(searchError ? { searchError } : {}),
     });
   }
 
