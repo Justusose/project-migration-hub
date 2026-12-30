@@ -2317,14 +2317,21 @@ export async function listMessagingConsents(userId: string): Promise<MessagingCo
 
 // ── M06: Versioned Social Insights (Separated from Paystack Sales) ───────────
 
+function isSupportedInsightRow(row: MetaSocialInsightRow): boolean {
+  return META_INSIGHTS_METRIC_CATALOG.some(
+    (m) => m.status === "supported" && m.platform === row.platform && m.key === row.metricKey,
+  );
+}
+
 export async function saveSocialInsightRows(
   userId: string,
   rows: MetaSocialInsightRow[],
 ): Promise<void> {
   await mutateMetaStore((state) => {
-    const existing = state.insightSnapshots[userId] ?? [];
+    const existing = (state.insightSnapshots[userId] ?? []).filter(isSupportedInsightRow);
     const byKey = new Map(existing.map((r) => [`${r.platform}:${r.assetId}:${r.metricKey}`, r]));
     for (const r of rows) {
+      if (!isSupportedInsightRow(r)) continue;
       byKey.set(`${r.platform}:${r.assetId}:${r.metricKey}`, r);
     }
     state.insightSnapshots[userId] = Array.from(byKey.values());
@@ -2336,7 +2343,7 @@ export async function getSocialInsightsSnapshot(userId: string): Promise<{
   rows: MetaSocialInsightRow[];
 }> {
   const store = await readMetaStore();
-  const saved = store.insightSnapshots[userId] ?? [];
+  const saved = (store.insightSnapshots[userId] ?? []).filter(isSupportedInsightRow);
   return {
     catalog: META_INSIGHTS_METRIC_CATALOG,
     rows: saved,

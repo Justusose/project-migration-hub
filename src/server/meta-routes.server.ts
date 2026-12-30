@@ -2978,118 +2978,135 @@ export async function handleMetaPlatformRoute(
 
     const activeCatalog = META_INSIGHTS_METRIC_CATALOG.filter((m) => m.status === "supported");
 
-    // Facebook Page Insights
+    // Facebook Page Insights (fetched individually so one rejected metric cannot fail the others)
     if (
       channels?.facebook?.connected &&
       channels.facebook.pageId &&
       channels.facebook.accessToken
     ) {
       const fbMetrics = activeCatalog.filter((m) => m.platform === "facebook");
-      const metricNames = fbMetrics.map((m) => m.key).join(",");
-      const valuesByKey: Record<string, number | null> = {};
-      let syncErr: string | undefined;
+      const fbPageId = channels.facebook.pageId;
+      const fbAccessToken = channels.facebook.accessToken;
 
-      try {
-        const res = await fetch(
-          `https://graph.facebook.com/v21.0/${encodeURIComponent(channels.facebook.pageId)}/insights?metric=${encodeURIComponent(metricNames)}&period=days_28`,
-          { headers: { Authorization: `Bearer ${channels.facebook.accessToken}` } },
-        );
-        await recordMetaResponseRateHeaders(res.headers);
-        const json = (await res.json()) as {
-          data?: Array<{ name?: string; values?: Array<{ value?: unknown }> }>;
-          error?: { message?: string };
-        };
-        if (res.ok && Array.isArray(json.data)) {
-          for (const d of json.data) {
-            if (!d.name) continue;
-            const val = d.values?.[d.values.length - 1]?.value;
-            valuesByKey[d.name] = typeof val === "number" ? val : null;
+      const fetchFbMetric = async (spec: (typeof fbMetrics)[number]): Promise<MetaSocialInsightRow> => {
+        const periodsToTry = spec.period === "day" ? ["day"] : [spec.period, "day"];
+        let numericVal: number | null = null;
+        let syncErr: string | undefined;
+
+        for (const period of periodsToTry) {
+          try {
+            const res = await fetch(
+              `https://graph.facebook.com/v21.0/${encodeURIComponent(fbPageId)}/insights?metric=${encodeURIComponent(spec.key)}&period=${encodeURIComponent(period)}`,
+              { headers: { Authorization: `Bearer ${fbAccessToken}` } },
+            );
+            await recordMetaResponseRateHeaders(res.headers);
+            const json = (await res.json()) as {
+              data?: Array<{
+                name?: string;
+                total_value?: { value?: unknown };
+                values?: Array<{ value?: unknown }>;
+              }>;
+              error?: { message?: string };
+            };
+            if (res.ok && Array.isArray(json.data)) {
+              const entry = json.data.find((d) => d.name === spec.key) ?? json.data[0];
+              const lastVal = entry?.values?.[entry.values.length - 1]?.value;
+              if (typeof lastVal === "number") {
+                numericVal = lastVal;
+              } else if (typeof entry?.total_value?.value === "number") {
+                numericVal = entry.total_value.value;
+              }
+              syncErr = undefined;
+              break;
+            }
+            const errMsg = json.error?.message || `HTTP ${res.status}`;
+            syncErr = errMsg;
+            if (!/\bperiod\b/i.test(errMsg)) {
+              break;
+            }
+          } catch {
+            syncErr = "Could not reach Facebook Insights Graph API";
+            break;
           }
-        } else {
-          syncErr = json.error?.message || `HTTP ${res.status}`;
         }
-      } catch {
-        syncErr = "Could not reach Facebook Insights Graph API";
-      }
 
-      for (const spec of fbMetrics) {
-        const raw = valuesByKey[spec.key];
-        const numericVal = typeof raw === "number" ? raw : null;
-        rows.push({
+        return {
           metricKey: spec.key,
           label: spec.label,
           platform: "facebook",
-          assetId: channels.facebook.pageId,
+          assetId: fbPageId,
           value: numericVal,
           availability:
             numericVal === null ? "unavailable" : numericVal === 0 ? "zero" : "available",
           ...(syncErr ? { reason: redactSensitiveDiagnosticText(syncErr) } : {}),
           points: numericVal === null ? [] : [{ date: now.slice(0, 10), value: numericVal }],
           fetchedAt: now,
-        });
-      }
+        };
+      };
+
+      const fbRows = await Promise.all(fbMetrics.map(fetchFbMetric));
+      rows.push(...fbRows);
     }
 
-    // Instagram Insights
+    // Instagram Insights (fetched individually so one rejected metric cannot fail the others)
     if (
       channels?.instagram?.connected &&
       channels.instagram.accountId &&
       channels.instagram.accessToken
     ) {
       const igMetrics = activeCatalog.filter((m) => m.platform === "instagram");
+      const igAccountId = channels.instagram.accountId;
+      const igAccessToken = channels.instagram.accessToken;
       const igBase = getInstagramGraphApiBase(channels.instagram);
-      const valuesByKey: Record<string, number | null> = {};
-      let syncErr: string | undefined;
 
-      try {
-        const metricNames = igMetrics.map((m) => m.key).join(",");
-        const res = await fetch(
-          `${igBase}/${encodeURIComponent(channels.instagram.accountId)}/insights?metric=${encodeURIComponent(metricNames)}&period=day&metric_type=total_value`,
-          { headers: { Authorization: `Bearer ${channels.instagram.accessToken}` } },
-        );
-        await recordMetaResponseRateHeaders(res.headers);
-        const json = (await res.json()) as {
-          data?: Array<{
-            name?: string;
-            total_value?: { value?: number };
-            values?: Array<{ value?: number }>;
-          }>;
-          error?: { message?: string };
-        };
-        if (res.ok && Array.isArray(json.data)) {
-          for (const d of json.data) {
-            if (!d.name) continue;
-            const v =
-              typeof d.total_value?.value === "number"
-                ? d.total_value.value
-                : typeof d.values?.[0]?.value === "number"
-                  ? d.values[0].value
-                  : null;
-            valuesByKey[d.name] = v;
+      const fetchIgMetric = async (spec: (typeof igMetrics)[number]): Promise<MetaSocialInsightRow> => {
+        let numericVal: number | null = null;
+        let syncErr: string | undefined;
+
+        try {
+          const res = await fetch(
+            `${igBase}/${encodeURIComponent(igAccountId)}/insights?metric=${encodeURIComponent(spec.key)}&period=${encodeURIComponent(spec.period)}&metric_type=total_value`,
+            { headers: { Authorization: `Bearer ${igAccessToken}` } },
+          );
+          await recordMetaResponseRateHeaders(res.headers);
+          const json = (await res.json()) as {
+            data?: Array<{
+              name?: string;
+              total_value?: { value?: number };
+              values?: Array<{ value?: number }>;
+            }>;
+            error?: { message?: string };
+          };
+          if (res.ok && Array.isArray(json.data)) {
+            const entry = json.data.find((d) => d.name === spec.key) ?? json.data[0];
+            if (typeof entry?.total_value?.value === "number") {
+              numericVal = entry.total_value.value;
+            } else if (typeof entry?.values?.[0]?.value === "number") {
+              numericVal = entry.values[0].value;
+            }
+          } else {
+            syncErr = json.error?.message || `HTTP ${res.status}`;
           }
-        } else {
-          syncErr = json.error?.message || `HTTP ${res.status}`;
+        } catch {
+          syncErr = "Could not reach Instagram Insights Graph API";
         }
-      } catch {
-        syncErr = "Could not reach Instagram Insights Graph API";
-      }
 
-      for (const spec of igMetrics) {
-        const raw = valuesByKey[spec.key];
-        const numericVal = typeof raw === "number" ? raw : null;
-        rows.push({
+        return {
           metricKey: spec.key,
           label: spec.label,
           platform: "instagram",
-          assetId: channels.instagram.accountId,
+          assetId: igAccountId,
           value: numericVal,
           availability:
             numericVal === null ? "unavailable" : numericVal === 0 ? "zero" : "available",
           ...(syncErr ? { reason: redactSensitiveDiagnosticText(syncErr) } : {}),
           points: numericVal === null ? [] : [{ date: now.slice(0, 10), value: numericVal }],
           fetchedAt: now,
-        });
-      }
+        };
+      };
+
+      const igRows = await Promise.all(igMetrics.map(fetchIgMetric));
+      rows.push(...igRows);
     }
 
     if (rows.length > 0) {

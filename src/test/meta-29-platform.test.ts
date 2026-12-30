@@ -391,6 +391,22 @@ describe("Selliboo Meta Capabilities, Security Gates & Workflows", () => {
     expect(activeCheck.eligible).toBe(true);
 
     expect(META_INSIGHTS_METRIC_CATALOG.some((m) => m.status === "deprecated")).toBe(true);
+    expect(
+      META_INSIGHTS_METRIC_CATALOG.find(
+        (m) => m.platform === "facebook" && m.key === "page_impressions_unique",
+      ),
+    ).toMatchObject({
+      status: "deprecated",
+      replacementKey: "page_total_media_view_unique",
+    });
+    expect(
+      META_INSIGHTS_METRIC_CATALOG.find(
+        (m) => m.platform === "facebook" && m.key === "page_total_media_view_unique",
+      ),
+    ).toMatchObject({
+      status: "supported",
+      period: "days_28",
+    });
     const csv = buildSocialInsightsCsv([
       {
         metricKey: "reach",

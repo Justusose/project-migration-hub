@@ -1314,15 +1314,15 @@ export interface MetaRateLimitSnapshot {
 
 export const META_INSIGHTS_METRIC_CATALOG: readonly MetaMetricCatalogItem[] = [
   {
-    key: "page_impressions_unique",
+    key: "page_total_media_view_unique",
     platform: "facebook",
-    label: "Page Reach",
+    label: "Page Unique Views",
     unit: "count",
     apiVersion: "v21.0",
-    period: "day",
+    period: "days_28",
     status: "supported",
     description:
-      "Number of people who had any content from your Page or about your Page enter their screen.",
+      "Unique people who viewed any content from your Page over the last 28 days (Meta's replacement for deprecated page_impressions_unique).",
   },
   {
     key: "page_post_engagements",
@@ -1330,7 +1330,7 @@ export const META_INSIGHTS_METRIC_CATALOG: readonly MetaMetricCatalogItem[] = [
     label: "Post Engagements",
     unit: "count",
     apiVersion: "v21.0",
-    period: "day",
+    period: "days_28",
     status: "supported",
     description: "Total reactions, comments, shares, and clicks on your Page posts.",
   },
@@ -1340,10 +1340,22 @@ export const META_INSIGHTS_METRIC_CATALOG: readonly MetaMetricCatalogItem[] = [
     label: "Page Views",
     unit: "count",
     apiVersion: "v21.0",
-    period: "day",
+    period: "days_28",
     status: "supported",
     description:
       "Number of times a Facebook Page profile was viewed by logged-in and logged-out people.",
+  },
+  {
+    key: "page_impressions_unique",
+    platform: "facebook",
+    label: "Page Reach (Legacy)",
+    unit: "count",
+    apiVersion: "v21.0",
+    period: "days_28",
+    status: "deprecated",
+    replacementKey: "page_total_media_view_unique",
+    description:
+      "Deprecated by Meta on November 15, 2025 across all Graph API versions; replaced with page_total_media_view_unique.",
   },
   {
     key: "page_impressions",
@@ -1354,7 +1366,7 @@ export const META_INSIGHTS_METRIC_CATALOG: readonly MetaMetricCatalogItem[] = [
     period: "day",
     status: "deprecated",
     replacementKey: "page_views_total",
-    description: "Deprecated in recent Graph versions; replaced with unique reach and page views.",
+    description: "Deprecated in recent Graph versions; replaced with unique views and page views.",
   },
   {
     key: "reach",
