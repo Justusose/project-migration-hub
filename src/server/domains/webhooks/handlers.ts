@@ -41,6 +41,7 @@ import {
   findTenantByWhatsAppMetadata,
   getTenantBusinessTikTok,
   getTenantChannels,
+  getSupabaseAdminConfig,
   isWorkspaceSuspended,
   reconcileInboxMessageDeliveryReceipt,
   saveTenantExternalContactIdentity,
@@ -346,7 +347,21 @@ export async function executeVerifiedWebhookJob(params: {
       };
       inquiry.syncedToSupabase = await tryMirrorInquiryToSupabaseAdmin(inquiry);
       await addPendingInquiry(inquiry);
-      if (inquiry.conversationId) {
+      if (!inquiry.syncedToSupabase && getSupabaseAdminConfig()) {
+        await recordWebhookEvent({
+          provider: "whatsapp",
+          eventType: "whatsapp.inbox_mirror_failed",
+          tenantUserId: job.tenantUserId,
+          tenantSlug: job.tenantSlug,
+          status: "failed",
+          httpStatus: 200,
+          signatureVerified: true,
+          payloadSummary: `WhatsApp message queued for client sync retry (direct inbox mirror failed for asset=${job.assetId})`,
+          rawPayload: "",
+          errorMessage: "Could not mirror WhatsApp message directly into inbox messages table.",
+        }).catch(() => undefined);
+      }
+      if (inquiry.syncedToSupabase && inquiry.conversationId) {
         await updateTenantThreadMeta(job.tenantUserId, inquiry.conversationId, {
           lastCustomerMessageAt: inquiry.createdAt,
           statusLabel: "needs_action",
@@ -687,7 +702,21 @@ export async function executeVerifiedWebhookJob(params: {
         };
         inquiry.syncedToSupabase = await tryMirrorInquiryToSupabaseAdmin(inquiry);
         await addPendingInquiry(inquiry);
-        if (inquiry.conversationId) {
+        if (!inquiry.syncedToSupabase && getSupabaseAdminConfig()) {
+          await recordWebhookEvent({
+            provider: "meta",
+            eventType: `${storeChannelKey}.inbox_mirror_failed`,
+            tenantUserId: job.tenantUserId,
+            tenantSlug: job.tenantSlug,
+            status: "failed",
+            httpStatus: 200,
+            signatureVerified: true,
+            payloadSummary: `${channelKind} message queued for client sync retry (direct inbox mirror failed for asset=${job.assetId})`,
+            rawPayload: "",
+            errorMessage: `Could not mirror ${channelKind} message directly into inbox messages table.`,
+          }).catch(() => undefined);
+        }
+        if (inquiry.syncedToSupabase && inquiry.conversationId) {
           await updateTenantThreadMeta(job.tenantUserId, inquiry.conversationId, {
             lastCustomerMessageAt: inquiry.createdAt,
             statusLabel: "needs_action",
@@ -946,6 +975,15 @@ async function enqueueWhatsAppWebhookEntries(params: {
         matched = scopedTenant;
       } else {
         if (!assetTenant) {
+          await recordWebhookEvent({
+            provider: "whatsapp",
+            eventType: "whatsapp_unmatched_asset",
+            status: "skipped",
+            httpStatus: 200,
+            signatureVerified: true,
+            payloadSummary: `Ignored ${endpointName} webhook for unmatched WhatsApp asset phone_number_id=${phoneNumberId || "none"} waba=${entryWabaId || "none"}`,
+            rawPayload: "",
+          }).catch(() => undefined);
           ignoredCount++;
           continue;
         }
@@ -956,11 +994,33 @@ async function enqueueWhatsAppWebhookEntries(params: {
         const boundWabaId = channels?.whatsapp?.wabaId?.trim() || "";
         if (entryWabaId && boundWabaId && entryWabaId !== boundWabaId) {
           if (!phoneNumberId) {
+            await recordWebhookEvent({
+              provider: "whatsapp",
+              eventType: "whatsapp_waba_mismatch",
+              tenantUserId: assetTenant.userId,
+              tenantSlug: assetTenant.slug,
+              status: "skipped",
+              httpStatus: 200,
+              signatureVerified: true,
+              payloadSummary: `Skipped WhatsApp event: entry WABA ${entryWabaId} does not match bound WABA`,
+              rawPayload: "",
+            }).catch(() => undefined);
             ignoredCount++;
             continue;
           }
           const wabaOwner = await findTenantByWhatsAppMetadata({ wabaId: entryWabaId });
           if (wabaOwner && wabaOwner.userId !== assetTenant.userId) {
+            await recordWebhookEvent({
+              provider: "whatsapp",
+              eventType: "whatsapp_waba_mismatch",
+              tenantUserId: assetTenant.userId,
+              tenantSlug: assetTenant.slug,
+              status: "skipped",
+              httpStatus: 200,
+              signatureVerified: true,
+              payloadSummary: `Skipped WhatsApp event: entry WABA ${entryWabaId} belongs to another workspace`,
+              rawPayload: "",
+            }).catch(() => undefined);
             ignoredCount++;
             continue;
           }
@@ -982,6 +1042,17 @@ async function enqueueWhatsAppWebhookEntries(params: {
             reason: "unauthorized_app",
             detail: `WhatsApp asset app mismatch for app_id=${appIdParam}`,
           });
+          await recordWebhookEvent({
+            provider: "whatsapp",
+            eventType: "whatsapp_app_mismatch",
+            tenantUserId: assetTenant.userId,
+            tenantSlug: assetTenant.slug,
+            status: "skipped",
+            httpStatus: 200,
+            signatureVerified: true,
+            payloadSummary: `Skipped WhatsApp event: webhook app_id=${appIdParam} does not match bound app`,
+            rawPayload: "",
+          }).catch(() => undefined);
           ignoredCount++;
           continue;
         }
@@ -1008,6 +1079,17 @@ async function enqueueWhatsAppWebhookEntries(params: {
             reason: "unauthorized_app",
             detail: `Rejected WhatsApp event on /api/webhooks/meta (standalone/mismatched app)`,
           });
+          await recordWebhookEvent({
+            provider: "whatsapp",
+            eventType: "whatsapp_meta_app_mismatch",
+            tenantUserId: matched.userId,
+            tenantSlug: matched.slug,
+            status: "skipped",
+            httpStatus: 200,
+            signatureVerified: true,
+            payloadSummary: `Skipped WhatsApp event on /api/webhooks/meta (${usesStandaloneSecret ? "standalone secret" : appMismatch ? "app_id mismatch" : "disconnected"})`,
+            rawPayload: "",
+          }).catch(() => undefined);
           if (scopedTenant) {
             return {
               itemsToEnqueue,

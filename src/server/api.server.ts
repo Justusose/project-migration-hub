@@ -674,6 +674,20 @@ export async function tryMirrorInquiryToSupabaseAdmin(
       conversationId = created.id;
     }
 
+    const { error: msgErr } = await admin.from("messages").insert({
+      user_id: inquiry.userId,
+      conversation_id: conversationId,
+      sender: "customer",
+      body: inquiry.body,
+    });
+    if (msgErr) {
+      console.warn("[inquiry-mirror] message insert failed", {
+        code: msgErr.code,
+        message: msgErr.message,
+      });
+      return false;
+    }
+
     inquiry.conversationId = conversationId;
     if (inquiry.customerIdentityId && inquiry.externalCustomerId) {
       await bindConversationCustomerIdentity({
@@ -687,20 +701,6 @@ export async function tryMirrorInquiryToSupabaseAdmin(
           ...(inquiry.customerHandle ? { handle: inquiry.customerHandle } : {}),
         },
       }).catch(() => undefined);
-    }
-
-    const { error: msgErr } = await admin.from("messages").insert({
-      user_id: inquiry.userId,
-      conversation_id: conversationId,
-      sender: "customer",
-      body: inquiry.body,
-    });
-    if (msgErr) {
-      console.warn("[inquiry-mirror] message insert failed", {
-        code: msgErr.code,
-        message: msgErr.message,
-      });
-      return false;
     }
 
     if (inquiry.customerPhone) {
